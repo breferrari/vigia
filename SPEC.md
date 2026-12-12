@@ -250,7 +250,7 @@ The split is a dependency decision, not a hedge. The TUI renders whatever the co
 
 ### Dependencies, and what each one costs
 
-**The workspace's minimum Rust is the latest stable release, 1.99 today.** CI builds with the latest stable and denies warnings, so a minimum below it is a promise no job tests, and holding one back keeps the code off the newest standard library. When a new stable lands, `rust-version` moves to it. *Ruled 2026-10-19, reader.* User-facing: building vigia from source needs the latest stable Rust.
+**The workspace's minimum Rust is the latest stable release, 1.100 today.** CI builds with the latest stable and denies warnings, so a minimum below it is a promise no job tests, and holding one back keeps the code off the newest standard library. When a new stable lands, `rust-version` moves to it. *Ruled 2026-10-19, reader.* User-facing: building vigia from source needs the latest stable Rust.
 
 **`CLAUDE.md`'s rule is that a dependency reaches the spec before it reaches a manifest**, so every direct one is named below with what it buys and what it adds to the graph. **The cost of a dependency is a fact about the lock file and is one command away.** `windows-sys` was assessed from memory as *"a new crate in the graph"*, and the Windows memory readout was filed as deferred work ([#56](https://github.com/breferrari/vigia/issues/56)) on the strength of that assessment. A sentence in this section had said otherwise since Phase 1.
 
