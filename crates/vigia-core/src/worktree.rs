@@ -101,9 +101,9 @@ pub struct Worktree {
     pair_frame: Cell<u64>,
     /// Candidate bytes the current frame may still score.
     pair_budget: Cell<u64>,
-    /// Whether a frame's walk spends from the frame's budgets, or from the
-    /// larger one a walk with no worker reads.
-    budgeted: Cell<bool>,
+    /// Whether the walk is the notes listing's, which has no worker and reads
+    /// up to [`rename::LISTING_BUDGET`] in place of a frame's budgets.
+    listing: Cell<bool>,
     /// The pairs the last walks could not afford, for the picture worker.
     unscored: RefCell<Vec<rename::Candidate>>,
     /// Candidate bytes scored, for the tests that bound a frame.
@@ -165,7 +165,7 @@ impl Worktree {
             stale_keys: RefCell::new(None),
             pair_frame: Cell::new(0),
             pair_budget: Cell::new(rename::FRAME_BUDGET),
-            budgeted: Cell::new(true),
+            listing: Cell::new(false),
             unscored: RefCell::new(Vec::new()),
             pair_bytes: Cell::new(0),
             pairs_scored: Cell::new(0),
@@ -267,11 +267,7 @@ impl Worktree {
         self.lfs_pointers
             .borrow_mut()
             .retain(|id, _| blobs.contains(id));
-        self.lfs_budget.set(if self.budgeted.get() {
-            LFS_COMPARE_MAX
-        } else {
-            rename::LISTING_BUDGET
-        });
+        self.lfs_budget.set(self.walk_budget(LFS_COMPARE_MAX));
         self.lfs_wait.set(None);
         let kept: Vec<FileChange> = walked
             .into_iter()
@@ -999,9 +995,18 @@ impl Worktree {
         }
     }
 
-    /// Whether the next frame's walk spends from the frame's budgets.
-    pub(crate) fn set_budgeted(&self, budgeted: bool) {
-        self.budgeted.set(budgeted);
+    /// Whether the next walks are the notes listing's.
+    pub(crate) fn set_listing(&self, listing: bool) {
+        self.listing.set(listing);
+    }
+
+    /// `frame`, or the listing's budget in the listing's walk.
+    fn walk_budget(&self, frame: u64) -> u64 {
+        if self.listing.get() {
+            rename::LISTING_BUDGET
+        } else {
+            frame
+        }
     }
 
     /// A fresh scoring budget, and room in a full record, for the frame about
@@ -1035,11 +1040,7 @@ impl Worktree {
             true
         });
         drop(scores);
-        self.pair_budget.set(if self.budgeted.get() {
-            rename::FRAME_BUDGET
-        } else {
-            rename::LISTING_BUDGET
-        });
+        self.pair_budget.set(self.walk_budget(rename::FRAME_BUDGET));
         self.unscored.borrow_mut().clear();
         self.sides_left.set(false);
         self.room_wanted.set(false);

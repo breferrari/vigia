@@ -309,7 +309,6 @@ impl Site {
         // a note on a hidden path would be told its file is out of the diff,
         // which is what a clean file looks like, when it is merely out of sight.
         frame.show_staged(self.config.staged);
-        // No worker here, and no paint to keep a budget for.
         frame
             .advance_whole()
             .map_err(|e| format!("could not read the diff: {e}"))?;

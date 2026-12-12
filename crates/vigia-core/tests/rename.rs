@@ -1805,6 +1805,11 @@ fn lfs_unreadable_quiet() {
     };
     let path = scratch.path_of("b.png");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    if std::fs::read(&path).is_ok() {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        eprintln!("skipped: this user reads a file with no permissions");
+        return;
+    }
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
