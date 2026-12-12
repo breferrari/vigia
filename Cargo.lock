@@ -3755,6 +3755,7 @@ dependencies = [
  "insta",
  "libc",
  "miniz_oxide",
+ "proptest",
  "ratatui",
  "ratatui-image",
  "ratatui-textarea",
