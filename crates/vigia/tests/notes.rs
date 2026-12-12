@@ -1271,10 +1271,7 @@ fn paste_control_characters() {
     rig.key(&Event::Paste(
         "\u{1b}[31merror\u{1b}[0m\u{8}\u{c}\nnext".to_owned(),
     ));
-    assert_eq!(
-        rig.app.note_box().expect("the box").body(),
-        "error\nnext"
-    );
+    assert_eq!(rig.app.note_box().expect("the box").body(), "error\nnext");
 }
 
 #[test]
