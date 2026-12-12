@@ -415,16 +415,18 @@ fn what_a_pattern_costs_the_walk() {
 }
 
 /// A `.gitignore` that is a symlink ignores nothing, as in git.
+// Unix only: git for Windows has no no-follow open, so it follows the link.
+#[cfg(unix)]
 #[test]
 fn symlinked_gitignore() {
     let scratch = Scratch::new("hidden-symlinked-gitignore");
     scratch.write("tracked.txt", "one\n");
     scratch.commit_all("init");
     scratch.write("rules", "loose.txt\n");
-    if !scratch.symlink_file("rules", ".gitignore") {
-        eprintln!("note: this platform would not create the link, so the case is unchecked here");
-        return;
-    }
+    assert!(
+        scratch.symlink_file("rules", ".gitignore"),
+        "link .gitignore"
+    );
     scratch.write("loose.txt", "two\n");
     assert!(
         scratch
