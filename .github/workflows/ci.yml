@@ -108,6 +108,9 @@ jobs:
         with:
           shared-key: ${{ matrix.os }}-test
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Every target's crates, which `package.rs` reads with `--offline`. A cold cache
+      # holds only the host's.
+      - run: cargo fetch --locked
       # Per platform, because `cfg(windows)` and `cfg(target_os = "macos")`
       # code is not compiled on Linux.
       - run: cargo clippy --all-targets
@@ -205,6 +208,7 @@ jobs:
         if: needs.changes.outputs.class == 'docs'
         run: |
           set -euo pipefail
+          cargo fetch --locked
           cargo nextest run -p vigia --profile ci --test package --test register --test sheet --test theme_docs
           cargo nextest run -p vigia-core --profile ci --test coverage
 
