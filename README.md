@@ -6,8 +6,6 @@
   <img src="https://raw.githubusercontent.com/breferrari/vigia/main/assets/banner-dark.png" alt="vigia: the pane beside your coding agent" width="100%">
 </picture>
 
-### The terminal pane your **coding agent** works beside.
-
 *Portuguese: a watchman, the one who keeps watch. At sea, also a porthole.*
 
 [![crates.io](https://img.shields.io/crates/v/vigia?style=for-the-badge&logo=rust&color=39c5cf&labelColor=0d1117)](https://crates.io/crates/vigia) [![downloads](https://img.shields.io/crates/d/vigia?style=for-the-badge&color=3fb950&labelColor=0d1117)](https://crates.io/crates/vigia) [![ci](https://img.shields.io/github/actions/workflow/status/breferrari/vigia/ci.yml?branch=main&style=for-the-badge&label=ci&color=3fb950&labelColor=0d1117)](https://github.com/breferrari/vigia/actions/workflows/ci.yml) [![license](https://img.shields.io/badge/license-MIT-e3b341?style=for-the-badge&labelColor=0d1117)](https://github.com/breferrari/vigia/blob/main/LICENSE) [![rust](https://img.shields.io/crates/msrv/vigia?style=for-the-badge&logo=rust&label=rust&color=f85149&labelColor=0d1117)](https://crates.io/crates/vigia)
