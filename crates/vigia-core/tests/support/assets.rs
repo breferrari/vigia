@@ -720,3 +720,13 @@ fn memchr_xref(doc: &[u8]) -> usize {
         .rposition(|window| window == b"xref\n")
         .expect("a cross-reference table")
 }
+
+/// A text file of about 400 KiB, past the frame's 256 KiB side limit, and the
+/// same file with one line edited.
+pub fn large_text() -> (String, String) {
+    let text: String = (0..9_600)
+        .map(|n| format!("line {n:05} of a file too large for a frame\n"))
+        .collect();
+    let edited = text.replacen("line 00042", "line 0004x", 1);
+    (text, edited)
+}

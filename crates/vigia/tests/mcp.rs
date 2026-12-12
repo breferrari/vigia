@@ -21,7 +21,7 @@ use vigia::mcp::{
 use vigia::{VERSION, state_root};
 use vigia_core::{Listing, Note, Registry, Side, Status, Store};
 
-use support::{Scratch, TempDir, budget, files_in, note, numbered_lines};
+use support::{Scratch, TempDir, budget, files_in, large_text, noise, note, numbered_lines};
 
 const PATH: &str = "src/watch.rs";
 const OTHER: &str = "src/other.rs";
@@ -1949,5 +1949,56 @@ fn the_binary_an_upgrade_displaced_is_swept_by_the_next_start_unless_it_is_held(
         displaced.exists(),
         "the sweep removed a file another process still held, which the platform \
          should have refused"
+    );
+}
+
+#[test]
+fn listing_pairs_large_move() {
+    // A text file past the frame's 256 KiB side limit, moved with one line
+    // edited: no frame reads it, so the listing scores it itself.
+    let rig = Rig::new("mcp-large-move");
+    let (text, edited) = large_text();
+    rig.scratch.write("a.txt", &text);
+    rig.scratch.commit_all("large");
+    fs::remove_file(rig.scratch.path_of("a.txt")).expect("remove");
+    rig.scratch.write("moved/a.txt", edited);
+    let old = "line 00042 of a file too large for a frame";
+    rig.store
+        .put(&pinned("moved-1", "a.txt", Side::Old, 43, old))
+        .expect("the pane writes");
+    let mut server = rig.server();
+    let document = document(&mut server, false);
+    let note = note_named(&document, "moved-1");
+    assert_eq!(note["placement"], "at", "{note}");
+    assert_eq!(
+        note["current_path"], "moved/a.txt",
+        "the listing saw the move as a removal and an addition"
+    );
+}
+
+#[test]
+fn listing_pairs_large_lfs_move() {
+    // An LFS file past the walk's compare budget, moved unchanged: the pane's
+    // worker compares it, and the listing, which has none, compares it itself.
+    let rig = Rig::new("mcp-large-lfs");
+    rig.scratch.git(&["lfs", "install", "--local"]);
+    rig.scratch.write(
+        ".gitattributes",
+        "*.png filter=lfs diff=lfs merge=lfs -text\n",
+    );
+    let picture = noise(132, 17 * 1024 * 1024);
+    rig.scratch.write("a.png", &picture);
+    rig.scratch.commit_all("picture");
+    fs::remove_file(rig.scratch.path_of("a.png")).expect("remove");
+    rig.scratch.write("b.png", &picture);
+    rig.store
+        .put(&pinned("lfs-1", "a.png", Side::Old, 1, "line 1"))
+        .expect("the pane writes");
+    let mut server = rig.server();
+    let document = document(&mut server, false);
+    let note = note_named(&document, "lfs-1");
+    assert_eq!(
+        note["current_path"], "b.png",
+        "the listing saw the move as a removal and an addition: {note}"
     );
 }
