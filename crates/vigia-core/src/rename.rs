@@ -47,13 +47,43 @@ pub struct Candidate {
 }
 
 /// The pairs a walk had room for past what it listed, cheapest first, for the
-/// worker to score without another walk. Each side's source is held once.
+/// worker to score without another walk, and the sides it could not afford to
+/// size. Each side's source is held once.
 #[derive(Debug, Default)]
 pub struct Rest {
     /// Each side the pairs name.
     sides: Vec<Option<crate::picture::Source>>,
     /// Each pair, by its key and its two sides' places in `sides`.
     pairs: Vec<(PairKey, u32, u32)>,
+    /// Where `blobs` are read.
+    git_dir: Option<std::path::PathBuf>,
+    /// Blobs the walk could not afford to size.
+    blobs: Vec<gix::ObjectId>,
+    /// Small worktree files git cleans through LFS, by stamp, the walk could
+    /// not afford to read: whether each is a pointer.
+    pointers: Vec<(u64, std::path::PathBuf)>,
+}
+
+/// A side a walk could not afford to size.
+pub(crate) enum Unsized {
+    Blob(gix::ObjectId),
+    /// A worktree file under the pointer size, by its stamp.
+    Pointer(u64, std::path::PathBuf),
+}
+
+/// What the worker read for the sides a walk handed on, for
+/// [`crate::Frame::learn_sides`].
+#[derive(Debug, Default)]
+pub struct SideSizes {
+    pub(crate) blobs: Vec<(gix::ObjectId, u64)>,
+    pub(crate) pointers: Vec<(u64, bool)>,
+}
+
+impl SideSizes {
+    /// Whether nothing was read.
+    pub fn is_empty(&self) -> bool {
+        self.blobs.is_empty() && self.pointers.is_empty()
+    }
 }
 
 impl Rest {
@@ -88,6 +118,48 @@ impl Rest {
 
     pub(crate) fn push(&mut self, key: PairKey, before: u32, after: u32) {
         self.pairs.push((key, before, after));
+    }
+
+    /// Whether the walk left sides for the worker to size.
+    pub fn has_sides(&self) -> bool {
+        !self.blobs.is_empty() || !self.pointers.is_empty()
+    }
+
+    /// Read what the walk could not afford to. A side that cannot be read is
+    /// left out, and asked again by a later walk.
+    pub fn size_sides(&self) -> SideSizes {
+        let repo = self.git_dir.as_ref().and_then(|dir| gix::open(dir).ok());
+        let blobs = repo.map_or_else(Vec::new, |repo| {
+            self.blobs
+                .iter()
+                .filter_map(|&id| Some((id, repo.find_header(id).ok()?.size())))
+                .collect()
+        });
+        let pointers = self
+            .pointers
+            .iter()
+            .filter_map(|(stamp, path)| {
+                use std::io::Read as _;
+                let mut read = Vec::new();
+                std::fs::File::open(path)
+                    .ok()?
+                    .take(crate::picture::POINTER_MAX as u64)
+                    .read_to_end(&mut read)
+                    .ok()?;
+                Some((*stamp, crate::picture::lfs_oid(&read).is_some()))
+            })
+            .collect();
+        SideSizes { blobs, pointers }
+    }
+
+    pub(crate) fn hold(&mut self, side: Unsized, git_dir: &std::path::Path) {
+        match side {
+            Unsized::Blob(id) => {
+                self.git_dir.get_or_insert_with(|| git_dir.to_owned());
+                self.blobs.push(id);
+            }
+            Unsized::Pointer(stamp, path) => self.pointers.push((stamp, path)),
+        }
     }
 }
 

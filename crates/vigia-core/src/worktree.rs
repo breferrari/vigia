@@ -122,6 +122,12 @@ pub struct Worktree {
     blob_sizes: RefCell<HashMap<gix::ObjectId, u64>>,
     /// Whether this frame's budget ran out before every side was weighed.
     sides_left: Cell<bool>,
+    /// Whether a worker takes the sides a walk cannot afford to size, with
+    /// [`rename::Rest`]. Without one, a settle walk sizes them.
+    sides_handed: Cell<bool>,
+    /// Each side this walk holds a size for, over every run it pairs, by blob
+    /// id or file stamp: whether it was handed on.
+    walk_sides: RefCell<HashMap<u64, bool>>,
     /// Whether this frame had more pairs for the worker than it listed.
     pairs_unlisted: Cell<bool>,
     /// Whether a walk left a pair unweighed for want of room in the record.
@@ -178,6 +184,8 @@ impl Worktree {
             pair_epoch: Cell::new(0),
             blob_sizes: RefCell::new(HashMap::new()),
             sides_left: Cell::new(false),
+            sides_handed: Cell::new(false),
+            walk_sides: RefCell::default(),
             room_wanted: Cell::new(false),
             pairs_unlisted: Cell::new(false),
         })
@@ -495,6 +503,7 @@ impl Worktree {
         let budget = self.pair_budget.replace(budget);
         let unscored = self.unscored.take();
         let rest = self.rest.take();
+        let sides = self.walk_sides.take();
         let left = (
             self.sides_left.get(),
             self.pairs_unlisted.get(),
@@ -504,6 +513,7 @@ impl Worktree {
         self.pair_budget.set(budget);
         self.unscored.replace(unscored);
         self.rest.replace(rest);
+        self.walk_sides.replace(sides);
         self.sides_left.set(left.0);
         self.pairs_unlisted.set(left.1);
         self.room_wanted.set(left.2);
@@ -634,14 +644,37 @@ impl Worktree {
         if removed.is_empty() || added.is_empty() {
             return changes;
         }
-        // Takes `cost` from the frame's budget, or notes a side left unweighed.
+        // Takes `cost` from the frame's budget, if it has that much left.
         let spend = |cost: u64| -> bool {
             if cost > self.pair_budget.get() {
-                self.sides_left.set(true);
                 return false;
             }
             self.pair_budget.update(|v| v - cost);
             true
+        };
+        let handing = || self.sides_handed.get() && !self.listing.get();
+        // Whether the caches have room for the walk to hold `key`'s size. Past
+        // it, the side waits for the next event.
+        let room = |key: u64| -> bool {
+            if !handing() {
+                return true;
+            }
+            let mut sides = self.walk_sides.borrow_mut();
+            sides.contains_key(&key)
+                || (sides.len() < SIDES_KEPT && sides.insert(key, false).is_none())
+        };
+        // A side the frame cannot afford to size, handed on once.
+        let defer = |key: u64, side: rename::Unsized| {
+            if !handing() {
+                self.sides_left.set(true);
+                return;
+            }
+            if self.walk_sides.borrow_mut().insert(key, true) != Some(true) {
+                self.rest
+                    .borrow_mut()
+                    .get_or_insert_with(rename::Rest::default)
+                    .hold(side, self.repo().git_dir());
+            }
         };
         // Each worktree side git cleans through LFS, by its raw size, as sizing
         // found it: git scores the pointer it would store, not these bytes.
@@ -656,12 +689,17 @@ impl Worktree {
             };
             match side {
                 Side::Blob(id) => {
+                    let key = picture::blob_stamp(&id);
+                    if !room(key) {
+                        return None;
+                    }
                     // A blob's size never changes, so its header is read once.
                     let known = self.blob_sizes.borrow().get(&id).copied();
                     let size = match known {
                         Some(size) => size,
                         None => {
                             if !spend(rename::READ_COST) {
+                                defer(key, rename::Unsized::Blob(id));
                                 return None;
                             }
                             self.side_reads.update(|v| v + 1);
@@ -674,7 +712,7 @@ impl Worktree {
                             size
                         }
                     };
-                    Some((at, size, picture::blob_stamp(&id)))
+                    Some((at, size, key))
                 }
                 Side::Worktree => {
                     let meta = std::fs::symlink_metadata(self.workdir.join(&change.path)).ok()?;
@@ -686,11 +724,16 @@ impl Worktree {
                     // A pointer in the worktree is stored as it is. Read once
                     // per version.
                     let pointer = lfs && meta.len() < picture::POINTER_MAX as u64 && {
+                        if !room(stamp) {
+                            return None;
+                        }
                         let known = self.worktree_pointers.borrow().get(&stamp).copied();
                         match known {
                             Some(pointer) => pointer,
                             None => {
                                 if !spend(rename::READ_COST) {
+                                    let path = self.workdir.join(&change.path);
+                                    defer(stamp, rename::Unsized::Pointer(stamp, path));
                                     return None;
                                 }
                                 self.side_reads.update(|v| v + 1);
@@ -1119,6 +1162,7 @@ impl Worktree {
         self.pair_budget.set(self.walk_budget(rename::FRAME_BUDGET));
         self.unscored.borrow_mut().clear();
         self.rest.replace(Some(rename::Rest::default()));
+        self.walk_sides.borrow_mut().clear();
         self.sides_left.set(false);
         self.room_wanted.set(false);
         self.pairs_unlisted.set(false);
@@ -1152,6 +1196,17 @@ impl Worktree {
 
     pub(crate) fn take_rest(&self) -> Option<rename::Rest> {
         self.rest.take()
+    }
+
+    pub(crate) fn hand_sides(&self, on: bool) {
+        self.sides_handed.set(on);
+    }
+
+    /// File the sizes the worker read; whether any was new.
+    pub(crate) fn learn_sides(&self, found: rename::SideSizes) -> bool {
+        let blobs = keep_sides(&self.blob_sizes, found.blobs);
+        let pointers = keep_sides(&self.worktree_pointers, found.pointers);
+        blobs || pointers
     }
 
     /// File a score the picture worker found.
@@ -3081,6 +3136,24 @@ const PAIRS_KEPT: usize = 131_072;
 
 /// The most blob sizes kept, one per side rather than per pair.
 const SIDES_KEPT: usize = 4096;
+
+/// File `found` in `cache`, cleared whole first when they will not fit: the
+/// next walk sizes again what it held, within the room its own sides need.
+/// Whether any was new.
+fn keep_sides<K: Eq + std::hash::Hash, V>(
+    cache: &RefCell<HashMap<K, V>>,
+    found: Vec<(K, V)>,
+) -> bool {
+    let mut cache = cache.borrow_mut();
+    if cache.len() + found.len() > SIDES_KEPT {
+        cache.clear();
+    }
+    let mut new = false;
+    for (key, value) in found {
+        new |= cache.insert(key, value).is_none();
+    }
+    new
+}
 
 /// The most walks a frame of `files` changes takes to size every side, and
 /// to list every pair for the worker, before it goes quiet, when no score
