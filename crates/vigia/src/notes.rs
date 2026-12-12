@@ -256,7 +256,9 @@ impl NoteBox {
     /// stand the caret a column off its own character. A paste is the only way
     /// one arrives, since `Tab` is the editor's own soft indent.
     pub fn paste(&mut self, text: &str) -> bool {
-        self.editor.insert_str(crate::render::detabbed(text))
+        // Terminals paste a line break as a carriage return.
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        self.editor.insert_str(crate::render::detabbed(&text))
     }
 
     /// Whether the reader's hand is still in it, so keys are its.

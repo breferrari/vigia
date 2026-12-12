@@ -6,6 +6,8 @@ use std::sync::Once;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::cursor::{Hide, Show};
+#[cfg(unix)]
+use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use ratatui::crossterm::event::{
     DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture,
 };
@@ -31,16 +33,20 @@ enum Step {
     /// Focus reporting, so a mark drawn from pointer state can be cleared when
     /// the reader looks away.
     FocusChange,
+    /// Bracketed paste, so a terminal marks a paste and it never runs as keys.
+    /// Unix only: crossterm's Windows reader never reports a paste.
+    BracketedPaste,
     /// The cursor, which a monitor never places anywhere meaningful.
     Cursor,
 }
 
 /// The order the terminal is taken in. Giving it back walks this backwards.
-const TAKEOVER: [Step; 5] = [
+const TAKEOVER: [Step; 6] = [
     Step::RawMode,
     Step::AlternateScreen,
     Step::MouseCapture,
     Step::FocusChange,
+    Step::BracketedPaste,
     Step::Cursor,
 ];
 
@@ -127,6 +133,10 @@ impl<W: Rearm> Console for Crossterm<W> {
             Step::AlternateScreen => execute!(self.out, EnterAlternateScreen),
             Step::MouseCapture => execute!(self.out, EnableMouseCapture),
             Step::FocusChange => execute!(self.out, EnableFocusChange),
+            #[cfg(unix)]
+            Step::BracketedPaste => execute!(self.out, EnableBracketedPaste),
+            #[cfg(not(unix))]
+            Step::BracketedPaste => Ok(()),
             Step::Cursor => execute!(self.out, Hide),
         }
     }
@@ -137,6 +147,10 @@ impl<W: Rearm> Console for Crossterm<W> {
             Step::AlternateScreen => execute!(self.out, LeaveAlternateScreen),
             Step::MouseCapture => execute!(self.out, DisableMouseCapture),
             Step::FocusChange => execute!(self.out, DisableFocusChange),
+            #[cfg(unix)]
+            Step::BracketedPaste => execute!(self.out, DisableBracketedPaste),
+            #[cfg(not(unix))]
+            Step::BracketedPaste => Ok(()),
             Step::Cursor => execute!(self.out, Show),
         };
     }
@@ -1156,11 +1170,12 @@ mod tests {
     #[test]
     fn the_takeover_takes_every_step_there_is() {
         // The assertion no other gate here can make, and it is general on purpose.
-        const EVERY: [Step; 5] = [
+        const EVERY: [Step; 6] = [
             Step::RawMode,
             Step::AlternateScreen,
             Step::MouseCapture,
             Step::FocusChange,
+            Step::BracketedPaste,
             Step::Cursor,
         ];
         for step in EVERY {
@@ -1175,6 +1190,7 @@ mod tests {
                     "mouse reporting, which SPEC.md 4 puts in scope for the wheel"
                 }
                 Step::FocusChange => "focus reporting, the middle rung of 11.1's clearing ladder",
+                Step::BracketedPaste => "bracketed paste, without which a paste runs as keys",
                 Step::Cursor => "the cursor, which a monitor never places anywhere meaningful",
             };
             assert!(
