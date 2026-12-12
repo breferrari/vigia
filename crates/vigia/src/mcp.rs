@@ -795,7 +795,6 @@ fn hook_workdir(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> PathBuf 
 /// Silent and successful whenever there is nothing to do, including outside a
 /// repository, since a hook a reader installed once runs in every project they
 /// open. Only a write it actually attempted and could not finish is reported.
-#[must_use]
 pub fn register() -> ExitCode {
     let mut payload = String::new();
     // A hook with no payload is not an error: the words still say what to do
@@ -903,7 +902,6 @@ pub fn pending_line(pending: Pending) -> Option<String> {
 /// This runs on every prompt the reader types, and a hook that writes to stderr
 /// or exits non-zero puts a line in front of them every one of them; the notes
 /// are still in the store for the agent's own listing.
-#[must_use]
 pub fn pending() -> ExitCode {
     let env = |key: &str| std::env::var(key).ok();
     let project = project_dir(&env).unwrap_or_else(|| PathBuf::from("."));
@@ -923,7 +921,6 @@ pub fn pending() -> ExitCode {
 /// The loop: read stdin a line at a time until it closes, answer on stdout,
 /// and announce the store's changes from the watch thread on the same stdout
 /// under one lock, so no two messages interleave.
-#[must_use]
 pub fn serve() -> ExitCode {
     let env = |key: &str| std::env::var(key).ok();
     let project = project_dir(&env);
