@@ -1909,3 +1909,32 @@ fn library_walks_pair() {
         );
     }
 }
+
+#[test]
+fn library_pairs_large_move() {
+    // A caller of the library has no worker, so a move past a frame's 256 KiB
+    // is scored in its own walk, as the notes listing's is.
+    let (text, edited) = support::large_text();
+    let scratch = moved(
+        "rename-library-large",
+        &[("a.txt", text.into_bytes())],
+        &[("moved/a.txt", edited.into_bytes())],
+    );
+    let worktree = scratch.worktree();
+    assert_eq!(
+        kind_of(&changes_sorted(&worktree), "moved/a.txt"),
+        &renamed("a.txt"),
+        "`changes` reported the large move as a removal and an addition"
+    );
+    scratch.git(&["add", "-A"]);
+    let staged: Vec<FileChange> = worktree
+        .changes_of(Origin::Staged, ChangeOptions::default())
+        .expect("walk")
+        .map(|change| change.expect("change"))
+        .collect();
+    assert_eq!(
+        kind_of(&staged, "moved/a.txt"),
+        &renamed("a.txt"),
+        "`changes_of` reported the staged move as a removal and an addition"
+    );
+}
