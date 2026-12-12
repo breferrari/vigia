@@ -672,6 +672,8 @@ pub struct Pictures {
     waiting: usize,
     /// Walks whose sides were sent and whose sizes have not landed.
     sides_waiting: usize,
+    /// Whether the rename thread still takes what is sent.
+    renaming: bool,
     /// Sizes landed and not yet filed with the frame.
     sides_found: Vec<vigia_core::SideSizes>,
     /// Pairs answered while sides sent before them waited. A test seam.
@@ -797,7 +799,13 @@ impl Pictures {
                     // the rest, then one wake.
                     let mut sent = false;
                     let mut listed = Vec::new();
-                    for ask in first.into_iter().chain(asked.try_iter()) {
+                    let asks: Vec<Asked> = first.into_iter().chain(asked.try_iter()).collect();
+                    // Only the newest walk's sides are read; an older one's
+                    // are answered empty, so the pane counts them back.
+                    let newest = asks
+                        .iter()
+                        .rposition(|ask| matches!(ask, Asked::Rest(rest) if rest.has_sides()));
+                    for (at, ask) in asks.into_iter().enumerate() {
                         match ask {
                             Asked::Pair(candidate) => listed.push(candidate),
                             Asked::Rest(newer) => {
@@ -807,8 +815,12 @@ impl Pictures {
                                     sent |= older.len() > at;
                                 }
                                 if newer.has_sides() {
-                                    let sizes = vigia_core::caught(|| newer.size_sides())
-                                        .unwrap_or_default();
+                                    let sizes = if Some(at) == newest {
+                                        vigia_core::caught(|| newer.size_sides())
+                                            .unwrap_or_default()
+                                    } else {
+                                        vigia_core::SideSizes::default()
+                                    };
                                     vigia_core::armed(Stage::Pairs);
                                     // One that found nothing owes no wake.
                                     let found = !sizes.is_empty();
@@ -928,6 +940,7 @@ impl Pictures {
             scores,
             waiting: 0,
             sides_waiting: 0,
+            renaming: true,
             sides_found: Vec::new(),
             scored_before_sizes: 0,
             dropped,
@@ -939,7 +952,7 @@ impl Pictures {
     /// Send the pairs `frame` could not afford to score to be scored, each
     /// once.
     pub fn score_pairs(&mut self, frame: &vigia_core::Frame<'_>) {
-        frame.hand_sides();
+        frame.hand_sides(self.renaming);
         // Begun again with the frame's scores, or a score it dropped is
         // never asked for again.
         if self.epoch != frame.pair_epoch() || self.asked.len() >= frame.pairs_kept() {
@@ -959,6 +972,10 @@ impl Pictures {
             if self.pairs.send(Asked::Rest(rest)).is_ok() {
                 self.waiting += len;
                 self.sides_waiting += usize::from(sides);
+            } else {
+                // No thread to size them: settle walks do.
+                self.renaming = false;
+                frame.hand_sides(false);
             }
         }
         self.send_held();

@@ -445,7 +445,7 @@ fn listing_walks_large() {
 
 /// `removed` small files and `added` large ones: sizes git never pairs, so a
 /// walk only sizes them.
-fn misfit(name: &str, removed: usize, added: usize) -> Scratch {
+fn unpairable(name: &str, removed: usize, added: usize) -> Scratch {
     let scratch = Scratch::new(name);
     for n in 0..removed {
         scratch.write(&format!("old/{n:04}.txt"), format!("{n} small\n"));
@@ -466,8 +466,8 @@ fn misfit(name: &str, removed: usize, added: usize) -> Scratch {
 #[test]
 fn sizing_walks_flat() {
     // The sides a frame cannot afford to size go to the worker in one batch.
-    let small = walks_after(&misfit("rename-sizing-small", 100, 100), 200);
-    let large = walks_after(&misfit("rename-sizing-large", 400, 400), 800);
+    let small = walks_after(&unpairable("rename-sizing-small", 100, 100), 200);
+    let large = walks_after(&unpairable("rename-sizing-large", 400, 400), 800);
     assert!(large.walks <= 3, "one event walked: {large:?}");
     assert_eq!(large.settled, 0, "a settle walk sized sides: {large:?}");
     assert_eq!(
@@ -482,8 +482,29 @@ const PAST_CACHE: usize = 4_200;
 #[test]
 fn sizing_past_cache() {
     // Sides past the caches' room wait for the next event, with no wake owed.
-    let scratch = misfit("rename-sizing-past-cache", PAST_CACHE, 1);
+    let scratch = unpairable("rename-sizing-past-cache", PAST_CACHE, 1);
     let walked = walks_after(&scratch, PAST_CACHE + 1);
+    assert!(walked.walks <= 3, "one event walked: {walked:?}");
+}
+
+#[test]
+fn sizing_past_cache_staged() {
+    // The same past the caches' room, over two runs: their sides share it.
+    let scratch = unpairable("rename-sizing-past-cache-staged", PAST_CACHE, 2);
+    scratch.git(&["add", "new/0000.txt"]);
+    let mut staged = vec!["rm", "-q", "--cached", "--"];
+    let names: Vec<String> = (0..PAST_CACHE / 2)
+        .map(|n| format!("old/{n:04}.txt"))
+        .collect();
+    staged.extend(names.iter().map(String::as_str));
+    scratch.git(&staged);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut pictures = pictures();
+    frame.show_staged(true);
+    frame.hand_sides(true);
+    frame.advance().expect("advance");
+    let walked = settle(&mut frame, &mut pictures, Duration::from_secs(60));
     assert!(walked.walks <= 3, "one event walked: {walked:?}");
 }
 
@@ -495,7 +516,7 @@ fn sizes_before_pairs() {
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     let mut pictures = pictures();
-    frame.hand_sides();
+    frame.hand_sides(true);
     frame.advance().expect("advance");
     pictures.score_pairs(&frame);
     assert_eq!(pictures.sides_waiting(), 1, "the walk handed on no sides");
@@ -519,7 +540,7 @@ fn unreadable_side_quiet() {
     // Sides past a frame's sizing whose headers cannot be read, more than a
     // frame reads: the worker's answer for them wakes nothing, and no walk
     // follows.
-    let scratch = misfit("rename-sizing-unreadable", 80, 1);
+    let scratch = unpairable("rename-sizing-unreadable", 80, 1);
     for n in 40..80 {
         scratch.point_at_a_missing_blob(&format!("old/{n:04}.txt"));
     }
@@ -537,9 +558,9 @@ fn unreadable_side_quiet() {
             woken.fetch_add(1, Ordering::Relaxed);
         }),
     );
-    frame.hand_sides();
+    frame.hand_sides(true);
     frame.advance().expect("advance");
-    let walked = settle(&mut frame, &mut pictures);
+    let walked = settle(&mut frame, &mut pictures, Duration::from_secs(60));
     assert!(walked.walks <= 3, "one event walked: {walked:?}");
     let (walks, woke) = (frame.stats().walks, wakes.load(Ordering::Relaxed));
     std::thread::sleep(Duration::from_millis(200));
@@ -670,7 +691,7 @@ fn room_freed_by_answers() {
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
     let mut pictures = pictures();
-    settle(&mut frame, &mut pictures);
+    settle(&mut frame, &mut pictures, Duration::from_secs(60));
     for n in 0..16 {
         std::fs::remove_file(scratch.path_of(&format!("new/{n:04}.txt"))).expect("remove");
     }
@@ -682,7 +703,7 @@ fn room_freed_by_answers() {
     }
     frame.advance().expect("advance");
     assert!(frame.pairs_unlisted(), "the walk listed every pair");
-    settle(&mut frame, &mut pictures);
+    settle(&mut frame, &mut pictures, Duration::from_secs(60));
     assert!(
         !frame.pairs_unlisted(),
         "pairs were left unlisted with no event to list them"
@@ -691,8 +712,8 @@ fn room_freed_by_answers() {
 
 /// What the pane does with no event, until the worker is done and no wake is
 /// armed: its settle wake, and the worker's answers.
-fn settle(frame: &mut vigia_core::Frame<'_>, pictures: &mut Pictures) -> Walked {
-    let ceiling = support::ceiling(support::budget(Duration::from_secs(600)));
+fn settle(frame: &mut vigia_core::Frame<'_>, pictures: &mut Pictures, within: Duration) -> Walked {
+    let ceiling = support::ceiling(support::budget(within));
     let began = Instant::now();
     let (mut answered, mut settled, mut after_answers) = (0, 0, 0);
     loop {
@@ -755,9 +776,9 @@ fn walks_after(scratch: &Scratch, files: usize) -> Walked {
     let mut frame = worktree.frame();
     let mut pictures = pictures();
     // As a pane already open when the event comes.
-    frame.hand_sides();
+    frame.hand_sides(true);
     frame.advance().expect("advance");
-    let walked = settle(&mut frame, &mut pictures);
+    let walked = settle(&mut frame, &mut pictures, Duration::from_secs(600));
     assert_eq!(frame.files().len(), files, "the fixture paired something");
     walked
 }

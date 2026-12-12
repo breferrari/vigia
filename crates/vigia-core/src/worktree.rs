@@ -125,6 +125,9 @@ pub struct Worktree {
     /// Whether a worker takes the sides a walk cannot afford to size, with
     /// [`rename::Rest`]. Without one, a settle walk sizes them.
     sides_handed: Cell<bool>,
+    /// Each side this walk holds a size for, over every run it pairs, by blob
+    /// id or file stamp: whether it was handed on.
+    walk_sides: RefCell<HashMap<u64, bool>>,
     /// Whether this frame had more pairs for the worker than it listed.
     pairs_unlisted: Cell<bool>,
     /// Whether a walk left a pair unweighed for want of room in the record.
@@ -182,6 +185,7 @@ impl Worktree {
             blob_sizes: RefCell::new(HashMap::new()),
             sides_left: Cell::new(false),
             sides_handed: Cell::new(false),
+            walk_sides: RefCell::default(),
             room_wanted: Cell::new(false),
             pairs_unlisted: Cell::new(false),
         })
@@ -499,6 +503,7 @@ impl Worktree {
         let budget = self.pair_budget.replace(budget);
         let unscored = self.unscored.take();
         let rest = self.rest.take();
+        let sides = self.walk_sides.take();
         let left = (
             self.sides_left.get(),
             self.pairs_unlisted.get(),
@@ -508,6 +513,7 @@ impl Worktree {
         self.pair_budget.set(budget);
         self.unscored.replace(unscored);
         self.rest.replace(rest);
+        self.walk_sides.replace(sides);
         self.sides_left.set(left.0);
         self.pairs_unlisted.set(left.1);
         self.room_wanted.set(left.2);
@@ -638,7 +644,7 @@ impl Worktree {
         if removed.is_empty() || added.is_empty() {
             return changes;
         }
-        // Takes `cost` from the frame's budget, or notes a side left unweighed.
+        // Takes `cost` from the frame's budget, if it has that much left.
         let spend = |cost: u64| -> bool {
             if cost > self.pair_budget.get() {
                 return false;
@@ -646,19 +652,24 @@ impl Worktree {
             self.pair_budget.update(|v| v - cost);
             true
         };
-        // Each side this walk holds a size for, or has handed on, against the
-        // caches' room.
-        let held: RefCell<std::collections::HashSet<usize>> = RefCell::default();
-        // A side the frame cannot afford to size. Past the caches' room it
-        // waits for the next event: a cache cleared for it would lose the
-        // sizes this walk already holds.
-        let defer = |at: usize, side: rename::Unsized| {
-            if self.listing.get() || !self.sides_handed.get() {
+        let handing = || self.sides_handed.get() && !self.listing.get();
+        // Whether the caches have room for the walk to hold `key`'s size. Past
+        // it, the side waits for the next event.
+        let room = |key: u64| -> bool {
+            if !handing() {
+                return true;
+            }
+            let mut sides = self.walk_sides.borrow_mut();
+            sides.contains_key(&key)
+                || (sides.len() < SIDES_KEPT && sides.insert(key, false).is_none())
+        };
+        // A side the frame cannot afford to size, handed on once.
+        let defer = |key: u64, side: rename::Unsized| {
+            if !handing() {
                 self.sides_left.set(true);
                 return;
             }
-            let mut held = held.borrow_mut();
-            if held.len() < SIDES_KEPT && held.insert(at) {
+            if self.walk_sides.borrow_mut().insert(key, true) != Some(true) {
                 self.rest
                     .borrow_mut()
                     .get_or_insert_with(rename::Rest::default)
@@ -678,13 +689,17 @@ impl Worktree {
             };
             match side {
                 Side::Blob(id) => {
+                    let key = picture::blob_stamp(&id);
+                    if !room(key) {
+                        return None;
+                    }
                     // A blob's size never changes, so its header is read once.
                     let known = self.blob_sizes.borrow().get(&id).copied();
                     let size = match known {
                         Some(size) => size,
                         None => {
                             if !spend(rename::READ_COST) {
-                                defer(at, rename::Unsized::Blob(id));
+                                defer(key, rename::Unsized::Blob(id));
                                 return None;
                             }
                             self.side_reads.update(|v| v + 1);
@@ -697,8 +712,7 @@ impl Worktree {
                             size
                         }
                     };
-                    held.borrow_mut().insert(at);
-                    Some((at, size, picture::blob_stamp(&id)))
+                    Some((at, size, key))
                 }
                 Side::Worktree => {
                     let meta = std::fs::symlink_metadata(self.workdir.join(&change.path)).ok()?;
@@ -710,13 +724,16 @@ impl Worktree {
                     // A pointer in the worktree is stored as it is. Read once
                     // per version.
                     let pointer = lfs && meta.len() < picture::POINTER_MAX as u64 && {
+                        if !room(stamp) {
+                            return None;
+                        }
                         let known = self.worktree_pointers.borrow().get(&stamp).copied();
                         match known {
                             Some(pointer) => pointer,
                             None => {
                                 if !spend(rename::READ_COST) {
                                     let path = self.workdir.join(&change.path);
-                                    defer(at, rename::Unsized::Pointer(stamp, path));
+                                    defer(stamp, rename::Unsized::Pointer(stamp, path));
                                     return None;
                                 }
                                 self.side_reads.update(|v| v + 1);
@@ -736,9 +753,6 @@ impl Worktree {
                             }
                         }
                     };
-                    if lfs && meta.len() < picture::POINTER_MAX as u64 {
-                        held.borrow_mut().insert(at);
-                    }
                     let size = if lfs && !pointer {
                         lfs_sizes.borrow_mut().insert(at, meta.len());
                         picture::lfs_pointer_text(NO_OID, meta.len()).len() as u64
@@ -1148,6 +1162,7 @@ impl Worktree {
         self.pair_budget.set(self.walk_budget(rename::FRAME_BUDGET));
         self.unscored.borrow_mut().clear();
         self.rest.replace(Some(rename::Rest::default()));
+        self.walk_sides.borrow_mut().clear();
         self.sides_left.set(false);
         self.room_wanted.set(false);
         self.pairs_unlisted.set(false);
@@ -1183,8 +1198,8 @@ impl Worktree {
         self.rest.take()
     }
 
-    pub(crate) fn hand_sides(&self) {
-        self.sides_handed.set(true);
+    pub(crate) fn hand_sides(&self, on: bool) {
+        self.sides_handed.set(on);
     }
 
     /// File the sizes the worker read; whether any was new.

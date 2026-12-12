@@ -682,10 +682,10 @@ impl<'w> Frame<'w> {
         self.worktree.take_rest()
     }
 
-    /// Hand the sides a walk cannot afford to size to whoever takes
+    /// Whether the sides a walk cannot afford to size go to whoever takes
     /// [`Frame::take_rest`], from the next walk on, in place of settle walks.
-    pub fn hand_sides(&self) {
-        self.worktree.hand_sides();
+    pub fn hand_sides(&self, on: bool) {
+        self.worktree.hand_sides(on);
     }
 
     /// File the sizes the worker read for the sides a walk handed on; whether
