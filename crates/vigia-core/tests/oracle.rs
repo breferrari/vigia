@@ -66,7 +66,11 @@ const WORDS: [&str; 12] = [
 const CASES: u32 = if cfg!(windows) { 16 } else { 64 };
 
 /// A case slower than this, times the budget slack, fails naming its operations.
-const CASE_CEILING: Duration = Duration::from_secs(5);
+/// A hang bound: the slowest correct case seen took 12.6s on a slow Windows
+/// runner, and 30s on CI names a hang starting before about 90s, ahead of
+/// nextest's 120s kill. A hung case is reproduced from the log, not the
+/// regressions file: shrinking it outlasts the kill.
+const CASE_CEILING: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone)]
 enum Op {
@@ -687,7 +691,7 @@ fn run(ops: &[Op], crlf: bool) {
         case(&owned, crlf);
         let _ = done.send(());
     });
-    let ceiling = support::budget(CASE_CEILING);
+    let ceiling = support::ceiling(support::budget(CASE_CEILING));
     match finished.recv_timeout(ceiling) {
         Ok(()) => {}
         Err(RecvTimeoutError::Timeout) => {
