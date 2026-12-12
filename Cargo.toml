@@ -60,6 +60,10 @@ gix = { version = "0.91", default-features = false, features = [
     # rather than a crate: `gix-revision` is already compiled beneath `status`,
     # so this adds nothing to the graph. Measured at 213 crates either way.
     "revision",
+    # Every `working-tree-encoding` git knows. gix-filter builds none beyond
+    # the Unicode forms, ASCII and Latin-1 by itself; the tables are pure Rust.
+    "encoding-legacy",
+    "encoding-asian",
 ] }
 # Header reads and decoding for a changed image. The defaults add rayon and an
 # AVIF encoder that builds C, so only the nine formats SPEC.md §11.1 draws.

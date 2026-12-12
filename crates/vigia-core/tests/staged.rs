@@ -672,3 +672,26 @@ fn boundary_agrees(frame: &Frame) {
         );
     }
 }
+
+/// A tracked path re-added with `git add -N` is a staged deletion, as git says.
+#[test]
+fn intent_to_add_staged() {
+    let scratch = fixture("staged-intent-to-add");
+    scratch.git(&["rm", "-q", "--cached", FILE]);
+    scratch.git(&["add", "-N", FILE]);
+    assert_eq!(
+        scratch.git(&["diff", "--cached", "--name-status"]).trim(),
+        format!("D\t{FILE}"),
+        "the fixture is wrong: git has to call the path a staged deletion"
+    );
+
+    let worktree = Worktree::discover(scratch.root()).expect("discover");
+    let mut frame = worktree.frame();
+    frame.show_staged(true);
+    frame.advance().expect("advance");
+    assert_eq!(
+        only(&frame, Origin::Staged, FILE).kind,
+        ChangeKind::Removed,
+        "git reports the staged side of an intent-to-add path as removed"
+    );
+}

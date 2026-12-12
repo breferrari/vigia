@@ -786,3 +786,48 @@ fn missing_config_skipped() {
     assert!(missing, "a missing config was loaded as none");
     assert!(empty, "an empty config was loaded as none");
 }
+
+/// Each encoding family gix builds in: western, legacy and asian.
+#[test]
+fn legacy_encodings() {
+    // `é` in WINDOWS-1252, `а` in KOI8-R, `日本` in SHIFT-JIS.
+    let cases: [(&str, &[u8]); 3] = [
+        ("WINDOWS-1252", &[0xE9]),
+        ("KOI8-R", &[0xC1]),
+        ("SHIFT-JIS", &[0x93, 0xFA, 0x96, 0x7B]),
+    ];
+    for (encoding, word) in cases {
+        let scratch = Scratch::new("normalise-legacy-encoding");
+        scratch.write(
+            ".gitattributes",
+            format!("a.txt working-tree-encoding={encoding}\n"),
+        );
+        let mut before = Vec::new();
+        for n in 0..20 {
+            before.extend_from_slice(format!("line {n} ").as_bytes());
+            before.extend_from_slice(word);
+            before.push(b'\n');
+        }
+        scratch.write("a.txt", &before);
+        scratch.commit_all("initial");
+        let mut after = before.clone();
+        after.extend_from_slice(word);
+        after.push(b'\n');
+        scratch.write("a.txt", &after);
+
+        let worktree = scratch.worktree();
+        let changes = changes_sorted(&worktree);
+        let change = changes
+            .iter()
+            .find(|c| c.path == "a.txt")
+            .unwrap_or_else(|| panic!("{encoding}: a.txt is not reported"));
+        let diff = worktree
+            .diff(change)
+            .unwrap_or_else(|error| panic!("{encoding}: the diff failed: {error:?}"));
+        assert_eq!(
+            (diff.added, diff.removed),
+            (1, 0),
+            "{encoding}: git reports one added line"
+        );
+    }
+}
