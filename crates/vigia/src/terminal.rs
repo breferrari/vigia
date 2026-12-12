@@ -1137,6 +1137,22 @@ mod tests {
         assert_eq!(ansi(&DisableFocusChange), "\x1b[?1004l");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn takes_bracketed_paste() {
+        // A terminal marks a paste only for a program that asked, so without this
+        // a paste arrives as keys and runs as commands.
+        let mut console = Crossterm { out: Vec::new() };
+        for step in TAKEOVER.iter().filter(|step| **step != Step::RawMode) {
+            console.take(*step).expect("take");
+        }
+        let taken = String::from_utf8(console.out).expect("utf8");
+        assert!(
+            modes(&taken).contains(&(2004, true)),
+            "the takeover does not ask for bracketed paste: {taken:?}"
+        );
+    }
+
     #[test]
     fn the_takeover_takes_every_step_there_is() {
         // The assertion no other gate here can make, and it is general on purpose.
