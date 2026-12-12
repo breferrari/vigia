@@ -659,9 +659,9 @@ impl<'w> Frame<'w> {
         }
     }
 
-    /// [`Frame::advance`] with no frame budget, for a caller with no worker:
-    /// the walk scores every pair it lists, within git's rename limit and the
-    /// scores the record holds.
+    /// [`Frame::advance`] for a caller with no worker: the walk reads up to a
+    /// larger budget than a frame's and scores what it reads, and a pair past
+    /// that shows as removed and added.
     ///
     /// # Errors
     ///

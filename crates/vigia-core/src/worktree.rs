@@ -101,8 +101,8 @@ pub struct Worktree {
     pair_frame: Cell<u64>,
     /// Candidate bytes the current frame may still score.
     pair_budget: Cell<u64>,
-    /// Whether a frame's walk spends from `pair_budget` and `lfs_budget`, or
-    /// scores and compares every pair.
+    /// Whether a frame's walk spends from the frame's budgets, or from the
+    /// larger one a walk with no worker reads.
     budgeted: Cell<bool>,
     /// The pairs the last walks could not afford, for the picture worker.
     unscored: RefCell<Vec<rename::Candidate>>,
@@ -260,7 +260,7 @@ impl Worktree {
         self.lfs_budget.set(if self.budgeted.get() {
             LFS_COMPARE_MAX
         } else {
-            u64::MAX
+            rename::LISTING_BUDGET
         });
         self.lfs_wait.set(None);
         let kept: Vec<FileChange> = walked
@@ -986,7 +986,7 @@ impl Worktree {
         }
     }
 
-    /// Whether the next frame's walk spends from the frame budget.
+    /// Whether the next frame's walk spends from the frame's budgets.
     pub(crate) fn set_budgeted(&self, budgeted: bool) {
         self.budgeted.set(budgeted);
     }
@@ -1025,7 +1025,7 @@ impl Worktree {
         self.pair_budget.set(if self.budgeted.get() {
             rename::FRAME_BUDGET
         } else {
-            u64::MAX
+            rename::LISTING_BUDGET
         });
         self.unscored.borrow_mut().clear();
         self.sides_left.set(false);

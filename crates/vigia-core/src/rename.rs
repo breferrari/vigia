@@ -19,6 +19,9 @@ pub(crate) const RENAME_LIMIT: usize = 1000;
 /// The most candidate bytes one frame reads. A pair past it is left to the
 /// picture worker.
 pub(crate) const FRAME_BUDGET: u64 = 256 * 1024;
+/// The most candidate bytes, and LFS bytes compared, one walk with no worker
+/// reads: above the pane's LFS compare budget, so a larger LFS move pairs there.
+pub(crate) const LISTING_BUDGET: u64 = 64 * 1024 * 1024;
 /// What scoring one pair costs that budget beyond its sides' bytes, so a
 /// frame scores at most 256 pairs however small.
 pub(crate) const PAIR_COST: u64 = 1024;
