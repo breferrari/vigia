@@ -315,7 +315,7 @@ fn the_committed_dump_matches_its_sources() {
             assert!(
                 notice.contains(value),
                 "{name} is vendored at {field} {value}, and the shipped notice \
-                 does not mention it; run `cargo run -p xtask` and commit what \
+                 does not mention it; run `cargo run -p xtask --bin xtask` and commit what \
                  it writes"
             );
         }
@@ -386,7 +386,7 @@ fn the_committed_dump_matches_its_sources() {
         assert!(
             notice.contains(anchor),
             "{grammar}'s licence is committed at {} but its text is not in the \
-             shipped notice; run `cargo run -p xtask` and commit what it writes",
+             shipped notice; run `cargo run -p xtask --bin xtask` and commit what it writes",
             licence.display()
         );
     }
@@ -400,7 +400,7 @@ fn the_committed_dump_matches_its_sources() {
     for vendored in VENDORED {
         assert!(
             names.contains(vendored),
-            "{vendored} is vendored under assets/syntaxes/ but is not in the              committed dump; run `cargo run -p xtask` and commit what it writes"
+            "{vendored} is vendored under assets/syntaxes/ but is not in the              committed dump; run `cargo run -p xtask --bin xtask` and commit what it writes"
         );
     }
 }
@@ -416,7 +416,7 @@ fn assert_no_orphan_vendored_grammars() {
     for vendored in VENDORED {
         assert!(
             !names.contains(vendored),
-            "assets/syntaxes/ is gone but the committed dump still ships              {vendored}, so it carries a grammar with no source and no              attribution; run `cargo run -p xtask` and commit what it writes"
+            "assets/syntaxes/ is gone but the committed dump still ships              {vendored}, so it carries a grammar with no source and no              attribution; run `cargo run -p xtask --bin xtask` and commit what it writes"
         );
     }
 }
@@ -964,7 +964,7 @@ fn exactly_one_pattern_carries_the_table_guard_twice() {
         carrying.len(),
         1,
         "expected exactly one guarded pattern in the dump, found {}: {carrying:?}. \
-         Either `cargo run -p xtask` has not been run since the rewrite landed, or \
+         Either `cargo run -p xtask --bin xtask` has not been run since the rewrite landed, or \
          two-face has moved the pattern TABLE_ANCHORS anchors on",
         carrying.len(),
     );
@@ -1293,7 +1293,7 @@ fn a_quote_survives_one_pass_that_passes_it_over_and_not_two() {
 }
 
 /// The `two-face` release the dump was built from, as `NOTICE.md` records it,
-/// matches the one `Cargo.lock` resolves. A bump without `cargo run -p xtask`
+/// matches the one `Cargo.lock` resolves. A bump without `cargo run -p xtask --bin xtask`
 /// leaves the dump on the old grammars and every other gate green.
 #[test]
 fn dump_base_version_current() {
@@ -1322,6 +1322,6 @@ fn dump_base_version_current() {
     assert_eq!(
         recorded, locked,
         "the dump was built from two-face {recorded} and Cargo.lock resolves {locked}; \
-         run `cargo run -p xtask`"
+         run `cargo run -p xtask --bin xtask`"
     );
 }

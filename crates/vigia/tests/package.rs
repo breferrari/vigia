@@ -2520,7 +2520,7 @@ fn a_resolve_holds_the_line_for_the_length_the_spec_gives_it() {
 ///
 /// Bumping this means re-reading `low/x86_64/cpu.rs` and `low/aarch64/cpu.rs`
 /// in the new release and bringing `update.rs::provider_runs_here` into line.
-const GRAVIOLA_MIRRORED: &str = "0.4.1";
+const GRAVIOLA_MIRRORED: &str = "0.4.6";
 
 /// The mirrored CPU-feature list is pinned to the release it was read from.
 ///
