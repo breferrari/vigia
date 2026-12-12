@@ -658,10 +658,13 @@ impl Worktree {
                                     return None;
                                 }
                                 self.side_reads.update(|v| v + 1);
-                                // A read that failed is asked again when the file changes, not
-                                // on every walk, which would wake an idle pane flat out.
-                                let pointer = std::fs::read(self.workdir.join(&change.path))
-                                    .is_ok_and(|read| picture::lfs_oid(&read).is_some());
+                                // A read that failed is asked again on the next walk, and
+                                // owes no wake: one would walk an idle pane flat out.
+                                let Ok(read) = std::fs::read(self.workdir.join(&change.path))
+                                else {
+                                    return None;
+                                };
+                                let pointer = picture::lfs_oid(&read).is_some();
                                 let mut seen = self.worktree_pointers.borrow_mut();
                                 if seen.len() >= SIDES_KEPT {
                                     seen.clear();
