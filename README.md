@@ -1,6 +1,10 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/breferrari/vigia/main/assets/banner.jpg" alt="vigia: a watchtower sweeping a beam of light across changed lines of code" width="100%">
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/breferrari/vigia/main/assets/banner-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/breferrari/vigia/main/assets/banner-dark.png">
+  <img src="https://raw.githubusercontent.com/breferrari/vigia/main/assets/banner-dark.png" alt="vigia: the pane beside your coding agent" width="100%">
+</picture>
 
 ### The terminal pane your **coding agent** works beside.
 
