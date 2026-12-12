@@ -274,7 +274,12 @@ fn binary_rename_smallest_first() {
 /// What `git diff --cached -M --name-status` says about the index, as
 /// (status, path) pairs, with a rename's score dropped.
 fn git_staged(scratch: &Scratch) -> Vec<(String, String)> {
-    let out = scratch.git(&["diff", "--cached", "-M", "--name-status", "-z"]);
+    name_status(&scratch.git(&["diff", "--cached", "-M", "--name-status", "-z"]))
+}
+
+/// `--name-status -z` output as sorted (status, path) pairs, a rename's
+/// score dropped and its source folded into the status.
+fn name_status(out: &str) -> Vec<(String, String)> {
     let mut fields = out.split('\0').filter(|field| !field.is_empty());
     let mut found = Vec::new();
     while let Some(status) = fields.next() {
@@ -714,20 +719,7 @@ fn git_unstaged(scratch: &Scratch) -> Vec<(String, String)> {
         "-z",
         tree.trim(),
     ]);
-    let mut fields = out.split('\0').filter(|field| !field.is_empty());
-    let mut found = Vec::new();
-    while let Some(status) = fields.next() {
-        let letter = status[..1].to_owned();
-        if letter == "R" {
-            let from = fields.next().expect("a source");
-            let to = fields.next().expect("a destination");
-            found.push((format!("R {from}"), to.to_owned()));
-        } else {
-            found.push((letter, fields.next().expect("a path").to_owned()));
-        }
-    }
-    found.sort();
-    found
+    name_status(&out)
 }
 
 #[test]
@@ -1668,37 +1660,23 @@ fn rule_split(name: &str) -> Scratch {
 
 /// What git says one commit did, renames included.
 fn git_commit(scratch: &Scratch) -> Vec<(String, String)> {
-    let out = scratch.git(&["diff", "-M", "--name-status", "-z", "HEAD~1", "HEAD"]);
-    let mut fields = out.split('\0').filter(|field| !field.is_empty());
-    let mut found = Vec::new();
-    while let Some(status) = fields.next() {
-        if status.starts_with('R') {
-            let from = fields.next().expect("a source");
-            let to = fields.next().expect("a destination");
-            found.push((format!("R {from}"), to.to_owned()));
-        } else {
-            found.push((
-                status[..1].to_owned(),
-                fields.next().expect("a path").to_owned(),
-            ));
-        }
+    name_status(&scratch.git(&["diff", "-M", "--name-status", "-z", "HEAD~1", "HEAD"]))
+}
+
+/// The commit at `HEAD`, alone.
+fn head_only(scratch: &Scratch) -> vigia_core::Standing {
+    let head = scratch.git(&["rev-parse", "HEAD"]);
+    vigia_core::Standing::Only {
+        at: gix::ObjectId::from_hex(head.trim().as_bytes()).expect("an id"),
+        named: String::new(),
     }
-    found
 }
 
 /// The changes of the commit at `HEAD`, as the pane reads one commit alone.
 fn committed(scratch: &Scratch) -> Vec<FileChange> {
     let worktree = scratch.worktree();
-    let head = scratch.git(&["rev-parse", "HEAD"]);
-    let at = gix::ObjectId::from_hex(head.trim().as_bytes()).expect("an id");
     worktree
-        .changes_at(
-            &vigia_core::Standing::Only {
-                at,
-                named: String::new(),
-            },
-            ChangeOptions::default(),
-        )
+        .changes_at(&head_only(scratch), ChangeOptions::default())
         .expect("a walk")
         .collect::<Result<_, _>>()
         .expect("every change")
@@ -1788,13 +1766,9 @@ fn exact_rename_by_gix() {
     frame.advance().expect("advance");
     unscored(&frame, "staged");
     scratch.git(&["commit", "-q", "-m", "move"]);
-    let head = scratch.git(&["rev-parse", "HEAD"]);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
-    frame.stand(vigia_core::Standing::Only {
-        at: gix::ObjectId::from_hex(head.trim().as_bytes()).expect("an id"),
-        named: String::new(),
-    });
+    frame.stand(head_only(&scratch));
     frame.advance().expect("advance");
     unscored(&frame, "committed");
 }
