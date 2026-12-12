@@ -60,6 +60,11 @@ const WORDS: [&str; 12] = [
     "kilo", "lima",
 ];
 
+/// Cases per run. Each case spawns git many times: about 2s a case on
+/// Windows CI against 0.07s on Ubuntu, so 64 there passes nextest's 120s limit.
+/// The nightly runs Windows at 64.
+const CASES: u32 = if cfg!(windows) { 16 } else { 64 };
+
 /// A case slower than this, times the budget slack, fails naming its operations.
 const CASE_CEILING: Duration = Duration::from_secs(5);
 
@@ -792,7 +797,7 @@ fn oracle_new_directory() {
 }
 
 proptest! {
-    #![proptest_config(config(64, 0x0076_6967_6961))]
+    #![proptest_config(config(CASES, 0x0076_6967_6961))]
     #[test]
     fn oracle(ops in proptest::collection::vec(op(), 1..12)) {
         run(&ops, false);

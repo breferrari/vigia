@@ -92,7 +92,7 @@ cargo run -p xtask --bin scene -- replay   # the same states written in bursts, 
 
 Each run makes a new repository under your temp directory and touches nothing else.
 
-`crates/vigia-core/tests/oracle.rs` holds vigia's diff to git's over generated changes. It runs 64 cases, then 16 more with Windows line endings. `PROPTEST_CASES` sets the count for both: `PROPTEST_CASES=500 cargo nextest run -p vigia-core --test oracle`. A failing case is shrunk and saved to `crates/vigia-core/proptest-regressions/oracle.txt`, which is committed so every later run tries it first.
+`crates/vigia-core/tests/oracle.rs` holds vigia's diff to git's over generated changes. It runs 64 cases (16 on Windows, where each case is slow to start git; the nightly run takes Windows to 64), then 16 more with Windows line endings. `PROPTEST_CASES` sets the count for both: `PROPTEST_CASES=500 cargo nextest run -p vigia-core --test oracle`. A failing case is shrunk and saved to `crates/vigia-core/proptest-regressions/oracle.txt`, which is committed so every later run tries it first.
 
 PDF pictures are on by default, in the release binaries, `cargo install vigia` and every build from a checkout. `--no-default-features` builds vigia without them, and then a changed PDF shows as binary.
 
