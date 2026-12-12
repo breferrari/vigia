@@ -10,7 +10,7 @@ mod support;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use proptest::prelude::*;
 use proptest::test_runner::{FileFailurePersistence, RngAlgorithm, RngSeed};
@@ -19,7 +19,7 @@ use vigia_core::{ChangeKind, ChangeOptions, FileChange, LineKind, Origin, Worktr
 
 /// The paths a case can touch: ASCII, two directories, none equal to another
 /// but for case.
-const NAMES: [&str; 15] = [
+const NAMES: [&str; 16] = [
     "d0/a.txt",
     "d0/b.txt",
     "d0/c.rs",
@@ -35,20 +35,22 @@ const NAMES: [&str; 15] = [
     "d1/later.rs",
     "d1/same.txt",
     "d2/same.txt",
+    "d1/blob.dat",
 ];
 
 /// The first `BASE` names are committed in the base; the rest exist only
 /// once an operation writes them, so a move onto one is a rename.
 const BASE: usize = 9;
 
-/// The attribute rules a case can write, the last removing the file.
 /// The one binary file in the base.
 const BINARY: usize = 5;
 
-const RULES: [&str; 4] = [
+/// The attribute rules a case can write, the last removing the file.
+const RULES: [&str; 5] = [
     "*.bin binary\n",
     "*.md -diff\n",
     "*.txt text eol=crlf\n",
+    "*.dat diff\n",
     "",
 ];
 
@@ -57,7 +59,7 @@ const WORDS: [&str; 12] = [
     "kilo", "lima",
 ];
 
-/// A case slower than this fails, naming its operations.
+/// A case slower than this, times the budget slack, fails naming its operations.
 const CASE_CEILING: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone)]
@@ -210,17 +212,28 @@ fn git(dir: &Path, index: Option<&Path>, args: &[&str]) -> Vec<u8> {
     out.stdout
 }
 
-fn apply(scratch: &Scratch, op: &Op) {
+/// `text` with the line ending the case writes.
+fn ended(text: &str, crlf: bool) -> String {
+    if crlf {
+        text.replace('\n', "\r\n")
+    } else {
+        text.to_owned()
+    }
+}
+
+fn apply(scratch: &Scratch, op: &Op, crlf: bool) {
     let read = |file: usize| std::fs::read_to_string(scratch.path_of(NAMES[file])).ok();
     let lines_of = |file: usize| -> Option<Vec<String>> {
         read(file).map(|text| text.lines().map(str::to_owned).collect())
     };
     let write_lines = |file: usize, lines: &[String]| {
         let body: String = lines.iter().map(|line| format!("{line}\n")).collect();
-        scratch.write(NAMES[file], body);
+        scratch.write(NAMES[file], ended(&body, crlf));
     };
     match *op {
-        Op::Write { file, seed, lines } => scratch.write(NAMES[file], text(seed, lines)),
+        Op::Write { file, seed, lines } => {
+            scratch.write(NAMES[file], ended(&text(seed, lines), crlf));
+        }
         Op::Edit { file, line, seed } => {
             if let Some(mut lines) = lines_of(file).filter(|lines| !lines.is_empty()) {
                 let at = usize::from(line) % lines.len();
@@ -519,7 +532,7 @@ fn check(scratch: &Scratch, ops: &[Op]) {
         .into_owned();
         for change in &changes {
             hunks(
-                scratch, &worktree, change, origin, index, base, &counts, &minimal, &patch, ops,
+                scratch, &worktree, change, origin, index, &counts, &minimal, &patch, ops,
             );
         }
     }
@@ -532,7 +545,6 @@ fn hunks(
     change: &FileChange,
     origin: Origin,
     index: Option<&Path>,
-    base: &str,
     counts: &std::collections::BTreeMap<String, Option<(i64, i64)>>,
     minimal: &std::collections::BTreeMap<String, Option<(i64, i64)>>,
     patch: &str,
@@ -618,7 +630,6 @@ fn hunks(
             "{path}: fewer lines added than git's minimal diff after {ops:?}"
         );
     }
-    let _ = base;
 
     // Hunk headers against git's, reported unless strict.
     // Git writes a count of one as nothing, and a file's section opens on its
@@ -663,7 +674,28 @@ fn hunks(
 }
 
 fn run(ops: &[Op], crlf: bool) {
-    let began = Instant::now();
+    // On a thread of its own, so a case that hangs fails and names its operations.
+    let owned = ops.to_vec();
+    let (done, finished) = std::sync::mpsc::channel();
+    let case = std::thread::spawn(move || {
+        case(&owned, crlf);
+        let _ = done.send(());
+    });
+    let ceiling = support::budget(CASE_CEILING);
+    match finished.recv_timeout(ceiling) {
+        Ok(()) => {}
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            panic!("a case took longer than {ceiling:?} after {ops:?}")
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            if let Err(panic) = case.join() {
+                std::panic::resume_unwind(panic);
+            }
+        }
+    }
+}
+
+fn case(ops: &[Op], crlf: bool) {
     let scratch = Scratch::new("oracle");
     if crlf {
         scratch.git(&["config", "core.autocrlf", "true"]);
@@ -674,19 +706,14 @@ fn run(ops: &[Op], crlf: bool) {
         if name.ends_with(".bin") {
             scratch.write(name, binary(at as u8));
         } else {
-            scratch.write(name, text(at as u8, 12));
+            scratch.write(name, ended(&text(at as u8, 12), crlf));
         }
     }
     scratch.commit_all("base");
     for op in ops {
-        apply(&scratch, op);
+        apply(&scratch, op, crlf);
     }
     check(&scratch, ops);
-    assert!(
-        began.elapsed() < CASE_CEILING,
-        "a case took {:?} after {ops:?}",
-        began.elapsed()
-    );
 }
 
 #[test]
@@ -713,8 +740,8 @@ fn oracle_reordered() {
 }
 
 #[test]
-fn oracle_undiffed() {
-    // Shrunk from a generated case: a move whose source path unsets `diff`.
+fn oracle_unset_diff() {
+    // Shrunk from a generated case: a rename out of a path `*.md -diff` covers.
     run(
         &[
             Op::Write {
@@ -743,4 +770,22 @@ proptest! {
     fn oracle_crlf(ops in proptest::collection::vec(op(), 1..12)) {
         run(&ops, true);
     }
+}
+
+#[test]
+#[ignore = "vigia decides binary at the destination's path: #795"]
+fn oracle_set_diff() {
+    // A binary file moved onto a path `*.dat diff` covers: git checks the old
+    // side by its own path and bytes.
+    run(
+        &[
+            Op::Attributes { rule: 3 },
+            Op::MoveBinary {
+                to: 15,
+                keep: 12,
+                seed: 0,
+            },
+        ],
+        false,
+    );
 }
