@@ -50,6 +50,13 @@ jobs:
         run: cargo test --release --test first_paint -- --nocapture
         env:
           VIGIA_BUDGET_SLACK: "3"
+      # A pull request runs 16 oracle cases on Windows; this runs the full count.
+      - name: the oracle at its full count
+        if: runner.os == 'Windows'
+        run: cargo test --release -p vigia-core --test oracle
+        env:
+          PROPTEST_CASES: "64"
+          VIGIA_BUDGET_SLACK: "3"
 
   benches:
     name: benches compile
