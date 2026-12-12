@@ -221,6 +221,16 @@ impl Worktree {
         origin: Origin,
         options: ChangeOptions<'h>,
     ) -> Result<Changes<'h>> {
+        self.renew_pair_budget();
+        self.walk_of(origin, options)
+    }
+
+    /// [`Worktree::changes_of`] on the budget already set, for a frame's walks.
+    pub(crate) fn walk_of<'h>(
+        &self,
+        origin: Origin,
+        options: ChangeOptions<'h>,
+    ) -> Result<Changes<'h>> {
         let inner = match origin {
             Origin::Unstaged => self.unstaged(options.track_renames)?,
             Origin::Staged => Inner::Collected(self.staged(options)?.into_iter()),
@@ -477,7 +487,7 @@ impl Worktree {
     /// [`Worktree::count_of`] on whatever rename budget is set.
     fn count_walk(&self, origin: Origin, hide: Option<&Hidden>) -> Result<Counted> {
         // Rename tracking on, and the cheaper spelling is wrong here.
-        let mut walk = self.changes_of(
+        let mut walk = self.walk_of(
             origin,
             ChangeOptions {
                 hide,
@@ -1261,8 +1271,18 @@ impl Worktree {
         standing: &Standing,
         options: ChangeOptions<'h>,
     ) -> Result<Changes<'h>> {
+        self.renew_pair_budget();
+        self.walk_at(standing, options)
+    }
+
+    /// [`Worktree::changes_at`] on the budget already set, for a frame's walks.
+    pub(crate) fn walk_at<'h>(
+        &self,
+        standing: &Standing,
+        options: ChangeOptions<'h>,
+    ) -> Result<Changes<'h>> {
         let collected = match standing {
-            Standing::Current => return self.changes_with(options),
+            Standing::Current => return self.walk_of(Origin::Unstaged, options),
             Standing::Since { at, .. } => self.since(*at, options)?,
             Standing::Only { at, .. } => self.only(*at, options)?,
         };
@@ -1369,7 +1389,7 @@ impl Worktree {
         };
         let from_base = self.against_index(tree, unfiltered)?;
         let mut unstaged = Vec::new();
-        for change in self.changes_of(Origin::Unstaged, unfiltered)? {
+        for change in self.walk_of(Origin::Unstaged, unfiltered)? {
             unstaged.push(change?);
         }
 

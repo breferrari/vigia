@@ -486,7 +486,7 @@ impl<'w> Frame<'w> {
         let paired_before = self.worktree.pair_bytes();
         let pairs_before = self.worktree.pairs_scored();
         let reads_before = self.worktree.side_reads();
-        let mut walk = self.worktree.changes_at(&self.standing, options)?;
+        let mut walk = self.worktree.walk_at(&self.standing, options)?;
         for change in &mut walk {
             files.push(change?);
         }
@@ -502,7 +502,7 @@ impl<'w> Frame<'w> {
         // it would draw a live run against a historical one and count both on one
         // header. `SPEC.md` §11.1.
         if self.staged && self.is_live() {
-            let mut walk = self.worktree.changes_of(Origin::Staged, options)?;
+            let mut walk = self.worktree.walk_of(Origin::Staged, options)?;
             for change in &mut walk {
                 files.push(change?);
             }
