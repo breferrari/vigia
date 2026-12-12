@@ -128,7 +128,8 @@ impl Filter {
                     // `text=auto` converts a file that git already tracks and
                     // leaves an untracked one alone, so the rule needs to know
                     // whether the index names this path.
-                    // A path that is not UTF-8 on Windows names no index entry.
+                    //
+                    // `path` came from a `&str`, so this cannot fail.
                     let Ok(path) = gix::path::into_bstr(path) else {
                         return Ok(None);
                     };

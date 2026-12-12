@@ -60,8 +60,9 @@ gix = { version = "0.91", default-features = false, features = [
     # rather than a crate: `gix-revision` is already compiled beneath `status`,
     # so this adds nothing to the graph. Measured at 213 crates either way.
     "revision",
-    # Every `working-tree-encoding` git knows. gix-filter builds none beyond
-    # the Unicode forms, ASCII and Latin-1 by itself; the tables are pure Rust.
+    # The legacy and Asian `working-tree-encoding` tables, which 0.88 had
+    # through encoding_rs. Without them gix-filter knows only the Unicode
+    # forms, ASCII and Latin-1. The tables are pure Rust.
     "encoding-legacy",
     "encoding-asian",
 ] }

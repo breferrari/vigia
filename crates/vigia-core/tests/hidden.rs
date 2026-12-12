@@ -415,15 +415,16 @@ fn what_a_pattern_costs_the_walk() {
 }
 
 /// A `.gitignore` that is a symlink ignores nothing, as in git.
-#[cfg(unix)]
 #[test]
 fn symlinked_gitignore() {
     let scratch = Scratch::new("hidden-symlinked-gitignore");
     scratch.write("tracked.txt", "one\n");
-    scratch.git(&["add", "-A"]);
-    scratch.git(&["commit", "-q", "-m", "init"]);
+    scratch.commit_all("init");
     scratch.write("rules", "loose.txt\n");
-    std::os::unix::fs::symlink("rules", scratch.path_of(".gitignore")).expect("link .gitignore");
+    if !scratch.symlink_file("rules", ".gitignore") {
+        eprintln!("note: this platform would not create the link, so the case is unchecked here");
+        return;
+    }
     scratch.write("loose.txt", "two\n");
     assert!(
         scratch

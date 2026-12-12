@@ -789,7 +789,7 @@ fn missing_config_skipped() {
 
 /// Each encoding family gix builds in: western, legacy and asian.
 #[test]
-fn legacy_encodings() {
+fn encoding_families() {
     // `é` in WINDOWS-1252, `а` in KOI8-R, `日本` in SHIFT-JIS.
     let cases: [(&str, &[u8]); 3] = [
         ("WINDOWS-1252", &[0xE9]),
@@ -814,6 +814,11 @@ fn legacy_encodings() {
         after.extend_from_slice(word);
         after.push(b'\n');
         scratch.write("a.txt", &after);
+        assert_eq!(
+            scratch.git_numstat("a.txt"),
+            Numstat::Lines(1, 0),
+            "{encoding}: the fixture is wrong: git has to read one added line"
+        );
 
         let worktree = scratch.worktree();
         let changes = changes_sorted(&worktree);
