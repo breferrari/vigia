@@ -835,23 +835,38 @@ impl Worktree {
                     let homes = homes.get_or_insert_with(|| {
                         (self.repo().git_dir().to_owned(), self.lfs_store())
                     });
-                    let sources = self.pair_sources(&changes[pair.from], &changes[pair.to], homes);
+                    let sources =
+                        || self.pair_sources(&changes[pair.from], &changes[pair.to], homes);
                     if !rests {
                         self.unscored.borrow_mut().push(rename::Candidate {
                             key: pair.key,
-                            sides: sources,
+                            sides: sources(),
                             differ_score: differ,
                         });
                         return;
                     }
                     let mut rest = self.rest.borrow_mut();
                     let rest = rest.get_or_insert_with(rename::Rest::default);
-                    let before = *rested
-                        .entry(pair.from)
-                        .or_insert_with(|| rest.side(sources.before));
-                    let after = *rested
-                        .entry(pair.to)
-                        .or_insert_with(|| rest.side(sources.after));
+                    // Built once a side, not once a pair.
+                    let (before, after) = match (rested.get(&pair.from), rested.get(&pair.to)) {
+                        (Some(&before), Some(&after)) => (before, after),
+                        (held_before, held_after) => {
+                            let (held_before, held_after) =
+                                (held_before.copied(), held_after.copied());
+                            let built = sources();
+                            let before = match held_before {
+                                Some(before) => before,
+                                None => rest.side(built.before),
+                            };
+                            let after = match held_after {
+                                Some(after) => after,
+                                None => rest.side(built.after),
+                            };
+                            rested.insert(pair.from, before);
+                            rested.insert(pair.to, after);
+                            (before, after)
+                        }
+                    };
                     rest.push(pair.key, before, after);
                 };
                 let known = self
