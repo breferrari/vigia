@@ -1,6 +1,6 @@
 //! A removal and an addition `gix` left unpaired, paired as a rename by git's
-//! rule: `gix` scores text by a line diff, where git counts shared chunks in
-//! any order, and never scores a binary side.
+//! rule. `gix` pairs only content it finds unchanged; everything else is
+//! scored here, as git counts shared chunks in any order.
 
 use crate::picture::Sources;
 
@@ -19,6 +19,9 @@ pub(crate) const RENAME_LIMIT: usize = 1000;
 /// The most candidate bytes one frame reads. A pair past it is left to the
 /// picture worker.
 pub(crate) const FRAME_BUDGET: u64 = 256 * 1024;
+/// The most candidate bytes the notes listing's walk reads, and separately the
+/// most LFS bytes it compares.
+pub(crate) const LISTING_BUDGET: u64 = 64 * 1024 * 1024;
 /// What scoring one pair costs that budget beyond its sides' bytes, so a
 /// frame scores at most 256 pairs however small.
 pub(crate) const PAIR_COST: u64 = 1024;

@@ -274,7 +274,12 @@ fn binary_rename_smallest_first() {
 /// What `git diff --cached -M --name-status` says about the index, as
 /// (status, path) pairs, with a rename's score dropped.
 fn git_staged(scratch: &Scratch) -> Vec<(String, String)> {
-    let out = scratch.git(&["diff", "--cached", "-M", "--name-status", "-z"]);
+    name_status(&scratch.git(&["diff", "--cached", "-M", "--name-status", "-z"]))
+}
+
+/// `--name-status -z` output as sorted (status, path) pairs, a rename's
+/// score dropped and its source folded into the status.
+fn name_status(out: &str) -> Vec<(String, String)> {
     let mut fields = out.split('\0').filter(|field| !field.is_empty());
     let mut found = Vec::new();
     while let Some(status) = fields.next() {
@@ -714,20 +719,7 @@ fn git_unstaged(scratch: &Scratch) -> Vec<(String, String)> {
         "-z",
         tree.trim(),
     ]);
-    let mut fields = out.split('\0').filter(|field| !field.is_empty());
-    let mut found = Vec::new();
-    while let Some(status) = fields.next() {
-        let letter = status[..1].to_owned();
-        if letter == "R" {
-            let from = fields.next().expect("a source");
-            let to = fields.next().expect("a destination");
-            found.push((format!("R {from}"), to.to_owned()));
-        } else {
-            found.push((letter, fields.next().expect("a path").to_owned()));
-        }
-    }
-    found.sort();
-    found
+    name_status(&out)
 }
 
 #[test]
@@ -1637,4 +1629,283 @@ fn refactor_renames() {
         .filter(|change| matches!(change.kind, ChangeKind::Renamed { .. }))
         .count();
     assert_eq!(shown, 100, "{shown} of 100 moves showed as renames");
+}
+
+/// Two removals and one addition where git and `gix` choose differently:
+/// `a.txt` is `x.txt`'s lines reversed, which git keeps whole and a line diff
+/// barely, and `b.txt` is them in order with fifteen of forty changed.
+fn rule_split(name: &str) -> Scratch {
+    let lines: Vec<String> = (0..40)
+        .map(|n| format!("entry {n:02} of the list, with some words\n"))
+        .collect();
+    let x = lines.concat();
+    let a: String = lines.iter().rev().cloned().collect();
+    let b: String = lines
+        .iter()
+        .enumerate()
+        .map(|(n, line)| {
+            if n % 8 < 3 {
+                format!("changed {n:02}, other words here\n")
+            } else {
+                line.clone()
+            }
+        })
+        .collect();
+    moved(
+        name,
+        &[("a.txt", a.into_bytes()), ("b.txt", b.into_bytes())],
+        &[("x.txt", x.into_bytes())],
+    )
+}
+
+/// What git says one commit did, renames included.
+fn git_commit(scratch: &Scratch) -> Vec<(String, String)> {
+    name_status(&scratch.git(&["diff", "-M", "--name-status", "-z", "HEAD~1", "HEAD"]))
+}
+
+/// The commit at `HEAD`, alone.
+fn head_only(scratch: &Scratch) -> vigia_core::Standing {
+    let head = scratch.git(&["rev-parse", "HEAD"]);
+    vigia_core::Standing::Only {
+        at: gix::ObjectId::from_hex(head.trim().as_bytes()).expect("an id"),
+        named: String::new(),
+    }
+}
+
+/// The changes of the commit at `HEAD`, as the pane reads one commit alone.
+fn committed(scratch: &Scratch) -> Vec<FileChange> {
+    let worktree = scratch.worktree();
+    worktree
+        .changes_at(&head_only(scratch), ChangeOptions::default())
+        .expect("a walk")
+        .collect::<Result<_, _>>()
+        .expect("every change")
+}
+
+#[test]
+fn rename_rule_split() {
+    // gix's line score would pair x.txt with b.txt; git's chunk score pairs
+    // it with a.txt, in every run.
+    let scratch = rule_split("rename-rule-split");
+    let want = ("R a.txt".to_owned(), "x.txt".to_owned());
+    let git = git_unstaged(&scratch);
+    assert!(git.contains(&want), "the fixture is wrong: {git:?}");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    for _ in 0..3 {
+        frame.advance().expect("advance");
+    }
+    assert_eq!(
+        kind_of(frame.files(), "x.txt"),
+        &renamed("a.txt"),
+        "unstaged"
+    );
+    scratch.git(&["add", "-A"]);
+    assert!(
+        git_staged(&scratch).contains(&want),
+        "the fixture is wrong staged"
+    );
+    assert_eq!(
+        kind_of(&staged(&scratch), "x.txt"),
+        &renamed("a.txt"),
+        "staged"
+    );
+    scratch.git(&["commit", "-q", "-m", "move"]);
+    assert!(
+        git_commit(&scratch).contains(&want),
+        "the fixture is wrong committed"
+    );
+    assert_eq!(
+        kind_of(&committed(&scratch), "x.txt"),
+        &renamed("a.txt"),
+        "committed"
+    );
+}
+
+#[test]
+fn exact_rename_by_gix() {
+    // An unchanged move is gix's, found by identity with nothing scored, in
+    // every run.
+    let text: String = (0..40)
+        .map(|n| format!("line {n} of a moved file\n"))
+        .collect();
+    let scratch = moved(
+        "rename-exact",
+        &[("a.txt", text.clone().into_bytes())],
+        &[("moved/a.txt", text.into_bytes())],
+    );
+    let want = ("R a.txt".to_owned(), "moved/a.txt".to_owned());
+    assert!(
+        git_unstaged(&scratch).contains(&want),
+        "the fixture is wrong"
+    );
+    let unscored = |frame: &Frame, run: &str| {
+        assert_eq!(
+            kind_of(frame.files(), "moved/a.txt"),
+            &renamed("a.txt"),
+            "{run}"
+        );
+        assert_eq!(
+            frame.stats().pairs_scored,
+            0,
+            "{run}: an unchanged move was scored"
+        );
+        assert!(
+            frame.unscored_pairs().is_empty(),
+            "{run}: an unchanged move was listed"
+        );
+    };
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    unscored(&frame, "unstaged");
+    scratch.git(&["add", "-A"]);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.show_staged(true);
+    frame.advance().expect("advance");
+    unscored(&frame, "staged");
+    scratch.git(&["commit", "-q", "-m", "move"]);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.stand(head_only(&scratch));
+    frame.advance().expect("advance");
+    unscored(&frame, "committed");
+}
+
+#[test]
+fn listing_ends() {
+    // More deletions than the size record keeps, beside one addition, within
+    // git's limit: a walk with no budget weighs them all and returns.
+    let scratch = Scratch::new("rename-listing-ends");
+    for n in 0..5_000 {
+        scratch.write(&format!("old/{n:04}.txt"), format!("file {n}\n"));
+    }
+    scratch.commit_all("initial");
+    std::fs::remove_dir_all(scratch.path_of("old")).expect("remove");
+    scratch.write("new.txt", "an unrelated file\n");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance_whole().expect("advance");
+    assert_eq!(frame.files().len(), 5_001);
+}
+
+#[cfg(unix)]
+#[test]
+fn lfs_unreadable_quiet() {
+    // An LFS-cleaned file the pane can stat but not read, beside a removal: a
+    // frame that keeps owing a wake for it walks flat out on an idle tree.
+    use std::os::unix::fs::PermissionsExt;
+    let Some(scratch) = lfs_moved(
+        "rename-lfs-unreadable",
+        &[("a.png", noise(7, 4_000))],
+        &[("b.png", b"not a pointer, and small".to_vec())],
+    ) else {
+        return;
+    };
+    let path = scratch.path_of("b.png");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    if std::fs::read(&path).is_ok() {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        eprintln!("skipped: this user reads a file with no permissions");
+        return;
+    }
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let mut walks = 0;
+    for _ in 0..20 {
+        let now = std::time::SystemTime::now();
+        if frame.settles_in(now).is_none() {
+            break;
+        }
+        frame
+            .advance_if_settled(now + Duration::from_secs(3))
+            .expect("advance");
+        walks += 1;
+    }
+    let owed = frame.settles_in(std::time::SystemTime::now());
+    let at = frame
+        .files()
+        .iter()
+        .position(|change| change.path == "b.png")
+        .expect("b.png is listed");
+    let unreadable = frame
+        .diff(at)
+        .map(|(_, diff)| diff.unreadable.clone())
+        .expect("a diff");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    assert!(
+        owed.is_none(),
+        "after {walks} walks the frame still owes a wake in {owed:?}: an idle pane walks flat out"
+    );
+    assert!(
+        unreadable.is_some(),
+        "the file the pane cannot read draws no reason"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn lfs_read_retried() {
+    // A pointer read that failed once is asked again: the file pairs when it can
+    // be read, though its stamp has not moved.
+    use std::os::unix::fs::PermissionsExt;
+    let Some(scratch) = lfs_moved("rename-lfs-retried", &[("a.png", noise(137, 4_000))], &[])
+    else {
+        return;
+    };
+    let pointer = scratch.git(&["show", "HEAD:a.png"]);
+    scratch.write("b.png", pointer);
+    scratch.git(&["add", "-N", "b.png"]);
+    let path = scratch.path_of("b.png");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    if std::fs::read(&path).is_ok() {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        eprintln!("skipped: this user reads a file with no permissions");
+        return;
+    }
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    for _ in 0..3 {
+        frame.advance().expect("advance");
+    }
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    frame.advance().expect("advance");
+    assert_eq!(
+        kind_of(frame.files(), "b.png"),
+        &renamed("a.png"),
+        "a failed read was kept as the file's answer"
+    );
+}
+
+#[test]
+fn library_walks_pair() {
+    // A caller with no frame walks again and again: each walk pairs an edited move,
+    // however much the walks before it read.
+    let text: String = (0..2400)
+        .map(|n| format!("line {n:05} of a file a library walks\n"))
+        .collect();
+    let scratch = moved(
+        "rename-library-walks",
+        &[("a.txt", text.clone().into_bytes())],
+        &[],
+    );
+    let worktree = scratch.worktree();
+    for edit in 1..6 {
+        scratch.write(
+            "moved/a.txt",
+            text.replacen(&format!("line {edit:05}"), "line edited", 1),
+        );
+        let changes: Vec<FileChange> = worktree
+            .changes()
+            .expect("walk")
+            .map(|change| change.expect("change"))
+            .collect();
+        assert_eq!(
+            kind_of(&changes, "moved/a.txt"),
+            &renamed("a.txt"),
+            "walk {edit} left the move unpaired"
+        );
+    }
 }

@@ -101,6 +101,9 @@ pub struct Worktree {
     pair_frame: Cell<u64>,
     /// Candidate bytes the current frame may still score.
     pair_budget: Cell<u64>,
+    /// Whether the walk is the notes listing's, which has no worker and reads
+    /// up to [`rename::LISTING_BUDGET`] in place of a frame's budgets.
+    listing: Cell<bool>,
     /// The pairs the last walks could not afford, for the picture worker.
     unscored: RefCell<Vec<rename::Candidate>>,
     /// Candidate bytes scored, for the tests that bound a frame.
@@ -162,6 +165,7 @@ impl Worktree {
             stale_keys: RefCell::new(None),
             pair_frame: Cell::new(0),
             pair_budget: Cell::new(rename::FRAME_BUDGET),
+            listing: Cell::new(false),
             unscored: RefCell::new(Vec::new()),
             pair_bytes: Cell::new(0),
             pairs_scored: Cell::new(0),
@@ -217,6 +221,16 @@ impl Worktree {
         origin: Origin,
         options: ChangeOptions<'h>,
     ) -> Result<Changes<'h>> {
+        self.renew_pair_budget();
+        self.walk_of(origin, options)
+    }
+
+    /// [`Worktree::changes_of`] on the budget already set, for a frame's walks.
+    pub(crate) fn walk_of<'h>(
+        &self,
+        origin: Origin,
+        options: ChangeOptions<'h>,
+    ) -> Result<Changes<'h>> {
         let inner = match origin {
             Origin::Unstaged => self.unstaged(options.track_renames)?,
             Origin::Staged => Inner::Collected(self.staged(options)?.into_iter()),
@@ -253,7 +267,7 @@ impl Worktree {
         self.lfs_pointers
             .borrow_mut()
             .retain(|id, _| blobs.contains(id));
-        self.lfs_budget.set(LFS_COMPARE_MAX);
+        self.lfs_budget.set(self.walk_budget(LFS_COMPARE_MAX));
         self.lfs_wait.set(None);
         let kept: Vec<FileChange> = walked
             .into_iter()
@@ -434,7 +448,7 @@ impl Worktree {
                 options.sorting = (walk == Walk::Sorted).then_some(Sorting::ByPathCaseSensitive);
             })
             // Sorts too, which is what makes `Sorted` the same order.
-            .index_worktree_rewrites((walk == Walk::Renames).then(gix::diff::Rewrites::default))
+            .index_worktree_rewrites((walk == Walk::Renames).then(exact_rewrites))
             .into_index_worktree_iter(Vec::<BString>::new())
             .map_err(|e| Error::Status(Box::new(e)))
     }
@@ -469,7 +483,7 @@ impl Worktree {
     /// [`Worktree::count_of`] on whatever rename budget is set.
     fn count_walk(&self, origin: Origin, hide: Option<&Hidden>) -> Result<Counted> {
         // Rename tracking on, and the cheaper spelling is wrong here.
-        let mut walk = self.changes_of(
+        let mut walk = self.walk_of(
             origin,
             ChangeOptions {
                 hide,
@@ -511,7 +525,7 @@ impl Worktree {
             .map_err(|e| Error::Status(Box::new(e)))?;
 
         let renames = if options.track_renames {
-            gix::status::tree_index::TrackRenames::Given(gix::diff::Rewrites::default())
+            gix::status::tree_index::TrackRenames::Given(exact_rewrites())
         } else {
             gix::status::tree_index::TrackRenames::Disabled
         };
@@ -650,10 +664,10 @@ impl Worktree {
                                     return None;
                                 }
                                 self.side_reads.update(|v| v + 1);
-                                // A read that failed is asked again next frame.
+                                // A read that failed is asked again on the next walk, and
+                                // owes no wake: one would walk an idle pane flat out.
                                 let Ok(read) = std::fs::read(self.workdir.join(&change.path))
                                 else {
-                                    self.sides_left.set(true);
                                     return None;
                                 };
                                 let pointer = picture::lfs_oid(&read).is_some();
@@ -981,6 +995,20 @@ impl Worktree {
         }
     }
 
+    /// Whether the next walks are the notes listing's.
+    pub(crate) fn set_listing(&self, listing: bool) {
+        self.listing.set(listing);
+    }
+
+    /// `frame`, or the listing's budget in the listing's walk.
+    fn walk_budget(&self, frame: u64) -> u64 {
+        if self.listing.get() {
+            rename::LISTING_BUDGET
+        } else {
+            frame
+        }
+    }
+
     /// A fresh scoring budget, and room in a full record, for the frame about
     /// to walk.
     pub(crate) fn renew_pair_budget(&self) {
@@ -1012,7 +1040,7 @@ impl Worktree {
             true
         });
         drop(scores);
-        self.pair_budget.set(rename::FRAME_BUDGET);
+        self.pair_budget.set(self.walk_budget(rename::FRAME_BUDGET));
         self.unscored.borrow_mut().clear();
         self.sides_left.set(false);
         self.room_wanted.set(false);
@@ -1244,8 +1272,18 @@ impl Worktree {
         standing: &Standing,
         options: ChangeOptions<'h>,
     ) -> Result<Changes<'h>> {
+        self.renew_pair_budget();
+        self.walk_at(standing, options)
+    }
+
+    /// [`Worktree::changes_at`] on the budget already set, for a frame's walks.
+    pub(crate) fn walk_at<'h>(
+        &self,
+        standing: &Standing,
+        options: ChangeOptions<'h>,
+    ) -> Result<Changes<'h>> {
         let collected = match standing {
-            Standing::Current => return self.changes_with(options),
+            Standing::Current => return self.walk_of(Origin::Unstaged, options),
             Standing::Since { at, .. } => self.since(*at, options)?,
             Standing::Only { at, .. } => self.only(*at, options)?,
         };
@@ -1296,16 +1334,22 @@ impl Worktree {
             })
             .transpose()?;
 
-        let rewrites = options.track_renames.then(gix::diff::Rewrites::default);
-        let changes = repo
+        let rewrites = options.track_renames.then(exact_rewrites);
+        let changes: Vec<FileChange> = repo
             .diff_tree_to_tree(
                 before.as_ref(),
                 Some(&tree),
                 gix::diff::Options::default().with_rewrites(rewrites),
             )
-            .map_err(|e| Error::Comparison(Box::new(e)))?;
-
-        Ok(changes.iter().filter_map(committed_change).collect())
+            .map_err(|e| Error::Comparison(Box::new(e)))?
+            .iter()
+            .filter_map(committed_change)
+            .collect();
+        Ok(if options.track_renames {
+            self.paired(changes)
+        } else {
+            changes
+        })
     }
 
     /// Everything since `base`: that commit's tree against the working tree.
@@ -1346,7 +1390,7 @@ impl Worktree {
         };
         let from_base = self.against_index(tree, unfiltered)?;
         let mut unstaged = Vec::new();
-        for change in self.changes_of(Origin::Unstaged, unfiltered)? {
+        for change in self.walk_of(Origin::Unstaged, unfiltered)? {
             unstaged.push(change?);
         }
 
@@ -2920,6 +2964,15 @@ enum LfsScore {
     /// The object, at the path given, is not fetched, so the bytes could not
     /// be compared.
     Unfetched(u64, PathBuf),
+}
+
+/// `gix`'s rename tracking for identical content only, so that git's rule, in
+/// [`rename`], scores every other pair.
+fn exact_rewrites() -> gix::diff::Rewrites {
+    gix::diff::Rewrites {
+        percentage: None,
+        ..gix::diff::Rewrites::default()
+    }
 }
 
 /// An oid no LFS object has, being no hex, for a pointer whose object is not

@@ -310,7 +310,7 @@ impl Site {
         // which is what a clean file looks like, when it is merely out of sight.
         frame.show_staged(self.config.staged);
         frame
-            .advance()
+            .advance_whole()
             .map_err(|e| format!("could not read the diff: {e}"))?;
         let mut notes = Vec::new();
         let mut warnings = Vec::new();
