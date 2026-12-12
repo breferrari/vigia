@@ -659,6 +659,20 @@ impl<'w> Frame<'w> {
         }
     }
 
+    /// [`Frame::advance`] with no frame budget, for a caller with no worker:
+    /// the walk scores every pair it lists, within git's rename limit and the
+    /// scores the record holds.
+    ///
+    /// # Errors
+    ///
+    /// The status walk fails.
+    pub fn advance_whole(&mut self) -> Result<()> {
+        self.worktree.set_budgeted(false);
+        let walked = self.advance();
+        self.worktree.set_budgeted(true);
+        walked
+    }
+
     /// The pairs of a removal and an addition this frame could not afford to
     /// score as a rename, for the picture worker.
     pub fn unscored_pairs(&self) -> Vec<crate::Candidate> {

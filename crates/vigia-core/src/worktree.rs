@@ -101,6 +101,9 @@ pub struct Worktree {
     pair_frame: Cell<u64>,
     /// Candidate bytes the current frame may still score.
     pair_budget: Cell<u64>,
+    /// Whether a frame's walk spends from `pair_budget` and `lfs_budget`, or
+    /// scores and compares every pair.
+    budgeted: Cell<bool>,
     /// The pairs the last walks could not afford, for the picture worker.
     unscored: RefCell<Vec<rename::Candidate>>,
     /// Candidate bytes scored, for the tests that bound a frame.
@@ -162,6 +165,7 @@ impl Worktree {
             stale_keys: RefCell::new(None),
             pair_frame: Cell::new(0),
             pair_budget: Cell::new(rename::FRAME_BUDGET),
+            budgeted: Cell::new(true),
             unscored: RefCell::new(Vec::new()),
             pair_bytes: Cell::new(0),
             pairs_scored: Cell::new(0),
@@ -253,7 +257,11 @@ impl Worktree {
         self.lfs_pointers
             .borrow_mut()
             .retain(|id, _| blobs.contains(id));
-        self.lfs_budget.set(LFS_COMPARE_MAX);
+        self.lfs_budget.set(if self.budgeted.get() {
+            LFS_COMPARE_MAX
+        } else {
+            u64::MAX
+        });
         self.lfs_wait.set(None);
         let kept: Vec<FileChange> = walked
             .into_iter()
@@ -981,6 +989,11 @@ impl Worktree {
         }
     }
 
+    /// Whether the next frame's walk spends from the frame budget.
+    pub(crate) fn set_budgeted(&self, budgeted: bool) {
+        self.budgeted.set(budgeted);
+    }
+
     /// A fresh scoring budget, and room in a full record, for the frame about
     /// to walk.
     pub(crate) fn renew_pair_budget(&self) {
@@ -1012,7 +1025,11 @@ impl Worktree {
             true
         });
         drop(scores);
-        self.pair_budget.set(rename::FRAME_BUDGET);
+        self.pair_budget.set(if self.budgeted.get() {
+            rename::FRAME_BUDGET
+        } else {
+            u64::MAX
+        });
         self.unscored.borrow_mut().clear();
         self.sides_left.set(false);
         self.room_wanted.set(false);
