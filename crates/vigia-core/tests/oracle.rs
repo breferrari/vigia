@@ -10,6 +10,7 @@ mod support;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use proptest::prelude::*;
@@ -677,21 +678,21 @@ fn run(ops: &[Op], crlf: bool) {
     // On a thread of its own, so a case that hangs fails and names its operations.
     let owned = ops.to_vec();
     let (done, finished) = std::sync::mpsc::channel();
-    let case = std::thread::spawn(move || {
+    let worker = std::thread::spawn(move || {
         case(&owned, crlf);
         let _ = done.send(());
     });
     let ceiling = support::budget(CASE_CEILING);
     match finished.recv_timeout(ceiling) {
         Ok(()) => {}
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+        Err(RecvTimeoutError::Timeout) => {
             panic!("a case took longer than {ceiling:?} after {ops:?}")
         }
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-            if let Err(panic) = case.join() {
-                std::panic::resume_unwind(panic);
-            }
-        }
+        Err(RecvTimeoutError::Disconnected) => std::panic::resume_unwind(
+            worker
+                .join()
+                .expect_err("a case that sent nothing panicked"),
+        ),
     }
 }
 
@@ -756,22 +757,6 @@ fn oracle_unset_diff() {
     );
 }
 
-proptest! {
-    #![proptest_config(config(64, 0x0076_6967_6961))]
-    #[test]
-    fn oracle(ops in proptest::collection::vec(op(), 1..12)) {
-        run(&ops, false);
-    }
-}
-
-proptest! {
-    #![proptest_config(config(16, 0x6372_6c66))]
-    #[test]
-    fn oracle_crlf(ops in proptest::collection::vec(op(), 1..12)) {
-        run(&ops, true);
-    }
-}
-
 #[test]
 #[ignore = "vigia decides binary at the destination's path: #795"]
 fn oracle_set_diff() {
@@ -788,4 +773,36 @@ fn oracle_set_diff() {
         ],
         false,
     );
+}
+
+#[test]
+fn oracle_new_directory() {
+    // Shrunk from a generated case: a rename into a directory the base lacks.
+    run(
+        &[
+            Op::Write {
+                file: 11,
+                seed: 0,
+                lines: 1,
+            },
+            Op::Rename { from: 0, to: 14 },
+        ],
+        false,
+    );
+}
+
+proptest! {
+    #![proptest_config(config(64, 0x0076_6967_6961))]
+    #[test]
+    fn oracle(ops in proptest::collection::vec(op(), 1..12)) {
+        run(&ops, false);
+    }
+}
+
+proptest! {
+    #![proptest_config(config(16, 0x6372_6c66))]
+    #[test]
+    fn oracle_crlf(ops in proptest::collection::vec(op(), 1..12)) {
+        run(&ops, true);
+    }
 }
