@@ -165,6 +165,28 @@ pub fn opening(
     Some((anchor, existing))
 }
 
+/// What a paste puts in the box: a carriage return is a line break, as terminals
+/// paste one, and escape sequences and other control characters are dropped.
+fn pasted_text(text: &str) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut kept = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' && chars.peek() == Some(&'[') {
+            // A CSI sequence ends on its first byte from `@` to `~`.
+            chars.next();
+            for end in chars.by_ref() {
+                if ('@'..='~').contains(&end) {
+                    break;
+                }
+            }
+        } else if c == '\n' || c == '\t' || !c.is_control() {
+            kept.push(c);
+        }
+    }
+    kept
+}
+
 /// The box the reader types a note into, open under one line of the diff. It
 /// owns the keys while the reader's hand is in it, and its rows stay drawn a
 /// moment after Esc while they leave.
@@ -256,7 +278,8 @@ impl NoteBox {
     /// stand the caret a column off its own character. A paste is the only way
     /// one arrives, since `Tab` is the editor's own soft indent.
     pub fn paste(&mut self, text: &str) -> bool {
-        self.editor.insert_str(crate::render::detabbed(text))
+        self.editor
+            .insert_str(crate::render::detabbed(&pasted_text(text)))
     }
 
     /// Whether the reader's hand is still in it, so keys are its.

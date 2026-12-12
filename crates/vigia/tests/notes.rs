@@ -1233,6 +1233,48 @@ fn a_note_resolved_under_an_open_box_is_written_as_a_new_note() {
 }
 
 #[test]
+fn paste_line_breaks() {
+    // Terminals paste a line break as a carriage return, alone or before a line
+    // feed. Each is one break in the note.
+    let scratch = fixture("notes-paste-breaks");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let mut rig = Rig::open(&scratch);
+    let plain = rig.paint(&mut frame, PANE, Pointing::default());
+    let y = plain.row_of(EDITED);
+    let (left, _, _) = plain.gutter();
+    assert!(rig.press_opens(&plain, left + 1, y));
+    assert_eq!(
+        rig.key(&Event::Paste("one\rtwo\r\nthree\nfour".to_owned())),
+        BoxRoute::Paste("one\rtwo\r\nthree\nfour".to_owned())
+    );
+    assert_eq!(
+        rig.app.note_box().expect("the box").body(),
+        "one\ntwo\nthree\nfour"
+    );
+}
+
+#[test]
+fn paste_control_characters() {
+    // Copied terminal output carries escapes and other control characters. None
+    // of them is text, so none reaches the note.
+    let scratch = fixture("notes-paste-controls");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let mut rig = Rig::open(&scratch);
+    let plain = rig.paint(&mut frame, PANE, Pointing::default());
+    let y = plain.row_of(EDITED);
+    let (left, _, _) = plain.gutter();
+    assert!(rig.press_opens(&plain, left + 1, y));
+    rig.key(&Event::Paste(
+        "\u{1b}[31merror\u{1b}[0m\u{8}\u{c}\nnext".to_owned(),
+    ));
+    assert_eq!(rig.app.note_box().expect("the box").body(), "error\nnext");
+}
+
+#[test]
 fn a_press_outside_the_box_closes_it_and_a_press_inside_leaves_it_open() {
     let scratch = fixture("notes-press-elsewhere");
     let worktree = scratch.worktree();
