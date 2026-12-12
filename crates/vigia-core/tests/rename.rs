@@ -1777,13 +1777,19 @@ fn exact_rename_by_gix() {
 fn listing_ends() {
     // More deletions than the size record keeps, beside one addition, within
     // git's limit: a walk with no budget weighs them all and returns.
-    let scratch = Scratch::new("rename-listing-ends");
-    for n in 0..5_000 {
-        scratch.write(&format!("old/{n:04}.txt"), format!("file {n}\n"));
-    }
-    scratch.commit_all("initial");
-    std::fs::remove_dir_all(scratch.path_of("old")).expect("remove");
-    scratch.write("new.txt", "an unrelated file\n");
+    let files: Vec<(String, Vec<u8>)> = (0..5_000)
+        .map(|n| {
+            (
+                format!("old/{n:04}.txt"),
+                format!("file {n}\n").into_bytes(),
+            )
+        })
+        .collect();
+    let scratch = moved_large(
+        "rename-listing-ends",
+        &refs(&files),
+        &[("new.txt", b"an unrelated file\n".to_vec())],
+    );
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     frame.advance_whole().expect("advance");
