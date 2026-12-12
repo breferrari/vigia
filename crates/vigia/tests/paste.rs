@@ -87,7 +87,16 @@ fn shown(seen: &Arc<Mutex<Vec<u8>>>, needle: &str, limit: Duration) {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    panic!("the pane never wrote {needle:?}");
+    let seen = String::from_utf8_lossy(&seen.lock().expect("seen")).into_owned();
+    let tail: String = seen
+        .chars()
+        .rev()
+        .take(4000)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    panic!("the pane never wrote {needle:?}; it last wrote {tail:?}");
 }
 
 /// A paste, marked the way a terminal marks it for a program that asked.
