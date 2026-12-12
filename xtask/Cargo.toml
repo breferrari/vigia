@@ -10,6 +10,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+default-run = "xtask"
 
 [dependencies]
 # bat's curated grammar set, packaged for syntect, in the fancy-regex-vetted

@@ -171,7 +171,7 @@ std::cfg_select! {
 /// catch aborts, and the thread this runs on is the monitor's. So a machine
 /// below its floor, which its own source puts at roughly 2013, has to lose the
 /// check here rather than lose the pane there. The list is read from graviola
-/// 0.4.6's `verify_cpu_features`, not guessed, and `package.rs` fails when the
+/// 0.4.6's `is_cpu_supported`, which its `verify_cpu_features` asserts on, not guessed, and `package.rs` fails when the
 /// lock file moves off that version so the reading is redone rather than
 /// assumed.
 #[cfg(target_arch = "x86_64")]
