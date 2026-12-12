@@ -689,6 +689,46 @@ fn run(ops: &[Op], crlf: bool) {
     );
 }
 
+#[test]
+fn oracle_reordered() {
+    // Shrunk from a generated case: a text file moved with its lines reordered,
+    // which git pairs and gix's line score did not.
+    run(
+        &[
+            Op::Move {
+                from: 0,
+                to: 1,
+                keep: 0,
+                seed: 0,
+            },
+            Op::Move {
+                from: 3,
+                to: 9,
+                keep: 1,
+                seed: 126,
+            },
+        ],
+        false,
+    );
+}
+
+#[test]
+fn oracle_undiffed() {
+    // Shrunk from a generated case: a move whose source path unsets `diff`.
+    run(
+        &[
+            Op::Write {
+                file: 9,
+                seed: 15,
+                lines: 6,
+            },
+            Op::Rename { from: 3, to: 0 },
+            Op::Attributes { rule: 1 },
+        ],
+        false,
+    );
+}
+
 proptest! {
     #![proptest_config(config(64, 0x0076_6967_6961))]
     #[test]
