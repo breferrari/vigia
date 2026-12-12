@@ -412,3 +412,117 @@ fn full_scores_stop_listing() {
     }
     assert_eq!(frame.pair_epoch(), 0, "the scores started again");
 }
+
+/// Removals and additions of unrelated text, more pairs than one walk lists
+/// for the worker.
+const UNRELATED: usize = 24;
+
+#[test]
+fn listing_walks_once() {
+    // Every answer pairs nothing, so the event's walk is the only one.
+    let walked = walks_after_event("rename-listing-walks", UNRELATED);
+    assert!(
+        walked.answered > 256,
+        "the worker answered {} pairs, within one walk's listing",
+        walked.answered
+    );
+    assert_eq!(walked.paired, 0, "answers walked again: {walked:?}");
+    assert_eq!(walked.walks, 1, "one event walked: {walked:?}");
+}
+
+/// The same at git's rename limit, in release on the nightly: about 90s.
+#[test]
+#[ignore = "scheduled budget"]
+fn listing_walks_large() {
+    let walked = walks_after_event("rename-listing-walks-large", 1_000);
+    assert!(
+        walked.walks - walked.settled <= 2,
+        "one event walked: {walked:?}"
+    );
+}
+
+/// What one event cost, once the worker has answered every pair it was sent.
+#[derive(Debug)]
+struct Walked {
+    /// Every walk the frame made.
+    walks: u64,
+    /// Walks made by the settle wake.
+    settled: u64,
+    /// Walks made by `Pictures::pair`.
+    paired: u64,
+    /// Scores the worker sent back.
+    answered: usize,
+}
+
+/// `side` unrelated text files removed and as many added, then what the pane
+/// does with no further event until nothing is left to do: its settle wake,
+/// and the worker's answers. No wake is left armed at the end.
+fn walks_after_event(name: &str, side: usize) -> Walked {
+    let scratch = Scratch::new(name);
+    let body = |seed: usize| -> String {
+        (0..120)
+            .map(|line| format!("{seed:04} {line:03} {}\n", "x".repeat(seed % 7 + line % 5)))
+            .collect()
+    };
+    for n in 0..side {
+        scratch.write(&format!("old/{n:04}.txt"), body(n));
+    }
+    scratch.commit_all("initial");
+    for n in 0..side {
+        std::fs::remove_file(scratch.path_of(&format!("old/{n:04}.txt"))).expect("remove");
+        scratch.write(&format!("new/{n:04}.txt"), body(side + n * 13));
+    }
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let mut pictures = Pictures::new(
+        Inks {
+            canvas: (0, 0, 0),
+            changed: (255, 0, 0),
+        },
+        Picker::halfblocks(),
+        Box::new(|| {}),
+    );
+    let ceiling = support::ceiling(support::budget(Duration::from_secs(600)));
+    let began = Instant::now();
+    let (mut answered, mut settled, mut paired) = (0, 0, 0);
+    loop {
+        assert!(
+            began.elapsed() < ceiling,
+            "the worker was not done after {ceiling:?}: {settled} settle walks, {paired} paired walks"
+        );
+        if let Some(wait) = frame.settles_in(std::time::SystemTime::now()) {
+            std::thread::sleep(wait);
+            frame
+                .advance_if_settled(std::time::SystemTime::now())
+                .expect("advance");
+            settled += 1;
+        }
+        pictures.score_pairs(&frame);
+        let found = pictures.found_pairs();
+        if found.is_empty() {
+            if pictures.pairs_waiting() == 0
+                && frame.settles_in(std::time::SystemTime::now()).is_none()
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            continue;
+        }
+        answered += found.len();
+        if pictures.pair(&mut frame, found).expect("pair") {
+            paired += 1;
+        }
+    }
+    assert_eq!(
+        frame.files().len(),
+        2 * side,
+        "the fixture paired something"
+    );
+    Walked {
+        walks: frame.stats().walks,
+        settled,
+        paired,
+        answered,
+    }
+}
