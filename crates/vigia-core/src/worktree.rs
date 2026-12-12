@@ -101,8 +101,9 @@ pub struct Worktree {
     pair_frame: Cell<u64>,
     /// Candidate bytes the current frame may still score.
     pair_budget: Cell<u64>,
-    /// Whether the walk is the notes listing's, which has no worker and reads
-    /// up to [`rename::LISTING_BUDGET`] in place of a frame's budgets.
+    /// Whether the walk has no worker, the notes listing's or a library
+    /// caller's, and reads up to [`rename::LISTING_BUDGET`] in place of a
+    /// frame's budgets.
     listing: Cell<bool>,
     /// The pairs the last walks could not afford, for the picture worker.
     unscored: RefCell<Vec<rename::Candidate>>,
@@ -193,7 +194,8 @@ impl Worktree {
         Some(name.shorten().to_string())
     }
 
-    /// Stream the working-tree-vs-index changes with default options.
+    /// Stream the working-tree-vs-index changes with default options. Moved
+    /// files are paired as [`Worktree::changes_of`] pairs them.
     ///
     /// # Errors
     ///
@@ -202,7 +204,8 @@ impl Worktree {
         self.changes_with(ChangeOptions::default())
     }
 
-    /// Stream the working-tree-vs-index changes.
+    /// Stream the working-tree-vs-index changes. Moved files are paired as
+    /// [`Worktree::changes_of`] pairs them.
     ///
     /// # Errors
     ///
@@ -213,6 +216,10 @@ impl Worktree {
 
     /// Stream one comparison's changes.
     ///
+    /// The walk pairs moved files itself: it reads up to 64 MiB of rename
+    /// candidates and 64 MiB of LFS objects, holding each until the walk ends,
+    /// and reports a pair past that as removed and added.
+    ///
     /// # Errors
     ///
     /// `gix` cannot walk the worktree's status.
@@ -221,8 +228,11 @@ impl Worktree {
         origin: Origin,
         options: ChangeOptions<'h>,
     ) -> Result<Changes<'h>> {
+        let listing = self.listing.replace(true);
         self.renew_pair_budget();
-        self.walk_of(origin, options)
+        let walk = self.walk_of(origin, options);
+        self.listing.set(listing);
+        walk
     }
 
     /// [`Worktree::changes_of`] on the budget already set, for a frame's walks.
@@ -1264,6 +1274,8 @@ impl Worktree {
 
     /// The run this standing names, which for `Current` is the pane's own walk.
     ///
+    /// It pairs moved files within the budget [`Worktree::changes_of`] names.
+    ///
     /// # Errors
     ///
     /// The walk fails, which is a failure of the whole comparison.
@@ -1272,8 +1284,11 @@ impl Worktree {
         standing: &Standing,
         options: ChangeOptions<'h>,
     ) -> Result<Changes<'h>> {
+        let listing = self.listing.replace(true);
         self.renew_pair_budget();
-        self.walk_at(standing, options)
+        let walk = self.walk_at(standing, options);
+        self.listing.set(listing);
+        walk
     }
 
     /// [`Worktree::changes_at`] on the budget already set, for a frame's walks.
