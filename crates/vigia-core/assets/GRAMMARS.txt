@@ -1,3 +1,4 @@
+ACUCOBOL
 ASP
 AWK
 ActionScript
@@ -20,8 +21,11 @@ CMake C Header
 CMake C++ Header
 CMakeCache
 CMakeCommands
+COBOL
 CSS
+CUE
 Cabal
+Caddyfile
 Cargo Build Results
 Clojure
 CoffeeScript
@@ -125,6 +129,7 @@ OCamlyacc
 Objective-C
 Objective-C++
 Odin
+OpenCOBOL
 OpenMP (Fortran)
 PHP
 PHP Source
@@ -188,6 +193,7 @@ TypeScriptReact
 Typst
 Typst Build Results
 Typst Code
+Unit Test Report
 V
 V Module
 VHDL
@@ -202,9 +208,11 @@ Zig
 camlp4
 commands-builtin-shell-bash
 debsources
+dir
 fstab
 gnuplot
 group
+jcl
 jsonnet
 log
 nginx
