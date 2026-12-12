@@ -1789,3 +1789,40 @@ fn listing_ends() {
     frame.advance_whole().expect("advance");
     assert_eq!(frame.files().len(), 5_001);
 }
+
+#[cfg(unix)]
+#[test]
+fn lfs_unreadable_quiet() {
+    // An LFS-cleaned file the pane can stat but not read, beside a removal: a
+    // frame that keeps owing a wake for it walks flat out on an idle tree.
+    use std::os::unix::fs::PermissionsExt;
+    let Some(scratch) = lfs_moved(
+        "rename-lfs-unreadable",
+        &[("a.png", noise(7, 4_000))],
+        &[("b.png", b"not a pointer, and small".to_vec())],
+    ) else {
+        return;
+    };
+    let path = scratch.path_of("b.png");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let mut walks = 0;
+    for _ in 0..20 {
+        let now = std::time::SystemTime::now();
+        if frame.settles_in(now).is_none() {
+            break;
+        }
+        frame
+            .advance_if_settled(now + Duration::from_secs(3))
+            .expect("advance");
+        walks += 1;
+    }
+    let owed = frame.settles_in(std::time::SystemTime::now());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    assert!(
+        owed.is_none(),
+        "after {walks} walks the frame still owes a wake in {owed:?}: an idle pane walks flat out"
+    );
+}
