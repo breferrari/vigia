@@ -46,6 +46,51 @@ pub struct Candidate {
     pub differ_score: Option<u64>,
 }
 
+/// The pairs a walk had room for past what it listed, cheapest first, for the
+/// worker to score without another walk. Each side's source is held once.
+#[derive(Debug, Default)]
+pub struct Rest {
+    /// Each side the pairs name.
+    sides: Vec<Option<crate::picture::Source>>,
+    /// Each pair, by its key and its two sides' places in `sides`.
+    pairs: Vec<(PairKey, u32, u32)>,
+}
+
+impl Rest {
+    /// How many pairs are left.
+    pub fn len(&self) -> usize {
+        self.pairs.len()
+    }
+
+    /// Whether no pair is left.
+    pub fn is_empty(&self) -> bool {
+        self.pairs.is_empty()
+    }
+
+    /// The pair at `at`, as the frame would have listed it.
+    pub fn candidate(&self, at: usize) -> Option<Candidate> {
+        let &(key, before, after) = self.pairs.get(at)?;
+        Some(Candidate {
+            key,
+            sides: crate::picture::Sources {
+                before: self.sides[before as usize].clone(),
+                after: self.sides[after as usize].clone(),
+            },
+            differ_score: None,
+        })
+    }
+
+    /// Hold `source`, once, and say where.
+    pub(crate) fn side(&mut self, source: Option<crate::picture::Source>) -> u32 {
+        self.sides.push(source);
+        u32::try_from(self.sides.len() - 1).expect("at most git's limit of sides")
+    }
+
+    pub(crate) fn push(&mut self, key: PairKey, before: u32, after: u32) {
+        self.pairs.push((key, before, after));
+    }
+}
+
 /// Whether git scores a pair of these sizes at all: one whose sizes differ by
 /// more than the threshold allows is not.
 pub(crate) fn sizes_fit(a: u64, b: u64) -> bool {

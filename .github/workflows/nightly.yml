@@ -46,6 +46,10 @@ jobs:
         run: cargo test --release --test budgets -- --ignored --exact rename_frame_refactor pictures_settled_large --nocapture
         env:
           VIGIA_BUDGET_SLACK: "3"
+      - name: walks per event at the rename limit
+        run: cargo test --release -p vigia --test rename -- --ignored --exact listing_walks_large --nocapture
+        env:
+          VIGIA_BUDGET_SLACK: "3"
       - name: first paint
         run: cargo test --release --test first_paint -- --nocapture
         env:
