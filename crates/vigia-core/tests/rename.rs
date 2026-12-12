@@ -1839,3 +1839,68 @@ fn lfs_unreadable_quiet() {
         "the file the pane cannot read draws no reason"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn lfs_read_retried() {
+    // A pointer read that failed once is asked again: the file pairs when it can
+    // be read, though its stamp has not moved.
+    use std::os::unix::fs::PermissionsExt;
+    let Some(scratch) = lfs_moved("rename-lfs-retried", &[("a.png", noise(137, 4_000))], &[])
+    else {
+        return;
+    };
+    let pointer = scratch.git(&["show", "HEAD:a.png"]);
+    scratch.write("b.png", pointer);
+    scratch.git(&["add", "-N", "b.png"]);
+    let path = scratch.path_of("b.png");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    if std::fs::read(&path).is_ok() {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        eprintln!("skipped: this user reads a file with no permissions");
+        return;
+    }
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    for _ in 0..3 {
+        frame.advance().expect("advance");
+    }
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    frame.advance().expect("advance");
+    assert_eq!(
+        kind_of(frame.files(), "b.png"),
+        &renamed("a.png"),
+        "a failed read was kept as the file's answer"
+    );
+}
+
+#[test]
+fn library_walks_pair() {
+    // A caller with no frame walks again and again: each walk pairs an edited move,
+    // however much the walks before it read.
+    let text: String = (0..2400)
+        .map(|n| format!("line {n:05} of a file a library walks\n"))
+        .collect();
+    let scratch = moved(
+        "rename-library-walks",
+        &[("a.txt", text.clone().into_bytes())],
+        &[],
+    );
+    let worktree = scratch.worktree();
+    for edit in 1..6 {
+        scratch.write(
+            "moved/a.txt",
+            text.replacen(&format!("line {edit:05}"), "line edited", 1),
+        );
+        let changes: Vec<FileChange> = worktree
+            .changes()
+            .expect("walk")
+            .map(|change| change.expect("change"))
+            .collect();
+        assert_eq!(
+            kind_of(&changes, "moved/a.txt"),
+            &renamed("a.txt"),
+            "walk {edit} left the move unpaired"
+        );
+    }
+}
