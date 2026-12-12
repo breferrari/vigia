@@ -1,7 +1,7 @@
 //! The pictures of a changed image: where they go on the pane, and how they are
 //! built off the paint and kept while they are on screen. `SPEC.md` §11.1.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -673,11 +673,9 @@ pub struct Pictures {
     /// Pairs of a rest the worker dropped for a newer one, unanswered.
     dropped: Arc<AtomicUsize>,
     /// Pairs held back while the worker has as many as the record holds.
-    held: std::collections::VecDeque<vigia_core::Candidate>,
+    held: VecDeque<vigia_core::Candidate>,
     /// The most pairs the worker holds at once: the record's size.
     in_flight: usize,
-    /// The frame's walk whose rest was last handed on.
-    rest_walk: u64,
 }
 
 /// A Kitty image id no other picture, nor another pane on the same terminal,
@@ -710,7 +708,7 @@ enum Asked {
     /// One pair a walk listed.
     Pair(vigia_core::Candidate),
     /// What a walk had room for past those, in place of the last walk's.
-    Rest(Arc<vigia_core::Rest>),
+    Rest(vigia_core::Rest),
 }
 
 /// Pairs of a rest scored between looks for newer work, and between wakes.
@@ -770,7 +768,7 @@ impl Pictures {
                     scored.send((candidate.key, score)).is_ok()
                 };
                 // The rest in hand, and how far into it.
-                let mut rest: Option<(Arc<vigia_core::Rest>, usize)> = None;
+                let mut rest: Option<(vigia_core::Rest, usize)> = None;
                 loop {
                     let first = if rest.is_some() {
                         match asked.try_recv() {
@@ -796,6 +794,8 @@ impl Pictures {
                             Asked::Rest(newer) => {
                                 if let Some((older, at)) = rest.take() {
                                     dropping.fetch_add(older.len() - at, Ordering::Relaxed);
+                                    // The pane counts them back on a wake.
+                                    sent |= older.len() > at;
                                 }
                                 rest = (!newer.is_empty()).then_some((newer, 0));
                             }
@@ -900,9 +900,8 @@ impl Pictures {
             scores,
             waiting: 0,
             dropped,
-            held: std::collections::VecDeque::new(),
+            held: VecDeque::new(),
             in_flight: usize::MAX,
-            rest_walk: 0,
         }
     }
 
@@ -924,12 +923,11 @@ impl Pictures {
         self.send_held();
         // Once a walk: what it had room for past those listed, in place of
         // the last walk's.
-        let walks = frame.stats().walks;
-        if walks != self.rest_walk {
-            self.rest_walk = walks;
-            let rest = frame.take_rest();
-            self.waiting += rest.len();
-            let _ = self.pairs.send(Asked::Rest(Arc::new(rest)));
+        if let Some(rest) = frame.take_rest() {
+            let len = rest.len();
+            if self.pairs.send(Asked::Rest(rest)).is_ok() {
+                self.waiting += len;
+            }
         }
     }
 
@@ -980,11 +978,13 @@ impl Pictures {
         found: Vec<(vigia_core::PairKey, u64)>,
     ) -> vigia_core::Result<bool> {
         let pairs = found.iter().any(|&(_, score)| vigia_core::pairs(score));
+        let drained = !found.is_empty() && self.pairs_waiting() == 0;
         for (key, score) in found {
             frame.learn_pair(key, score);
         }
-        // A score that pairs nothing changes nothing a walk would show.
-        let walk = pairs;
+        // A score that pairs nothing changes nothing a walk would show, unless
+        // the last walk left pairs for want of room the answers may have made.
+        let walk = pairs || (drained && frame.pairs_unlisted());
         if walk {
             frame.advance()?;
         }

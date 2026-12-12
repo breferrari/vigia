@@ -677,8 +677,8 @@ impl<'w> Frame<'w> {
     }
 
     /// The pairs past those listed that the record has room for, cheapest
-    /// first, once per walk: a second call before the next walk gets none.
-    pub fn take_rest(&self) -> crate::Rest {
+    /// first, once per walk, empty or not: `None` until the next walk.
+    pub fn take_rest(&self) -> Option<crate::Rest> {
         self.worktree.take_rest()
     }
 

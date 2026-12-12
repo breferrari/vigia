@@ -107,8 +107,9 @@ pub struct Worktree {
     listing: Cell<bool>,
     /// The pairs the last walks could not afford, for the picture worker.
     unscored: RefCell<Vec<rename::Candidate>>,
-    /// Those past [`rename::LISTED_MAX`] the record has room for, the same way.
-    rest: RefCell<rename::Rest>,
+    /// Those past [`rename::LISTED_MAX`] the record has room for, the same way,
+    /// until taken; `None` once taken.
+    rest: RefCell<Option<rename::Rest>>,
     /// Candidate bytes scored, for the tests that bound a frame.
     pair_bytes: Cell<u64>,
     /// Pairs scored, for the same.
@@ -806,43 +807,52 @@ impl Worktree {
             .collect();
         // Where a candidate's blobs are read, asked once a walk.
         let mut homes: Option<(PathBuf, PathBuf)> = None;
-        // Each pair's score, where it is known or affordable; the rest go to
-        // the worker.
         // Each side the rest names, held once.
         let mut rested: HashMap<usize, u32> = HashMap::new();
+        // Each pair's score, where it is known or affordable; the rest go to
+        // the worker.
         let mut score_all = |weighed: Vec<Weighed>| -> Vec<(u64, usize, usize)> {
             let mut scored = Vec::new();
             for pair in weighed {
                 let mut list = |differ: Option<u64>| {
-                    if self.unscored.borrow().len() >= rename::LISTED_MAX {
-                        // A walk with no worker has nothing to hand the rest to.
-                        if self.listing.get() || differ.is_some() {
-                            self.pairs_unlisted.set(true);
-                        } else if listed.insert(pair.key) {
-                            let homes = homes.get_or_insert_with(|| {
-                                (self.repo().git_dir().to_owned(), self.lfs_store())
-                            });
-                            let sources =
-                                self.pair_sources(&changes[pair.from], &changes[pair.to], homes);
-                            let mut rest = self.rest.borrow_mut();
-                            let before = *rested
-                                .entry(pair.from)
-                                .or_insert_with(|| rest.side(sources.before));
-                            let after = *rested
-                                .entry(pair.to)
-                                .or_insert_with(|| rest.side(sources.after));
-                            rest.push(pair.key, before, after);
-                        }
-                    } else if listed.insert(pair.key) {
-                        let homes = homes.get_or_insert_with(|| {
-                            (self.repo().git_dir().to_owned(), self.lfs_store())
-                        });
+                    let full = self.unscored.borrow().len() >= rename::LISTED_MAX;
+                    // Past the listing, only what the record still has room
+                    // for, and only for a worker to hand it to.
+                    let rests = full
+                        && !self.listing.get()
+                        && differ.is_none()
+                        && self.pair_scores.borrow().len()
+                            + self.unscored.borrow().len()
+                            + self.rest.borrow().as_ref().map_or(0, rename::Rest::len)
+                            < self.pairs_kept.get();
+                    if full && !rests {
+                        self.pairs_unlisted.set(true);
+                        return;
+                    }
+                    if !listed.insert(pair.key) {
+                        return;
+                    }
+                    let homes = homes.get_or_insert_with(|| {
+                        (self.repo().git_dir().to_owned(), self.lfs_store())
+                    });
+                    let sources = self.pair_sources(&changes[pair.from], &changes[pair.to], homes);
+                    if !rests {
                         self.unscored.borrow_mut().push(rename::Candidate {
                             key: pair.key,
-                            sides: self.pair_sources(&changes[pair.from], &changes[pair.to], homes),
+                            sides: sources,
                             differ_score: differ,
                         });
+                        return;
                     }
+                    let mut rest = self.rest.borrow_mut();
+                    let rest = rest.get_or_insert_with(rename::Rest::default);
+                    let before = *rested
+                        .entry(pair.from)
+                        .or_insert_with(|| rest.side(sources.before));
+                    let after = *rested
+                        .entry(pair.to)
+                        .or_insert_with(|| rest.side(sources.after));
+                    rest.push(pair.key, before, after);
                 };
                 let known = self
                     .pair_scores
@@ -865,9 +875,7 @@ impl Worktree {
                     Some(score) => score,
                     // Past what the scores hold with those listed, a new score
                     // would evict another.
-                    None if self.pair_scores.borrow().len()
-                        + self.unscored.borrow().len()
-                        + self.rest.borrow().len()
+                    None if self.pair_scores.borrow().len() + self.unscored.borrow().len()
                         >= self.pairs_kept.get() =>
                     {
                         self.room_wanted.set(true);
@@ -1095,7 +1103,7 @@ impl Worktree {
         drop(scores);
         self.pair_budget.set(self.walk_budget(rename::FRAME_BUDGET));
         self.unscored.borrow_mut().clear();
-        self.rest.take();
+        self.rest.replace(Some(rename::Rest::default()));
         self.sides_left.set(false);
         self.room_wanted.set(false);
         self.pairs_unlisted.set(false);
@@ -1127,7 +1135,7 @@ impl Worktree {
         self.unscored.borrow().clone()
     }
 
-    pub(crate) fn take_rest(&self) -> rename::Rest {
+    pub(crate) fn take_rest(&self) -> Option<rename::Rest> {
         self.rest.take()
     }
 

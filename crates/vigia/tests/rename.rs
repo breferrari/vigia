@@ -546,6 +546,65 @@ fn held_pairs_sent_later() {
     assert_eq!(drain(&mut pictures), offered, "a held pair was never sent");
 }
 
+#[test]
+fn room_freed_by_answers() {
+    // A small record holds the scores of files since replaced, so the next
+    // event's walk stops listing for room. Its answers fill the record, and
+    // only another walk makes room for the pairs it could not list.
+    const KEPT: usize = 400;
+    let scratch = unrelated("rename-room-answers", 16);
+    let worktree = scratch.worktree();
+    worktree.keep_pairs(KEPT);
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let mut pictures = pictures();
+    settle(&mut frame, &mut pictures);
+    for n in 0..16 {
+        std::fs::remove_file(scratch.path_of(&format!("new/{n:04}.txt"))).expect("remove");
+    }
+    for n in 0..20 {
+        scratch.write(
+            &format!("other/{n:04}.txt"),
+            format!("{n} a file unlike the others\n").repeat(60 + n),
+        );
+    }
+    frame.advance().expect("advance");
+    assert!(frame.pairs_unlisted(), "the walk listed every pair");
+    settle(&mut frame, &mut pictures);
+    assert!(
+        !frame.pairs_unlisted(),
+        "pairs were left unlisted with no event to list them"
+    );
+}
+
+/// What the pane does with no event, until the worker is done and no wake is
+/// armed: its settle wake, and the worker's answers.
+fn settle(frame: &mut vigia_core::Frame<'_>, pictures: &mut Pictures) {
+    let ceiling = support::ceiling(support::budget(Duration::from_secs(60)));
+    let began = Instant::now();
+    loop {
+        assert!(began.elapsed() < ceiling, "the pane never settled");
+        if let Some(wait) = frame.settles_in(std::time::SystemTime::now()) {
+            std::thread::sleep(wait);
+            frame
+                .advance_if_settled(std::time::SystemTime::now())
+                .expect("advance");
+        }
+        pictures.score_pairs(frame);
+        let found = pictures.found_pairs();
+        if found.is_empty() {
+            if pictures.pairs_waiting() == 0
+                && frame.settles_in(std::time::SystemTime::now()).is_none()
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            continue;
+        }
+        pictures.pair(frame, found).expect("pair");
+    }
+}
+
 /// What one event cost, once the worker has answered every pair it was sent.
 #[derive(Debug)]
 struct Walked {
