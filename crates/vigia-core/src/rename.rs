@@ -139,7 +139,13 @@ impl Rest {
             .pointers
             .iter()
             .filter_map(|(stamp, path)| {
-                let read = std::fs::read(path).ok()?;
+                use std::io::Read as _;
+                let mut read = Vec::new();
+                std::fs::File::open(path)
+                    .ok()?
+                    .take(crate::picture::POINTER_MAX as u64)
+                    .read_to_end(&mut read)
+                    .ok()?;
                 Some((*stamp, crate::picture::lfs_oid(&read).is_some()))
             })
             .collect();

@@ -689,7 +689,7 @@ impl<'w> Frame<'w> {
     }
 
     /// File the sizes the worker read for the sides a walk handed on; whether
-    /// there were any, and so whether a walk would show more.
+    /// any was new, and so whether a walk would show more.
     pub fn learn_sides(&mut self, found: crate::SideSizes) -> bool {
         self.worktree.learn_sides(found)
     }

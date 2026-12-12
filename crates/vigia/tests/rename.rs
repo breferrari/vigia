@@ -452,7 +452,7 @@ fn misfit(name: &str, removed: usize, added: usize) -> Scratch {
     }
     scratch.commit_all("initial");
     for n in 0..removed {
-        std::fs::remove_file(scratch.path_of(&format!("old/{n:04}.txt"))).expect("remove");
+        scratch.remove(&format!("old/{n:04}.txt"));
     }
     for n in 0..added {
         scratch.write(

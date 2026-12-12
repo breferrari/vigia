@@ -1187,22 +1187,11 @@ impl Worktree {
         self.sides_handed.set(true);
     }
 
-    /// File the sizes the worker read; whether there were any.
+    /// File the sizes the worker read; whether any was new.
     pub(crate) fn learn_sides(&self, found: rename::SideSizes) -> bool {
-        let learned = !found.is_empty();
-        // Cleared whole when they will not fit: the next walk sizes again
-        // what it held, within the room its own sides need.
-        let mut sizes = self.blob_sizes.borrow_mut();
-        if sizes.len() + found.blobs.len() > SIDES_KEPT {
-            sizes.clear();
-        }
-        sizes.extend(found.blobs);
-        let mut pointers = self.worktree_pointers.borrow_mut();
-        if pointers.len() + found.pointers.len() > SIDES_KEPT {
-            pointers.clear();
-        }
-        pointers.extend(found.pointers);
-        learned
+        let blobs = keep_sides(&self.blob_sizes, found.blobs);
+        let pointers = keep_sides(&self.worktree_pointers, found.pointers);
+        blobs || pointers
     }
 
     /// File a score the picture worker found.
@@ -3132,6 +3121,24 @@ const PAIRS_KEPT: usize = 131_072;
 
 /// The most blob sizes kept, one per side rather than per pair.
 const SIDES_KEPT: usize = 4096;
+
+/// File `found` in `cache`, cleared whole first when they will not fit: the
+/// next walk sizes again what it held, within the room its own sides need.
+/// Whether any was new.
+fn keep_sides<K: Eq + std::hash::Hash, V>(
+    cache: &RefCell<HashMap<K, V>>,
+    found: Vec<(K, V)>,
+) -> bool {
+    let mut cache = cache.borrow_mut();
+    if cache.len() + found.len() > SIDES_KEPT {
+        cache.clear();
+    }
+    let mut new = false;
+    for (key, value) in found {
+        new |= cache.insert(key, value).is_none();
+    }
+    new
+}
 
 /// The most walks a frame of `files` changes takes to size every side, and
 /// to list every pair for the worker, before it goes quiet, when no score
