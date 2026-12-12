@@ -23,6 +23,7 @@
 #                           unless the PR also carries a real note, as a squash
 #                           of a release PR with follow-up commits does.
 #   Release-note: <text>    written as it stands. The PR must carry `release`.
+#                           Written once when the PR repeats it.
 #   subject, `release`      written, minus the tracker's trailing `(#n)`.
 #   subject, `internal`     skipped.
 #   subject, neither        fail, naming the PR. Unlabelled is an error, not a
@@ -185,7 +186,15 @@ decided=$(printf '%s\n' "$records" | awk -v noted="$noted," -v replaced="$replac
                 bad = 1
                 next
             }
-            print "keep:" strip(note)
+            # A squash keeps the body of every commit, so a note that two
+            # commits of one pull request carry arrives twice.
+            kept = strip(note)
+            if ((who, kept) in written) {
+                print "::notice::skipped, repeated note: " who
+                next
+            }
+            written[who, kept] = 1
+            print "keep:" kept
             next
         }
         if (internal) {
