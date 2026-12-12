@@ -1306,7 +1306,7 @@ impl Worktree {
             if other == head {
                 continue;
             }
-            if let Ok(base) = repo.merge_base(head, other) {
+            if let Ok(Some(base)) = repo.merge_base(head, other) {
                 return Ok((base.detach(), named));
             }
         }
@@ -2698,7 +2698,7 @@ impl Iterator for Inner {
                             ..
                         } => (
                             path_of(source_dirwalk_entry.rela_path.as_ref()),
-                            Some(*source_dirwalk_entry_id),
+                            *source_dirwalk_entry_id,
                         ),
                     };
                     let kind = if *copy {

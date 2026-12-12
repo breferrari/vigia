@@ -405,11 +405,9 @@ vigia2's lane:
 | | Task | Issue |
 |---|---|---|
 | ⬜ | Fuzz every decoder and parser that reads repository content **Found by the standards review, 2026-10-20; first in this phase** **Moved from Phase 12: two pull requests** | [#677](https://github.com/breferrari/vigia/issues/677) |
-| ⬜ | Test the diff engine against git with generated changes **Found by the standards review, 2026-10-20** **Moved from Phase 13: before any Phase 11 engine change** | [#681](https://github.com/breferrari/vigia/issues/681) |
+| ✅ | Test the diff engine against git with generated changes **Found by the standards review, 2026-10-20** **Moved from Phase 13: before any Phase 11 engine change** | [#681](https://github.com/breferrari/vigia/issues/681) |
 | ⬜ | Decide whether gix status gets a seam **Ruled 2026-10-20, reader: build the seam, pure moves plus a contract per call and no trait** **Moved from Phase 13** | [#74](https://github.com/breferrari/vigia/issues/74) |
 | ⬜ | Publish to crates.io by trusted publishing and delete the registry token **Moved from Phase 14: needs the reader to register on crates.io** | [#141](https://github.com/breferrari/vigia/issues/141) |
-
-#700 (gix 0.89) is held on #74, then reviewed against the seam.
 
 ## Phase 11 — off the paint
 

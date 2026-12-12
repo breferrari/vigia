@@ -951,7 +951,7 @@ fn lfs_attributes(repo: &gix::Repository, workdir: &Path, named: Option<&Path>) 
     index.entries().iter().any(|entry| {
         let path = entry.path(&index);
         (path == ".gitattributes" || path.ends_with(b"/.gitattributes"))
-            && names_lfs(&workdir.join(gix::path::from_bstr(path)))
+            && gix::path::from_bstr(path).is_ok_and(|path| names_lfs(&workdir.join(path)))
     })
 }
 

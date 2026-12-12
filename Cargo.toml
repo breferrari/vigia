@@ -52,9 +52,9 @@ vigia-core = { path = "crates/vigia-core", version = "1.2.3" }
 # `default-features = false` is deliberate. gix's defaults pull in credentials,
 # mailmap, blame, worktree-archive and worktree-mutation, none of which a
 # read-only monitor uses, and all of which cost startup against I7.
-gix = { version = "0.88", default-features = false, features = [
+gix = { version = "0.91", default-features = false, features = [
     "status",
-    "max-performance-safe",
+    "max-performance",
     "sha1",
     # `merge_base` and `rev_walk`, for SPEC.md section 11.1's position. A feature
     # rather than a crate: `gix-revision` is already compiled beneath `status`,
