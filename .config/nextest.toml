@@ -1,6 +1,6 @@
 # A hung test is killed rather than holding the run until GitHub's six-hour job
-# limit. 120s is 2.2x the slowest test measured on any CI runner, 53.7s for
-# `oracle_crlf` on a slow Windows runner, less than the 2.5x it was set at.
+# limit. 120s is 2.0x the slowest test measured on any CI runner, 59.0s for
+# `fork_parses_as_upstream` on Windows, less than the 2.5x it was set at.
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 4 }
 
@@ -13,7 +13,7 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 fail-fast = false
 slow-timeout = { period = "30s", terminate-after = 4 }
 
-# For mutation runs, where a hang is the kill: 90s, 1.7x the slowest test, so a
+# For mutation runs, where a hang is the kill: 90s, 1.5x the slowest test, so a
 # correct test on a loaded runner is not cut short.
 [profile.mutants]
 fail-fast = true
