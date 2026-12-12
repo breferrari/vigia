@@ -682,6 +682,18 @@ impl<'w> Frame<'w> {
         self.worktree.take_rest()
     }
 
+    /// Hand the sides a walk cannot afford to size to whoever takes
+    /// [`Frame::take_rest`], from the next walk on, in place of settle walks.
+    pub fn hand_sides(&self) {
+        self.worktree.hand_sides();
+    }
+
+    /// File the sizes the worker read for the sides a walk handed on; whether
+    /// there were any, and so whether a walk would show more.
+    pub fn learn_sides(&mut self, found: crate::SideSizes) -> bool {
+        self.worktree.learn_sides(found)
+    }
+
     /// Whether this frame had more pairs for the worker than it handed on,
     /// which only a walk with no worker, or a full record, leaves.
     pub fn pairs_unlisted(&self) -> bool {

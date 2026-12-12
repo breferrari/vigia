@@ -4,6 +4,8 @@
 #[path = "../../vigia-core/tests/support/mod.rs"]
 mod support;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use ratatui_image::picker::Picker;
@@ -428,7 +430,7 @@ fn listing_walks_once() {
         "the worker answered {} pairs, within one walk's listing",
         walked.answered
     );
-    assert_eq!(walked.paired, 0, "answers walked again: {walked:?}");
+    assert_eq!(walked.after_answers, 0, "answers walked again: {walked:?}");
     assert_eq!(walked.walks, 1, "one event walked: {walked:?}");
 }
 
@@ -438,9 +440,118 @@ fn listing_walks_once() {
 fn listing_walks_large() {
     let walked = walks_after_event("rename-listing-walks-large", 1_000);
     eprintln!("one event at 1,000 by 1,000: {walked:?}");
+    assert!(walked.walks <= 3, "one event walked: {walked:?}");
+}
+
+/// `removed` small files and `added` large ones: sizes git never pairs, so a
+/// walk only sizes them.
+fn misfit(name: &str, removed: usize, added: usize) -> Scratch {
+    let scratch = Scratch::new(name);
+    for n in 0..removed {
+        scratch.write(&format!("old/{n:04}.txt"), format!("{n} small\n"));
+    }
+    scratch.commit_all("initial");
+    for n in 0..removed {
+        std::fs::remove_file(scratch.path_of(&format!("old/{n:04}.txt"))).expect("remove");
+    }
+    for n in 0..added {
+        scratch.write(
+            &format!("new/{n:04}.txt"),
+            format!("{n} large\n").repeat(600),
+        );
+    }
+    scratch
+}
+
+#[test]
+fn sizing_walks_flat() {
+    // The sides a frame cannot afford to size go to the worker in one batch.
+    let small = walks_after(&misfit("rename-sizing-small", 100, 100), 200);
+    let large = walks_after(&misfit("rename-sizing-large", 400, 400), 800);
+    assert!(large.walks <= 3, "one event walked: {large:?}");
+    assert_eq!(large.settled, 0, "a settle walk sized sides: {large:?}");
+    assert_eq!(
+        small.walks, large.walks,
+        "walks grew with sides: {small:?} then {large:?}"
+    );
+}
+
+/// More removed files than the size caches hold.
+const PAST_CACHE: usize = 4_200;
+
+#[test]
+fn sizing_past_cache() {
+    // Sides past the caches' room wait for the next event, with no wake owed.
+    let scratch = misfit("rename-sizing-past-cache", PAST_CACHE, 1);
+    let walked = walks_after(&scratch, PAST_CACHE + 1);
+    assert!(walked.walks <= 3, "one event walked: {walked:?}");
+}
+
+#[test]
+fn sizes_before_pairs() {
+    // A walk's sides are sized before the pairs it listed are scored: the
+    // walk that shows them waits on the sizes.
+    let scratch = unrelated("rename-sizes-first", 100);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut pictures = pictures();
+    frame.hand_sides();
+    frame.advance().expect("advance");
+    pictures.score_pairs(&frame);
+    assert_eq!(pictures.sides_waiting(), 1, "the walk handed on no sides");
+    assert!(pictures.pairs_waiting() > 0, "the walk handed on no pairs");
+    let ceiling = support::ceiling(support::budget(Duration::from_secs(60)));
+    let began = Instant::now();
+    while pictures.sides_waiting() > 0 {
+        assert!(began.elapsed() < ceiling, "no sizes after {ceiling:?}");
+        let _ = pictures.found_pairs();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(
+        pictures.scored_before_sizes(),
+        0,
+        "pairs were scored ahead of the sizes sent with them"
+    );
+}
+
+#[test]
+fn unreadable_side_quiet() {
+    // Sides past a frame's sizing whose headers cannot be read, more than a
+    // frame reads: the worker's answer for them wakes nothing, and no walk
+    // follows.
+    let scratch = misfit("rename-sizing-unreadable", 80, 1);
+    for n in 40..80 {
+        scratch.point_at_a_missing_blob(&format!("old/{n:04}.txt"));
+    }
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let woken = Arc::clone(&wakes);
+    let mut pictures = Pictures::new(
+        Inks {
+            canvas: (0, 0, 0),
+            changed: (255, 0, 0),
+        },
+        Picker::halfblocks(),
+        Box::new(move || {
+            woken.fetch_add(1, Ordering::Relaxed);
+        }),
+    );
+    frame.hand_sides();
+    frame.advance().expect("advance");
+    let walked = settle(&mut frame, &mut pictures);
+    assert!(walked.walks <= 3, "one event walked: {walked:?}");
+    let (walks, woke) = (frame.stats().walks, wakes.load(Ordering::Relaxed));
+    std::thread::sleep(Duration::from_millis(200));
+    let found = pictures.found_pairs();
     assert!(
-        walked.walks - walked.settled <= 2,
-        "one event walked: {walked:?}"
+        !pictures.pair(&mut frame, found).expect("pair"),
+        "a walk followed with no event"
+    );
+    assert_eq!(
+        (frame.stats().walks, wakes.load(Ordering::Relaxed)),
+        (walks, woke),
+        "the pane was woken or walked for a side it cannot read"
     );
 }
 
@@ -580,29 +691,41 @@ fn room_freed_by_answers() {
 
 /// What the pane does with no event, until the worker is done and no wake is
 /// armed: its settle wake, and the worker's answers.
-fn settle(frame: &mut vigia_core::Frame<'_>, pictures: &mut Pictures) {
-    let ceiling = support::ceiling(support::budget(Duration::from_secs(60)));
+fn settle(frame: &mut vigia_core::Frame<'_>, pictures: &mut Pictures) -> Walked {
+    let ceiling = support::ceiling(support::budget(Duration::from_secs(600)));
     let began = Instant::now();
+    let (mut answered, mut settled, mut after_answers) = (0, 0, 0);
     loop {
-        assert!(began.elapsed() < ceiling, "the pane never settled");
+        assert!(
+            began.elapsed() < ceiling,
+            "the pane never settled: {settled} settle walks, {after_answers} walks after answers"
+        );
         if let Some(wait) = frame.settles_in(std::time::SystemTime::now()) {
             std::thread::sleep(wait);
             frame
                 .advance_if_settled(std::time::SystemTime::now())
                 .expect("advance");
+            settled += 1;
         }
         pictures.score_pairs(frame);
         let found = pictures.found_pairs();
-        if found.is_empty() {
-            if pictures.pairs_waiting() == 0
-                && frame.settles_in(std::time::SystemTime::now()).is_none()
-            {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(2));
+        answered += found.len();
+        if pictures.pair(frame, found).expect("pair") {
+            after_answers += 1;
             continue;
         }
-        pictures.pair(frame, found).expect("pair");
+        if pictures.pairs_waiting() == 0
+            && pictures.sides_waiting() == 0
+            && frame.settles_in(std::time::SystemTime::now()).is_none()
+        {
+            return Walked {
+                walks: frame.stats().walks,
+                settled,
+                after_answers,
+                answered,
+            };
+        }
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 
@@ -613,68 +736,28 @@ struct Walked {
     walks: u64,
     /// Walks made by the settle wake.
     settled: u64,
-    /// Walks made by `Pictures::pair`.
-    paired: u64,
+    /// Walks made by `Pictures::pair`, on scores or sizes.
+    after_answers: u64,
     /// Scores the worker sent back.
     answered: usize,
 }
 
 /// `side` unrelated text files removed and as many added, then what the pane
-/// does with no further event until nothing is left to do: its settle wake,
-/// and the worker's answers. No wake is left armed at the end.
+/// does with no further event: see [`walks_after`].
 fn walks_after_event(name: &str, side: usize) -> Walked {
-    let scratch = unrelated(name, side);
+    walks_after(&unrelated(name, side), 2 * side)
+}
+
+/// What the pane does after the event that left `scratch` as it is, as
+/// [`settle`] counts it. The `files` changed are listed unpaired.
+fn walks_after(scratch: &Scratch, files: usize) -> Walked {
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
+    let mut pictures = pictures();
+    // As a pane already open when the event comes.
+    frame.hand_sides();
     frame.advance().expect("advance");
-    let mut pictures = Pictures::new(
-        Inks {
-            canvas: (0, 0, 0),
-            changed: (255, 0, 0),
-        },
-        Picker::halfblocks(),
-        Box::new(|| {}),
-    );
-    let ceiling = support::ceiling(support::budget(Duration::from_secs(600)));
-    let began = Instant::now();
-    let (mut answered, mut settled, mut paired) = (0, 0, 0);
-    loop {
-        assert!(
-            began.elapsed() < ceiling,
-            "the worker was not done after {ceiling:?}: {settled} settle walks, {paired} paired walks"
-        );
-        if let Some(wait) = frame.settles_in(std::time::SystemTime::now()) {
-            std::thread::sleep(wait);
-            frame
-                .advance_if_settled(std::time::SystemTime::now())
-                .expect("advance");
-            settled += 1;
-        }
-        pictures.score_pairs(&frame);
-        let found = pictures.found_pairs();
-        if found.is_empty() {
-            if pictures.pairs_waiting() == 0
-                && frame.settles_in(std::time::SystemTime::now()).is_none()
-            {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(2));
-            continue;
-        }
-        answered += found.len();
-        if pictures.pair(&mut frame, found).expect("pair") {
-            paired += 1;
-        }
-    }
-    assert_eq!(
-        frame.files().len(),
-        2 * side,
-        "the fixture paired something"
-    );
-    Walked {
-        walks: frame.stats().walks,
-        settled,
-        paired,
-        answered,
-    }
+    let walked = settle(&mut frame, &mut pictures);
+    assert_eq!(frame.files().len(), files, "the fixture paired something");
+    walked
 }
