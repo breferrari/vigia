@@ -228,11 +228,10 @@ impl Worktree {
         origin: Origin,
         options: ChangeOptions<'h>,
     ) -> Result<Changes<'h>> {
-        let listing = self.listing.replace(true);
-        self.renew_pair_budget();
-        let walk = self.walk_of(origin, options);
-        self.listing.set(listing);
-        walk
+        self.whole(|| {
+            self.renew_pair_budget();
+            self.walk_of(origin, options)
+        })
     }
 
     /// [`Worktree::changes_of`] on the budget already set, for a frame's walks.
@@ -464,6 +463,7 @@ impl Worktree {
     }
 
     /// How many changes one comparison holds, without keeping any of them.
+    /// Moved files are paired as [`Worktree::changes_of`] pairs them.
     ///
     /// Takes the pattern alone rather than the whole options struct, because this
     /// forces rename tracking on and a caller able to turn it off here would be
@@ -473,8 +473,22 @@ impl Worktree {
     ///
     /// `gix` cannot walk the worktree's status.
     pub fn count_of(&self, origin: Origin, hide: Option<&Hidden>) -> Result<Counted> {
-        // Its own rename budget, and the frame's pairs left as they were.
-        let budget = self.pair_budget.replace(rename::FRAME_BUDGET);
+        self.whole(|| self.count_on(rename::LISTING_BUDGET, origin, hide))
+    }
+
+    /// [`Worktree::count_of`] on a frame's budget, for the pane's paint.
+    ///
+    /// # Errors
+    ///
+    /// `gix` cannot walk the worktree's status.
+    #[doc(hidden)]
+    pub fn count_framed(&self, origin: Origin, hide: Option<&Hidden>) -> Result<Counted> {
+        self.count_on(rename::FRAME_BUDGET, origin, hide)
+    }
+
+    /// A count on `budget`, with the frame's pairs left as they were.
+    fn count_on(&self, budget: u64, origin: Origin, hide: Option<&Hidden>) -> Result<Counted> {
+        let budget = self.pair_budget.replace(budget);
         let unscored = self.unscored.take();
         let left = (
             self.sides_left.get(),
@@ -1005,9 +1019,12 @@ impl Worktree {
         }
     }
 
-    /// Whether the next walks are the notes listing's.
-    pub(crate) fn set_listing(&self, listing: bool) {
+    /// `walk` on the listing's budgets, for a caller with no worker.
+    pub(crate) fn whole<T>(&self, walk: impl FnOnce() -> T) -> T {
+        let listing = self.listing.replace(true);
+        let walked = walk();
         self.listing.set(listing);
+        walked
     }
 
     /// `frame`, or the listing's budget in the listing's walk.
@@ -1284,11 +1301,10 @@ impl Worktree {
         standing: &Standing,
         options: ChangeOptions<'h>,
     ) -> Result<Changes<'h>> {
-        let listing = self.listing.replace(true);
-        self.renew_pair_budget();
-        let walk = self.walk_at(standing, options);
-        self.listing.set(listing);
-        walk
+        self.whole(|| {
+            self.renew_pair_budget();
+            self.walk_at(standing, options)
+        })
     }
 
     /// [`Worktree::changes_at`] on the budget already set, for a frame's walks.

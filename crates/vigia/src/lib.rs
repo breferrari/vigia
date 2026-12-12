@@ -2308,7 +2308,7 @@ impl Shell {
             self.screen.files == 0 && !self.app.staged() && frame.is_live(),
             || {
                 worktree
-                    .count_of(vigia_core::Origin::Staged, self.hide.as_ref())
+                    .count_framed(vigia_core::Origin::Staged, self.hide.as_ref())
                     .unwrap_or_default()
             },
         );
@@ -2996,7 +2996,7 @@ mod tests {
         let shipped = source.split("#[cfg(test)]").next().expect("split");
         assert_eq!(
             shipped
-                .matches("count_of(vigia_core::Origin::Staged")
+                .matches("count_framed(vigia_core::Origin::Staged")
                 .count(),
             1,
             "the staged count is called outside `elsewhere_of`"
