@@ -1820,9 +1820,22 @@ fn lfs_unreadable_quiet() {
         walks += 1;
     }
     let owed = frame.settles_in(std::time::SystemTime::now());
+    let at = frame
+        .files()
+        .iter()
+        .position(|change| change.path == "b.png")
+        .expect("b.png is listed");
+    let unreadable = frame
+        .diff(at)
+        .map(|(_, diff)| diff.unreadable.clone())
+        .expect("a diff");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
     assert!(
         owed.is_none(),
         "after {walks} walks the frame still owes a wake in {owed:?}: an idle pane walks flat out"
+    );
+    assert!(
+        unreadable.is_some(),
+        "the file the pane cannot read draws no reason"
     );
 }
