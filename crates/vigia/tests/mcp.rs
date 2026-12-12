@@ -2002,3 +2002,27 @@ fn listing_pairs_large_lfs_move() {
         "the listing saw the move as a removal and an addition: {note}"
     );
 }
+
+#[test]
+fn listing_past_budget() {
+    // A move whose two sides together are past what the listing's walk may
+    // read: the call still answers, with the move as a removal and an addition.
+    let rig = Rig::new("mcp-past-budget");
+    let line = "a line of a file larger than the listing reads\n";
+    let text = line.repeat(40 * 1024 * 1024 / line.len());
+    rig.scratch.write("a.txt", &text);
+    rig.scratch.commit_all("large");
+    fs::remove_file(rig.scratch.path_of("a.txt")).expect("remove");
+    rig.scratch
+        .write("moved/a.txt", format!("{text}one more line\n"));
+    rig.store
+        .put(&pinned("past-1", "a.txt", Side::Old, 1, line.trim_end()))
+        .expect("the pane writes");
+    let mut server = rig.server();
+    let document = document(&mut server, false);
+    let note = note_named(&document, "past-1");
+    assert_eq!(
+        note["current_path"], "a.txt",
+        "the listing read past its budget: {note}"
+    );
+}
