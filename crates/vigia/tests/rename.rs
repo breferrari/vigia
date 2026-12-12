@@ -279,7 +279,7 @@ fn finish_unprompted(name: &str, staged: bool) {
 #[test]
 fn unlisted_pairs_listed_later() {
     // More unrelated pairs than a frame lists, each cheaper than the one real
-    // rename, so the rename is listed only once the worker has answered them.
+    // rename, so the rename goes to the worker past the listing.
     let scratch = Scratch::new("rename-unlisted");
     for n in 0..17 {
         scratch.write(&format!("old/{n:02}.bin"), noise(200 + n, 260 * 1024));
@@ -296,6 +296,11 @@ fn unlisted_pairs_listed_later() {
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
+    assert_eq!(
+        frame.unscored_pairs().len(),
+        256,
+        "the frame listed every pair"
+    );
     let mut pictures = Pictures::new(
         Inks {
             canvas: (0, 0, 0),
@@ -313,7 +318,7 @@ fn unlisted_pairs_listed_later() {
                     }
         })
     };
-    let (mut unlisted, began) = (false, Instant::now());
+    let began = Instant::now();
     while !moved(&frame) {
         assert!(
             began.elapsed() < Duration::from_secs(30),
@@ -326,14 +331,11 @@ fn unlisted_pairs_listed_later() {
                 .advance_if_settled(std::time::SystemTime::now())
                 .expect("advance");
         }
-        unlisted |= frame.pairs_unlisted();
         pictures.score_pairs(&frame);
         std::thread::sleep(Duration::from_millis(5));
         let found = pictures.found_pairs();
         pictures.pair(&mut frame, found).expect("pair");
-        unlisted |= frame.pairs_unlisted();
     }
-    assert!(unlisted, "no frame had more pairs than it listed");
 }
 
 #[test]
@@ -441,6 +443,109 @@ fn listing_walks_large() {
     );
 }
 
+/// `side` unrelated text files removed, and as many added.
+fn unrelated(name: &str, side: usize) -> Scratch {
+    let scratch = Scratch::new(name);
+    let body = |seed: usize| -> String {
+        (0..120)
+            .map(|line| format!("{seed:04} {line:03} {}\n", "x".repeat(seed % 7 + line % 5)))
+            .collect()
+    };
+    for n in 0..side {
+        scratch.write(&format!("old/{n:04}.txt"), body(n));
+    }
+    scratch.commit_all("initial");
+    for n in 0..side {
+        std::fs::remove_file(scratch.path_of(&format!("old/{n:04}.txt"))).expect("remove");
+        scratch.write(&format!("new/{n:04}.txt"), body(side + n * 13));
+    }
+    scratch
+}
+
+fn pictures() -> Pictures {
+    Pictures::new(
+        Inks {
+            canvas: (0, 0, 0),
+            changed: (255, 0, 0),
+        },
+        Picker::halfblocks(),
+        Box::new(|| {}),
+    )
+}
+
+/// Take scores until none is waiting, with no walk and no event; how many.
+fn drain(pictures: &mut Pictures) -> usize {
+    let ceiling = support::ceiling(support::budget(Duration::from_secs(60)));
+    let (began, mut answered) = (Instant::now(), 0);
+    while pictures.pairs_waiting() > 0 {
+        assert!(
+            began.elapsed() < ceiling,
+            "{} pairs still waiting after {ceiling:?}",
+            pictures.pairs_waiting()
+        );
+        answered += pictures.found_pairs().len();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    answered
+}
+
+#[test]
+fn superseded_rest_dropped() {
+    // The tree is put back while the worker scores a walk's rest: the next
+    // walk hands on nothing, and nothing of the old rest is left queued.
+    let scratch = unrelated("rename-rest-superseded", 100);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let mut pictures = pictures();
+    pictures.score_pairs(&frame);
+    let sent = pictures.pairs_waiting();
+    assert!(sent > 1_000, "the walk handed on {sent} pairs");
+    scratch.git(&["checkout", "-q", "--", "."]);
+    scratch.git(&["clean", "-qfd"]);
+    frame.advance().expect("advance");
+    assert!(frame.files().is_empty(), "the tree is not back");
+    pictures.score_pairs(&frame);
+    let answered = drain(&mut pictures);
+    assert!(
+        answered < sent,
+        "every pair of the old rest was scored: {answered} of {sent}"
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        pictures.found_pairs().is_empty(),
+        "a score of the old rest landed after it was dropped"
+    );
+}
+
+#[test]
+fn held_pairs_sent_later() {
+    // Three sources, one worker, more pairs together than the record holds:
+    // the worker never holds more, and the rest go as answers make room.
+    const KEPT: usize = 300;
+    let scratches: Vec<Scratch> = (0..3)
+        .map(|n| unrelated(&format!("rename-held-{n}"), 16))
+        .collect();
+    let worktrees: Vec<_> = scratches.iter().map(Scratch::worktree).collect();
+    let mut pictures = pictures();
+    let mut offered = 0;
+    for worktree in &worktrees {
+        worktree.keep_pairs(KEPT);
+        let mut frame = worktree.frame();
+        frame.advance().expect("advance");
+        offered += frame.unscored_pairs().len();
+        pictures.score_pairs(&frame);
+        assert!(
+            pictures.pairs_waiting() - pictures.pairs_held() <= KEPT,
+            "the worker holds {} pairs, past the record's {KEPT}",
+            pictures.pairs_waiting() - pictures.pairs_held()
+        );
+    }
+    assert!(offered > KEPT, "the sources offered {offered} pairs");
+    assert!(pictures.pairs_held() > 0, "nothing was held back");
+    assert_eq!(drain(&mut pictures), offered, "a held pair was never sent");
+}
+
 /// What one event cost, once the worker has answered every pair it was sent.
 #[derive(Debug)]
 struct Walked {
@@ -458,20 +563,7 @@ struct Walked {
 /// does with no further event until nothing is left to do: its settle wake,
 /// and the worker's answers. No wake is left armed at the end.
 fn walks_after_event(name: &str, side: usize) -> Walked {
-    let scratch = Scratch::new(name);
-    let body = |seed: usize| -> String {
-        (0..120)
-            .map(|line| format!("{seed:04} {line:03} {}\n", "x".repeat(seed % 7 + line % 5)))
-            .collect()
-    };
-    for n in 0..side {
-        scratch.write(&format!("old/{n:04}.txt"), body(n));
-    }
-    scratch.commit_all("initial");
-    for n in 0..side {
-        std::fs::remove_file(scratch.path_of(&format!("old/{n:04}.txt"))).expect("remove");
-        scratch.write(&format!("new/{n:04}.txt"), body(side + n * 13));
-    }
+    let scratch = unrelated(name, side);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     frame.advance().expect("advance");

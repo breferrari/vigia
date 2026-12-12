@@ -676,8 +676,14 @@ impl<'w> Frame<'w> {
         self.worktree.unscored_pairs()
     }
 
-    /// Whether this frame had more pairs for the worker than it lists. The
-    /// next advance lists them.
+    /// The pairs past those listed that the record has room for, cheapest
+    /// first, once per walk: a second call before the next walk gets none.
+    pub fn take_rest(&self) -> crate::Rest {
+        self.worktree.take_rest()
+    }
+
+    /// Whether this frame had more pairs for the worker than it handed on,
+    /// which only a walk with no worker, or a full record, leaves.
     pub fn pairs_unlisted(&self) -> bool {
         self.worktree.pairs_unlisted()
     }

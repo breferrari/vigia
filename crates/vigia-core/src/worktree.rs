@@ -107,6 +107,8 @@ pub struct Worktree {
     listing: Cell<bool>,
     /// The pairs the last walks could not afford, for the picture worker.
     unscored: RefCell<Vec<rename::Candidate>>,
+    /// Those past [`rename::LISTED_MAX`] the record has room for, the same way.
+    rest: RefCell<rename::Rest>,
     /// Candidate bytes scored, for the tests that bound a frame.
     pair_bytes: Cell<u64>,
     /// Pairs scored, for the same.
@@ -168,6 +170,7 @@ impl Worktree {
             pair_budget: Cell::new(rename::FRAME_BUDGET),
             listing: Cell::new(false),
             unscored: RefCell::new(Vec::new()),
+            rest: RefCell::default(),
             pair_bytes: Cell::new(0),
             pairs_scored: Cell::new(0),
             side_reads: Cell::new(0),
@@ -490,6 +493,7 @@ impl Worktree {
     fn count_on(&self, budget: u64, origin: Origin, hide: Option<&Hidden>) -> Result<Counted> {
         let budget = self.pair_budget.replace(budget);
         let unscored = self.unscored.take();
+        let rest = self.rest.take();
         let left = (
             self.sides_left.get(),
             self.pairs_unlisted.get(),
@@ -498,6 +502,7 @@ impl Worktree {
         let counted = self.count_walk(origin, hide);
         self.pair_budget.set(budget);
         self.unscored.replace(unscored);
+        self.rest.replace(rest);
         self.sides_left.set(left.0);
         self.pairs_unlisted.set(left.1);
         self.room_wanted.set(left.2);
@@ -803,12 +808,31 @@ impl Worktree {
         let mut homes: Option<(PathBuf, PathBuf)> = None;
         // Each pair's score, where it is known or affordable; the rest go to
         // the worker.
+        // Each side the rest names, held once.
+        let mut rested: HashMap<usize, u32> = HashMap::new();
         let mut score_all = |weighed: Vec<Weighed>| -> Vec<(u64, usize, usize)> {
             let mut scored = Vec::new();
             for pair in weighed {
                 let mut list = |differ: Option<u64>| {
                     if self.unscored.borrow().len() >= rename::LISTED_MAX {
-                        self.pairs_unlisted.set(true);
+                        // A walk with no worker has nothing to hand the rest to.
+                        if self.listing.get() || differ.is_some() {
+                            self.pairs_unlisted.set(true);
+                        } else if listed.insert(pair.key) {
+                            let homes = homes.get_or_insert_with(|| {
+                                (self.repo().git_dir().to_owned(), self.lfs_store())
+                            });
+                            let sources =
+                                self.pair_sources(&changes[pair.from], &changes[pair.to], homes);
+                            let mut rest = self.rest.borrow_mut();
+                            let before = *rested
+                                .entry(pair.from)
+                                .or_insert_with(|| rest.side(sources.before));
+                            let after = *rested
+                                .entry(pair.to)
+                                .or_insert_with(|| rest.side(sources.after));
+                            rest.push(pair.key, before, after);
+                        }
                     } else if listed.insert(pair.key) {
                         let homes = homes.get_or_insert_with(|| {
                             (self.repo().git_dir().to_owned(), self.lfs_store())
@@ -841,7 +865,9 @@ impl Worktree {
                     Some(score) => score,
                     // Past what the scores hold with those listed, a new score
                     // would evict another.
-                    None if self.pair_scores.borrow().len() + self.unscored.borrow().len()
+                    None if self.pair_scores.borrow().len()
+                        + self.unscored.borrow().len()
+                        + self.rest.borrow().len()
                         >= self.pairs_kept.get() =>
                     {
                         self.room_wanted.set(true);
@@ -1069,6 +1095,7 @@ impl Worktree {
         drop(scores);
         self.pair_budget.set(self.walk_budget(rename::FRAME_BUDGET));
         self.unscored.borrow_mut().clear();
+        self.rest.take();
         self.sides_left.set(false);
         self.room_wanted.set(false);
         self.pairs_unlisted.set(false);
@@ -1098,6 +1125,10 @@ impl Worktree {
     /// The pairs the last walks could not afford to score.
     pub(crate) fn unscored_pairs(&self) -> Vec<rename::Candidate> {
         self.unscored.borrow().clone()
+    }
+
+    pub(crate) fn take_rest(&self) -> rename::Rest {
+        self.rest.take()
     }
 
     /// File a score the picture worker found.
