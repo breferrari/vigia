@@ -1762,6 +1762,30 @@ fn note_wins() {
     );
 }
 
+/// A note one pull request repeats is written once; two notes are both written.
+#[cfg(unix)]
+#[test]
+fn note_repeated() {
+    let records = "#30\trelease\tRelease-note: Highlights COBOL\n\
+                   #30\trelease\tRelease-note: Highlights COBOL\n\
+                   #31\trelease\tRelease-note: Pairs a large move\n\
+                   #31\trelease\tRelease-note: Sizes a deleted file\n\
+                   #32\trelease\tRelease-note: Highlights COBOL\n";
+    let (passed, left, said) = changelog_entry("repeated", "0.2.0", records, CHANGELOG_BEFORE);
+    assert!(passed, "the generator refused a repeated note:\n{said}");
+    assert_eq!(
+        bullets(&left, "0.2.0"),
+        [
+            "- Highlights COBOL",
+            "- Pairs a large move",
+            "- Sizes a deleted file",
+            "- Highlights COBOL",
+        ],
+        "a note repeated within one pull request was written twice, or a \
+         different note or another pull request's was dropped:\n{left}"
+    );
+}
+
 /// `Release-note-replaces:` drops the named pull requests' entries, keeps the
 /// rest, and fails on a number the range does not hold.
 #[cfg(unix)]
