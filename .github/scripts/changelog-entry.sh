@@ -188,12 +188,13 @@ decided=$(printf '%s\n' "$records" | awk -v noted="$noted," -v replaced="$replac
             }
             # A squash keeps the body of every commit, so a note that two
             # commits of one pull request carry arrives twice.
-            if ((who, note) in written) {
+            kept = strip(note)
+            if ((who, kept) in written) {
                 print "::notice::skipped, repeated note: " who
                 next
             }
-            written[who, note] = 1
-            print "keep:" strip(note)
+            written[who, kept] = 1
+            print "keep:" kept
             next
         }
         if (internal) {

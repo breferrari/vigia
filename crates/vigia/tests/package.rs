@@ -1766,23 +1766,30 @@ fn note_wins() {
 #[cfg(unix)]
 #[test]
 fn note_repeated() {
-    let records = "#30\trelease\tRelease-note: Highlights COBOL\n\
-                   #30\trelease\tRelease-note: Highlights COBOL\n\
+    let records = "#807\trelease\tRelease-note: Highlights COBOL, CUE, Caddyfile and JCL, and colours async and await in Rust as keywords.\n\
+                   #807\trelease\tRelease-note: Highlights COBOL, CUE, Caddyfile and JCL, and colours async and await in Rust as keywords.\n\
                    #31\trelease\tRelease-note: Pairs a large move\n\
                    #31\trelease\tRelease-note: Sizes a deleted file\n\
-                   #32\trelease\tRelease-note: Highlights COBOL\n";
+                   #32\trelease\tRelease-note: Highlights COBOL, CUE, Caddyfile and JCL, and colours async and await in Rust as keywords.\n\
+                   #33\trelease\tRelease-note: Lists a moved file (#9)\n\
+                   #33\trelease\tRelease-note: Lists a moved file\n";
     let (passed, left, said) = changelog_entry("repeated", "0.2.0", records, CHANGELOG_BEFORE);
     assert!(passed, "the generator refused a repeated note:\n{said}");
     assert_eq!(
         bullets(&left, "0.2.0"),
         [
-            "- Highlights COBOL",
+            "- Highlights COBOL, CUE, Caddyfile and JCL, and colours async and await in Rust as keywords.",
             "- Pairs a large move",
             "- Sizes a deleted file",
-            "- Highlights COBOL",
+            "- Highlights COBOL, CUE, Caddyfile and JCL, and colours async and await in Rust as keywords.",
+            "- Lists a moved file",
         ],
         "a note repeated within one pull request was written twice, or a \
          different note or another pull request's was dropped:\n{left}"
+    );
+    assert!(
+        said.contains("skipped, repeated note: #807"),
+        "the log does not name the pull request whose note repeated:\n{said}"
     );
 }
 
