@@ -667,10 +667,7 @@ impl<'w> Frame<'w> {
     ///
     /// The status walk fails.
     pub fn advance_whole(&mut self) -> Result<()> {
-        self.worktree.set_listing(true);
-        let walked = self.advance();
-        self.worktree.set_listing(false);
-        walked
+        self.worktree.whole(|| self.advance())
     }
 
     /// The pairs of a removal and an addition this frame could not afford to

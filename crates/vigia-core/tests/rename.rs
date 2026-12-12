@@ -5,7 +5,7 @@ mod support;
 use std::time::{Duration, SystemTime};
 
 use support::{Scratch, changes_sorted, noise, refactor_files, tail_changed};
-use vigia_core::{ChangeKind, ChangeOptions, FileChange, Frame, Origin, pair_score};
+use vigia_core::{ChangeKind, ChangeOptions, FileChange, Frame, Origin, Standing, pair_score};
 
 /// `list` with each path borrowed.
 fn refs(list: &[(String, Vec<u8>)]) -> Vec<(&str, Vec<u8>)> {
@@ -1908,4 +1908,63 @@ fn library_walks_pair() {
             "walk {edit} left the move unpaired"
         );
     }
+}
+
+#[test]
+fn library_pairs_large_move() {
+    // A caller of the library has no worker, so a move past a frame's 256 KiB
+    // is scored in its own walk, as the notes listing's is.
+    let (text, edited) = support::large_text();
+    let scratch = moved(
+        "rename-library-large",
+        &[("a.txt", text.into_bytes())],
+        &[("moved/a.txt", edited.into_bytes())],
+    );
+    let worktree = scratch.worktree();
+    assert_eq!(
+        kind_of(&changes_sorted(&worktree), "moved/a.txt"),
+        &renamed("a.txt"),
+        "`changes` reported the large move as a removal and an addition"
+    );
+    // A fresh worktree each, so no call reuses a score another made.
+    assert_eq!(
+        scratch
+            .worktree()
+            .count_of(Origin::Unstaged, None)
+            .expect("count")
+            .shown,
+        1,
+        "`count_of` counted the large move as a removal and an addition"
+    );
+    let at = gix::ObjectId::from_hex(scratch.git(&["rev-parse", "HEAD"]).trim().as_bytes())
+        .expect("an id");
+    let since: Vec<FileChange> = scratch
+        .worktree()
+        .changes_at(
+            &Standing::Since {
+                at,
+                named: "HEAD".to_owned(),
+            },
+            ChangeOptions::default(),
+        )
+        .expect("walk")
+        .map(|change| change.expect("change"))
+        .collect();
+    assert_eq!(
+        kind_of(&since, "moved/a.txt"),
+        &renamed("a.txt"),
+        "`changes_at` reported the large move as a removal and an addition"
+    );
+    scratch.git(&["add", "-A"]);
+    let staged: Vec<FileChange> = scratch
+        .worktree()
+        .changes_of(Origin::Staged, ChangeOptions::default())
+        .expect("walk")
+        .map(|change| change.expect("change"))
+        .collect();
+    assert_eq!(
+        kind_of(&staged, "moved/a.txt"),
+        &renamed("a.txt"),
+        "`changes_of` reported the staged move as a removal and an addition"
+    );
 }
