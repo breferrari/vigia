@@ -437,6 +437,7 @@ fn listing_walks_once() {
 #[ignore = "scheduled budget"]
 fn listing_walks_large() {
     let walked = walks_after_event("rename-listing-walks-large", 1_000);
+    eprintln!("one event at 1,000 by 1,000: {walked:?}");
     assert!(
         walked.walks - walked.settled <= 2,
         "one event walked: {walked:?}"
