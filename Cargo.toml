@@ -16,7 +16,7 @@ exclude = [
 version = "1.2.3"
 edition = "2024"
 # The latest stable, which is what CI builds with. See SPEC.md §6.
-rust-version = "1.99"
+rust-version = "1.100"
 license = "MIT"
 repository = "https://github.com/breferrari/vigia"
 # `dist plan` warns on every release run without `homepage`, and Cargo 1.100
