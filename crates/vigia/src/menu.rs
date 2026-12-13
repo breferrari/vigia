@@ -216,10 +216,9 @@ impl Row {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Toggle(Setting::Notes) => "Show notes",
             Self::Toggle(setting) => setting.label(),
             Self::Protocol => "Protocol",
-            Self::Updates => "Check for updates",
+            Self::Updates => "Update check",
             Self::Reset => RESET,
         }
     }
