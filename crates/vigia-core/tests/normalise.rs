@@ -415,6 +415,55 @@ fn an_unhonourable_attribute_names_the_file_it_came_from() {
     }
 }
 
+/// Names gix does not resolve, though git with macOS's iconv decodes them. A
+/// gix release that resolves one fails this; pin its decode against git then.
+#[test]
+fn unresolved_encoding_names() {
+    for (encoding, word) in [
+        ("koi8", &[0xC1u8][..]),
+        ("ks_c_5601-1987", &[0xC7, 0xD1][..]),
+    ] {
+        let scratch = Scratch::new("normalise-unresolved-encoding");
+        // Committed before the attribute, because git on Linux refuses to add a
+        // file marked `ks_c_5601-1987`.
+        scratch.write("a.txt", "plain\n");
+        scratch.commit_all("initial");
+        scratch.write(
+            ".gitattributes",
+            format!("a.txt working-tree-encoding={encoding}\n"),
+        );
+        let mut after = b"plain\n".to_vec();
+        after.extend_from_slice(word);
+        after.push(b'\n');
+        scratch.write("a.txt", &after);
+
+        let worktree = scratch.worktree();
+        let changes = changes_sorted(&worktree);
+        let change = changes
+            .iter()
+            .find(|c| c.path == "a.txt")
+            .unwrap_or_else(|| panic!("{encoding}: a.txt is not reported"));
+        match worktree.diff(change) {
+            Err(Error::Filter { path, source }) => {
+                assert_eq!(path, "a.txt", "{encoding}");
+                let chain =
+                    std::iter::successors(Some(&*source as &dyn std::error::Error), |e| e.source())
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(": ");
+                assert!(
+                    chain.contains("isn't available"),
+                    "{encoding}: the filter failed for another reason: {chain}"
+                );
+            }
+            other => panic!(
+                "{encoding}: expected the named filter error, got \
+                 {other:?}; if it decodes now, check it against git and pin the decode"
+            ),
+        }
+    }
+}
+
 /// A filter that cannot be assembled fails the diff rather than falling back.
 #[test]
 fn a_filter_that_cannot_be_built_fails_the_diff() {

@@ -128,6 +128,8 @@ enum Message {
     Event(Box<notify::Event>),
     /// Sent by a [`Stop`] handle to unblock `next_tick` from another thread.
     Stop,
+    /// Sent by a [`Hider`] handle: the `hide` pattern from now on.
+    Hide(Option<Hidden>),
     /// A store watch the arming thread finished.
     Armed {
         path: PathBuf,
@@ -203,6 +205,19 @@ impl Stop {
     /// Wake the watcher and make its current `next_tick` return `None`.
     pub fn stop(&self) {
         let _ = self.tx.send(Message::Stop);
+    }
+}
+
+/// A handle that changes a watcher's `hide` pattern from another thread.
+#[derive(Clone)]
+pub struct Hider {
+    tx: Sender<Message>,
+}
+
+impl Hider {
+    /// Keep every path `hide` covers from waking the watch, from the next event on.
+    pub fn hide(&self, hide: Option<Hidden>) {
+        let _ = self.tx.send(Message::Hide(hide));
     }
 }
 
@@ -496,6 +511,13 @@ impl<'repo> Watcher<'repo> {
         self.hidden = hide;
     }
 
+    /// A handle that can change [`Self::hide`] from another thread.
+    pub fn hider(&self) -> Hider {
+        Hider {
+            tx: self.tx.clone(),
+        }
+    }
+
     /// A handle that can wake this watcher from another thread.
     pub fn stopper(&self) -> Stop {
         Stop {
@@ -578,6 +600,10 @@ impl<'repo> Watcher<'repo> {
     fn accept(&mut self, message: Message) -> Option<Accepted> {
         let event = match message {
             Message::Stop => return None,
+            Message::Hide(hide) => {
+                self.hidden = hide;
+                return Some(Accepted::default());
+            }
             Message::Event(event) => event,
             Message::Armed { path, mode, result } => {
                 let relevant = self.armed(path, mode, result);

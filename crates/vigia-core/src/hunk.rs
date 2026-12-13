@@ -201,13 +201,34 @@ impl FileDiff {
     }
 }
 
-/// Whether a change is binary: the `diff` attribute where it says, and the
-/// bytes where it does not, which is git's order.
-fn binary(before: &[u8], after: &[u8], diff: Option<bool>) -> bool {
-    match diff {
-        Some(text) => !text,
-        None => is_binary(before) || is_binary(after),
+/// What the `diff` attribute says about each side of a change, at that side's
+/// own path: text, never text, or nothing, which leaves it to the bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Text {
+    pub(crate) before: Option<bool>,
+    pub(crate) after: Option<bool>,
+}
+
+impl Text {
+    /// Both sides never text.
+    pub(crate) const BINARY: Self = Self {
+        before: Some(false),
+        after: Some(false),
+    };
+
+    /// Whether an attribute alone makes the pair binary.
+    pub(crate) fn unset(self) -> bool {
+        self.before == Some(false) || self.after == Some(false)
     }
+}
+
+/// Whether a change is binary: either side binary by its attribute, or by its
+/// bytes where its attribute does not say, which is git's rule.
+fn binary(before: &[u8], after: &[u8], text: Text) -> bool {
+    let side = |verdict: Option<bool>, bytes: &[u8]| {
+        verdict.map_or_else(|| is_binary(bytes), |text| !text)
+    };
+    side(text.before, before) || side(text.after, after)
 }
 
 /// Whether `data` should be treated as binary.
@@ -306,7 +327,7 @@ fn bounds(
 }
 
 /// How tall this file's diff is, without building any of it.
-pub(crate) fn measure(before: &[u8], after: &[u8], diff: Option<bool>) -> FileSpan {
+pub(crate) fn measure(before: &[u8], after: &[u8], diff: Text) -> FileSpan {
     let bytes = (before.len() + after.len()) as u64;
     if binary(before, after, diff) {
         return FileSpan {
@@ -343,7 +364,7 @@ pub(crate) fn measure(before: &[u8], after: &[u8], diff: Option<bool>) -> FileSp
     span
 }
 
-pub(crate) fn compute(path: String, before: &[u8], after: &[u8], diff: Option<bool>) -> FileDiff {
+pub(crate) fn compute(path: String, before: &[u8], after: &[u8], diff: Text) -> FileDiff {
     let bytes = (before.len() + after.len()) as u64;
 
     if binary(before, after, diff) {
@@ -499,7 +520,7 @@ mod tests {
     fn the_line_count_is_the_working_tree_side_not_the_index_side() {
         let before = b"a\nb\nc\nd\ne\n";
         let after = b"a\nb\n";
-        let diff = compute("src/lib.rs".to_owned(), before, after, None);
+        let diff = compute("src/lib.rs".to_owned(), before, after, Text::default());
 
         assert_eq!(diff.lines, 2, "counted something other than the worktree");
         assert_eq!(diff.removed, 3, "the fixture did not actually shrink");
@@ -509,7 +530,12 @@ mod tests {
     /// both this and the test above by accident.
     #[test]
     fn a_file_that_grew_reports_the_longer_side() {
-        let diff = compute("src/lib.rs".to_owned(), b"a\n", b"a\nb\nc\n", None);
+        let diff = compute(
+            "src/lib.rs".to_owned(),
+            b"a\n",
+            b"a\nb\nc\n",
+            Text::default(),
+        );
 
         assert_eq!(diff.lines, 3);
         assert_eq!(diff.added, 2, "the fixture did not actually grow");
@@ -519,7 +545,12 @@ mod tests {
     /// agent makes (`SPEC.md` §11.1) and the one where the two sides differ most.
     #[test]
     fn an_addition_counts_the_whole_new_file() {
-        let diff = compute("src/new.rs".to_owned(), b"", b"one\ntwo\nthree\n", None);
+        let diff = compute(
+            "src/new.rs".to_owned(),
+            b"",
+            b"one\ntwo\nthree\n",
+            Text::default(),
+        );
 
         assert_eq!(diff.lines, 3);
     }
@@ -528,7 +559,7 @@ mod tests {
     /// change within and the count is zero rather than the index's length.
     #[test]
     fn a_removal_reports_no_lines_because_there_is_no_file_left() {
-        let diff = compute("src/gone.rs".to_owned(), b"a\nb\nc\n", b"", None);
+        let diff = compute("src/gone.rs".to_owned(), b"a\nb\nc\n", b"", Text::default());
 
         assert_eq!(diff.lines, 0);
         assert_eq!(diff.removed, 3);
@@ -539,7 +570,7 @@ mod tests {
     #[test]
     fn a_binary_file_reports_no_line_count() {
         let binary = b"\x00\x01\n\x02\n\x03";
-        let diff = compute("assets/banner.jpg".to_owned(), b"", binary, None);
+        let diff = compute("assets/banner.jpg".to_owned(), b"", binary, Text::default());
 
         assert!(diff.binary, "the fixture did not sniff as binary");
         assert_eq!(diff.lines, 0);
@@ -554,20 +585,25 @@ mod tests {
             "a.rs".to_owned(),
             b"old first\nx\n",
             b"new first\nx\n",
-            None,
+            Text::default(),
         );
         assert_eq!(both.first_line.as_deref(), Some("new first"));
 
-        let gone = compute("a.rs".to_owned(), b"#!/bin/sh\nx\n", b"", None);
+        let gone = compute("a.rs".to_owned(), b"#!/bin/sh\nx\n", b"", Text::default());
         assert_eq!(gone.first_line.as_deref(), Some("#!/bin/sh"));
 
-        let binary = compute("a.bin".to_owned(), b"", b"\x00\x01\n\x02", None);
+        let binary = compute("a.bin".to_owned(), b"", b"\x00\x01\n\x02", Text::default());
         assert_eq!(binary.first_line, None);
 
-        let empty = compute("a.rs".to_owned(), b"", b"", None);
+        let empty = compute("a.rs".to_owned(), b"", b"", Text::default());
         assert_eq!(empty.first_line, None);
 
-        let crlf = compute("a.rs".to_owned(), b"", b"first\r\nsecond\r\n", None);
+        let crlf = compute(
+            "a.rs".to_owned(),
+            b"",
+            b"first\r\nsecond\r\n",
+            Text::default(),
+        );
         assert_eq!(crlf.first_line.as_deref(), Some("first"));
     }
 
@@ -576,7 +612,7 @@ mod tests {
     #[test]
     fn the_first_line_is_capped_and_never_longer() {
         let long = vec![b'x'; 10_000];
-        let diff = compute("bundle.js".to_owned(), b"", &long, None);
+        let diff = compute("bundle.js".to_owned(), b"", &long, Text::default());
         assert_eq!(diff.first_line.as_ref().map(String::len), Some(256));
 
         // A cut through a four-byte character: 255 ASCII bytes then one lead
@@ -584,14 +620,14 @@ mod tests {
         // cap is on bytes read, so the answer is 258 and still bounded.
         let mut split = vec![b'x'; 255];
         split.extend_from_slice("🔥".as_bytes());
-        let diff = compute("bundle.js".to_owned(), b"", &split, None);
+        let diff = compute("bundle.js".to_owned(), b"", &split, Text::default());
         assert_eq!(diff.first_line.as_ref().map(String::len), Some(258));
     }
 
     /// A file with no trailing newline still counts its last line.
     #[test]
     fn a_file_with_no_trailing_newline_counts_its_last_line() {
-        let diff = compute("src/lib.rs".to_owned(), b"", b"a\nb", None);
+        let diff = compute("src/lib.rs".to_owned(), b"", b"a\nb", Text::default());
 
         assert_eq!(diff.lines, 2);
     }
@@ -599,7 +635,7 @@ mod tests {
     /// An empty working-tree file is zero lines rather than one empty line.
     #[test]
     fn an_empty_file_has_no_lines() {
-        let diff = compute("src/empty.rs".to_owned(), b"a\n", b"", None);
+        let diff = compute("src/empty.rs".to_owned(), b"a\n", b"", Text::default());
 
         assert_eq!(diff.lines, 0);
     }
@@ -700,8 +736,8 @@ c"
         ];
 
         for (label, before, after) in cases {
-            let computed = compute("src/lib.rs".to_owned(), &before, &after, None);
-            let measured = measure(&before, &after, None);
+            let computed = compute("src/lib.rs".to_owned(), &before, &after, Text::default());
+            let measured = measure(&before, &after, Text::default());
             assert_eq!(
                 (measured.hunks, measured.lines),
                 rows(&computed),

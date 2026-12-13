@@ -207,7 +207,10 @@ pub fn place_of(action: &Action) -> Place {
         | Action::CloseMenu
         | Action::MenuMove(_)
         | Action::MenuFlip
-        | Action::MenuRow(_) => Place::Neither(
+        | Action::MenuRow(_)
+        | Action::MenuTab(_)
+        | Action::MenuTabTo(_)
+        | Action::MenuChange(_) => Place::Neither(
             "the config menu is the sheet's shape one overlay over: drawn over the              pane and put away again, and where its caret sits is no state a launch              could start in. `SPEC.md` §11.2 B22",
         ),
         // The gesture is `m` for both, because the menu is one gesture for every
@@ -219,10 +222,6 @@ pub fn place_of(action: &Action) -> Place {
         },
         Action::ToggleLinks => Place::Key {
             key: "links",
-            gesture: "m",
-        },
-        Action::TogglePersist => Place::Key {
-            key: "persist",
             gesture: "m",
         },
         Action::MenuReset => Place::Neither(

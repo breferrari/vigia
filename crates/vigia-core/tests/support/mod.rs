@@ -1141,21 +1141,67 @@ impl Scratch {
         id
     }
 
+    /// Commit `files` as one `git fast-import` stream and read them into the
+    /// index, never onto disk, so status reads each as deleted. `git add` over
+    /// thousands of files is slow on Windows.
+    pub fn commit_unwritten<'a>(&self, files: impl IntoIterator<Item = (&'a str, &'a [u8])>) {
+        use std::io::Write as _;
+        let mut import = Command::new("git")
+            .args(["fast-import", "--quiet"])
+            .current_dir(&self.path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("git fast-import runs");
+        {
+            let mut stream = std::io::BufWriter::new(import.stdin.take().expect("its stdin"));
+            stream
+                .write_all(
+                    b"commit refs/heads/main\ncommitter vigia <vigia@example.com> 0 +0000\ndata 7\ninitial\n",
+                )
+                .expect("the stream");
+            for (path, bytes) in files {
+                write!(stream, "M 100644 inline {path}\ndata {}\n", bytes.len())
+                    .expect("the stream");
+                stream.write_all(bytes).expect("the stream");
+                stream.write_all(b"\n").expect("the stream");
+            }
+            stream.flush().expect("the stream");
+        }
+        assert!(
+            import.wait().expect("it ends").success(),
+            "fast-import failed"
+        );
+        self.git(&["read-tree", "HEAD"]);
+    }
+
+    /// A copy of the index, for asking git about the worktree without touching
+    /// the real one.
+    pub fn index_copy(&self) -> PathBuf {
+        let real = self.path.join(".git/index");
+        let copy = self.path.join(".git/index-copy");
+        std::fs::copy(&real, &copy).expect("copy the index");
+        // git re-checks entries stamped no earlier than the index: keep its mtime.
+        let stamp = std::fs::metadata(&real)
+            .and_then(|m| m.modified())
+            .expect("the index's mtime");
+        std::fs::File::options()
+            .write(true)
+            .open(&copy)
+            .and_then(|file| file.set_modified(stamp))
+            .expect("stamp the copy");
+        copy
+    }
+
     /// Stage everything and commit.
     pub fn commit_all(&self, message: &str) {
         self.git(&["add", "-A"]);
         self.git(&["commit", "-q", "-m", message]);
     }
 
-    /// Move `rela`'s modification time well behind the settle margin, which a
-    /// write a moment ago has not reached.
-    pub fn backdate(&self, rela: &str) {
-        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        std::fs::File::options()
-            .write(true)
-            .open(self.path_of(rela))
-            .and_then(|file| file.set_modified(past))
-            .expect("back-date the file");
+    /// Wait out the settle margin, so every file written so far counts as
+    /// settled. Setting an mtime back cannot do this: it moves the change time.
+    pub fn wait_settled(&self) {
+        std::thread::sleep(SETTLE_WAIT);
     }
 
     /// Wait until nothing under the fixture is still moving.

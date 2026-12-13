@@ -29,37 +29,10 @@ fn moved(name: &str, files: &[(&str, Vec<u8>)], written: &[(&str, Vec<u8>)]) -> 
     scratch
 }
 
-/// [`moved`] for a fixture of thousands of files: the removed ones go
-/// straight into the object database, never onto disk or through `git add`.
+/// [`moved`] for a fixture of thousands of files.
 fn moved_large(name: &str, files: &[(&str, Vec<u8>)], written: &[(&str, Vec<u8>)]) -> Scratch {
-    use std::io::Write;
     let scratch = Scratch::new(name);
-    let mut stream =
-        b"commit refs/heads/main\ncommitter vigia <vigia@example.com> 0 +0000\ndata 7\ninitial\n"
-            .to_vec();
-    for (path, bytes) in files {
-        stream.extend(format!("M 100644 inline {path}\ndata {}\n", bytes.len()).as_bytes());
-        stream.extend(bytes);
-        stream.push(b'\n');
-    }
-    let mut import = std::process::Command::new("git")
-        .args(["fast-import", "--quiet"])
-        .current_dir(scratch.path_of(""))
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .expect("git fast-import runs");
-    import
-        .stdin
-        .take()
-        .expect("its stdin")
-        .write_all(&stream)
-        .expect("the stream");
-    assert!(
-        import.wait().expect("it ends").success(),
-        "fast-import failed"
-    );
-    // The index from that commit, the files it names absent from disk.
-    scratch.git(&["reset", "-q"]);
+    scratch.commit_unwritten(files.iter().map(|(path, bytes)| (*path, bytes.as_slice())));
     for (path, bytes) in written {
         scratch.write(path, bytes);
     }
@@ -699,8 +672,7 @@ fn text_rename_crlf_diff_unset() {
 fn git_unstaged(scratch: &Scratch) -> Vec<(String, String)> {
     let dir = scratch.path_of("");
     let tree = scratch.git(&["write-tree"]);
-    let index = scratch.path_of(".git/scratch-index");
-    std::fs::copy(scratch.path_of(".git/index"), &index).expect("copy the index");
+    let index = scratch.index_copy();
     let git = |args: &[&str]| {
         let out = std::process::Command::new("git")
             .args(args)

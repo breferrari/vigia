@@ -180,7 +180,7 @@ impl Token {
 }
 
 /// Where the gestures sheet is, so a pointer can be told it is over one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Sheet {
     /// Left column, inclusive.
     pub left: u16,
@@ -192,6 +192,55 @@ pub struct Sheet {
     pub height: u16,
     /// The close control's own cell.
     pub close: (u16, u16),
+    /// The first screen row of the rows a click can land on.
+    pub first: u16,
+    /// How many rows a click can land on.
+    pub rows: u16,
+    /// The menu's tab strip, empty on every other overlay.
+    pub strip: Strip,
+    /// Whether the menu's rows are more than its window draws.
+    pub overflow: bool,
+}
+
+/// Where the tab strip's targets are.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Strip {
+    /// The screen row it is drawn on, or 0 where there is none.
+    pub row: u16,
+    /// Each tab's columns, start inclusive and end exclusive, where drawn whole.
+    pub spans: [(u16, u16); crate::menu::TABS.len()],
+    /// The two arrow cells of the collapsed strip.
+    pub steps: Option<(u16, u16)>,
+}
+
+/// What a click on the strip asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StripHit {
+    /// This tab.
+    Tab(usize),
+    /// The tab this many along.
+    Step(isize),
+}
+
+impl Strip {
+    /// What a press at this cell asks for.
+    #[must_use]
+    pub fn hit(self, column: u16, row: u16) -> Option<StripHit> {
+        if self.row == 0 || row != self.row {
+            return None;
+        }
+        if let Some((back, on)) = self.steps {
+            return match column {
+                c if c == back => Some(StripHit::Step(-1)),
+                c if c == on => Some(StripHit::Step(1)),
+                _ => None,
+            };
+        }
+        self.spans
+            .iter()
+            .position(|(from, to)| column >= *from && column < *to)
+            .map(StripHit::Tab)
+    }
 }
 
 /// Rows an overlay's frame and the air inside it cost: two borders and a blank row at
@@ -203,10 +252,8 @@ impl Sheet {
     /// The drawn row a screen row falls on, from the top of the window.
     #[must_use]
     pub fn row_at(self, row: u16) -> Option<u16> {
-        let first = self.top.saturating_add(2);
-        let rows = usize::from(self.height).saturating_sub(OVERLAY_FRAME);
-        let offset = row.checked_sub(first)?;
-        (usize::from(offset) < rows).then_some(offset)
+        let offset = row.checked_sub(self.first)?;
+        (offset < self.rows).then_some(offset)
     }
 
     /// Whether this cell is the sheet's, control included.
@@ -312,6 +359,12 @@ impl Regions {
         {
             if (column, row) == menu.close {
                 return Some(Hovered::Button(column, row));
+            }
+            if let Some(hit) = menu.strip.hit(column, row) {
+                return Some(match hit {
+                    StripHit::Tab(at) => Hovered::MenuTab(at),
+                    StripHit::Step(_) => Hovered::Button(column, row),
+                });
             }
             return menu.row_at(row).map(|_| Hovered::MenuRow(row));
         }
@@ -464,6 +517,8 @@ pub enum Hovered {
     /// [`Hovered::Row`]'s: one for both would mark a listed file under a pointer
     /// resting on the overlay drawn over it.
     MenuRow(u16),
+    /// A tab of the config menu, by its index.
+    MenuTab(usize),
     /// A row of the position list, by the screen row, for [`Hovered::MenuRow`]'s
     /// reason.
     PositionRow(u16),
@@ -560,7 +615,6 @@ pub fn scroll_mark(action: Action, regions: Regions) -> Option<(Grabbed, isize)>
         | Action::ToggleReading
         | Action::ToggleIcons
         | Action::ToggleLinks
-        | Action::TogglePersist
         | Action::MenuReset
         | Action::ToggleSheet
         | Action::CloseSheet
@@ -569,6 +623,9 @@ pub fn scroll_mark(action: Action, regions: Regions) -> Option<(Grabbed, isize)>
         | Action::MenuMove(_)
         | Action::MenuFlip
         | Action::MenuRow(_)
+        | Action::MenuTab(_)
+        | Action::MenuTabTo(_)
+        | Action::MenuChange(_)
         | Action::TogglePositions
         | Action::ClosePositions
         | Action::PositionsMove(_)
@@ -587,8 +644,7 @@ pub fn settled(held: Option<Instant>, now: Instant) -> bool {
     held.is_some_and(|until| now >= until)
 }
 
-/// Every deadline the loop owns. Named: they fold to a minimum, so a value in the
-/// wrong slot is invisible to a test that arms one clock.
+/// Every deadline the loop owns, by name, since their minimum hides one in the wrong slot.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Deadlines {
     /// A held button's next repeat.
@@ -601,6 +657,8 @@ pub struct Deadlines {
     pub ageing: Option<Duration>,
     /// When the last height kept waiting inside the settle margin settles.
     pub settling: Option<Duration>,
+    /// Whether the staged count is owed another walk now.
+    pub recount: bool,
     /// When the motion still running on the pane is done, if one is.
     pub arriving: Option<Instant>,
     /// When the next note that is leaving has its rows dropped.
@@ -609,6 +667,8 @@ pub struct Deadlines {
     pub closing: Option<Instant>,
     /// When a screen held back for a slow terminal is drawn anyway.
     pub held_back: Option<Instant>,
+    /// When a config file caught mid-save is read again.
+    pub reread: Option<Instant>,
 }
 
 /// How long the loop may block before some clock here has to act.
@@ -621,10 +681,12 @@ pub fn patience(due: Deadlines, now: Instant) -> Option<Duration> {
         due.notice.map(since),
         due.ageing,
         due.settling,
+        due.recount.then_some(Duration::ZERO),
         due.arriving.map(since),
         due.departing.map(since),
         due.closing.map(since),
         due.held_back.map(since),
+        due.reread.map(since),
     ]
     .into_iter()
     .flatten()
@@ -751,8 +813,6 @@ pub enum Action {
     ToggleIcons,
     /// Wrap every listed path in an OSC 8 hyperlink, or stop. No key either.
     ToggleLinks,
-    /// Write what the reader flips back into their config file, or stop. B22.
-    TogglePersist,
     /// Put every toggle back where the shipped pane has it.
     MenuReset,
     /// Draw the gestures sheet, advance it a page, or stop drawing it.
@@ -769,6 +829,12 @@ pub enum Action {
     MenuFlip,
     /// Flip the row this many rows down its drawn window.
     MenuRow(u16),
+    /// Move to the tab this many along.
+    MenuTab(isize),
+    /// Move to this tab.
+    MenuTabTo(usize),
+    /// Change the caret's row this way.
+    MenuChange(isize),
     /// Draw the list of places the pane can stand, or stop drawing it. `B`, and
     /// the header's position token under a click.
     TogglePositions,
@@ -826,7 +892,6 @@ impl Action {
             | Self::ToggleReading
             | Self::ToggleIcons
             | Self::ToggleLinks
-            | Self::TogglePersist
             | Self::MenuReset
             | Self::ToggleSheet
             | Self::CloseSheet
@@ -834,6 +899,9 @@ impl Action {
             | Self::CloseMenu
             | Self::MenuFlip
             | Self::MenuRow(_)
+            | Self::MenuTab(_)
+            | Self::MenuTabTo(_)
+            | Self::MenuChange(_)
             | Self::TogglePositions
             | Self::ClosePositions
             | Self::PositionsPick
@@ -890,7 +958,6 @@ impl Action {
             // Neither reaches a key, so neither can be a reader moving anything.
             | Self::ToggleIcons
             | Self::ToggleLinks
-            | Self::TogglePersist
             | Self::MenuReset
             // And the sheet moves nothing at all: it composites over rows that
             // are already drawn, so it does not even resize a region. B12.
@@ -902,6 +969,9 @@ impl Action {
             | Self::MenuMove(_)
             | Self::MenuFlip
             | Self::MenuRow(_)
+            | Self::MenuTab(_)
+            | Self::MenuTabTo(_)
+            | Self::MenuChange(_)
             // And the list's caret moves inside its own box, the same way.
             | Self::TogglePositions
             | Self::ClosePositions
@@ -947,7 +1017,6 @@ impl Action {
             | Self::ToggleReading
             | Self::ToggleIcons
             | Self::ToggleLinks
-            | Self::TogglePersist
             | Self::MenuReset
             | Self::ToggleSheet
             | Self::CloseSheet
@@ -956,6 +1025,9 @@ impl Action {
             | Self::MenuMove(_)
             | Self::MenuFlip
             | Self::MenuRow(_)
+            | Self::MenuTab(_)
+            | Self::MenuTabTo(_)
+            | Self::MenuChange(_)
             | Self::TogglePositions
             | Self::ClosePositions
             | Self::PositionsMove(_)

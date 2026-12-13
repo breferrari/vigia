@@ -365,7 +365,7 @@ fn racy_lfs_size_first() {
 fn racy_lfs_compare_cached() {
     let object = b"real image bytes\n".repeat(10);
     let scratch = lfs_content("attr-lfs-cached", &object, &object, true);
-    scratch.backdate("a.png");
+    scratch.wait_settled();
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
@@ -447,7 +447,7 @@ fn lfs_mode_change() {
 fn lfs_attribute_removed() {
     let object = b"real image bytes\n".repeat(10);
     let scratch = lfs_content("attr-lfs-unfiltered", &object, &object, true);
-    scratch.backdate("a.png");
+    scratch.wait_settled();
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
@@ -486,8 +486,8 @@ fn lfs_walk_budget() {
             object,
         );
         scratch.write(rela, object);
-        scratch.backdate(rela);
     }
+    scratch.wait_settled();
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
@@ -513,7 +513,7 @@ fn lfs_walk_budget() {
 fn lfs_verdicts_pruned() {
     let object = b"real image bytes\n".repeat(10);
     let scratch = lfs_content("attr-lfs-pruned", &object, &object, true);
-    scratch.backdate("a.png");
+    scratch.wait_settled();
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
@@ -578,8 +578,8 @@ fn lfs_wakes_stop_when_decided() {
             object,
         );
         scratch.write(rela, object);
-        scratch.backdate(rela);
     }
+    scratch.wait_settled();
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
@@ -609,33 +609,280 @@ fn source_attribute_counts() {
     scratch.commit_all("initial");
     scratch.write(".gitattributes", "*.md -diff\n");
     std::fs::rename(scratch.path_of("notes.md"), scratch.path_of("notes.txt")).expect("rename");
-    scratch.git(&["add", "-A"]);
-    let staged = scratch.git(&["diff", "--cached", "-M", "--numstat"]);
+    let (change, git_binary) = staged_rename(&scratch, "notes.txt");
     assert!(
-        staged.lines().any(|line| line.starts_with("-\t-\t")),
-        "the fixture is wrong: git did not call the rename binary: {staged}"
+        git_binary,
+        "the fixture is wrong: git did not call the rename binary"
     );
-
-    let worktree = scratch.worktree();
-    let changes: Vec<_> = worktree
-        .changes_of(
-            vigia_core::Origin::Staged,
-            vigia_core::ChangeOptions::default(),
-        )
-        .expect("a walk")
-        .collect::<Result<_, _>>()
-        .expect("every change");
-    let change = changes
-        .iter()
-        .find(|c| c.path == "notes.txt")
-        .expect("listed");
     assert_eq!(
         change.kind.source(),
         Some("notes.md"),
         "not paired as a rename"
     );
     assert!(
-        worktree.diff(change).expect("diff").binary,
+        scratch.worktree().diff(&change).expect("diff").binary,
         "git calls the rename from notes.md binary and this diffed it as text"
+    );
+}
+
+/// The staged rename that lands on `to`, and whether git's own numstat calls it
+/// binary.
+fn staged_rename(scratch: &Scratch, to: &str) -> (vigia_core::FileChange, bool) {
+    scratch.git(&["add", "-A"]);
+    let staged = scratch.git(&["diff", "--cached", "-M", "--numstat"]);
+    let git_binary = staged.lines().any(|line| line.starts_with("-\t-\t"));
+    let worktree = scratch.worktree();
+    let change = worktree
+        .changes_of(
+            vigia_core::Origin::Staged,
+            vigia_core::ChangeOptions::default(),
+        )
+        .expect("a walk")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("every change")
+        .into_iter()
+        .find(|c| c.path == to)
+        .expect("listed");
+    assert!(change.kind.source().is_some(), "not paired as a rename");
+    (change, git_binary)
+}
+
+/// A binary file moved onto a path that sets `diff` is binary: the old side
+/// has no attribute at its own path, so its bytes decide, as git decides them.
+#[test]
+fn dest_diff_sniffs_source() {
+    let scratch = Scratch::new("attr-dest-diff");
+    let mut bytes = numbered_lines(12).into_bytes();
+    bytes.extend_from_slice(b"\x00\x01\x02\n");
+    scratch.write("f.bin", &bytes);
+    scratch.write(".gitattributes", "*.dat diff\n");
+    scratch.commit_all("initial");
+    std::fs::rename(scratch.path_of("f.bin"), scratch.path_of("blob.dat")).expect("rename");
+    let (change, git_binary) = staged_rename(&scratch, "blob.dat");
+    assert!(
+        git_binary,
+        "the fixture is wrong: git did not call it binary"
+    );
+    assert!(
+        scratch.worktree().diff(&change).expect("diff").binary,
+        "git calls the move of a binary file onto `*.dat diff` binary and this drew it as text"
+    );
+}
+
+/// A file whose old path sets `diff` moves to a path with no attribute and
+/// loses its NUL: the old side is text by its attribute and the new side by
+/// its bytes, so the pair is text, as git draws it.
+#[test]
+fn source_diff_is_text() {
+    let scratch = Scratch::new("attr-source-diff");
+    let mut bytes = numbered_lines(40).into_bytes();
+    bytes.extend_from_slice(b"tail \x00 byte\n");
+    scratch.write("notes.dat", &bytes);
+    scratch.write(".gitattributes", "*.dat diff\n");
+    scratch.commit_all("initial");
+    std::fs::remove_file(scratch.path_of("notes.dat")).expect("remove");
+    let mut moved = numbered_lines(40).into_bytes();
+    moved.extend_from_slice(b"tail byte\n");
+    scratch.write("notes.txt", &moved);
+    let (change, git_binary) = staged_rename(&scratch, "notes.txt");
+    assert!(!git_binary, "the fixture is wrong: git called it binary");
+    assert!(
+        !scratch.worktree().diff(&change).expect("diff").binary,
+        "git draws this rename as text and this called it binary"
+    );
+}
+
+/// A text file moved onto a path that sets `diff`, and given a NUL there, is
+/// text in the working tree too: the new side is text by its attribute however
+/// its bytes sniff, and the old side's bytes hold no NUL.
+#[test]
+fn dest_diff_keeps_text() {
+    let scratch = Scratch::new("attr-dest-text");
+    scratch.write("notes.txt", numbered_lines(40));
+    scratch.write(".gitattributes", "*.dat diff\n");
+    scratch.commit_all("initial");
+    std::fs::remove_file(scratch.path_of("notes.txt")).expect("remove");
+    let mut moved = numbered_lines(40).into_bytes();
+    moved.extend_from_slice(b"tail \x00 byte\n");
+    scratch.write("notes.dat", &moved);
+
+    let worktree = scratch.worktree();
+    let change = changes_sorted(&worktree)
+        .into_iter()
+        .find(|c| c.path == "notes.dat")
+        .expect("listed");
+    assert!(change.kind.source().is_some(), "not paired as a rename");
+    let binary = worktree.diff(&change).expect("diff").binary;
+    let (_, git_binary) = staged_rename(&scratch, "notes.dat");
+    assert!(!git_binary, "the fixture is wrong: git called it binary");
+    assert!(
+        !binary,
+        "git draws this rename as text and the working tree called it binary"
+    );
+}
+
+/// Whether git calls the change to `path` binary, and whether the pane does.
+fn binary_both(scratch: &Scratch, path: &str) -> (bool, bool) {
+    let git = scratch.git_numstat(path) == Numstat::Binary;
+    let worktree = scratch.worktree();
+    let change = changes_sorted(&worktree)
+        .into_iter()
+        .find(|c| c.path == path)
+        .expect("listed");
+    let pane = worktree.diff(&change).expect("diff").binary;
+    assert_eq!(
+        worktree.measure(&change).expect("measure").binary,
+        pane,
+        "the height and the diff disagree on {path}"
+    );
+    (git, pane)
+}
+
+/// A file with a NUL under `attributes`, changed, with `config` set in the
+/// repository's own config.
+fn driver_case(name: &str, attributes: &str, config: &[(&str, &str)], nul: bool) -> Scratch {
+    let scratch = Scratch::new(name);
+    let body = |tail: &str| {
+        let mut bytes = numbered_lines(6).into_bytes();
+        if nul {
+            bytes.extend_from_slice(b"a\x00b\n");
+        }
+        bytes.extend_from_slice(tail.as_bytes());
+        bytes
+    };
+    scratch.write(".gitattributes", attributes);
+    scratch.write("f.dat", body("one\n"));
+    for (key, value) in config {
+        scratch.git(&["config", key, value]);
+    }
+    scratch.commit_all("initial");
+    scratch.write("f.dat", body("two\n"));
+    scratch
+}
+
+/// A driver with no `binary` setting leaves the bytes to decide, as git does.
+#[test]
+fn driver_bytes_decide() {
+    let scratch = driver_case("attr-driver-bytes", "*.dat diff=foo\n", &[], true);
+    let (git, pane) = binary_both(&scratch, "f.dat");
+    assert!(git, "the fixture is wrong: git did not call it binary");
+    assert!(
+        pane,
+        "git calls a NUL file under an unconfigured driver binary"
+    );
+}
+
+/// A driver whose `binary` is true makes text binary.
+#[test]
+fn driver_binary_true() {
+    let scratch = driver_case(
+        "attr-driver-true",
+        "*.dat diff=foo\n",
+        &[("diff.foo.binary", "true")],
+        false,
+    );
+    let (git, pane) = binary_both(&scratch, "f.dat");
+    assert!(git, "the fixture is wrong: git did not call it binary");
+    assert!(pane, "git calls text under `diff.foo.binary = true` binary");
+}
+
+/// A driver whose `binary` is false makes a NUL file text.
+#[test]
+fn driver_binary_false() {
+    let scratch = driver_case(
+        "attr-driver-false",
+        "*.dat diff=foo\n",
+        &[("diff.foo.binary", "false")],
+        true,
+    );
+    let (git, pane) = binary_both(&scratch, "f.dat");
+    assert!(!git, "the fixture is wrong: git called it binary");
+    assert!(
+        !pane,
+        "git calls a NUL file under `diff.foo.binary = false` text"
+    );
+}
+
+/// A driver with a `textconv` is text, as `git diff` draws its converted text;
+/// the pane diffs the raw bytes. Numstat does not convert, so the patch is
+/// what is compared.
+#[test]
+fn driver_textconv_text() {
+    let scratch = driver_case(
+        "attr-driver-textconv",
+        "*.dat diff=foo\n",
+        &[("diff.foo.textconv", "cat")],
+        true,
+    );
+    let patch = scratch.git(&["diff", "--", "f.dat"]);
+    assert!(
+        patch.contains("@@") && !patch.contains("Binary files"),
+        "the fixture is wrong: git did not draw text: {patch}"
+    );
+    let (_, pane) = binary_both(&scratch, "f.dat");
+    assert!(!pane, "git draws a textconv driver's change as text");
+}
+
+/// A `textconv` wins over `binary = true` in git's patch.
+#[test]
+fn textconv_over_binary() {
+    let scratch = driver_case(
+        "attr-driver-textconv-binary",
+        "*.dat diff=foo\n",
+        &[("diff.foo.textconv", "cat"), ("diff.foo.binary", "true")],
+        false,
+    );
+    let patch = scratch.git(&["diff", "--", "f.dat"]);
+    assert!(
+        patch.contains("@@") && !patch.contains("Binary files"),
+        "the fixture is wrong: git did not draw text: {patch}"
+    );
+    let (_, pane) = binary_both(&scratch, "f.dat");
+    assert!(
+        !pane,
+        "git draws a textconv driver's change as text whatever its binary"
+    );
+}
+
+/// Git for Windows' system `gitattributes` reaches the pane, as it reaches git.
+/// A NUL file reads as text only through the system rule's driver, so the
+/// pane's verdict shows whether it read the file. The driver's own tool is not
+/// run: `astextplain` refuses a file that is not a document.
+#[cfg(windows)]
+#[test]
+fn system_attributes() {
+    let scratch = Scratch::new("attr-system");
+    let found = ["doc", "docx", "rtf"].into_iter().find_map(|extension| {
+        let path = format!("f.{extension}");
+        let said = scratch.git(&["check-attr", "diff", "--", &path]);
+        let driver = said.trim().rsplit(": ").next()?.to_owned();
+        (!["unspecified", "set", "unset"].contains(&driver.as_str())).then_some((path, driver))
+    });
+    let Some((path, driver)) = found else {
+        eprintln!("system attributes: skipped, git gives no driver to doc, docx or rtf");
+        return;
+    };
+    let key = format!("diff.{driver}.textconv");
+    let textconv = scratch.git_may_fail(&["config", &key]);
+    if textconv.trim().is_empty() {
+        eprintln!("system attributes: skipped, {path} has diff={driver} and no {key}");
+        return;
+    }
+    scratch.write(&path, b"a\x00b\none\n");
+    scratch.commit_all("initial");
+    scratch.write(&path, b"a\x00b\ntwo\n");
+    let worktree = scratch.worktree();
+    let change = changes_sorted(&worktree)
+        .into_iter()
+        .find(|c| c.path == path)
+        .expect("listed");
+    let pane = worktree.diff(&change).expect("diff").binary;
+    eprintln!(
+        "system attributes: {path} has diff={driver}, {key} = {}; pane binary {pane}",
+        textconv.trim()
+    );
+    assert!(
+        !pane,
+        "git's system rule gives {path} diff={driver} with a textconv, so git draws it as text; the pane did not read the rule"
     );
 }

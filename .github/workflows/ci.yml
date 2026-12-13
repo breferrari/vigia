@@ -20,7 +20,8 @@ concurrency:
 permissions: {}
 
 # The slow suites (budgets, benches, the musl build, the forks' own suites)
-# run in `nightly.yml`.
+# run in `nightly.yml`. The budgets binaries also run here in debug, which
+# skips their timing and keeps their other checks.
 jobs:
   # A pull request that changes only documents runs the docs job alone.
   # `change-class.sh` lists what counts as a document.

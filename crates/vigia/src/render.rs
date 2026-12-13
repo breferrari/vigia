@@ -15,7 +15,7 @@ use vigia_core::{
 use crate::app::Voice;
 use crate::glyphs::Glyphs;
 use crate::input::{Grabbed, Hovered, OVERLAY_FRAME, Region, Regions, Selection, Sheet, Token};
-use crate::menu::{self, Menu, OFF, ON, RESET, ROWS, SETTINGS, STATE_WIDTH};
+use crate::menu::{self, Menu, TABS, TALLEST};
 use crate::positions::{self, Positions};
 use crate::quote::Run;
 use crate::theme::Theme;
@@ -2224,8 +2224,8 @@ pub fn regions(area: Rect, chrome: &Chrome, view: &View) -> Regions {
             .map(|plan| plan.target()),
         // From the plan the painter draws, for the line above's reason.
         menu: chrome.menu.and_then(|menu| {
-            menu_drawn(area, footer.height(), margins_of(area.width), menu)
-                .map(|plan| plan.target())
+            menu_plan(area, footer.height(), margins_of(area.width), menu)
+                .map(|plan| plan.target(menu.caret.tab))
         }),
         positions: chrome.positions.as_ref().and_then(|list| {
             positions_drawn(
@@ -2369,7 +2369,7 @@ pub fn render(
         .and_then(|page| sheet_plan(area, footer.height(), margins, page));
     let drawn_menu = chrome
         .menu
-        .and_then(|menu| menu_drawn(area, footer.height(), margins, menu).map(|plan| (plan, menu)));
+        .and_then(|menu| menu_plan(area, footer.height(), margins, menu).map(|plan| (plan, menu)));
     let drawn_list = chrome.positions.as_ref().and_then(|list| {
         positions_drawn(area, footer.height(), margins, list, chrome.reading)
             .map(|plan| (plan, list))
@@ -2807,7 +2807,7 @@ const SHEET_FRAME: usize = 2;
 const SHEET_TITLE: &str = "─ gestures ";
 
 /// What the rounded rungs splice into the top border, `┐` and `┌` either side.
-const SHEET_SPLICE: &str = " gestures ";
+pub const SHEET_SPLICE: &str = " gestures ";
 
 /// What the sheet says the pane is, above the gestures, widest spelling first.
 pub const SHEET_PURPOSE: [&str; 2] = [
@@ -3046,92 +3046,171 @@ fn sheet_beside_rows(purpose: bool) -> usize {
     usize::from(purpose) + 1 + KEYBOARD.len().max(MOUSE.len())
 }
 
-/// What the config menu's title bar spells, corner excluded.
-const MENU_TITLE: &str = "─ config menu ";
+/// `text` broken at spaces into at most two lines of `room` columns.
+fn wrapped_two(text: &str, room: usize) -> Vec<String> {
+    let mut lines: Vec<String> = vec![String::new()];
+    for word in text.split(' ') {
+        let full = lines.len() == 2;
+        let line = lines.last_mut().expect("a line");
+        if line.is_empty() || width_of(line) + 1 + width_of(word) <= room || full {
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        } else {
+            lines.push(word.to_string());
+        }
+    }
+    lines
+}
 
-/// The same word, spliced into a rounded frame.
-const MENU_SPLICE: &str = " config menu ";
-
-/// What the menu's bottom edge spells, widest rung first: the note box's ladder
-/// one overlay over, so the keys that change meaning are written where they are
-/// pressed rather than remembered from a sheet somewhere else.
+/// The bottom edge, widest rung first.
 const MENU_HINT_RUNGS: [&str; 3] = [
-    " ↑↓ move · Space toggles · Esc closes ",
-    " ↑↓ · Space · Esc ",
+    " Tab switch · ↑↓ move · ←→ Space change · Esc close ",
+    " Tab · ↑↓ · ←→ Space · Esc ",
     "",
 ];
 
-/// Columns between the widest label and the state cell at the tight rung. One would
-/// let a full-width label touch the word beside it, and they would read as one run.
+/// Columns between the widest label and the value cell at the tight rung.
 const MENU_GAP: usize = 2;
 
 /// The gap the roomy rung wants, which is what buys the wider inset.
 const MENU_AIR: usize = 6;
 
-/// Rule cells the bottom edge keeps after its legend, at least. Without them the
-/// widest rung fills the edge and the foot stops reading as a frame.
+/// Rule cells the bottom edge keeps after its legend, at least.
 const MENU_EDGE_RULE: usize = 2;
 
-/// The widest the box ever gets: the bottom edge's widest rung, its two corners
-/// and a dozen columns of rule. Past it the row's gap grows and the box says
-/// nothing more for it, which is air a glance crosses for free.
-const MENU_WIDEST: usize = 52;
-
-/// The widest label any row draws, which sets the label field.
+/// The widest label any row draws. Every label is ASCII, so bytes are columns.
 const MENU_LABEL: usize = {
-    let mut widest = RESET.len();
-    let mut at = 0;
-    while at < SETTINGS.len() {
-        let len = SETTINGS[at].label().len();
-        if len > widest {
-            widest = len;
+    let (mut tab, mut most) = (0, 0);
+    while tab < TABS.len() {
+        let mut row = 0;
+        while row < TABS[tab].1.len() {
+            if TABS[tab].1[row].label().len() > most {
+                most = TABS[tab].1[row].label().len();
+            }
+            row += 1;
+        }
+        tab += 1;
+    }
+    most
+};
+
+/// Columns the value cell takes, the widest word a value row draws.
+pub const VALUE_WIDTH: usize = {
+    let (mut at, mut most) = (0, menu::OFF.len());
+    while at < menu::PROTOCOLS.len() {
+        if menu::PROTOCOLS[at].len() > most {
+            most = menu::PROTOCOLS[at].len();
         }
         at += 1;
     }
-    widest
+    most
 };
 
-/// Where a row's label starts, counted from the box's own left edge, and the gap
-/// that rung wants beside the state cell. Widest first. The caret hangs two
-/// columns inside the inset rather than widening it, so the names keep their
-/// column whichever row is marked.
+/// Where a row's label starts and the gap that rung wants. Widest first.
 const MENU_INSETS: [(usize, usize); 2] = [(5, MENU_AIR), (4, MENU_GAP)];
 
-/// What one rung costs: the inset at both ends, the widest label, its gap and the
-/// state cell. The frame is inside the inset rather than beside it.
+/// What one rung costs.
 const fn menu_span(rung: (usize, usize)) -> usize {
-    rung.0 * 2 + MENU_LABEL + rung.1 + STATE_WIDTH
+    rung.0 * 2 + MENU_LABEL + rung.1 + VALUE_WIDTH
 }
 
 /// The narrowest box that can carry a row at all.
 const MENU_FLOOR: usize = menu_span(MENU_INSETS[1]);
 
+/// A menu row's ink: colour says the caret is on it, an underline says the pointer is.
+fn row_ink(theme: &Theme, carets: bool, pointed: bool) -> Style {
+    let ink = if carets {
+        theme.chrome
+    } else {
+        theme.path_hover.remove_modifier(Modifier::UNDERLINED)
+    };
+    if pointed {
+        ink.add_modifier(Modifier::UNDERLINED)
+    } else {
+        ink
+    }
+}
+
+/// Each tab's title as the strip draws it, padding inside the title so the
+/// reversed active tab reads as a block.
+fn tab_titles() -> [String; TABS.len()] {
+    TABS.map(|(name, _)| format!(" {name} "))
+}
+
+/// Columns the whole strip takes: every padded title and a divider between.
+/// Tab names are ASCII, so bytes are columns.
+const STRIP_WIDTH: usize = {
+    let (mut at, mut sum) = (0, TABS.len() - 1);
+    while at < TABS.len() {
+        sum += TABS[at].0.len() + 2;
+        at += 1;
+    }
+    sum
+};
+
+/// The widest tab name. Tab names are ASCII, so bytes are columns.
+const NAME_WIDTH: usize = {
+    let (mut at, mut most) = (0, 0);
+    while at < TABS.len() {
+        if TABS[at].0.len() > most {
+            most = TABS[at].0.len();
+        }
+        at += 1;
+    }
+    most
+};
+
+/// The title bar, corner excluded.
+const MENU_TITLE: &str = "─ config ";
+
+/// The title spliced into a bar that already has its rule.
+pub const MENU_SPLICE: &str = " config ";
+
+/// Rows the description takes: the blank above it and its two lines.
+const MENU_DESCRIBE: usize = 3;
+
+/// Rows the box costs beyond its row slots and description: two edges and the strip.
+const MENU_FIXED: usize = 3;
+
 /// Where the config menu goes, or `None` on a pane that cannot hold one.
 ///
-/// It takes the pane and the footer's height, as [`sheet_plan`] does, and never the
-/// body's split. That is what makes `SPEC.md` §11.2 B22's *nothing moves the box* a
-/// property of the code: the toggles that reshape the body reach no argument here.
-fn menu_plan(area: Rect, footer_rows: u16, margins: (u16, u16), top: usize) -> Option<MenuPlan> {
-    let body = area.height.saturating_sub(1 + footer_rows);
+/// [`menu::BOX_WIDTH`] by [`menu::BOX_HEIGHT`], clamped to the pane. A short pane
+/// gives up the description first, then the blank rows (empty slots, then the
+/// air), and only then do the rows scroll under the pinned strip and edge.
+fn menu_plan(area: Rect, footer_rows: u16, margins: (u16, u16), menu: Menu) -> Option<MenuPlan> {
+    let body = usize::from(area.height.saturating_sub(1 + footer_rows));
     let room = usize::from(area.width.saturating_sub(margins.0 + margins.1));
     if room < MENU_FLOOR {
         return None;
     }
-    // One row is a legal menu: it draws a name and the title bar says the rest are
-    // there.
-    let capacity = usize::from(body).saturating_sub(OVERLAY_FRAME);
-    if capacity == 0 {
+    let wanted_width = usize::from(menu::BOX_WIDTH);
+    let wanted_height = usize::from(menu::BOX_HEIGHT);
+    // Two rows of air: under the strip and above the bottom edge.
+    let wanted_slots = wanted_height
+        .saturating_sub(MENU_FIXED + 2 + MENU_DESCRIBE)
+        .max(1);
+    let cost = |slots: usize, air: bool, describe: bool| {
+        MENU_FIXED + slots + if air { 2 } else { 0 } + if describe { MENU_DESCRIBE } else { 0 }
+    };
+    let floor = TALLEST.min(wanted_slots);
+    let (rows, air, describe) = if cost(wanted_slots, true, true) <= body {
+        (wanted_slots, true, true)
+    } else if cost(wanted_slots, true, false) <= body {
+        (wanted_slots, true, false)
+    } else if cost(floor, true, false) <= body {
+        (body - cost(0, true, false), true, false)
+    } else if body > MENU_FIXED {
+        (floor.min(body - MENU_FIXED), false, false)
+    } else {
         return None;
-    }
-    let rows = capacity.min(ROWS.len());
-
-    // The title bar's own floor, so a box wide enough for its rows is never too
-    // narrow for the word on its edge.
-    let counter = (rows < ROWS.len()).then(|| overlay_counter(top, rows, ROWS.len()));
+    };
+    let of = menu::rows(menu.caret.tab).len();
+    let top = menu.caret.window(rows);
+    let counter = (rows < of).then(|| overlay_counter(top, rows, of));
     let titled = width_of(MENU_TITLE) + counter.as_deref().map_or(0, width_of) + 5;
-    // Grown with the pane, which puts the names and their states at the two ends of
-    // the box rather than side by side in the middle of it.
-    let total = room.clamp(MENU_FLOOR, MENU_WIDEST).max(titled);
+    let total = wanted_width.min(room).max(titled);
     if total > room {
         return None;
     }
@@ -3142,9 +3221,11 @@ fn menu_plan(area: Rect, footer_rows: u16, margins: (u16, u16), top: usize) -> O
         .0;
 
     let width = u16::try_from(total).unwrap_or(u16::MAX);
-    let height = u16::try_from(rows + OVERLAY_FRAME).unwrap_or(u16::MAX);
+    let height = u16::try_from(cost(rows, air, describe)).unwrap_or(u16::MAX);
     let left = area.x + margins.0 + (u16::try_from(room).unwrap_or(u16::MAX) - width) / 2;
-    let top_row = area.y + 1 + (body - height) / 2;
+    let top_row = area.y + 1 + (u16::try_from(body).unwrap_or(0) - height) / 2;
+    // Whole when it fits beside the label column, else one name and its place.
+    let collapsed = inset - 1 + STRIP_WIDTH > total - 2;
     Some(MenuPlan {
         area: Rect {
             x: left,
@@ -3154,8 +3235,11 @@ fn menu_plan(area: Rect, footer_rows: u16, margins: (u16, u16), top: usize) -> O
         },
         inset,
         rows,
+        air,
+        describe,
+        collapsed,
         counter,
-        // Three in from the right edge: the corner, the space before it, and this.
+        overflow: rows < of,
         close: (left + width - 3, top_row),
     })
 }
@@ -3287,6 +3371,12 @@ fn overlay_target(area: Rect, close: (u16, u16)) -> Sheet {
         width: area.width,
         height: area.height,
         close,
+        first: area.y + 2,
+        rows: area
+            .height
+            .saturating_sub(u16::try_from(OVERLAY_FRAME).unwrap_or(0)),
+        strip: crate::input::Strip::default(),
+        overflow: false,
     }
 }
 
@@ -3342,36 +3432,22 @@ fn spelled_age(when: i64, now: i64) -> String {
     format!("{since}s")
 }
 
-/// The state cell of the row the caret is on, for its receipt to run over. Planned
-/// from the pane rather than off the painted screen, so both read one derivation.
+/// The value cell of the row the caret is on, for its receipt to run over.
 #[must_use]
 pub fn menu_cell(area: Rect, chrome: &Chrome, files: usize) -> Option<Rect> {
     let menu = chrome.menu?;
-    // The reset spells no state, so there is no cell for a receipt to run over.
-    if !matches!(menu::ROWS.get(menu.caret.at)?, menu::Row::Toggle(_)) {
-        return None;
-    }
+    let row = menu::rows(menu.caret.tab).get(menu.caret.at)?;
+    row.value(menu.settings)?;
     let footer = Footer::plan(area, chrome, files).height();
-    let plan = menu_drawn(area, footer, margins_of(area.width), menu)?;
+    let plan = menu_plan(area, footer, margins_of(area.width), menu)?;
     let window = menu.caret.window(plan.rows);
-    Some(plan.state_cell(menu.caret.at.checked_sub(window)?))
-}
-
-/// The plan for one open menu on this pane, or `None` where it draws none.
-///
-/// Twice inside, because the counter the title bar draws is a fact about the
-/// window rather than about the caret. **Every caller comes through here**: the
-/// drawn box, the region the pointer is told about and the cell an effect runs
-/// over are one derivation, and two of them would disagree in silence.
-fn menu_drawn(area: Rect, footer_rows: u16, margins: (u16, u16), menu: Menu) -> Option<MenuPlan> {
-    let rows = menu_plan(area, footer_rows, margins, 0)?.rows;
-    menu_plan(area, footer_rows, margins, menu.caret.window(rows))
+    Some(plan.value_cell(menu.caret.at.checked_sub(window)?))
 }
 
 /// How many rows the config menu's window has on this pane, and zero where it
 /// draws none.
 fn menu_rows_of(area: Rect, footer_rows: u16, margins: (u16, u16), menu: Menu) -> usize {
-    menu_drawn(area, footer_rows, margins, menu).map_or(0, |plan| plan.rows)
+    menu_plan(area, footer_rows, margins, menu).map_or(0, |plan| plan.rows)
 }
 
 /// `1-6 of 9`, in the gestures sheet's own words: a box that cannot draw everything it
@@ -3386,8 +3462,16 @@ struct MenuPlan {
     area: Rect,
     /// Columns in from the frame where a label starts.
     inset: usize,
-    /// Rows of names it draws, which is every setting on a pane with room.
+    /// Row slots the window has, the same on every tab.
     rows: usize,
+    /// Whether the blank rows under the strip and above the bottom edge are drawn.
+    air: bool,
+    /// Whether the description lines are drawn.
+    describe: bool,
+    /// Whether the tab's rows are more than the window draws.
+    overflow: bool,
+    /// Whether the strip is one name and its place rather than every tab.
+    collapsed: bool,
     /// The counter its title bar carries, where it cannot draw them all.
     counter: Option<String>,
     /// The close control's cell.
@@ -3395,21 +3479,69 @@ struct MenuPlan {
 }
 
 impl MenuPlan {
-    /// What a pointer needs to know about it.
-    fn target(&self) -> Sheet {
-        overlay_target(self.area, self.close)
+    /// The strip's row.
+    const fn strip_row(&self) -> u16 {
+        self.area.y + 1
     }
 
-    /// The state cell of the row `offset` rows down the drawn window. It ends
-    /// `inset` columns from the right edge where a label begins `inset` from the
-    /// left, so the two margins stay equal however wide the box is.
-    fn state_cell(&self, offset: usize) -> Rect {
+    /// The screen row of the slot `offset` rows down the window.
+    fn row_y(&self, offset: usize) -> u16 {
+        self.area.y + 2 + u16::from(self.air) + u16::try_from(offset).unwrap_or(0)
+    }
+
+    /// The left column of the strip.
+    fn strip_x(&self) -> u16 {
+        self.area.x + u16::try_from(self.inset).unwrap_or(1) - 1
+    }
+
+    /// Each tab's columns when the strip is whole.
+    fn spans(&self) -> [(u16, u16); TABS.len()] {
+        let mut spans = [(0, 0); TABS.len()];
+        let mut x = self.strip_x();
+        for (at, (name, _)) in TABS.iter().enumerate() {
+            let w = u16::try_from(name.len() + 2).unwrap_or(0);
+            spans[at] = (x, x + w);
+            x += w + 1;
+        }
+        spans
+    }
+
+    /// The collapsed strip's text between its arrows for tab `tab`, and the
+    /// two arrow cells.
+    fn collapsed_strip(&self, tab: usize) -> (String, (u16, u16)) {
+        // Padded to the widest name, so the arrows keep their cells on every tab.
+        let text = format!("{:<NAME_WIDTH$} {}/{}", TABS[tab].0, tab + 1, TABS.len());
+        let x = self.area.x + u16::try_from(self.inset).unwrap_or(0);
+        let end = x + u16::try_from(width_of(&text) + 3).unwrap_or(1);
+        (text, (x, end))
+    }
+
+    /// What a pointer needs to know about it.
+    fn target(&self, tab: usize) -> Sheet {
+        let mut sheet = overlay_target(self.area, self.close);
+        sheet.first = self.row_y(0);
+        sheet.rows = u16::try_from(self.rows).unwrap_or(0);
+        sheet.strip = crate::input::Strip {
+            row: self.strip_row(),
+            spans: if self.collapsed {
+                [(0, 0); TABS.len()]
+            } else {
+                self.spans()
+            },
+            steps: self.collapsed.then(|| self.collapsed_strip(tab).1),
+        };
+        sheet.overflow = self.overflow;
+        sheet
+    }
+
+    /// The value cell of the slot `offset` rows down the window.
+    fn value_cell(&self, offset: usize) -> Rect {
         let x =
-            self.area.x + self.area.width - u16::try_from(self.inset + STATE_WIDTH).unwrap_or(0);
+            self.area.x + self.area.width - u16::try_from(self.inset + VALUE_WIDTH).unwrap_or(0);
         Rect {
             x,
-            y: self.area.y + 2 + u16::try_from(offset).unwrap_or(0),
-            width: u16::try_from(STATE_WIDTH).unwrap_or(0),
+            y: self.row_y(offset),
+            width: u16::try_from(VALUE_WIDTH).unwrap_or(0),
             height: 1,
         }
     }
@@ -4249,13 +4381,30 @@ impl Painter<'_> {
             plan.close,
         );
         self.sheet_pipes_over(area, area.y + 1);
+        self.menu_strip(plan, menu.caret.tab, !rounded);
 
+        let rows = menu::rows(menu.caret.tab);
         let window = menu.caret.window(plan.rows);
         for offset in 0..plan.rows {
-            let Some(row) = ROWS.get(window + offset).copied() else {
+            let Some(row) = rows.get(window + offset).copied() else {
                 break;
             };
             self.menu_row(plan, menu, offset, row, window);
+        }
+
+        if plan.describe
+            && let Some(row) = rows.get(menu.caret.at)
+        {
+            let inset = u16::try_from(plan.inset).unwrap_or(0);
+            let y = area.y + area.height - 4;
+            let room = width.saturating_sub(plan.inset * 2);
+            for (line, text) in wrapped_two(row.describe(menu.settings), room)
+                .iter()
+                .enumerate()
+            {
+                let y = y + u16::try_from(line).unwrap_or(0);
+                self.put_marked(area.x + inset, y, text, room, frame);
+            }
         }
 
         let hint =
@@ -4284,7 +4433,58 @@ impl Painter<'_> {
         }
     }
 
-    /// One row: its mark, its name, and the word for where it stands.
+    /// The tab strip, ratatui's own `Tabs` when whole.
+    fn menu_strip(&mut self, plan: &MenuPlan, tab: usize, ascii: bool) {
+        let y = plan.strip_row();
+        let lit = self.theme.chrome;
+        let active = lit.add_modifier(Modifier::REVERSED | Modifier::BOLD);
+        if plan.collapsed {
+            let (text, (back, on)) = plan.collapsed_strip(tab);
+            self.put(back + 2, y, &text, width_of(&text), lit);
+            let arrows = if ascii { ["<", ">"] } else { ["‹", "›"] };
+            for (cell, glyph) in [back, on].into_iter().zip(arrows) {
+                let ink = if self.hovered == Some(Hovered::Button(cell, y)) {
+                    self.theme.path_hover
+                } else {
+                    lit
+                };
+                self.put(cell, y, glyph, 1, ink);
+            }
+            // The name of the active tab in the same marking the whole strip uses.
+            let name_x = back + 2;
+            self.put(name_x, y, TABS[tab].0, width_of(TABS[tab].0), active);
+            return;
+        }
+        let spans = plan.spans();
+        let strip = Rect {
+            x: plan.strip_x(),
+            y,
+            width: u16::try_from(STRIP_WIDTH).unwrap_or(0),
+            height: 1,
+        };
+        ratatui::widgets::Widget::render(
+            ratatui::widgets::Tabs::new(tab_titles().to_vec())
+                .select(tab)
+                .style(lit)
+                .highlight_style(active)
+                .divider(ratatui::text::Span::styled("·", self.theme.chrome_dim))
+                .padding("", ""),
+            strip,
+            self.buf,
+        );
+        if let Some(Hovered::MenuTab(at)) = self.hovered
+            && at != tab
+            && let Some((from, to)) = spans.get(at)
+        {
+            for x in *from..*to {
+                if let Some(cell) = self.buf.cell_mut((x, y)) {
+                    cell.set_style(self.theme.path_hover);
+                }
+            }
+        }
+    }
+
+    /// One row: its mark, its name, and its value.
     fn menu_row(
         &mut self,
         plan: &MenuPlan,
@@ -4294,56 +4494,39 @@ impl Painter<'_> {
         window: usize,
     ) {
         let area = plan.area;
-        let y = area.y + 2 + u16::try_from(offset).unwrap_or(0);
+        let y = plan.row_y(offset);
         let at = window + offset;
         let inset = u16::try_from(plan.inset).unwrap_or(0);
-        if matches!(row, menu::Row::Gap) {
-            return;
-        }
-        if matches!(row, menu::Row::Rule) {
-            // To the label's own column at both ends, so it separates the rows
-            // rather than the box: a rule to the frame would read as a second edge.
-            let room = usize::from(area.width).saturating_sub(plan.inset * 2);
-            self.put(
-                area.x + inset,
-                y,
-                &RULE.to_string().repeat(room),
-                room,
-                self.theme.chrome_dim,
-            );
-            return;
-        }
         let carets = at == menu.caret.at;
-        // The pointer marks its row in the ink the caret's row takes, and the caret
-        // glyph is what tells the two apart.
         let pointed = self.hovered == Some(Hovered::MenuRow(y));
-        let name = if carets || pointed {
-            self.theme.path_hover
+        let value = row.value(menu.settings);
+        let held = value.is_some_and(|(_, _, held)| held);
+        let name = if held {
+            self.theme.chrome_dim
         } else {
-            self.theme.chrome
+            row_ink(self.theme, carets, pointed)
         };
 
         if carets {
             self.put(area.x + inset - 2, y, CARET, 1, name);
         }
-        let room = usize::from(area.width).saturating_sub(plan.inset * 2 + STATE_WIDTH);
-        let menu::Row::Toggle(setting) = row else {
-            // The reset, which throws something away and so has no state to spell.
-            self.put(area.x + inset, y, RESET, room, name);
+        let room = usize::from(area.width).saturating_sub(plan.inset * 2 + VALUE_WIDTH);
+        self.put(area.x + inset, y, row.label(), room, name);
+
+        let Some((word, on, held)) = value else {
             return;
         };
-        self.put(area.x + inset, y, setting.label(), room, name);
-
-        let on = setting.of(menu.settings);
-        let (word, ink) = if on {
-            (ON, self.theme.added)
+        let ink = if held {
+            self.theme.chrome_dim
+        } else if matches!(row, menu::Row::Protocol) {
+            self.theme.chrome
+        } else if on {
+            self.theme.added
         } else {
-            (OFF, self.theme.removed)
+            self.theme.removed
         };
-        // Right-aligned by placing it: the field and both words are constants, so
-        // the pad is arithmetic rather than an allocation per drawn row.
-        let cell = plan.state_cell(offset);
-        let pad = u16::try_from(STATE_WIDTH - width_of(word)).unwrap_or(0);
+        let cell = plan.value_cell(offset);
+        let pad = u16::try_from(VALUE_WIDTH - width_of(word)).unwrap_or(0);
         self.put(cell.x + pad, y, word, width_of(word), ink);
     }
 
@@ -4414,14 +4597,8 @@ impl Painter<'_> {
         let at = window + offset;
         let inset = u16::try_from(POSITIONS_INSET).unwrap_or(0);
         let carets = at == list.caret.at;
-        // The pointer marks its row in the ink the caret's row takes, and the caret
-        // glyph is what tells the two apart. The config menu's rule.
         let pointed = self.hovered == Some(Hovered::PositionRow(y));
-        let ink = if carets || pointed {
-            self.theme.path_hover
-        } else {
-            self.theme.chrome
-        };
+        let ink = row_ink(self.theme, carets, pointed);
         if carets {
             self.put(area.x + inset - 2, y, CARET, 1, ink);
         }

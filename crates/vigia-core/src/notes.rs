@@ -14,9 +14,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use notify::{EventKind, RecursiveMode, Watcher as _};
+use notify::RecursiveMode;
 
 use crate::error::{Error, Result};
+use crate::filewatch::arm;
 use crate::frame::Frame;
 use crate::hunk::LineKind;
 use crate::watch::roots_of;
@@ -637,25 +638,12 @@ impl Store {
                 dirs.push(spelled);
             }
         }
-        let mut backend = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            let Ok(event) = res else {
-                return;
-            };
-            if matches!(event.kind, EventKind::Access(_)) {
-                return;
-            }
-            if event
-                .paths
-                .iter()
-                .any(|path| dirs.iter().any(|dir| concerns(dir, path)))
-            {
-                changed();
-            }
-        })
-        .map_err(|e| Error::Watch(Box::new(e)))?;
-        backend
-            .watch(&target, mode)
-            .map_err(|e| Error::Watch(Box::new(e)))?;
+        let backend = arm(
+            &[target],
+            mode,
+            move |path, _| dirs.iter().any(|dir| concerns(dir, path)),
+            changed,
+        )?;
         Ok(Some(StoreWatch { _backend: backend }))
     }
 

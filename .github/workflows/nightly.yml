@@ -38,25 +38,28 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: budgets
-        run: cargo test --release --test budgets -- --nocapture
+        run: cargo test --release --no-fail-fast --test budgets -- --nocapture
         env:
           VIGIA_BUDGET_SLACK: "3"
       # Ignored on pull requests because they take minutes even untimed.
       - name: the long budgets
-        run: cargo test --release --test budgets -- --ignored --exact rename_frame_refactor pictures_settled_large --nocapture
+        if: ${{ !cancelled() }}
+        run: cargo test --release --no-fail-fast --test budgets -- --ignored --exact rename_frame_refactor pictures_settled_large --nocapture
         env:
           VIGIA_BUDGET_SLACK: "3"
       - name: walks per event at the rename limit
+        if: ${{ !cancelled() }}
         run: cargo test --release -p vigia --test rename -- --ignored --exact listing_walks_large --nocapture
         env:
           VIGIA_BUDGET_SLACK: "3"
       - name: first paint
+        if: ${{ !cancelled() }}
         run: cargo test --release --test first_paint -- --nocapture
         env:
           VIGIA_BUDGET_SLACK: "3"
       # A pull request runs 16 oracle cases on Windows; this runs the full count.
       - name: the oracle at its full count
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: cargo test --release -p vigia-core --test oracle
         env:
           PROPTEST_CASES: "64"

@@ -10,7 +10,7 @@ use crate::error::{Error, Result};
 use crate::filter::Filter;
 use crate::frame::{Fingerprint, Frame, config_moved, followed_print, settled};
 use crate::hidden::Hidden;
-use crate::hunk::{self, FileDiff};
+use crate::hunk::{self, FileDiff, Text};
 use crate::picture::{self, Format, ImageSide, Picture, Source, Sources};
 use crate::rename;
 use crate::standing::Standing;
@@ -65,6 +65,7 @@ pub struct Worktree {
     loaded_config: Cell<Option<Fingerprint>>,
     /// How many reloads have landed, so a frame can drop what it cached before one.
     reloads: Cell<u64>,
+    status_walks: Cell<u64>,
     /// Whether the last tracked walk found a deletion, which lasts until it is
     /// committed or restored, so the next walk goes straight to tracking.
     deleted: Cell<bool>,
@@ -99,17 +100,10 @@ pub struct Worktree {
     stale_keys: RefCell<Option<Vec<rename::PairKey>>>,
     /// Frames walked, which dates each score.
     pair_frame: Cell<u64>,
-    /// Candidate bytes the current frame may still score.
-    pair_budget: Cell<u64>,
     /// Whether the walk has no worker, the notes listing's or a library
     /// caller's, and reads up to [`rename::LISTING_BUDGET`] in place of a
     /// frame's budgets.
     listing: Cell<bool>,
-    /// The pairs the last walks could not afford, for the picture worker.
-    unscored: RefCell<Vec<rename::Candidate>>,
-    /// Those past [`rename::LISTED_MAX`] the record has room for, the same way,
-    /// until taken; `None` once taken.
-    rest: RefCell<Option<rename::Rest>>,
     /// Candidate bytes scored, for the tests that bound a frame.
     pair_bytes: Cell<u64>,
     /// Pairs scored, for the same.
@@ -120,18 +114,123 @@ pub struct Worktree {
     pair_epoch: Cell<u64>,
     /// Each blob's size, as the rename pass found it.
     blob_sizes: RefCell<HashMap<gix::ObjectId, u64>>,
-    /// Whether this frame's budget ran out before every side was weighed.
-    sides_left: Cell<bool>,
     /// Whether a worker takes the sides a walk cannot afford to size, with
     /// [`rename::Rest`]. Without one, a settle walk sizes them.
     sides_handed: Cell<bool>,
+    /// Whether the last count left a side or a pair that another would weigh.
+    count_unweighed: Cell<bool>,
+    /// How many times the size cache was emptied to make room.
+    size_clears: Cell<u64>,
+    walked: Walked,
+}
+
+/// The walk state that belongs to one walker: the frame's, or a count's.
+struct Walked {
+    /// Candidate bytes the current frame may still score.
+    pair_budget: Cell<u64>,
+    /// The pairs the last walks could not afford, for the picture worker.
+    unscored: RefCell<Vec<rename::Candidate>>,
+    /// Those past [`rename::LISTED_MAX`] the record has room for, the same way,
+    /// until taken; `None` once taken.
+    rest: RefCell<Option<rename::Rest>>,
     /// Each side this walk holds a size for, over every run it pairs, by blob
     /// id or file stamp: whether it was handed on.
     walk_sides: RefCell<HashMap<u64, bool>>,
+    /// Whether this frame's budget ran out before every side was weighed.
+    sides_left: Cell<bool>,
     /// Whether this frame had more pairs for the worker than it listed.
     pairs_unlisted: Cell<bool>,
     /// Whether a walk left a pair unweighed for want of room in the record.
     room_wanted: Cell<bool>,
+    /// Whether a count is walking: its sides are bounded as handed ones are,
+    /// and left for the next count rather than handed.
+    counting: Cell<bool>,
+}
+
+impl Walked {
+    fn new(budget: u64, counting: bool) -> Self {
+        Self {
+            pair_budget: Cell::new(budget),
+            unscored: RefCell::default(),
+            rest: RefCell::default(),
+            walk_sides: RefCell::default(),
+            sides_left: Cell::new(false),
+            pairs_unlisted: Cell::new(false),
+            room_wanted: Cell::new(false),
+            counting: Cell::new(counting),
+        }
+    }
+
+    /// Trade every piece of state with `other`. Destructured whole, so a field
+    /// added to the struct cannot be left out.
+    fn swap(&self, other: &Self) {
+        let Self {
+            pair_budget,
+            unscored,
+            rest,
+            walk_sides,
+            sides_left,
+            pairs_unlisted,
+            room_wanted,
+            counting,
+        } = self;
+        pair_budget.swap(&other.pair_budget);
+        unscored.swap(&other.unscored);
+        rest.swap(&other.rest);
+        walk_sides.swap(&other.walk_sides);
+        sides_left.swap(&other.sides_left);
+        pairs_unlisted.swap(&other.pairs_unlisted);
+        room_wanted.swap(&other.room_wanted);
+        counting.swap(&other.counting);
+    }
+
+    /// Start a frame's walks on `budget`, keeping the collections' room.
+    /// Destructured whole for `swap`'s reason; whether a count is walking is
+    /// not the frame's to reset.
+    fn renew(&self, budget: u64) {
+        let Self {
+            pair_budget,
+            unscored,
+            rest,
+            walk_sides,
+            sides_left,
+            pairs_unlisted,
+            room_wanted,
+            counting: _,
+        } = self;
+        pair_budget.set(budget);
+        unscored.borrow_mut().clear();
+        rest.replace(Some(rename::Rest::default()));
+        walk_sides.borrow_mut().clear();
+        sides_left.set(false);
+        room_wanted.set(false);
+        pairs_unlisted.set(false);
+    }
+
+    /// Whether this walk left a side or a pair another would weigh.
+    fn unweighed(&self) -> bool {
+        self.sides_left.get() || !self.unscored.borrow().is_empty()
+    }
+}
+
+/// A count's state swapped in, swapped back out on drop, so a panic in the
+/// count cannot leave it in the frame.
+struct Swapped<'w> {
+    frame: &'w Walked,
+    other: Walked,
+}
+
+impl<'w> Swapped<'w> {
+    fn new(frame: &'w Walked, other: Walked) -> Self {
+        frame.swap(&other);
+        Self { frame, other }
+    }
+}
+
+impl Drop for Swapped<'_> {
+    fn drop(&mut self) {
+        self.frame.swap(&self.other);
+    }
 }
 
 impl Worktree {
@@ -159,6 +258,7 @@ impl Worktree {
             filter_sources,
             loaded_config: Cell::new(None),
             reloads: Cell::new(0),
+            status_walks: Cell::new(0),
             deleted: Cell::new(false),
             lfs_compares: Cell::new(0),
             lfs_blob_reads: Cell::new(0),
@@ -174,20 +274,16 @@ impl Worktree {
             pairs_kept: Cell::new(PAIRS_KEPT),
             stale_keys: RefCell::new(None),
             pair_frame: Cell::new(0),
-            pair_budget: Cell::new(rename::FRAME_BUDGET),
             listing: Cell::new(false),
-            unscored: RefCell::new(Vec::new()),
-            rest: RefCell::default(),
             pair_bytes: Cell::new(0),
             pairs_scored: Cell::new(0),
             side_reads: Cell::new(0),
             pair_epoch: Cell::new(0),
             blob_sizes: RefCell::new(HashMap::new()),
-            sides_left: Cell::new(false),
             sides_handed: Cell::new(false),
-            walk_sides: RefCell::default(),
-            room_wanted: Cell::new(false),
-            pairs_unlisted: Cell::new(false),
+            count_unweighed: Cell::new(false),
+            size_clears: Cell::new(0),
+            walked: Walked::new(rename::FRAME_BUDGET, false),
         })
     }
 
@@ -340,12 +436,12 @@ impl Worktree {
         // A print still inside the settle margin can hide a same-length rewrite,
         // so its verdict holds for this walk, and the walk after it settles asks
         // again.
-        if settled(print.mtime(), started) {
+        if settled(print.settles_from(), started) {
             self.lfs_verdicts
                 .borrow_mut()
                 .insert(change.path.clone(), (key, same));
         } else {
-            self.lfs_wait_until(print.mtime() + crate::frame::SETTLE_MARGIN);
+            self.lfs_wait_until(print.settles_from() + crate::frame::SETTLE_MARGIN);
         }
         same
     }
@@ -458,6 +554,7 @@ impl Worktree {
 
     fn walk(&self, walk: Walk) -> Result<gix::status::index_worktree::Iter> {
         use gix::status::plumbing::index_as_worktree_with_renames::Sorting;
+        self.status_walks.update(|n| n + 1);
         self.status
             .borrow()
             .status(gix::progress::Discard)
@@ -498,25 +595,29 @@ impl Worktree {
         self.count_on(rename::FRAME_BUDGET, origin, hide)
     }
 
+    /// Whether the last count left a side or a pair unweighed for want of
+    /// budget, and weighed something itself, so counting again would weigh more.
+    #[doc(hidden)]
+    pub fn count_unweighed(&self) -> bool {
+        self.count_unweighed.get()
+    }
+
     /// A count on `budget`, with the frame's pairs left as they were.
     fn count_on(&self, budget: u64, origin: Origin, hide: Option<&Hidden>) -> Result<Counted> {
-        let budget = self.pair_budget.replace(budget);
-        let unscored = self.unscored.take();
-        let rest = self.rest.take();
-        let sides = self.walk_sides.take();
-        let left = (
-            self.sides_left.get(),
-            self.pairs_unlisted.get(),
-            self.room_wanted.get(),
+        let before = (
+            self.side_reads.get(),
+            self.pairs_scored.get(),
+            self.size_clears.get(),
         );
+        // Its rest is dropped, so nothing the count hands on is weighed.
+        let count = Swapped::new(&self.walked, Walked::new(budget, true));
         let counted = self.count_walk(origin, hide);
-        self.pair_budget.set(budget);
-        self.unscored.replace(unscored);
-        self.rest.replace(rest);
-        self.walk_sides.replace(sides);
-        self.sides_left.set(left.0);
-        self.pairs_unlisted.set(left.1);
-        self.room_wanted.set(left.2);
+        let weighed = self.side_reads.get() > before.0 || self.pairs_scored.get() > before.1;
+        // A pair past the whole budget, or more sides than the caches hold,
+        // would owe a count forever.
+        self.count_unweighed
+            .set(self.walked.unweighed() && weighed && self.size_clears.get() == before.2);
+        drop(count);
         counted
     }
 
@@ -646,31 +747,33 @@ impl Worktree {
         }
         // Takes `cost` from the frame's budget, if it has that much left.
         let spend = |cost: u64| -> bool {
-            if cost > self.pair_budget.get() {
+            if cost > self.walked.pair_budget.get() {
                 return false;
             }
-            self.pair_budget.update(|v| v - cost);
+            self.walked.pair_budget.update(|v| v - cost);
             true
         };
-        let handing = || self.sides_handed.get() && !self.listing.get();
+        let handing =
+            || self.sides_handed.get() && !self.listing.get() && !self.walked.counting.get();
         // Whether the caches have room for the walk to hold `key`'s size. Past
         // it, the side waits for the next event.
         let room = |key: u64| -> bool {
-            if !handing() {
+            if !handing() && !self.walked.counting.get() {
                 return true;
             }
-            let mut sides = self.walk_sides.borrow_mut();
+            let mut sides = self.walked.walk_sides.borrow_mut();
             sides.contains_key(&key)
                 || (sides.len() < SIDES_KEPT && sides.insert(key, false).is_none())
         };
         // A side the frame cannot afford to size, handed on once.
         let defer = |key: u64, side: rename::Unsized| {
             if !handing() {
-                self.sides_left.set(true);
+                self.walked.sides_left.set(true);
                 return;
             }
-            if self.walk_sides.borrow_mut().insert(key, true) != Some(true) {
-                self.rest
+            if self.walked.walk_sides.borrow_mut().insert(key, true) != Some(true) {
+                self.walked
+                    .rest
                     .borrow_mut()
                     .get_or_insert_with(rename::Rest::default)
                     .hold(side, self.repo().git_dir());
@@ -707,6 +810,7 @@ impl Worktree {
                             let mut sizes = self.blob_sizes.borrow_mut();
                             if sizes.len() >= SIDES_KEPT {
                                 sizes.clear();
+                                self.size_clears.update(|v| v + 1);
                             }
                             sizes.insert(id, size);
                             size
@@ -747,6 +851,7 @@ impl Worktree {
                                 let mut seen = self.worktree_pointers.borrow_mut();
                                 if seen.len() >= SIDES_KEPT {
                                     seen.clear();
+                                    self.size_clears.update(|v| v + 1);
                                 }
                                 seen.insert(stamp, pointer);
                                 pointer
@@ -791,7 +896,7 @@ impl Worktree {
             if let Some(spans) = cut.borrow().get(&at) {
                 return spans.clone();
             }
-            let unset = matches!(self.diff_attribute(&changes[at]), Ok(Some(false)));
+            let unset = self.diff_attribute(&changes[at]).is_ok_and(Text::unset);
             let spans =
                 bytes_of(at).map(|bytes| std::rc::Rc::new(rename::Spans::of_side(&bytes, unset)));
             cut.borrow_mut().insert(at, spans.clone());
@@ -803,10 +908,10 @@ impl Worktree {
             if charged.borrow().contains(&at) {
                 return true;
             }
-            if size > self.pair_budget.get() {
+            if size > self.walked.pair_budget.get() {
                 return false;
             }
-            self.pair_budget.update(|v| v - size);
+            self.walked.pair_budget.update(|v| v - size);
             self.pair_bytes.update(|v| v + size);
             charged.borrow_mut().insert(at);
             true
@@ -843,6 +948,7 @@ impl Worktree {
             weighed
         };
         let mut listed: std::collections::HashSet<rename::PairKey> = self
+            .walked
             .unscored
             .borrow()
             .iter()
@@ -858,18 +964,23 @@ impl Worktree {
             let mut scored = Vec::new();
             for pair in weighed {
                 let mut list = |differ: Option<u64>| {
-                    let full = self.unscored.borrow().len() >= rename::LISTED_MAX;
+                    let full = self.walked.unscored.borrow().len() >= rename::LISTED_MAX;
                     // Past the listing, only what the record still has room
                     // for, and only for a worker to hand it to.
                     let rests = full
                         && !self.listing.get()
                         && differ.is_none()
                         && self.pair_scores.borrow().len()
-                            + self.unscored.borrow().len()
-                            + self.rest.borrow().as_ref().map_or(0, rename::Rest::len)
+                            + self.walked.unscored.borrow().len()
+                            + self
+                                .walked
+                                .rest
+                                .borrow()
+                                .as_ref()
+                                .map_or(0, rename::Rest::len)
                             < self.pairs_kept.get();
                     if full && !rests {
-                        self.pairs_unlisted.set(true);
+                        self.walked.pairs_unlisted.set(true);
                         return;
                     }
                     if !listed.insert(pair.key) {
@@ -881,14 +992,14 @@ impl Worktree {
                     let sources =
                         || self.pair_sources(&changes[pair.from], &changes[pair.to], homes);
                     if !rests {
-                        self.unscored.borrow_mut().push(rename::Candidate {
+                        self.walked.unscored.borrow_mut().push(rename::Candidate {
                             key: pair.key,
                             sides: sources(),
                             differ_score: differ,
                         });
                         return;
                     }
-                    let mut rest = self.rest.borrow_mut();
+                    let mut rest = self.walked.rest.borrow_mut();
                     let rest = rest.get_or_insert_with(rename::Rest::default);
                     // Built once a side, not once a pair.
                     let (before, after) = match (rested.get(&pair.from), rested.get(&pair.to)) {
@@ -933,14 +1044,15 @@ impl Worktree {
                     Some(score) => score,
                     // Past what the scores hold with those listed, a new score
                     // would evict another.
-                    None if self.pair_scores.borrow().len() + self.unscored.borrow().len()
+                    None if self.pair_scores.borrow().len()
+                        + self.walked.unscored.borrow().len()
                         >= self.pairs_kept.get() =>
                     {
-                        self.room_wanted.set(true);
-                        self.pairs_unlisted.set(true);
+                        self.walked.room_wanted.set(true);
+                        self.walked.pairs_unlisted.set(true);
                         continue;
                     }
-                    None if cost + rename::PAIR_COST <= self.pair_budget.get() => {
+                    None if cost + rename::PAIR_COST <= self.walked.pair_budget.get() => {
                         charge(pair.from, pair.sizes.0.max(rename::READ_COST));
                         charge(pair.to, pair.sizes.1.max(rename::READ_COST));
                         let lfs = lfs_size(pair.to).map(|raw| {
@@ -951,7 +1063,7 @@ impl Worktree {
                             list(Some(differ));
                             continue;
                         }
-                        self.pair_budget.update(|v| v - rename::PAIR_COST);
+                        self.walked.pair_budget.update(|v| v - rename::PAIR_COST);
                         self.pairs_scored.update(|v| v + 1);
                         let score = match (&lfs, spans_of(pair.from), spans_of(pair.to)) {
                             (Some(LfsScore::Scored(score) | LfsScore::Unfetched(score, _)), ..) => {
@@ -969,7 +1081,7 @@ impl Worktree {
                     }
                     // An LFS pair costs little; the next frame scores it.
                     None if lfs_size(pair.to).is_some() => {
-                        self.sides_left.set(true);
+                        self.walked.sides_left.set(true);
                         continue;
                     }
                     None => {
@@ -1159,18 +1271,12 @@ impl Worktree {
             true
         });
         drop(scores);
-        self.pair_budget.set(self.walk_budget(rename::FRAME_BUDGET));
-        self.unscored.borrow_mut().clear();
-        self.rest.replace(Some(rename::Rest::default()));
-        self.walk_sides.borrow_mut().clear();
-        self.sides_left.set(false);
-        self.room_wanted.set(false);
-        self.pairs_unlisted.set(false);
+        self.walked.renew(self.walk_budget(rename::FRAME_BUDGET));
     }
 
     /// Whether this frame's walks left a side unweighed for want of budget.
     pub(crate) fn sides_left(&self) -> bool {
-        self.sides_left.get()
+        self.walked.sides_left.get()
     }
 
     /// Whether a pair waits for room that the next frame makes, by dropping
@@ -1179,23 +1285,23 @@ impl Worktree {
     pub(crate) fn room_coming(&self) -> bool {
         let frame = self.pair_frame.get();
         let scores = self.pair_scores.borrow();
-        self.room_wanted.get()
+        self.walked.room_wanted.get()
             && scores.len() >= self.pairs_kept.get()
             && scores.values().any(|dated| dated.frame < frame)
     }
 
     /// Whether this frame's walks had more pairs for the worker than they listed.
     pub(crate) fn pairs_unlisted(&self) -> bool {
-        self.pairs_unlisted.get()
+        self.walked.pairs_unlisted.get()
     }
 
     /// The pairs the last walks could not afford to score.
     pub(crate) fn unscored_pairs(&self) -> Vec<rename::Candidate> {
-        self.unscored.borrow().clone()
+        self.walked.unscored.borrow().clone()
     }
 
     pub(crate) fn take_rest(&self) -> Option<rename::Rest> {
-        self.rest.take()
+        self.walked.rest.take()
     }
 
     pub(crate) fn hand_sides(&self, on: bool) {
@@ -1633,17 +1739,17 @@ impl Worktree {
 
         let diff = self.diff_attribute(change)?;
         if let Some((mut picture, cost)) = self.drawn_vector(change, svg, diff) {
-            let mut drawn = hunk::compute(change.path.clone(), &[], &[], Some(false));
+            let mut drawn = hunk::compute(change.path.clone(), &[], &[], Text::BINARY);
             drawn.bytes = cost;
             self.stamp(change, &mut picture);
             drawn.picture = Some(picture);
             return Ok(drawn);
         }
         if let Some(window) = self.early_binary(change, diff) {
-            let mut binary = hunk::compute(change.path.clone(), &[], &[], Some(false));
+            let mut binary = hunk::compute(change.path.clone(), &[], &[], Text::BINARY);
             binary.bytes = window.len() as u64;
             // Nothing was sniffed when the attribute decided.
-            let sniffed = (diff != Some(false)).then_some(window.as_slice());
+            let sniffed = (!diff.unset()).then_some(window.as_slice());
             binary.picture = self.early_picture(change, sniffed, &mut binary.bytes);
             if let Some(picture) = binary.picture.as_mut() {
                 self.stamp(change, picture);
@@ -1707,14 +1813,10 @@ impl Worktree {
     }
 
     /// The picture of a changed SVG or PDF, and the bytes read to learn it:
-    /// none when an attribute says how to diff it, or a side gives no size.
-    fn drawn_vector(
-        &self,
-        change: &FileChange,
-        svg: bool,
-        diff: Option<bool>,
-    ) -> Option<(Picture, u64)> {
-        if !svg || diff.is_some() {
+    /// none when an attribute makes it binary or the new path's attribute says
+    /// how to diff it, or a side gives no size.
+    fn drawn_vector(&self, change: &FileChange, svg: bool, diff: Text) -> Option<(Picture, u64)> {
+        if !svg || diff.unset() || diff.after.is_some() {
             return None;
         }
         let mut cost = 0;
@@ -1985,12 +2087,12 @@ impl Worktree {
 
         let diff = self.diff_attribute(change)?;
         if let Some((_, cost)) = self.drawn_vector(change, svg, diff) {
-            let mut drawn = hunk::measure(&[], &[], Some(false));
+            let mut drawn = hunk::measure(&[], &[], Text::BINARY);
             drawn.bytes = cost;
             return Ok(drawn);
         }
         if let Some(window) = self.early_binary(change, diff) {
-            let mut binary = hunk::measure(&[], &[], Some(false));
+            let mut binary = hunk::measure(&[], &[], Text::BINARY);
             binary.bytes = window.len() as u64;
             return Ok(binary);
         }
@@ -2001,12 +2103,14 @@ impl Worktree {
     /// The bytes read to learn a change is binary before reading all of it, or
     /// `None` when that takes the whole change: the attribute unsets `diff`, and
     /// nothing is read, or the working-tree side's first sniff window holds a NUL.
-    fn early_binary(&self, change: &FileChange, diff: Option<bool>) -> Option<Vec<u8>> {
+    fn early_binary(&self, change: &FileChange, diff: Text) -> Option<Vec<u8>> {
         use std::io::Read;
-        match diff {
-            Some(false) => return Some(Vec::new()),
-            Some(true) => return None,
-            None => {}
+        if diff.unset() {
+            return Some(Vec::new());
+        }
+        // The working-tree side is text by its attribute, so its bytes decide nothing.
+        if diff.after.is_some() {
+            return None;
         }
         // A symlink's bytes are its target, which `read_worktree` handles.
         if change.after != Some(Side::Worktree) || change.maybe_symlink {
@@ -2020,33 +2124,58 @@ impl Worktree {
         hunk::is_binary(&window).then_some(window)
     }
 
-    /// What `.gitattributes` says about diffing `change`: as text, never as
-    /// text, or nothing. See [`Filter::diff_attribute`].
-    fn diff_attribute(&self, change: &FileChange) -> Result<Option<bool>> {
-        use crate::filter::Diff;
+    /// What `.gitattributes` says about diffing each side of `change`, read at
+    /// that side's own path as git reads it: as text, never as text, or nothing.
+    /// See [`Filter::diff_attribute`].
+    fn diff_attribute(&self, change: &FileChange) -> Result<Text> {
         let (diff, cleaned) = self.with_filter(|filter| filter.diff_attribute(&change.path))?;
-        // Git reads each side at its own path, so a source that unsets `diff`
-        // makes a rename binary whatever its destination says.
-        if let Some(source) = change.kind.source() {
-            let (from, _) = self.with_filter(|filter| filter.diff_attribute(source))?;
-            if from == Some(Diff::Unset) {
-                return Ok(Some(false));
-            }
-        }
         // A stored pointer against the content it stands for does not diff. Git
         // runs no clean filter on a symlink.
         let pointer = change.before.is_some() && change.after == Some(Side::Worktree);
         if cleaned && pointer && !change.maybe_symlink {
-            return Ok(Some(false));
+            return Ok(Text::BINARY);
         }
-        Ok(match diff {
-            None => None,
-            Some(Diff::Unset) => Some(false),
-            Some(Diff::Set) => Some(true),
-            // No textconv runs here, so a PDF's driver would diff its bytes.
-            Some(Diff::Driver) if picture::pdf_path(&change.path) => None,
-            Some(Diff::Driver) => Some(true),
-        })
+        let after = self.verdict(diff, &change.path);
+        let before = match change.kind.source() {
+            Some(source) => {
+                let (from, _) = self.with_filter(|filter| filter.diff_attribute(source))?;
+                self.verdict(from, source)
+            }
+            None => after,
+        };
+        Ok(Text { before, after })
+    }
+
+    /// What one path's `diff` attribute says about its side: as text, never as
+    /// text, or nothing, which leaves it to the bytes.
+    fn verdict(&self, diff: Option<crate::filter::Diff>, path: &str) -> Option<bool> {
+        use crate::filter::Diff;
+        match diff? {
+            Diff::Unset => Some(false),
+            Diff::Set => Some(true),
+            // As ruled before drivers were read: a PDF's driver is no attribute,
+            // and an SVG's asks for its text diff, not its pictures.
+            Diff::Driver(_) if picture::pdf_path(path) => None,
+            Diff::Driver(_) if picture::svg_named(path) => Some(true),
+            Diff::Driver(name) => self.driver_text(&name),
+        }
+    }
+
+    /// What git makes of a side under the diff driver `name`, or `None` for the bytes.
+    fn driver_text(&self, name: &str) -> Option<bool> {
+        let repo = self.repo();
+        let config = repo.config_snapshot();
+        // `git diff` draws the converted text whatever `binary` says; this
+        // diffs the raw bytes as text.
+        if config
+            .string(format!("diff.{name}.textconv").as_str())
+            .is_some()
+        {
+            return Some(true);
+        }
+        config
+            .boolean(format!("diff.{name}.binary").as_str())
+            .map(|binary| !binary)
     }
 
     /// Run `f` on the filter, building it on first use.
@@ -2145,6 +2274,13 @@ impl Worktree {
     /// How many LFS files this worktree has compared with their local object.
     pub fn lfs_compares(&self) -> u64 {
         self.lfs_compares.get()
+    }
+
+    /// How many index-against-worktree status walks this worktree has taken. A
+    /// test seam.
+    #[doc(hidden)]
+    pub fn status_walks(&self) -> u64 {
+        self.status_walks.get()
     }
 
     pub(crate) fn reloads(&self) -> u64 {
@@ -2828,7 +2964,23 @@ pub fn indexed_extensions(root: &Path, per_extension: usize) -> Vec<Indexed> {
 
 #[cfg(test)]
 mod tests {
-    use super::{COMPARE_CHUNK, git_separators, same_readers};
+    use super::{COMPARE_CHUNK, Swapped, Walked, git_separators, same_readers};
+
+    #[test]
+    fn count_unwinds_back() {
+        // A panic in a count puts the frame's walk state back.
+        let frame = Walked::new(7, false);
+        frame.sides_left.set(true);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _count = Swapped::new(&frame, Walked::new(3, true));
+            assert_eq!(frame.pair_budget.get(), 3, "the count's state is live");
+            panic!("a count that fails");
+        }));
+        assert!(caught.is_err());
+        assert_eq!(frame.pair_budget.get(), 7, "the frame's budget");
+        assert!(frame.sides_left.get(), "the frame's sides left");
+        assert!(!frame.counting.get(), "the frame left counting");
+    }
 
     /// A reader of `len` zero bytes, with a byte flipped at `flip`, that
     /// counts what it hands out and refuses a read past one chunk.

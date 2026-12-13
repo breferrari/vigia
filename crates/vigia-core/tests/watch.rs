@@ -36,10 +36,13 @@ fn tick_within(watcher: &mut Watcher<'_>, timeout: Duration) -> Option<Tick> {
         // Wakes early once the tick has arrived, so a passing test does not
         // pay the whole timeout.
         if finished.recv_timeout(support::ceiling(timeout)).is_err() {
+            step("stop");
             stop.stop();
+            step("stopped");
         }
     });
 
+    step("next tick");
     let tick = watcher.next_tick();
     let _ = done.send(());
     let _ = guard.join();
@@ -574,6 +577,7 @@ fn settling_waits_for_a_tree_that_is_still_being_written() {
 /// A linked worktree of a repository with two commits, on branch `side`. Its index
 /// and `HEAD` live in the main repository's `.git/worktrees/`, outside its own tree.
 fn linked_scratch(name: &str) -> Scratch {
+    step("setup");
     let scratch = Scratch::new(name);
     scratch.write(
         "a.txt", "x
@@ -586,11 +590,27 @@ fn linked_scratch(name: &str) -> Scratch {
     );
     scratch.commit_all("second");
     scratch.git(&["worktree", "add", "-q", "-b", "side", "linked"]);
+    step("settle");
     scratch.settled()
 }
 
 fn linked_watch(scratch: &Scratch) -> vigia_core::Worktree {
+    step("discover");
     vigia_core::Worktree::discover(scratch.path_of("linked")).expect("discover")
+}
+
+/// A watch on `worktree`, between steps.
+fn linked_watcher(worktree: &vigia_core::Worktree) -> Watcher<'_> {
+    step("watch");
+    let watcher = worktree.watch(WatchOptions::default()).expect("watch");
+    step("watching");
+    watcher
+}
+
+/// One step to stderr, which nextest prints when a test times out, so a hang
+/// names the step it stopped in.
+fn step(name: &str) {
+    eprintln!("step: {name}");
 }
 
 #[test]
@@ -603,7 +623,7 @@ fn staging_in_a_linked_worktree_produces_a_tick() {
     );
     let scratch = scratch.settled();
     let worktree = linked_watch(&scratch);
-    let mut watcher = worktree.watch(WatchOptions::default()).expect("watch");
+    let mut watcher = linked_watcher(&worktree);
 
     scratch.git(&["-C", "linked", "add", "a.txt"]);
 
@@ -617,7 +637,7 @@ fn staging_in_a_linked_worktree_produces_a_tick() {
 fn moving_a_linked_worktrees_branch_produces_a_tick() {
     let scratch = linked_scratch("watch-linked-ref");
     let worktree = linked_watch(&scratch);
-    let mut watcher = worktree.watch(WatchOptions::default()).expect("watch");
+    let mut watcher = linked_watcher(&worktree);
 
     // Moves `refs/heads/side` in the common dir and nothing else.
     scratch.git(&["-C", "linked", "reset", "-q", "--soft", "HEAD~1"]);
@@ -632,7 +652,7 @@ fn moving_a_linked_worktrees_branch_produces_a_tick() {
 fn moving_a_linked_worktrees_head_produces_a_tick() {
     let scratch = linked_scratch("watch-linked-head");
     let worktree = linked_watch(&scratch);
-    let mut watcher = worktree.watch(WatchOptions::default()).expect("watch");
+    let mut watcher = linked_watcher(&worktree);
 
     // Writes the worktree's own `HEAD` and nothing else.
     scratch.git(&["-C", "linked", "symbolic-ref", "HEAD", "refs/heads/main"]);
@@ -652,7 +672,7 @@ fn the_main_worktrees_index_and_head_do_not_tick_a_linked_one() {
     );
     let scratch = scratch.settled();
     let worktree = linked_watch(&scratch);
-    let mut watcher = worktree.watch(WatchOptions::default()).expect("watch");
+    let mut watcher = linked_watcher(&worktree);
 
     // The main worktree's index and `HEAD` sit in the common dir.
     scratch.git(&["add", "a.txt"]);
@@ -673,8 +693,9 @@ fn a_linked_worktrees_index_does_not_tick_the_main_one() {
 ",
     );
     let scratch = scratch.settled();
+    step("discover");
     let worktree = scratch.worktree();
-    let mut watcher = worktree.watch(WatchOptions::default()).expect("watch");
+    let mut watcher = linked_watcher(&worktree);
 
     // Writes `.git/worktrees/linked/index`, inside the main worktree's `.git`.
     scratch.git(&["-C", "linked", "add", "a.txt"]);
@@ -862,7 +883,7 @@ fn linked_excludes_followed() {
     let scratch = scratch.settled();
 
     let worktree = linked_watch(&scratch);
-    let mut watcher = worktree.watch(WatchOptions::default()).expect("watch");
+    let mut watcher = linked_watcher(&worktree);
     scratch.write("linked/vigia-excluded/a.o", "x\n");
     assert!(
         tick_within(&mut watcher, IDLE).is_none(),
@@ -955,7 +976,7 @@ fn linked_info_attributes_ticks() {
     std::fs::create_dir_all(scratch.path_of(".git/info")).expect("info dir");
     let scratch = scratch.settled();
     let worktree = linked_watch(&scratch);
-    let mut watcher = worktree.watch(WatchOptions::default()).expect("watch");
+    let mut watcher = linked_watcher(&worktree);
 
     std::fs::write(scratch.path_of(".git/info/attributes"), "a.txt binary\n")
         .expect("write attributes");
@@ -1278,7 +1299,7 @@ fn linked_lfs_store_ticks() {
     scratch.write(".git/info/attributes", "*.png filter=lfs\n");
     let scratch = scratch.settled();
     let worktree = linked_watch(&scratch);
-    let mut watcher = worktree.watch(WatchOptions::default()).expect("watch");
+    let mut watcher = linked_watcher(&worktree);
     store_covers(
         &mut watcher,
         &[&scratch.path_of(".git/lfs/objects")],
@@ -1526,4 +1547,211 @@ fn ceiling_lowers_only() {
         wait,
         "garbage changed the wait"
     );
+}
+
+/// Wait for a wake from `rx`, draining any that follow it.
+fn woke(rx: &mpsc::Receiver<()>, what: &str) {
+    rx.recv_timeout(budget(SETTLE))
+        .unwrap_or_else(|_| panic!("{what} was not reported"));
+    while rx.recv_timeout(IDLE).is_ok() {}
+}
+
+#[test]
+fn file_watch_saves() {
+    // A file is watched through its folder: an edit in place, a save that renames a
+    // new file over it, a removal, and a file made again are each reported. A
+    // neighbour's write is not.
+    let scratch = Scratch::new("file-watch");
+    let folder = scratch.root().join("home");
+    std::fs::create_dir_all(&folder).expect("make the folder");
+    let path = folder.join("config");
+    std::fs::write(&path, "rail = on\n").expect("seed");
+    let (tx, rx) = mpsc::channel();
+    let _watch = vigia_core::watch_file(&path, move || {
+        let _ = tx.send(());
+    })
+    .expect("arm")
+    .expect("the folder exists");
+    // FSEvents can deliver the seed write, made just before the watch armed.
+    while rx.recv_timeout(IDLE).is_ok() {}
+
+    std::fs::write(folder.join("neighbour"), "x").expect("a neighbour");
+    assert!(
+        rx.recv_timeout(IDLE).is_err(),
+        "a neighbour's write was reported"
+    );
+    std::fs::write(&path, "rail = off\n").expect("edit in place");
+    woke(&rx, "an edit in place");
+    let temp = folder.join("config.swp");
+    std::fs::write(&temp, "rail = on\n").expect("the editor's copy");
+    std::fs::rename(&temp, &path).expect("rename over");
+    woke(&rx, "a rename over the file");
+    std::fs::remove_file(&path).expect("remove");
+    woke(&rx, "a removal");
+    std::fs::write(&path, "rail = on\n").expect("make again");
+    woke(&rx, "a file made again");
+}
+
+#[test]
+fn file_watch_link() {
+    // A file kept elsewhere and linked in is watched where it is kept.
+    let scratch = Scratch::new("file-watch-link");
+    std::fs::create_dir_all(scratch.root().join("dots")).expect("make the folder");
+    let kept = scratch.root().join("dots/config");
+    std::fs::write(&kept, "rail = on\n").expect("seed");
+    if !support::made_link(&scratch, &kept.to_string_lossy(), "home/config") {
+        return;
+    }
+    let (tx, rx) = mpsc::channel();
+    let _watch = vigia_core::watch_file(&scratch.root().join("home/config"), move || {
+        let _ = tx.send(());
+    })
+    .expect("arm")
+    .expect("the folders exist");
+    let temp = scratch.root().join("dots/config.tmp");
+    std::fs::write(&temp, "rail = off\n").expect("the editor's copy");
+    std::fs::rename(&temp, &kept).expect("rename over the kept file");
+    woke(&rx, "a save where the link points");
+}
+
+#[test]
+fn file_watch_no_folder() {
+    // With neither the folder nor the one above it there, nothing is watched, and
+    // neither is made for it.
+    let scratch = Scratch::new("file-watch-none");
+    let above = scratch.root().join("never");
+    let armed = vigia_core::watch_file(&above.join("made/config"), || {}).expect("not an error");
+    assert!(armed.is_none(), "there is no folder to arm on");
+    assert!(!above.exists(), "and none was made");
+}
+
+#[test]
+fn file_watch_folder_swapped() {
+    // A folder removed and made again before anyone looks, or renamed away,
+    // leaves the watch on something that is no longer the folder, and says so.
+    let scratch = Scratch::new("file-watch-swapped");
+    let folder = scratch.root().join("home");
+    std::fs::create_dir(&folder).expect("make the folder");
+    let path = folder.join("config");
+    let (watch, rx) = file_armed(&path);
+    std::fs::remove_dir(&folder).expect("remove the folder");
+    std::fs::create_dir(&folder).expect("make it again at once");
+    // Windows sends no event for a watched folder's own removal or rename, so
+    // there is nothing to record there. Armed again, a save is seen everywhere.
+    if !cfg!(windows) {
+        woke(&rx, "the folder's removal");
+        assert!(watch.lost(), "a folder made again is not the one watched");
+    }
+    drop(watch);
+    let (watch, rx) = file_armed(&path);
+    std::fs::write(&path, "rail = off\n").expect("save");
+    woke(&rx, "a save in the folder made again");
+    drop(watch);
+
+    let (watch, rx) = file_armed(&path);
+    std::fs::rename(&folder, scratch.root().join("home.bak")).expect("rename it away");
+    if !cfg!(windows) {
+        woke(&rx, "the folder renamed away");
+        assert!(
+            watch.lost(),
+            "the folder renamed away is not the one watched"
+        );
+    }
+}
+
+/// Arm on `path`, sending each wake to a fresh channel, with nothing queued.
+fn file_armed(path: &std::path::Path) -> (vigia_core::FileWatch, mpsc::Receiver<()>) {
+    let (tx, rx) = mpsc::channel();
+    let watch = vigia_core::watch_file(path, move || {
+        let _ = tx.send(());
+    })
+    .expect("arm")
+    .expect("a folder to arm on");
+    // FSEvents can deliver a write made just before the watch armed.
+    while rx.recv_timeout(IDLE).is_ok() {}
+    (watch, rx)
+}
+
+#[test]
+fn file_watch_folder_made() {
+    // A folder made after the watch is seen from the folder above it, and the
+    // watch armed again on it sees the file saved there.
+    let scratch = Scratch::new("file-watch-made");
+    let folder = scratch.root().join("home");
+    let path = folder.join("config");
+    let (watch, rx) = file_armed(&path);
+    assert!(watch.waiting(), "armed on the folder above");
+
+    std::fs::create_dir(scratch.root().join("other")).expect("a neighbour");
+    assert!(
+        rx.recv_timeout(IDLE).is_err(),
+        "a neighbour folder was reported"
+    );
+    std::fs::create_dir(&folder).expect("make the folder");
+    woke(&rx, "the folder being made");
+
+    drop(watch);
+    let (watch, rx) = file_armed(&path);
+    assert!(!watch.waiting(), "armed on the folder itself");
+    std::fs::write(&path, "rail = off\n").expect("save");
+    woke(&rx, "a save in the folder made after launch");
+}
+
+#[test]
+fn file_watch_folder_gone() {
+    // A folder removed under the watch is reported, and one made again is seen.
+    let scratch = Scratch::new("file-watch-gone");
+    let folder = scratch.root().join("home");
+    std::fs::create_dir(&folder).expect("make the folder");
+    let path = folder.join("config");
+    std::fs::write(&path, "rail = on\n").expect("seed");
+    let (watch, rx) = file_armed(&path);
+    assert!(!watch.waiting(), "armed on the folder itself");
+
+    std::fs::remove_dir_all(&folder).expect("remove the folder");
+    woke(&rx, "the file's removal with its folder");
+    // Windows sends no event for a watched folder's own removal.
+    assert_eq!(
+        watch.lost(),
+        !cfg!(windows),
+        "whether the folder's own removal was seen"
+    );
+    drop(watch);
+    let (watch, rx) = file_armed(&path);
+    assert!(watch.waiting(), "armed on the folder above once it is gone");
+
+    std::fs::create_dir(&folder).expect("make it again");
+    woke(&rx, "the folder made again");
+    drop(watch);
+    let (_watch, rx) = file_armed(&path);
+    std::fs::write(&path, "rail = off\n").expect("save");
+    woke(&rx, "a save in the folder made again");
+    std::fs::remove_file(&path).expect("remove the file");
+    woke(&rx, "the file's removal");
+    std::fs::remove_dir(&folder).expect("remove the empty folder");
+    if !cfg!(windows) {
+        woke(&rx, "an empty folder's removal");
+    }
+}
+
+/// A `hide` pattern changed through a [`vigia_core::Hider`] takes effect on the
+/// running watch: a path it no longer covers wakes it.
+#[test]
+fn hider_unhides() {
+    let scratch = Scratch::new("watch-hider");
+    scratch.write("gen/out.txt", "x\n");
+    scratch.commit_all("initial");
+    let scratch = scratch.settled();
+    let worktree = scratch.worktree();
+    let options = WatchOptions {
+        quiet: ORDERING_QUIET,
+        max_delay: Duration::from_secs(5),
+    };
+    let mut watcher = worktree.watch(options).expect("watch");
+    watcher.hide(Some(vigia_core::Hidden::new("^gen/").expect("a pattern")));
+    watcher.hider().hide(None);
+
+    scratch.write("gen/out.txt", "y\n");
+    let tick = tick_within(&mut watcher, SETTLE).expect("a path no longer hidden must tick");
+    assert_eq!(tick.paths, vec!["gen/out.txt".to_owned()]);
 }

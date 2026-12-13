@@ -49,6 +49,9 @@ const WARMUP_FRAMES: usize = 50;
 /// Frames actually sampled.
 const SAMPLED_FRAMES: usize = 250;
 
+/// Untracked files beside the deletion in `deletion_frame`.
+const BESIDE_DELETION: usize = 20;
+
 /// Files in the small fixture, which differs from the large one only in count.
 const FEW_FILES: usize = 4;
 
@@ -209,9 +212,10 @@ fn rename_tracking_costs_nothing_when_nothing_was_deleted() {
     );
 }
 
-/// Tracked files in the deletion fixture: enough that comparing the index is
-/// most of a walk, so a walk taken twice shows.
-const TRACKED: usize = 3_000;
+const TRACKED: usize = 300;
+
+/// Ticks counted in a row once the first has seen the deletion.
+const TICKS: usize = 5;
 
 #[test]
 fn a_lasting_deletion_costs_one_walk_a_tick_not_two() {
@@ -223,18 +227,20 @@ fn a_lasting_deletion_costs_one_walk_a_tick_not_two() {
     scratch.remove("src/d0/f0.txt");
     let worktree = scratch.worktree();
 
-    let walk = |track_renames: bool| {
+    let walks = |track_renames: bool| {
         let options = ChangeOptions {
             track_renames,
             ..ChangeOptions::default()
         };
-        worktree
+        let before = worktree.status_walks();
+        let changes = worktree
             .changes_with(options)
             .expect("enumerate")
             .map(|c| c.expect("change"))
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        (changes, worktree.status_walks() - before)
     };
-    let tracked = walk(true);
+    let (tracked, _) = walks(true);
     assert_eq!(
         tracked.len(),
         1,
@@ -242,17 +248,18 @@ fn a_lasting_deletion_costs_one_walk_a_tick_not_two() {
     );
     assert_eq!(tracked[0].kind, ChangeKind::Removed);
 
-    // Interleaved, so a machine that slows down slows both sides.
-    let (mut on, mut off) = (Duration::MAX, Duration::MAX);
-    for _ in 0..7 {
-        on = on.min(time(|| drop(walk(true))));
-        off = off.min(time(|| drop(walk(false))));
+    for tick in 1..=TICKS {
+        assert_eq!(
+            walks(true).1,
+            1,
+            "tick {tick} with a deletion standing and renames tracked walked the tree other than once"
+        );
+        assert_eq!(
+            walks(false).1,
+            1,
+            "tick {tick} with renames not tracked walked the tree other than once"
+        );
     }
-    assert!(
-        on.as_secs_f64() <= off.as_secs_f64() * 1.5,
-        "with a deletion standing in the tree, a tick took {on:?} tracking renames and \
-         {off:?} without, so each tick is walking the tree twice"
-    );
 }
 
 #[test]
@@ -1274,6 +1281,101 @@ fn lfs_compare_repo(name: &str, content: bool) -> Scratch {
         scratch.write("big.bin", pointer.as_bytes());
     }
     scratch
+}
+
+/// The I9 fixture beside a committed `src/gone.rs` and [`BESIDE_DELETION`] untracked files, with
+/// `src/gone.rs` removed from the worktree when `deleted`.
+fn deletion_repo(name: &str, deleted: bool) -> Scratch {
+    let scratch = Scratch::new(name);
+    scratch.write("src/gone.rs", support::generated(LINES, "gone"));
+    scratch.fill_large_diff(FILES, LINES);
+    for at in 0..BESIDE_DELETION {
+        scratch.write(
+            &format!("new/untracked_{at}.rs"),
+            support::generated(LINES, &format!("new{at}")),
+        );
+    }
+    if deleted {
+        scratch.remove("src/gone.rs");
+    }
+    scratch
+}
+
+/// I9 over a steady frame while a deletion stands, so every tick takes the
+/// rename walk over the untracked files, interleaved with the same frame where
+/// nothing was deleted.
+#[test]
+fn deletion_frame() {
+    let deleted = deletion_repo("budget-deletion", true);
+    let deleted_tree = deleted.worktree();
+    let mut deleted_frame = deleted_tree.frame();
+    settle(&mut deleted_frame);
+    assert!(
+        deleted_frame
+            .files()
+            .iter()
+            .any(|change| change.path == "src/gone.rs" && change.kind == ChangeKind::Removed),
+        "src/gone.rs is not listed as removed, so no deletion stands"
+    );
+
+    let mut edits = 0usize;
+    let mut next_frame = |scratch: &Scratch, frame: &mut Frame| {
+        scratch.edit_line(SHARED_PATH, 0, &format!("fn edited_{edits}() {{ }}"));
+        edits += 1;
+        time_cpu(|| materialise(frame))
+    };
+
+    // Before the debug return, so the pull request suite counts the walks.
+    let walks = deleted_tree.status_walks();
+    for _ in 0..TICKS {
+        next_frame(&deleted, &mut deleted_frame);
+    }
+    assert_eq!(
+        deleted_tree.status_walks() - walks,
+        TICKS as u64,
+        "a frame with a deletion standing did not take exactly one walk"
+    );
+
+    if !absolute_gates_apply("cargo test --release -p vigia-core --test budgets") {
+        return;
+    }
+    let kept = deletion_repo("budget-deletion-kept", false);
+    let kept_tree = kept.worktree();
+    let mut kept_frame = kept_tree.frame();
+    settle(&mut kept_frame);
+    assert!(
+        !kept_frame
+            .files()
+            .iter()
+            .any(|change| change.path == "src/gone.rs"),
+        "the arm with nothing deleted lists src/gone.rs"
+    );
+    for _ in 0..WARMUP_FRAMES {
+        next_frame(&deleted, &mut deleted_frame);
+        next_frame(&kept, &mut kept_frame);
+    }
+    let (mut with, mut without) = (Samples::new(SAMPLED_FRAMES), Samples::new(SAMPLED_FRAMES));
+    for _ in 0..SAMPLED_FRAMES {
+        with.push(next_frame(&deleted, &mut deleted_frame).0);
+        without.push(next_frame(&kept, &mut kept_frame).0);
+    }
+    let at = |samples: &Samples, q| samples.percentile(q).expect("samples");
+    eprintln!(
+        "deletion frame: p50 {:?} p99 {:?}, with nothing deleted p50 {:?} p99 {:?}",
+        at(&with, 0.5),
+        at(&with, 0.99),
+        at(&without, 0.5),
+        at(&without, 0.99)
+    );
+    holds_p99(
+        &format!(
+            "I9: a frame over {FILES} edited files while a deletion stands beside {BESIDE_DELETION} untracked files"
+        ),
+        budget(I9_FRAME),
+        &with,
+        String::new,
+        || next_frame(&deleted, &mut deleted_frame),
+    );
 }
 
 /// I9 over a cold frame that compares one 16 MiB LFS file with its object,
