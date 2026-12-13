@@ -499,7 +499,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         noting: None,
         scrolling: None,
         scrolling_until: None,
-        next: None,
+        waiting: Waiting::default(),
         leaving: None,
         served: Vec::new(),
         served_quotes: Vec::new(),
@@ -1143,6 +1143,105 @@ const fn duration_for(voice: Voice) -> std::time::Duration {
 
 const NOTICE_KEY: &str = "notice";
 
+/// The least an alert gets when it comes back after a receipt cut in: its
+/// arrival and departure are 0.9s of it, and under 1s still is a flash.
+const ALERT_RETURN: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What waits for the footer line: alerts in the order they came, each with the
+/// time it is owed, and the latest receipt or announcement.
+#[derive(Debug, Default)]
+struct Waiting {
+    alerts: std::collections::VecDeque<(String, std::time::Duration)>,
+    notice: Option<(String, Voice)>,
+}
+
+/// The line when a message arrives.
+#[derive(Debug)]
+struct Showing {
+    /// The flashed message and what it is still owed, departure included, or
+    /// `None` for a standing warning.
+    flashed: Option<(String, std::time::Duration)>,
+    voice: Voice,
+    leaving: bool,
+}
+
+/// What a message whose settled time ends at `spent` is still owed at `now`,
+/// its departure included.
+fn owed(spent: Instant, voice: Voice, now: Instant) -> std::time::Duration {
+    (spent + duration_for(voice)).saturating_duration_since(now)
+}
+
+/// What an arrival asks of the line.
+#[derive(Debug, PartialEq, Eq)]
+enum Arrival {
+    /// The line is free: show [`Waiting::next`].
+    Next,
+    /// Send what is showing away, in this voice; [`Waiting::next`] follows.
+    Leave(Voice),
+    /// The line is taken, and the message waits its turn.
+    Wait,
+}
+
+impl Waiting {
+    /// Take `message` in. An alert is never dropped, and one already showing or
+    /// waiting is not taken twice. A receipt cuts in on an alert at once, and the
+    /// alert waits first in line with what it had left.
+    fn arrive(&mut self, message: String, voice: Voice, showing: Option<Showing>) -> Arrival {
+        if voice == Voice::Alert {
+            let shown = showing.as_ref().is_some_and(|s| {
+                !s.leaving
+                    && s.flashed
+                        .as_ref()
+                        .is_some_and(|(shown, _)| *shown == message)
+            });
+            if shown || self.alerts.iter().any(|(waiting, _)| *waiting == message) {
+                return Arrival::Wait;
+            }
+            self.alerts.push_back((message, linger_for(Voice::Alert)));
+        } else {
+            self.notice = Some((message, voice));
+        }
+        let Some(showing) = showing else {
+            return Arrival::Next;
+        };
+        // With no more than its departure left, its time is up and the next
+        // paint sends it away.
+        let spent = showing
+            .flashed
+            .as_ref()
+            .is_some_and(|(_, left)| *left <= duration_for(showing.voice));
+        if showing.leaving || spent {
+            return Arrival::Wait;
+        }
+        match (showing.voice, showing.flashed) {
+            (Voice::Alert, Some((alert, left))) if voice == Voice::Said => {
+                self.alerts.push_front((alert, left.max(ALERT_RETURN)));
+                Arrival::Leave(Voice::Alert)
+            }
+            (Voice::Alert, Some(_)) => Arrival::Wait,
+            // An announcement is read when the reader looks back, so an alert
+            // puts it back in line rather than ending it.
+            (Voice::Arrived, Some((announced, _))) if voice == Voice::Alert => {
+                self.notice.get_or_insert((announced, Voice::Arrived));
+                Arrival::Leave(Voice::Arrived)
+            }
+            (shown, _) => Arrival::Leave(shown),
+        }
+    }
+
+    /// What the line shows next and for how long: a receipt first, since it
+    /// answers a key, then the oldest alert, then an announcement.
+    fn next(&mut self) -> Option<(String, Voice, std::time::Duration)> {
+        let receipt = matches!(self.notice, Some((_, Voice::Said)));
+        if !receipt && let Some((message, owed)) = self.alerts.pop_front() {
+            return Some((message, Voice::Alert, owed));
+        }
+        self.notice
+            .take()
+            .map(|(message, voice)| (message, voice, linger_for(voice)))
+    }
+}
+
 /// Wakes taken in one go, so one gesture costs one paint.
 const DRAIN_CAP: usize = 64;
 
@@ -1240,9 +1339,8 @@ struct Shell {
     scrolling: Option<(Grabbed, isize)>,
     /// When the mark above stops being true.
     scrolling_until: Option<Instant>,
-    /// What replaces the message once it has finished leaving. One slot, not a
-    /// queue: a newer message supersedes one that has not started.
-    next: Option<(String, Voice)>,
+    /// What waits for the line once the message on it has left.
+    waiting: Waiting,
     /// When a spent message has finished leaving. It is still drawn until then,
     /// because an outro over a line the hints have already taken back animates
     /// the wrong thing.
@@ -2252,9 +2350,7 @@ impl Shell {
             }
             self.app.clear_flash();
             self.leaving = None;
-            if let Some((message, voice)) = self.next.take() {
-                self.show(message, voice, now);
-            }
+            self.show_next(now);
             return;
         }
         if !input::settled(self.app.flash_until(), now) {
@@ -2265,22 +2361,31 @@ impl Shell {
         }
     }
 
-    /// Say `message`, replacing what the line holds without cutting it off.
-    ///
-    /// One already leaving keeps going; one still settled is sent away early.
-    /// Either way `next` is what the line takes when that finishes, so a change
-    /// is one thing fading into another rather than a swap between frames.
+    /// Say `message`, in the order [`Waiting`] keeps. A message sent away leaves
+    /// over its departure, so a change is one thing fading into another rather
+    /// than a swap between frames.
     fn say(&mut self, message: String, voice: Voice, now: Instant) {
-        if self.leaving.is_some() {
-            self.next = Some((message, voice));
-            return;
+        let showing = self.app.voice().map(|shown| Showing {
+            flashed: self
+                .app
+                .flashed()
+                .zip(self.app.flash_until())
+                .map(|(message, spent)| (message.to_owned(), owed(spent, shown, now))),
+            voice: shown,
+            leaving: self.leaving.is_some(),
+        });
+        match self.waiting.arrive(message, voice, showing) {
+            Arrival::Next => self.show_next(now),
+            Arrival::Leave(shown) => self.begin_leaving(shown, now),
+            Arrival::Wait => {}
         }
-        if let Some(showing) = self.app.voice() {
-            self.next = Some((message, voice));
-            self.begin_leaving(showing, now);
-            return;
+    }
+
+    /// Put what waits first on the line, if anything does.
+    fn show_next(&mut self, now: Instant) {
+        if let Some((message, voice, linger)) = self.waiting.next() {
+            self.show(message, voice, linger, now);
         }
-        self.show(message, voice, now);
     }
 
     /// Send what is on the line away, over the frames its voice takes.
@@ -2295,10 +2400,10 @@ impl Shell {
     /// Put `message` on the footer now, in `voice`, and arm its arrival.
     ///
     /// The one place a notice is armed, so the one place its effect is.
-    fn show(&mut self, message: String, voice: Voice, now: Instant) {
+    fn show(&mut self, message: String, voice: Voice, linger: std::time::Duration, now: Instant) {
         self.leaving = None;
         // The departure comes out of the linger, so it is the whole of the time.
-        let spent = now + linger_for(voice).saturating_sub(duration_for(voice));
+        let spent = now + linger.saturating_sub(duration_for(voice));
         self.app.flash(message, spent, voice);
         if let Some(effect) = arrival(voice, &self.theme) {
             self.notice_effects
@@ -2743,6 +2848,309 @@ mod tests {
     //! The one rule in this file that is arithmetic rather than plumbing.
 
     use super::*;
+
+    mod footer {
+        use super::*;
+        use std::time::Duration;
+
+        const FULL: Duration = NOTICE_LINGER;
+
+        fn on(message: &str, voice: Voice, left: u64) -> Option<Showing> {
+            Some(Showing {
+                flashed: Some((message.to_owned(), Duration::from_secs(left))),
+                voice,
+                leaving: false,
+            })
+        }
+
+        fn leaving() -> Option<Showing> {
+            Some(Showing {
+                flashed: Some(("gone".to_owned(), Duration::ZERO)),
+                voice: Voice::Said,
+                leaving: true,
+            })
+        }
+
+        fn said(waiting: &mut Waiting) -> Vec<(String, Voice, Duration)> {
+            std::iter::from_fn(|| waiting.next()).collect()
+        }
+
+        fn line(rows: &[(&str, Voice, Duration)]) -> Vec<(String, Voice, Duration)> {
+            rows.iter()
+                .map(|(m, v, d)| ((*m).to_owned(), *v, *d))
+                .collect()
+        }
+
+        #[test]
+        fn alert_over_notice() {
+            let mut waiting = Waiting::default();
+            let asked = waiting.arrive("A".into(), Voice::Alert, on("copied", Voice::Said, 3));
+            assert_eq!(
+                asked,
+                Arrival::Leave(Voice::Said),
+                "an alert waited behind a receipt"
+            );
+            assert_eq!(said(&mut waiting), line(&[("A", Voice::Alert, FULL)]));
+        }
+
+        #[test]
+        fn notice_over_alert() {
+            let mut waiting = Waiting::default();
+            let asked = waiting.arrive("copied".into(), Voice::Said, on("A", Voice::Alert, 3));
+            assert_eq!(
+                asked,
+                Arrival::Leave(Voice::Alert),
+                "a receipt waited behind an alert"
+            );
+            assert_eq!(
+                said(&mut waiting),
+                line(&[
+                    ("copied", Voice::Said, linger_for(Voice::Said)),
+                    ("A", Voice::Alert, Duration::from_secs(3)),
+                ]),
+                "the receipt did not answer first, or the alert lost what it had left"
+            );
+        }
+
+        #[test]
+        fn leaving_alert_then_notice() {
+            let mut waiting = Waiting::default();
+            assert_eq!(
+                waiting.arrive("A".into(), Voice::Alert, leaving()),
+                Arrival::Wait
+            );
+            assert_eq!(
+                waiting.arrive("copied".into(), Voice::Said, leaving()),
+                Arrival::Wait
+            );
+            assert_eq!(
+                said(&mut waiting),
+                line(&[
+                    ("copied", Voice::Said, linger_for(Voice::Said)),
+                    ("A", Voice::Alert, FULL),
+                ]),
+                "an alert said while the line was leaving was lost"
+            );
+        }
+
+        #[test]
+        fn leaving_notice_then_alert() {
+            let mut waiting = Waiting::default();
+            waiting.arrive("copied".into(), Voice::Said, leaving());
+            waiting.arrive("A".into(), Voice::Alert, leaving());
+            assert_eq!(
+                said(&mut waiting),
+                line(&[
+                    ("copied", Voice::Said, linger_for(Voice::Said)),
+                    ("A", Voice::Alert, FULL),
+                ])
+            );
+        }
+
+        #[test]
+        fn alert_over_alert() {
+            let mut waiting = Waiting::default();
+            let asked = waiting.arrive("A2".into(), Voice::Alert, on("A1", Voice::Alert, 3));
+            assert_eq!(asked, Arrival::Wait, "an alert cut another short");
+            assert_eq!(said(&mut waiting), line(&[("A2", Voice::Alert, FULL)]));
+        }
+
+        #[test]
+        fn leaving_two_alerts() {
+            let mut waiting = Waiting::default();
+            waiting.arrive("A1".into(), Voice::Alert, leaving());
+            waiting.arrive("A2".into(), Voice::Alert, leaving());
+            assert_eq!(
+                said(&mut waiting),
+                line(&[("A1", Voice::Alert, FULL), ("A2", Voice::Alert, FULL)]),
+                "the first of two alerts was lost"
+            );
+        }
+
+        #[test]
+        fn same_alert_once() {
+            let mut waiting = Waiting::default();
+            assert_eq!(
+                waiting.arrive("A".into(), Voice::Alert, on("A", Voice::Alert, 3)),
+                Arrival::Wait
+            );
+            waiting.arrive("B".into(), Voice::Alert, leaving());
+            waiting.arrive("B".into(), Voice::Alert, leaving());
+            assert_eq!(said(&mut waiting), line(&[("B", Voice::Alert, FULL)]));
+        }
+
+        #[test]
+        fn notice_over_notice() {
+            let mut waiting = Waiting::default();
+            let asked = waiting.arrive("sent".into(), Voice::Said, on("copied", Voice::Said, 3));
+            assert_eq!(asked, Arrival::Leave(Voice::Said));
+            assert_eq!(
+                said(&mut waiting),
+                line(&[("sent", Voice::Said, linger_for(Voice::Said))])
+            );
+        }
+
+        #[test]
+        fn notices_over_suspended() {
+            let mut waiting = Waiting::default();
+            waiting.arrive("copied".into(), Voice::Said, on("A", Voice::Alert, 3));
+            let first = waiting.next();
+            assert_eq!(first.map(|(m, ..)| m).as_deref(), Some("copied"));
+            let asked = waiting.arrive("sent".into(), Voice::Said, on("copied", Voice::Said, 2));
+            assert_eq!(asked, Arrival::Leave(Voice::Said));
+            assert_eq!(
+                said(&mut waiting),
+                line(&[
+                    ("sent", Voice::Said, linger_for(Voice::Said)),
+                    ("A", Voice::Alert, Duration::from_secs(3)),
+                ]),
+                "a second receipt lost the alert that was waiting"
+            );
+        }
+
+        #[test]
+        fn alert_while_suspended() {
+            let mut waiting = Waiting::default();
+            waiting.arrive("copied".into(), Voice::Said, on("A1", Voice::Alert, 3));
+            waiting.next();
+            let asked = waiting.arrive("A2".into(), Voice::Alert, on("copied", Voice::Said, 2));
+            assert_eq!(asked, Arrival::Leave(Voice::Said));
+            assert_eq!(
+                said(&mut waiting),
+                line(&[
+                    ("A1", Voice::Alert, Duration::from_secs(3)),
+                    ("A2", Voice::Alert, FULL),
+                ]),
+                "the suspended alert did not come back before the new one"
+            );
+        }
+
+        #[test]
+        fn return_floor() {
+            let mut waiting = Waiting::default();
+            let little = Some(Showing {
+                flashed: Some(("A".to_owned(), Duration::from_millis(600))),
+                voice: Voice::Alert,
+                leaving: false,
+            });
+            waiting.arrive("copied".into(), Voice::Said, little);
+            waiting.next();
+            assert_eq!(
+                waiting.next(),
+                Some(("A".to_owned(), Voice::Alert, ALERT_RETURN)),
+                "an alert with almost nothing left came back as a flash"
+            );
+        }
+
+        #[test]
+        fn arrived_waits() {
+            let mut waiting = Waiting::default();
+            let asked = waiting.arrive("note".into(), Voice::Arrived, on("A", Voice::Alert, 3));
+            assert_eq!(asked, Arrival::Wait, "an announcement cut an alert short");
+            waiting.arrive("B".into(), Voice::Alert, leaving());
+            assert_eq!(
+                said(&mut waiting),
+                line(&[
+                    ("B", Voice::Alert, FULL),
+                    ("note", Voice::Arrived, linger_for(Voice::Arrived)),
+                ])
+            );
+        }
+
+        #[test]
+        fn alert_over_arrived() {
+            let mut waiting = Waiting::default();
+            let asked = waiting.arrive("A".into(), Voice::Alert, on("update", Voice::Arrived, 50));
+            assert_eq!(asked, Arrival::Leave(Voice::Arrived));
+            assert_eq!(
+                said(&mut waiting),
+                line(&[
+                    ("A", Voice::Alert, FULL),
+                    ("update", Voice::Arrived, linger_for(Voice::Arrived)),
+                ]),
+                "an alert ended an announcement for good"
+            );
+        }
+
+        #[test]
+        fn receipt_over_arrived() {
+            let mut waiting = Waiting::default();
+            let asked = waiting.arrive(
+                "copied".into(),
+                Voice::Said,
+                on("update", Voice::Arrived, 50),
+            );
+            assert_eq!(
+                asked,
+                Arrival::Leave(Voice::Arrived),
+                "a receipt waited behind an announcement"
+            );
+            assert_eq!(
+                said(&mut waiting),
+                line(&[("copied", Voice::Said, linger_for(Voice::Said))])
+            );
+        }
+
+        #[test]
+        fn spent_alert() {
+            let mut waiting = Waiting::default();
+            let spent = Some(Showing {
+                flashed: Some(("A".to_owned(), ALERT_ARRIVING)),
+                voice: Voice::Alert,
+                leaving: false,
+            });
+            assert_eq!(
+                waiting.arrive("copied".into(), Voice::Said, spent),
+                Arrival::Wait
+            );
+            assert_eq!(
+                said(&mut waiting),
+                line(&[("copied", Voice::Said, linger_for(Voice::Said))]),
+                "an alert whose time was up came back"
+            );
+        }
+
+        #[test]
+        fn owed_time() {
+            let now = Instant::now();
+            let spent = now + Duration::from_secs(2);
+            assert_eq!(
+                owed(spent, Voice::Alert, now),
+                Duration::from_secs(2) + ALERT_ARRIVING,
+                "the departure was not counted in what the alert is owed"
+            );
+            assert_eq!(
+                owed(now, Voice::Alert, now + ALERT_ARRIVING * 2),
+                Duration::ZERO
+            );
+        }
+
+        #[test]
+        fn no_cap() {
+            let mut waiting = Waiting::default();
+            for n in 0..10 {
+                waiting.arrive(format!("A{n}"), Voice::Alert, leaving());
+            }
+            assert_eq!(said(&mut waiting).len(), 10, "an alert was dropped");
+        }
+
+        #[test]
+        fn standing_warning() {
+            let mut waiting = Waiting::default();
+            let standing = Some(Showing {
+                flashed: None,
+                voice: Voice::Alert,
+                leaving: false,
+            });
+            let asked = waiting.arrive("copied".into(), Voice::Said, standing);
+            assert_eq!(asked, Arrival::Leave(Voice::Alert));
+            assert_eq!(
+                said(&mut waiting),
+                line(&[("copied", Voice::Said, linger_for(Voice::Said))]),
+                "a standing warning was queued as if it were flashed"
+            );
+        }
+    }
 
     #[test]
     fn forced_bounded() {
@@ -3390,16 +3798,18 @@ mod tests {
 
         let source = include_str!("lib.rs");
         let shipped = source.split("#[cfg(test)]").next().expect("split");
-        let show = shipped
-            .split("fn show(&mut self, message: String, voice: Voice, now: Instant) {")
+        let waiting = shipped
+            .split("impl Waiting {")
             .nth(1)
-            .and_then(|rest| rest.split("\n    }\n").next())
-            .expect("`show` is gone");
-        assert!(
-            show.contains("linger_for(voice)"),
-            "`show` no longer asks how long this voice lingers, so every message \
-             gets the receipt's four and a half seconds"
-        );
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("`Waiting` is gone");
+        for asked in ["linger_for(voice)", "linger_for(Voice::Alert)"] {
+            assert!(
+                waiting.contains(asked),
+                "`Waiting` no longer asks `{asked}`, so a message is shown for \
+                 another voice's time"
+            );
+        }
     }
 
     /// Two properties of `run` that no test can execute, because `run` owns a
