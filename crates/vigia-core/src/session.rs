@@ -36,6 +36,13 @@ const SESSION_EXT: &str = "session";
 /// stores.
 const SESSIONS_DIR: &str = "sessions";
 
+/// The directory under [`SESSIONS_DIR`] holding where each session works. Not a
+/// worktree key, which is always forty hex digits.
+const WHERE_DIR: &str = "where";
+
+/// The first line of every file under [`WHERE_DIR`].
+const WHERE_LINE: &str = "vigia where 1";
+
 /// One agent session's inbox, as that session's own hook recorded it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Registration {
@@ -56,6 +63,8 @@ pub struct Registration {
 #[derive(Debug, Clone)]
 pub struct Registry {
     dir: PathBuf,
+    key: String,
+    whereabouts: Whereabouts,
 }
 
 impl Registry {
@@ -67,9 +76,23 @@ impl Registry {
     ///
     /// `workdir` cannot be canonicalised.
     pub fn open(root: &Path, workdir: &Path) -> Result<Self> {
-        Ok(Self {
-            dir: root.join(SESSIONS_DIR).join(key(workdir)?),
-        })
+        Ok(Self::keyed(root, key(workdir)?))
+    }
+
+    fn keyed(root: &Path, key: String) -> Self {
+        Self {
+            dir: root.join(SESSIONS_DIR).join(&key),
+            key,
+            whereabouts: Whereabouts::open(root),
+        }
+    }
+
+    /// The registry of the worktree `whereabouts` last placed `session` in, if
+    /// it placed it anywhere.
+    #[must_use]
+    pub fn of_session(root: &Path, session: &str) -> Option<Self> {
+        let place = Whereabouts::open(root).get(session)?;
+        Some(Self::keyed(root, place.key))
     }
 
     /// Where the files are, whether or not it exists yet.
@@ -102,17 +125,16 @@ impl Registry {
     /// The session is not one the registry names files after, or the file exists
     /// and cannot be removed.
     pub fn remove(&self, session: &str) -> Result<()> {
-        let path = self.path_of(session)?;
-        match fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(source) => Err(Error::session(&path, source)),
-        }
+        remove_if_present(&self.path_of(session)?)
     }
 
     /// Every session registered against this worktree, oldest first. A registry
     /// that does not exist yet lists nothing, which is the common case: most
     /// readers never install the hook.
+    ///
+    /// A session whose [`Whereabouts`] place it in another worktree is not
+    /// listed, so a registration left behind by a move never posts. One with no
+    /// place recorded, as an older hook leaves it, is listed.
     ///
     /// A file that cannot be read as a registration is skipped rather than
     /// reported. Unlike a note, nothing here is the reader's words, so there is
@@ -156,6 +178,10 @@ impl Registry {
             }
             if let Ok(bytes) = fs::read(entry.path())
                 && let Some(registration) = decode(&bytes).filter(|it| it.session == stem)
+                && self
+                    .whereabouts
+                    .get(stem)
+                    .is_none_or(|place| place.key == self.key)
             {
                 found.push(registration);
             }
@@ -169,14 +195,115 @@ impl Registry {
     }
 
     fn path_of(&self, session: &str) -> Result<PathBuf> {
-        if !is_id(session) {
-            let why = io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{session:?} is not a session id"),
-            );
-            return Err(Error::session(&self.dir, why));
-        }
+        checked_id(&self.dir, session)?;
         Ok(self.dir.join(format!("{session}.{SESSION_EXT}")))
+    }
+}
+
+/// Where a session last said it works: one file per session, which a hook
+/// replaces in one rename. It is what decides which registry lists a session,
+/// so a session moving between worktrees is never listed in two of them.
+#[derive(Debug, Clone)]
+pub struct Whereabouts {
+    dir: PathBuf,
+}
+
+/// Where [`Whereabouts`] placed a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// The worktree root, canonical.
+    pub workdir: PathBuf,
+    /// The directory the session reported when it was placed, as the hook gave
+    /// it, so a hook that sees it unchanged need not resolve anything.
+    pub cwd: String,
+    key: String,
+}
+
+impl Whereabouts {
+    /// The places under the state `root`. Creates nothing.
+    #[must_use]
+    pub fn open(root: &Path) -> Self {
+        Self {
+            dir: root.join(SESSIONS_DIR).join(WHERE_DIR),
+        }
+    }
+
+    /// Where `session` was placed, or `None` when it never was, or the file is
+    /// not one this version wrote.
+    #[must_use]
+    pub fn get(&self, session: &str) -> Option<Place> {
+        if !is_id(session) {
+            return None;
+        }
+        let bytes = fs::read(self.dir.join(session)).ok()?;
+        let mut cursor = Cursor::over(&bytes);
+        if cursor.line().ok()? != WHERE_LINE {
+            return None;
+        }
+        let key = cursor.line().ok()?.strip_prefix("key: ")?.to_owned();
+        let workdir = PathBuf::from(cursor.block("workdir").ok()?);
+        let cwd = cursor.block("cwd").ok()?;
+        cursor.at_end().then_some(Place { workdir, cwd, key })
+    }
+
+    /// Place `session` in the worktree at `workdir`, reported from `cwd`.
+    ///
+    /// # Errors
+    ///
+    /// The session cannot name a file, `workdir` cannot be canonicalised or is
+    /// not UTF-8, or the file cannot be written and moved into place.
+    pub fn set(&self, session: &str, workdir: &Path, cwd: &str) -> Result<()> {
+        checked_id(&self.dir, session)?;
+        let key = key(workdir)?;
+        let canonical =
+            fs::canonicalize(workdir).map_err(|source| Error::session(workdir, source))?;
+        let Some(path) = canonical.to_str() else {
+            let why = io::Error::new(io::ErrorKind::InvalidData, "not UTF-8");
+            return Err(Error::session(&canonical, why));
+        };
+        let mut text = String::new();
+        let _ = writeln!(text, "{WHERE_LINE}");
+        let _ = writeln!(text, "key: {key}");
+        block(&mut text, "workdir", path);
+        block(&mut text, "cwd", cwd);
+        fs::create_dir_all(&self.dir).map_err(|source| Error::session(&self.dir, source))?;
+        let tmp = self.dir.join(temp_name(session));
+        let done = self.dir.join(session);
+        write_private(&tmp, &text).map_err(|source| Error::session(&tmp, source))?;
+        rename_into_place(&tmp, &done).map_err(|source| Error::session(&done, source))
+    }
+
+    /// Forget where `session` was. One never placed is not an error.
+    ///
+    /// # Errors
+    ///
+    /// The file exists and cannot be removed.
+    pub fn clear(&self, session: &str) -> Result<()> {
+        if !is_id(session) {
+            return Ok(());
+        }
+        remove_if_present(&self.dir.join(session))
+    }
+}
+
+/// An error unless `session` is an id the registry can name a file after.
+fn checked_id(dir: &Path, session: &str) -> Result<()> {
+    if is_id(session) {
+        return Ok(());
+    }
+    let why = io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("{session:?} is not a session id"),
+    );
+    Err(Error::session(dir, why))
+}
+
+/// Remove the file at `path`. One already gone is not an error.
+fn remove_if_present(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(Error::session(path, source)),
     }
 }
 
@@ -230,14 +357,17 @@ fn encode(registration: &Registration) -> String {
     let _ = writeln!(out, "{VERSION_LINE}");
     let _ = writeln!(out, "session: {}", registration.session);
     let _ = writeln!(out, "written: {secs}");
-    let mut block = |name: &str, text: &str| {
-        let _ = writeln!(out, "{name} {}", text.len());
-        out.push_str(text);
-        out.push('\n');
-    };
-    block("socket", &registration.socket);
-    block("token", &registration.token);
+    block(&mut out, "socket", &registration.socket);
+    block(&mut out, "token", &registration.token);
     out
+}
+
+/// One field announced with its byte length, as `Cursor::block` reads it back.
+fn block(out: &mut String, name: &str, text: &str) {
+    // Writing to a String cannot fail.
+    let _ = writeln!(out, "{name} {}", text.len());
+    out.push_str(text);
+    out.push('\n');
 }
 
 /// Parse one file, or `None` when it is not one this version can trust. The

@@ -16,8 +16,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use vigia_core::{
-    CONTEXT, FileDiff, Frame, Hunk, LineKind, Listing, Note, Placement, Registration, Side, Status,
-    Store, StoreWatch, Worktree, first_of, names_a_record, resolve, run_of,
+    CONTEXT, FileDiff, Frame, Hunk, LineKind, Listing, Note, Placement, Registration, Registry,
+    Side, Status, Store, StoreWatch, Whereabouts, Worktree, first_of, names_a_record, resolve,
+    run_of,
 };
 
 use crate::VERSION;
@@ -780,13 +781,103 @@ fn project_dir(env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Where a hook's process should look for the worktree: what Claude Code set
-/// for it, then the directory the payload says the session is in, then this
-/// process's own.
-fn hook_workdir(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> PathBuf {
-    project_dir(env)
-        .or_else(|| hook.get("cwd").and_then(Value::as_str).map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("."))
+/// The directory a hook's payload says the session is in now. Claude Code moves
+/// it with a `cd` and a worktree entry, and every event carries it.
+fn hook_cwd(hook: &Value) -> Option<&str> {
+    hook.get("cwd").and_then(Value::as_str)
+}
+
+/// The worktree a hook registers its session in: the one the session is in
+/// now, when that is a worktree of the project's own repository, else the
+/// project's. A session that reads another repository, or a folder outside any,
+/// stays where its own work is. `CLAUDE_PROJECT_DIR` stays where the session
+/// started, through a `cd` and a worktree entry alike, so it cannot decide
+/// alone.
+fn hook_worktree(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> Option<Worktree> {
+    let project = project_dir(env).and_then(|dir| Worktree::discover(dir).ok());
+    let here = hook_cwd(hook).and_then(|dir| Worktree::discover(dir).ok());
+    match (project, here) {
+        (Some(project), Some(here)) if same_repository(&project, &here) => Some(here),
+        (Some(project), _) => Some(project),
+        (None, Some(here)) => Some(here),
+        (None, None) => Worktree::discover(".").ok(),
+    }
+}
+
+/// Whether two worktrees are of one repository, by their shared git dir.
+fn same_repository(a: &Worktree, b: &Worktree) -> bool {
+    let common = |worktree: &Worktree| fs::canonicalize(worktree.common_dir()).ok();
+    common(a).is_some_and(|dir| Some(dir) == common(b))
+}
+
+/// Register `registration` in the worktree at `workdir`, and move the session
+/// there from wherever it was.
+///
+/// The order is what keeps a session in one worktree. The new registration is
+/// written first and lists nowhere, because the session's place still names the
+/// old worktree; the place then moves in one rename, which is the switch; the
+/// old file goes last, and a crash before that leaves it unlisted.
+fn place(
+    root: &Path,
+    registration: &Registration,
+    workdir: &Path,
+    cwd: &str,
+) -> vigia_core::Result<()> {
+    let before = Registry::of_session(root, &registration.session);
+    let registry = Registry::open(root, workdir)?;
+    registry.put(registration)?;
+    Whereabouts::open(root).set(&registration.session, workdir, cwd)?;
+    match before {
+        Some(old) if old.dir() != registry.dir() => old.remove(&registration.session),
+        _ => Ok(()),
+    }
+}
+
+/// Clear `session` from the worktree it was placed in and from `worktree`'s,
+/// which is where a hook older than the place would have put it, then forget
+/// its place.
+fn forget(root: &Path, session: &str, worktree: Option<&Worktree>) -> vigia_core::Result<()> {
+    if let Some(placed) = Registry::of_session(root, session) {
+        placed.remove(session)?;
+    }
+    if let Some(worktree) = worktree {
+        Registry::open(root, worktree.workdir())?.remove(session)?;
+    }
+    Whereabouts::open(root).clear(session)
+}
+
+/// Move a session the register hook placed to the worktree its prompt now comes
+/// from, and say where it is, or `None` for a session never placed. A prompt
+/// from where it already is costs one small read.
+fn follow(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let session = hook.get("session_id").and_then(Value::as_str)?;
+    let cwd = hook_cwd(hook)?;
+    let root = state::state_root(cfg!(windows), env)?;
+    let placed = Whereabouts::open(&root).get(session)?;
+    if placed.cwd == cwd {
+        return Some(placed.workdir);
+    }
+    if let (Some(Hooked::Put(registration)), Some(worktree)) =
+        (hooked(hook, env), hook_worktree(hook, env))
+        // A move that fails leaves the session where it was, which the next
+        // prompt tries again; it is not worth a line in front of the prompt.
+        && place(&root, &registration, worktree.workdir(), cwd).is_ok()
+    {
+        return Some(worktree.workdir().to_path_buf());
+    }
+    Some(placed.workdir)
+}
+
+/// A hook's stdin, or nothing when it is a terminal, so the word run by hand
+/// does not wait for input.
+fn hook_stdin() -> String {
+    use std::io::IsTerminal as _;
+
+    let mut payload = String::new();
+    if !io::stdin().is_terminal() {
+        let _ = io::stdin().read_to_string(&mut payload);
+    }
+    payload
 }
 
 /// `vigia mcp register`: record the hook's own session and its socket from a
@@ -796,25 +887,34 @@ fn hook_workdir(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> PathBuf 
 /// repository, since a hook a reader installed once runs in every project they
 /// open. Only a write it actually attempted and could not finish is reported.
 pub fn register() -> ExitCode {
-    let mut payload = String::new();
     // A hook with no payload is not an error: the words still say what to do
     // for everything but the session id, and without one there is nothing to do.
-    let _ = io::stdin().read_to_string(&mut payload);
-    let env = |key: &str| std::env::var(key).ok();
+    register_with(&hook_stdin(), |key: &str| std::env::var(key).ok())
+}
 
-    let hook = hook_payload(&payload);
-    let Some(wanted) = hooked(&hook, env) else {
+/// [`register`] with its payload and environment given.
+pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> ExitCode {
+    let hook = hook_payload(payload);
+    let Some(wanted) = hooked(&hook, &env) else {
         return ExitCode::SUCCESS;
     };
-    let Ok(worktree) = Worktree::discover(hook_workdir(&hook, &env)) else {
+    let Some(root) = state::state_root(cfg!(windows), &env) else {
         return ExitCode::SUCCESS;
     };
-    let Some(Ok(registry)) = state::registry_for(worktree.workdir(), env) else {
-        return ExitCode::SUCCESS;
-    };
+    let worktree = hook_worktree(&hook, &env);
     let done = match &wanted {
-        Hooked::Put(registration) => registry.put(registration),
-        Hooked::Clear(session) => registry.remove(session),
+        Hooked::Put(registration) => {
+            let Some(worktree) = worktree else {
+                return ExitCode::SUCCESS;
+            };
+            place(
+                &root,
+                registration,
+                worktree.workdir(),
+                hook_cwd(&hook).unwrap_or_default(),
+            )
+        }
+        Hooked::Clear(session) => forget(&root, session, worktree.as_ref()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -903,19 +1003,27 @@ pub fn pending_line(pending: Pending) -> Option<String> {
 /// or exits non-zero puts a line in front of them every one of them; the notes
 /// are still in the store for the agent's own listing.
 pub fn pending() -> ExitCode {
-    let env = |key: &str| std::env::var(key).ok();
-    let project = project_dir(&env).unwrap_or_else(|| PathBuf::from("."));
-    let pending = Worktree::discover(project)
-        .ok()
-        .and_then(|worktree| match state::store_for(worktree.workdir(), env) {
+    if let Some(line) = pending_with(&hook_stdin(), |key: &str| std::env::var(key).ok()) {
+        println!("{line}");
+    }
+    ExitCode::SUCCESS
+}
+
+/// The line [`pending`] puts up, given its payload and environment. The payload
+/// moves the session's registration first, when its prompt comes from another
+/// worktree, and the line is about the notes of the worktree the session is in.
+pub fn pending_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let workdir = follow(&hook_payload(payload), &env).or_else(|| {
+        let project = project_dir(&env).unwrap_or_else(|| PathBuf::from("."));
+        Some(Worktree::discover(project).ok()?.workdir().to_path_buf())
+    });
+    let pending = workdir
+        .and_then(|workdir| match state::store_for(&workdir, &env) {
             Some(Ok(store)) => store.list().ok(),
             _ => None,
         })
         .map_or_else(Pending::default, |listing| pending_of(&listing));
-    if let Some(line) = pending_line(pending) {
-        println!("{line}");
-    }
-    ExitCode::SUCCESS
+    pending_line(pending)
 }
 
 /// The loop: read stdin a line at a time until it closes, answer on stdout,

@@ -16,7 +16,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use serde_json::{Value, json};
 use vigia::mcp::{
     Hooked, PROJECT_VAR, PROTOCOL_VERSIONS, Pending, RESOURCE_URI, SOCKET_VAR, Server, TOKEN_VAR,
-    hook_payload, hooked, pending_line, pending_of,
+    hook_payload, hooked, pending_line, pending_of, pending_with, register_with,
 };
 use vigia::{VERSION, state_root};
 use vigia_core::{Listing, Note, Registry, Side, Status, Store};
@@ -2024,5 +2024,260 @@ fn listing_past_budget() {
     assert_eq!(
         note["current_path"], "a.txt",
         "the listing read past its budget: {note}"
+    );
+}
+
+/// A repository with one linked worktree beside it, another repository, and a
+/// state root: the ground a session moves over.
+struct Moves {
+    main: Scratch,
+    linked: PathBuf,
+    other: Scratch,
+    root: TempDir,
+    _beside: TempDir,
+}
+
+impl Moves {
+    fn new(name: &str) -> Self {
+        let main = Scratch::new(&format!("{name}-main"));
+        main.write("src/lib.rs", "one\n");
+        main.commit_all("initial");
+        let beside = TempDir::new(&format!("{name}-beside"));
+        let linked = beside.path().join("linked");
+        main.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "linked",
+            linked.to_str().expect("UTF-8"),
+            "HEAD",
+        ]);
+        let other = Scratch::new(&format!("{name}-other"));
+        other.write("a.txt", "a\n");
+        other.commit_all("initial");
+        Self {
+            main,
+            linked,
+            other,
+            root: TempDir::new(&format!("{name}-state")),
+            _beside: beside,
+        }
+    }
+
+    /// The hook's environment: a session started in the main checkout.
+    fn env(&self) -> impl Fn(&str) -> Option<String> + '_ {
+        self.env_from(self.main.root())
+    }
+
+    /// The hook's environment for a session started in `project`.
+    fn env_from<'a>(&'a self, project: &'a Path) -> impl Fn(&str) -> Option<String> + 'a {
+        move |key: &str| match key {
+            PROJECT_VAR => Some(project.to_string_lossy().into_owned()),
+            SOCKET_VAR => Some("inbox.sock".to_owned()),
+            TOKEN_VAR => Some("the-token".to_owned()),
+            _ => env_at(self.root.path())(key),
+        }
+    }
+
+    /// Run the register hook for `event`, reported from `cwd`.
+    fn register(&self, event: &str, session: &str, cwd: &Path) {
+        let payload =
+            json!({"session_id": session, "hook_event_name": event, "cwd": cwd}).to_string();
+        let _ = register_with(&payload, self.env());
+    }
+
+    /// Run the prompt hook from `cwd`, and return the line it puts up.
+    fn prompt(&self, session: &str, cwd: &Path) -> Option<String> {
+        let payload =
+            json!({"session_id": session, "hook_event_name": "UserPromptSubmit", "cwd": cwd})
+                .to_string();
+        pending_with(&payload, self.env())
+    }
+
+    /// The sessions a pane in `workdir` would post to.
+    fn reached(&self, workdir: &Path) -> Vec<String> {
+        let registry = Registry::open(&state_of(self.root.path()), workdir).expect("registry");
+        let mut sent = Vec::new();
+        vigia::post::post_each(&registry, String::new, |registration, _| {
+            sent.push(registration.session.clone());
+            Ok(())
+        });
+        sent
+    }
+}
+
+/// A session started in the main checkout that works in a linked worktree is
+/// reached from that worktree's pane, and no longer from the main checkout's.
+#[test]
+fn session_follows_worktree() {
+    let moves = Moves::new("moves-follow");
+    moves.register("SessionStart", "s1", moves.main.root());
+    assert_eq!(
+        moves.reached(moves.main.root()),
+        ["s1"],
+        "the start did not register"
+    );
+
+    drop(moves.prompt("s1", &moves.linked));
+    assert_eq!(
+        moves.reached(&moves.linked),
+        ["s1"],
+        "the linked worktree's pane cannot reach it"
+    );
+    assert!(
+        moves.reached(moves.main.root()).is_empty(),
+        "the main checkout still reaches it"
+    );
+
+    drop(moves.prompt("s1", moves.main.root()));
+    assert_eq!(
+        moves.reached(moves.main.root()),
+        ["s1"],
+        "moving back did not move it back"
+    );
+    assert!(
+        moves.reached(&moves.linked).is_empty(),
+        "the linked worktree kept it"
+    );
+}
+
+/// A directory in another repository, or a subfolder, is not a move.
+#[test]
+fn session_stays_put() {
+    let moves = Moves::new("moves-stay");
+    moves.register("SessionStart", "s1", moves.main.root());
+
+    drop(moves.prompt("s1", moves.other.root()));
+    assert_eq!(
+        moves.reached(moves.main.root()),
+        ["s1"],
+        "another repository took the session"
+    );
+    assert!(
+        moves.reached(moves.other.root()).is_empty(),
+        "another repository's pane reaches it"
+    );
+
+    drop(moves.prompt("s1", &moves.main.root().join("src")));
+    assert_eq!(
+        moves.reached(moves.main.root()),
+        ["s1"],
+        "a subfolder moved it"
+    );
+}
+
+/// Two sessions of one repository, one moved: each pane reaches its own.
+#[test]
+fn sessions_reach_own() {
+    let moves = Moves::new("moves-two");
+    moves.register("SessionStart", "s1", moves.main.root());
+    moves.register("SessionStart", "s2", moves.main.root());
+    moves.register("CwdChanged", "s1", &moves.linked);
+    assert_eq!(
+        moves.reached(moves.main.root()),
+        ["s2"],
+        "the main checkout's pane"
+    );
+    assert_eq!(
+        moves.reached(&moves.linked),
+        ["s1"],
+        "the linked worktree's pane"
+    );
+}
+
+/// A registration an older hook wrote has no place, and is still reached; a
+/// session that ends after a move is cleared from both worktrees.
+#[test]
+fn older_and_ended() {
+    let moves = Moves::new("moves-older");
+    let state = state_of(moves.root.path());
+    let older = Registry::open(&state, moves.main.root()).expect("registry");
+    older
+        .put(&support::registration("s0", "old.sock"))
+        .expect("put");
+    assert_eq!(
+        moves.reached(moves.main.root()),
+        ["s0"],
+        "an unplaced registration went quiet"
+    );
+
+    moves.register("SessionStart", "s1", moves.main.root());
+    drop(moves.prompt("s1", &moves.linked));
+    // A move cut short after the switch leaves the old file behind.
+    older
+        .put(&support::registration("s1", "inbox.sock"))
+        .expect("put");
+    assert_eq!(
+        moves.reached(moves.main.root()),
+        ["s0"],
+        "a file left by a move posts"
+    );
+    // The end is reported from wherever the session last was.
+    moves.register("SessionEnd", "s1", moves.main.root());
+    assert_eq!(moves.reached(moves.main.root()), ["s0"]);
+    assert!(
+        moves.reached(&moves.linked).is_empty(),
+        "the ended session is still reached"
+    );
+    assert!(
+        vigia_core::Whereabouts::open(&state).get("s1").is_none(),
+        "the ended session kept its place"
+    );
+}
+
+/// A session started with `--worktree` has the linked worktree as its project,
+/// and registers there once.
+#[test]
+fn worktree_flag_session() {
+    let moves = Moves::new("moves-flag");
+    let payload =
+        json!({"session_id": "s1", "hook_event_name": "SessionStart", "cwd": moves.linked})
+            .to_string();
+    let _ = register_with(&payload, moves.env_from(&moves.linked));
+    let prompt =
+        json!({"session_id": "s1", "hook_event_name": "UserPromptSubmit", "cwd": moves.linked})
+            .to_string();
+    drop(pending_with(&prompt, moves.env_from(&moves.linked)));
+    assert_eq!(
+        moves.reached(&moves.linked),
+        ["s1"],
+        "the linked worktree's pane"
+    );
+    assert!(
+        moves.reached(moves.main.root()).is_empty(),
+        "the main checkout reaches it"
+    );
+    let registries = fs::read_dir(state_of(moves.root.path()).join("sessions"))
+        .expect("sessions")
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name() != "where")
+        .count();
+    assert_eq!(registries, 1, "registered in more than one worktree");
+}
+
+/// After a move the prompt line is about the notes of the worktree the session
+/// moved to.
+#[test]
+fn prompt_reads_moved() {
+    let moves = Moves::new("moves-prompt");
+    let state = state_of(moves.root.path());
+    Store::open(&state, &moves.linked)
+        .expect("store")
+        .put(&note("n1", 1, "one", "look here"))
+        .expect("put");
+    moves.register("SessionStart", "s1", moves.main.root());
+    assert_eq!(
+        moves.prompt("s1", moves.main.root()),
+        None,
+        "the main checkout has no notes"
+    );
+    assert!(
+        moves.prompt("s1", &moves.linked).is_some(),
+        "the moved session's prompt missed the linked worktree's note"
+    );
+    assert!(
+        moves.prompt("s1", &moves.linked).is_some(),
+        "a prompt from where it already is missed the note"
     );
 }
