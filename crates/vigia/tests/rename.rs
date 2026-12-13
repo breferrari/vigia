@@ -810,7 +810,7 @@ fn moved_edited(scratch: &Scratch, from: &str, to: &str, side: usize, seed: usiz
 /// One event as the shell paints it, with the places row open beside the pane
 /// when `places` is given: the walk, `score_pairs`, then the row, which a
 /// filesystem event alone makes stale. What the pane walked and shows paired.
-fn shell_event(scratch: &Scratch, places: bool) -> (u64, usize) {
+fn shell_event(scratch: &Scratch, places: bool) -> (Walked, usize) {
     let worktree = scratch.worktree();
     let (at, named) = worktree.branch_point().expect("branch point");
     let mut frame = worktree.frame();
@@ -826,13 +826,13 @@ fn shell_event(scratch: &Scratch, places: bool) -> (u64, usize) {
     if let Some(aside) = &mut aside {
         aside.advance().expect("places row");
     }
-    settle(&mut frame, &mut pictures, Duration::from_secs(120));
+    let walked = settle(&mut frame, &mut pictures, Duration::from_secs(120));
     let paired = frame
         .files()
         .iter()
         .filter(|change| matches!(change.kind, ChangeKind::Renamed { .. }))
         .count();
-    (frame.stats().walks, paired)
+    (walked, paired)
 }
 
 #[test]
@@ -851,14 +851,19 @@ fn places_row_batch() {
 
     let (alone, paired) = shell_event(&scratch, false);
     assert_eq!(paired, SIDE, "the pane alone paired {paired} of {SIDE}");
-    let (walks, paired) = shell_event(&scratch, true);
+    let (beside, paired) = shell_event(&scratch, true);
     assert_eq!(
         paired, SIDE,
         "with the places row open the pane paired {paired} of {SIDE}"
     );
+    // How many batches the worker's answers arrive in is timing, so only the
+    // walks that are not answers are compared.
+    let own = |walked: &Walked| walked.walks - walked.after_answers;
     assert!(
-        walks <= alone.max(3),
-        "the places row cost the pane {walks} walks, against {alone} alone"
+        own(&beside) <= own(&alone),
+        "the places row cost the pane {} walks of its own, against {} alone",
+        own(&beside),
+        own(&alone)
     );
 }
 
