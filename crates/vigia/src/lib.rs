@@ -1971,6 +1971,8 @@ impl Shell {
         }) {
             Ok(watch) => {
                 self.config_armed = watch.is_some();
+                // A save between the last read and the arm has no event of its own.
+                self.config_stale |= self.config_armed;
                 self.config_watch = watch;
             }
             Err(e) => {
