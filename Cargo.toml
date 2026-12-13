@@ -364,6 +364,9 @@ publish-jobs = ["homebrew", "./publish-crates-io"]
 github-build-setup = "../build-setup.yml"
 # The crates.io job reads the checkout; a called job gets no more than this.
 github-custom-job-permissions = { "publish-crates-io" = { contents = "read", id-token = "write", packages = "write" } }
+# GitHub retired the macos-14 image dist 0.32 picks for this target. macos-26
+# is the image CI's macos-latest runs.
+github-custom-runners = { aarch64-apple-darwin = "macos-26" }
 targets = [
     "x86_64-unknown-linux-musl",
     "x86_64-apple-darwin",
