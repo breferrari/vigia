@@ -1198,3 +1198,28 @@ fn menu_frame() {
         insta::assert_snapshot!(text_of(&buf, area()));
     });
 }
+
+#[test]
+fn collapsed_arrows_hold() {
+    // On a pane too narrow for the whole strip, the arrows stay in the same
+    // cells on every tab, so a second click lands where the first did.
+    let mut pane = Pane::open("menu-collapsed-arrows");
+    pane.with(|app, frame, highlighter, history| {
+        let narrow = Rect::new(0, 0, 40, TALL);
+        apply(app, frame, narrow, Action::ToggleMenu);
+        let mut steps = Vec::with_capacity(TABS.len());
+        for tab in 0..TABS.len() {
+            apply(app, frame, narrow, Action::MenuTabTo(tab));
+            let (_, laid) = paint(app, frame, highlighter, history, narrow);
+            steps.push(laid.menu.expect("a menu region").strip.steps);
+        }
+        assert!(
+            steps[0].is_some(),
+            "the strip is whole at forty columns, so this is about nothing"
+        );
+        assert!(
+            steps.iter().all(|at| *at == steps[0]),
+            "the arrows move between tabs: {steps:?}"
+        );
+    });
+}

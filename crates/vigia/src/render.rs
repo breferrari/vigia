@@ -3150,6 +3150,18 @@ const STRIP_WIDTH: usize = {
     sum
 };
 
+/// The widest tab name. Tab names are ASCII, so bytes are columns.
+const NAME_WIDTH: usize = {
+    let (mut at, mut most) = (0, 0);
+    while at < TABS.len() {
+        if TABS[at].0.len() > most {
+            most = TABS[at].0.len();
+        }
+        at += 1;
+    }
+    most
+};
+
 /// The title bar, corner excluded.
 const MENU_TITLE: &str = "─ config ";
 
@@ -3497,7 +3509,13 @@ impl MenuPlan {
     /// The collapsed strip's text between its arrows for tab `tab`, and the
     /// two arrow cells.
     fn collapsed_strip(&self, tab: usize) -> (String, (u16, u16)) {
-        let text = format!("{} {}/{}", TABS[tab].0, tab + 1, TABS.len());
+        // Padded to the widest name, so the arrows keep their cells on every tab.
+        let text = format!(
+            "{:<NAME_WIDTH$} {}/{}",
+            TABS[tab].0,
+            tab + 1,
+            TABS.len()
+        );
         let x = self.area.x + u16::try_from(self.inset).unwrap_or(0);
         let end = x + u16::try_from(width_of(&text) + 3).unwrap_or(1);
         (text, (x, end))
