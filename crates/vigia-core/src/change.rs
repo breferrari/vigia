@@ -55,6 +55,9 @@ pub enum ChangeKind {
     IntentToAdd,
 }
 
+/// A path's own bytes, as a map key.
+pub(crate) type PathKey = Box<[u8]>;
+
 /// One changed path, without its content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileChange {
@@ -76,7 +79,7 @@ pub struct FileChange {
     /// Whether the status walk saw the executable bit change.
     pub(crate) mode_changed: bool,
     /// The path's bytes, kept only where `path` could not spell them.
-    pub(crate) raw: Option<Box<[u8]>>,
+    pub(crate) raw: Option<PathKey>,
 }
 
 impl ChangeKind {
@@ -98,12 +101,7 @@ impl FileChange {
 
     /// Where the file is under `workdir`.
     pub(crate) fn under(&self, workdir: &std::path::Path) -> std::path::PathBuf {
-        #[cfg(unix)]
-        if let Some(raw) = &self.raw {
-            use std::os::unix::ffi::OsStrExt;
-            return workdir.join(std::ffi::OsStr::from_bytes(raw));
-        }
-        workdir.join(&self.path)
+        workdir.join(gix::path::from_byte_slice(self.key()).unwrap_or(self.path.as_ref()))
     }
 
     /// Every path this change answers to: its own, then the one a rename or a

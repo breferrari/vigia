@@ -614,11 +614,16 @@ pub fn index_of(frame: &Frame, path: &str) -> usize {
 
 /// Advance one frame and fetch every diff in it.
 pub fn materialise(frame: &mut Frame) {
+    fetch_all(frame);
+    files_exist(frame);
+}
+
+/// [`materialise`] without its check, for a frame that is timed.
+pub fn fetch_all(frame: &mut Frame) {
     frame.advance().expect("advance");
     for i in 0..frame.files().len() {
         frame.diff(i).expect("diff");
     }
-    files_exist(frame);
 }
 
 /// Every file a frame's diffs read from the working tree is there.

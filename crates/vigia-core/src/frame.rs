@@ -161,7 +161,7 @@ fn apply_sizes(sizes: &HashMap<u64, (u32, u32)>, picture: &mut crate::Picture) -
 /// One cache, split by which run a change came from.
 #[derive(Debug)]
 struct Cache<T> {
-    runs: [HashMap<Box<[u8]>, T>; 2],
+    runs: [HashMap<crate::change::PathKey, T>; 2],
 }
 
 impl<T> Default for Cache<T> {
@@ -406,7 +406,7 @@ pub struct Frame<'w> {
     spans: Cache<Measured>,
     /// The attributes files in the changed set, and what they looked like, as of
     /// the last tick.
-    attributes: HashMap<String, Option<Fingerprint>>,
+    attributes: HashMap<crate::change::PathKey, Option<Fingerprint>>,
     /// The same for `.git/info/attributes`, which the filter reads from disk.
     info_attributes: Option<Fingerprint>,
     /// The worktree's config reload count as of the last tick.
@@ -550,13 +550,13 @@ impl<'w> Frame<'w> {
 
         // And what was computed under the old rules goes with it.
         let taken_at = SystemTime::now();
-        let attributes: HashMap<String, Option<Fingerprint>> = files
+        let attributes: HashMap<crate::change::PathKey, Option<Fingerprint>> = files
             .iter()
             .filter(|change| change.rewrites_attributes())
             .map(|change| {
                 let path = change.under(self.worktree.workdir());
                 self.stats.probes += 1;
-                (change.path.clone(), fingerprint(&path))
+                (Box::from(change.key()), fingerprint(&path))
             })
             .collect();
         // Only the files that have a fingerprint have to prove it.

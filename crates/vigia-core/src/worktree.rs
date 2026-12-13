@@ -77,7 +77,7 @@ pub struct Worktree {
     lfs: Cell<bool>,
     /// Whether each LFS file's bytes equal its object, by its fingerprint and its
     /// stored blob, kept only once the fingerprint has settled.
-    lfs_verdicts: RefCell<HashMap<String, (LfsKey, bool)>>,
+    lfs_verdicts: RefCell<HashMap<crate::change::PathKey, (LfsKey, bool)>>,
     /// LFS objects the last diff found missing, which [`Frame`] keeps so the diff
     /// is read again once one arrives.
     lfs_missing: RefCell<Vec<PathBuf>>,
@@ -374,13 +374,13 @@ impl Worktree {
         }
         let walked: Vec<FileChange> = walked.collect::<Result<_>>()?;
         // A pane open for days keeps nothing for a file the walk stopped flagging.
-        let flagged: std::collections::HashSet<&str> =
-            walked.iter().map(|change| change.path.as_str()).collect();
+        let flagged: std::collections::HashSet<&[u8]> =
+            walked.iter().map(FileChange::key).collect();
         let blobs: std::collections::HashSet<gix::ObjectId> =
             walked.iter().filter_map(|change| change.before).collect();
         self.lfs_verdicts
             .borrow_mut()
-            .retain(|path, _| flagged.contains(path.as_str()));
+            .retain(|path, _| flagged.contains(&path[..]));
         self.lfs_pointers
             .borrow_mut()
             .retain(|id, _| blobs.contains(id));
@@ -424,7 +424,7 @@ impl Worktree {
         let cached = self
             .lfs_verdicts
             .borrow()
-            .get(&change.path)
+            .get(change.key())
             .filter(|(seen, _)| *seen == key)
             .map(|&(_, same)| same);
         if let Some(same) = cached {
@@ -439,7 +439,7 @@ impl Worktree {
         if settled(print.settles_from(), started) {
             self.lfs_verdicts
                 .borrow_mut()
-                .insert(change.path.clone(), (key, same));
+                .insert(Box::from(change.key()), (key, same));
         } else {
             self.lfs_wait_until(print.settles_from() + crate::frame::SETTLE_MARGIN);
         }
@@ -1642,10 +1642,10 @@ impl Worktree {
         // Indexed by path rather than owned by a map: the union wants one pass
         // over each walk, and the pane draws the order the walk found them in,
         // which a `HashMap` gives back differently every process.
-        let mut at: HashMap<String, usize> = from_base
+        let mut at: HashMap<crate::change::PathKey, usize> = from_base
             .iter()
             .enumerate()
-            .map(|(i, change)| (change.path.clone(), i))
+            .map(|(i, change)| (Box::from(change.key()), i))
             .collect();
         let mut from_base: Vec<Option<FileChange>> = from_base.into_iter().map(Some).collect();
 
@@ -1658,11 +1658,11 @@ impl Worktree {
             // not that case and must not take the fallback, because its source is
             // still there and still owns whatever the branch did to it.
             let vacated = match &change.kind {
-                ChangeKind::Renamed { from } => Some(from.as_str()),
+                ChangeKind::Renamed { from } => Some(from.as_bytes()),
                 _ => None,
             };
             let based = at
-                .remove(change.path.as_str())
+                .remove(change.key())
                 .or_else(|| vacated.and_then(|from| at.remove(from)))
                 .and_then(|i| from_base[i].take());
             if let Some(based) = based {
@@ -2462,11 +2462,12 @@ fn path_of(raw: &gix::bstr::BStr) -> String {
     raw.to_str_lossy().into_owned()
 }
 
-/// `raw`'s bytes when [`path_of`] cannot spell them.
-fn raw_of(raw: &gix::bstr::BStr) -> Option<Box<[u8]>> {
-    std::str::from_utf8(raw)
-        .is_err()
-        .then(|| Box::<[u8]>::from(raw.as_ref()))
+/// [`path_of`], and `raw`'s bytes when it cannot spell them.
+fn names(raw: &gix::bstr::BStr) -> (String, Option<crate::change::PathKey>) {
+    match raw.to_str_lossy() {
+        std::borrow::Cow::Borrowed(path) => (path.to_owned(), None),
+        std::borrow::Cow::Owned(path) => (path, Some(Box::<[u8]>::from(raw.as_ref()))),
+    }
 }
 
 /// Whether this item's working-tree side may be a symlink.
@@ -2619,26 +2620,12 @@ fn committed_change(change: &gix::diff::tree_with_rewrites::Change) -> Option<Fi
         return None;
     }
 
-    let (path, kind, before, after) = match change {
-        Change::Addition { location, id, .. } => (
-            path_of(location.as_ref()),
-            ChangeKind::Added,
-            None,
-            Some(Side::Blob(*id)),
-        ),
-        Change::Deletion { location, id, .. } => (
-            path_of(location.as_ref()),
-            ChangeKind::Removed,
-            Some(*id),
-            None,
-        ),
+    let (kind, before, after) = match change {
+        Change::Addition { id, .. } => (ChangeKind::Added, None, Some(Side::Blob(*id))),
+        Change::Deletion { id, .. } => (ChangeKind::Removed, Some(*id), None),
         Change::Modification {
-            location,
-            previous_id,
-            id,
-            ..
+            previous_id, id, ..
         } => (
-            path_of(location.as_ref()),
             ChangeKind::Modified,
             Some(*previous_id),
             Some(Side::Blob(*id)),
@@ -2649,7 +2636,6 @@ fn committed_change(change: &gix::diff::tree_with_rewrites::Change) -> Option<Fi
         Change::Rewrite {
             source_location,
             source_id,
-            location,
             id,
             copy,
             ..
@@ -2660,15 +2646,11 @@ fn committed_change(change: &gix::diff::tree_with_rewrites::Change) -> Option<Fi
             } else {
                 ChangeKind::Renamed { from }
             };
-            (
-                path_of(location.as_ref()),
-                kind,
-                Some(*source_id),
-                Some(Side::Blob(*id)),
-            )
+            (kind, Some(*source_id), Some(Side::Blob(*id)))
         }
     };
 
+    let (path, raw) = names(change.location());
     Some(FileChange {
         path,
         kind,
@@ -2680,7 +2662,7 @@ fn committed_change(change: &gix::diff::tree_with_rewrites::Change) -> Option<Fi
         maybe_symlink: false,
         regular: change.entry_mode().is_blob(),
         mode_changed: false,
-        raw: raw_of(change.location()),
+        raw,
     })
 }
 
@@ -2693,39 +2675,25 @@ fn staged_change(change: &gix::diff::index::ChangeRef<'_, '_>) -> Option<FileCha
         return None;
     }
 
-    let (path, kind, before, after, mode) = match change {
-        ChangeRef::Addition {
-            location,
-            id,
-            entry_mode,
-            ..
-        } => (
-            path_of(location.as_ref()),
+    let (kind, before, after, mode) = match change {
+        ChangeRef::Addition { id, entry_mode, .. } => (
             ChangeKind::Added,
             None,
             Some(Side::Blob(id.as_ref().to_owned())),
             *entry_mode,
         ),
-        ChangeRef::Deletion {
-            location,
-            id,
-            entry_mode,
-            ..
-        } => (
-            path_of(location.as_ref()),
+        ChangeRef::Deletion { id, entry_mode, .. } => (
             ChangeKind::Removed,
             Some(id.as_ref().to_owned()),
             None,
             *entry_mode,
         ),
         ChangeRef::Modification {
-            location,
             previous_id,
             id,
             entry_mode,
             ..
         } => (
-            path_of(location.as_ref()),
             ChangeKind::Modified,
             Some(previous_id.as_ref().to_owned()),
             Some(Side::Blob(id.as_ref().to_owned())),
@@ -2737,7 +2705,6 @@ fn staged_change(change: &gix::diff::index::ChangeRef<'_, '_>) -> Option<FileCha
         ChangeRef::Rewrite {
             source_location,
             source_id,
-            location,
             id,
             copy,
             entry_mode,
@@ -2750,7 +2717,6 @@ fn staged_change(change: &gix::diff::index::ChangeRef<'_, '_>) -> Option<FileCha
                 ChangeKind::Renamed { from }
             };
             (
-                path_of(location.as_ref()),
                 kind,
                 Some(source_id.as_ref().to_owned()),
                 Some(Side::Blob(id.as_ref().to_owned())),
@@ -2759,6 +2725,7 @@ fn staged_change(change: &gix::diff::index::ChangeRef<'_, '_>) -> Option<FileCha
         }
     };
 
+    let (path, raw) = names(change.location());
     Some(FileChange {
         path,
         kind,
@@ -2769,7 +2736,7 @@ fn staged_change(change: &gix::diff::index::ChangeRef<'_, '_>) -> Option<FileCha
         maybe_symlink: true,
         regular: plain_file(mode),
         mode_changed: false,
-        raw: raw_of(change.location()),
+        raw,
     })
 }
 
@@ -2812,8 +2779,7 @@ impl Iterator for Inner {
                 continue;
             };
 
-            let path = path_of(item.rela_path());
-            let raw = raw_of(item.rela_path());
+            let (path, raw) = names(item.rela_path());
 
             let (kind, index_blob) = match (&summary, &item) {
                 (Summary::Added, _) => (ChangeKind::Added, None),
