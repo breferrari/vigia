@@ -1184,9 +1184,11 @@ impl Worktree {
         }
         for (from, to) in renames {
             let source = changes[from].path.clone();
+            let source_raw = changes[from].raw.clone();
             let before = changes[from].before;
             let target = &mut changes[to];
             target.kind = ChangeKind::Renamed { from: source };
+            target.raw_from = source_raw;
             target.before = before;
         }
         // A removal that paired is the rename now, listed under its new path.
@@ -1659,7 +1661,7 @@ impl Worktree {
             // not that case and must not take the fallback, because its source is
             // still there and still owns whatever the branch did to it.
             let vacated = match &change.kind {
-                ChangeKind::Renamed { from } => Some(from.as_bytes()),
+                ChangeKind::Renamed { .. } => change.source_key(),
                 _ => None,
             };
             let based = at
@@ -2459,11 +2461,7 @@ impl<'h> Changes<'h> {
     }
 }
 
-fn path_of(raw: &gix::bstr::BStr) -> String {
-    raw.to_str_lossy().into_owned()
-}
-
-/// [`path_of`], and `raw`'s bytes when it cannot spell them.
+/// A path as the pane shows it, and its bytes when that cannot spell them.
 fn names(raw: &gix::bstr::BStr) -> (String, Option<PathKey>) {
     match raw.to_str_lossy() {
         std::borrow::Cow::Borrowed(path) => (path.to_owned(), None),
@@ -2621,6 +2619,7 @@ fn committed_change(change: &gix::diff::tree_with_rewrites::Change) -> Option<Fi
         return None;
     }
 
+    let mut raw_from = None;
     let (kind, before, after) = match change {
         Change::Addition { id, .. } => (ChangeKind::Added, None, Some(Side::Blob(*id))),
         Change::Deletion { id, .. } => (ChangeKind::Removed, Some(*id), None),
@@ -2641,7 +2640,8 @@ fn committed_change(change: &gix::diff::tree_with_rewrites::Change) -> Option<Fi
             copy,
             ..
         } => {
-            let from = path_of(source_location.as_ref());
+            let from;
+            (from, raw_from) = names(source_location.as_ref());
             let kind = if *copy {
                 ChangeKind::Copied { from }
             } else {
@@ -2664,6 +2664,7 @@ fn committed_change(change: &gix::diff::tree_with_rewrites::Change) -> Option<Fi
         regular: change.entry_mode().is_blob(),
         mode_changed: false,
         raw,
+        raw_from,
     })
 }
 
@@ -2676,6 +2677,7 @@ fn staged_change(change: &gix::diff::index::ChangeRef<'_, '_>) -> Option<FileCha
         return None;
     }
 
+    let mut raw_from = None;
     let (kind, before, after, mode) = match change {
         ChangeRef::Addition { id, entry_mode, .. } => (
             ChangeKind::Added,
@@ -2711,7 +2713,8 @@ fn staged_change(change: &gix::diff::index::ChangeRef<'_, '_>) -> Option<FileCha
             entry_mode,
             ..
         } => {
-            let from = path_of(source_location.as_ref());
+            let from;
+            (from, raw_from) = names(source_location.as_ref());
             let kind = if *copy {
                 ChangeKind::Copied { from }
             } else {
@@ -2738,6 +2741,7 @@ fn staged_change(change: &gix::diff::index::ChangeRef<'_, '_>) -> Option<FileCha
         regular: plain_file(mode),
         mode_changed: false,
         raw,
+        raw_from,
     })
 }
 
@@ -2781,6 +2785,7 @@ impl Iterator for Inner {
             };
 
             let (path, raw) = names(item.rela_path());
+            let mut raw_from = None;
 
             let (kind, index_blob) = match (&summary, &item) {
                 (Summary::Added, _) => (ChangeKind::Added, None),
@@ -2803,15 +2808,20 @@ impl Iterator for Inner {
                             source_rela_path,
                             source_entry,
                             ..
-                        } => (path_of(source_rela_path.as_ref()), Some(source_entry.id)),
+                        } => {
+                            let from;
+                            (from, raw_from) = names(source_rela_path.as_ref());
+                            (from, Some(source_entry.id))
+                        }
                         RewriteSource::CopyFromDirectoryEntry {
                             source_dirwalk_entry,
                             source_dirwalk_entry_id,
                             ..
-                        } => (
-                            path_of(source_dirwalk_entry.rela_path.as_ref()),
-                            *source_dirwalk_entry_id,
-                        ),
+                        } => {
+                            let from;
+                            (from, raw_from) = names(source_dirwalk_entry.rela_path.as_ref());
+                            (from, *source_dirwalk_entry_id)
+                        }
                     };
                     let kind = if *copy {
                         ChangeKind::Copied { from }
@@ -2834,6 +2844,7 @@ impl Iterator for Inner {
                 // The working tree, unless there is nothing there to read.
                 after,
                 raw,
+                raw_from,
                 maybe_symlink: maybe_symlink(&item, &summary),
                 regular: regular(&item, &summary),
                 mode_changed: matches!(

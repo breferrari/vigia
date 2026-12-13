@@ -1214,6 +1214,7 @@ mod tests {
             regular: true,
             mode_changed: false,
             raw: None,
+            raw_from: None,
         }
     }
 
@@ -1229,6 +1230,7 @@ mod tests {
             regular: true,
             mode_changed: false,
             raw: None,
+            raw_from: None,
         }
     }
 

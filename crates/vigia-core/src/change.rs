@@ -79,6 +79,8 @@ pub struct FileChange {
     pub(crate) mode_changed: bool,
     /// The path's bytes, kept only where `path` could not spell them.
     pub(crate) raw: Option<PathKey>,
+    /// The same for the path a rename or a copy came from.
+    pub(crate) raw_from: Option<PathKey>,
 }
 
 impl ChangeKind {
@@ -96,6 +98,12 @@ impl FileChange {
     /// The path's own bytes: what identifies the file and reaches the disk.
     pub(crate) fn key(&self) -> &[u8] {
         self.raw.as_deref().unwrap_or(self.path.as_bytes())
+    }
+
+    /// The bytes of the path a rename or a copy came from.
+    pub(crate) fn source_key(&self) -> Option<&[u8]> {
+        let from = self.kind.source()?;
+        Some(self.raw_from.as_deref().unwrap_or(from.as_bytes()))
     }
 
     /// Where the file is under `workdir`.
