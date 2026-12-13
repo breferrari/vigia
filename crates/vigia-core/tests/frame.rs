@@ -236,6 +236,43 @@ fn restored_edit(name: &str, same_length: bool) -> [Vec<FileDiff>; 3] {
     [before, after, fresh(&worktree)]
 }
 
+/// A file stamped ahead of the clock is read again on every frame, and each
+/// such read is counted.
+#[test]
+fn ahead_of_clock() {
+    let scratch = Scratch::large_diff("frame-ahead", FILES, LINES);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    settle(&mut frame);
+    scratch.edit_line(SECOND, 3, "an edit stamped now");
+    let before = frame.stats();
+    diffs(&mut frame);
+    let cost = delta(before, frame.stats());
+    assert_eq!(
+        (cost.computed, cost.ahead),
+        (1, 0),
+        "a file stamped now counted as ahead of the clock"
+    );
+    settle(&mut frame);
+    let ahead = std::time::SystemTime::now() + std::time::Duration::from_secs(365 * 24 * 3600);
+    scratch.edit_line(FIRST, 3, "a line the fixture never writes");
+    std::fs::File::options()
+        .write(true)
+        .open(scratch.path_of(FIRST))
+        .and_then(|file| file.set_modified(ahead))
+        .expect("stamp a year ahead");
+    for round in 1..=3 {
+        let before = frame.stats();
+        diffs(&mut frame);
+        let cost = delta(before, frame.stats());
+        assert_eq!(
+            (cost.computed, cost.ahead),
+            (1, 1),
+            "frame {round}: the file stamped ahead was not read again and counted once"
+        );
+    }
+}
+
 #[test]
 fn restored_mtime_same_length() {
     let [before, after, fresh] = restored_edit("frame-restored-same", true);

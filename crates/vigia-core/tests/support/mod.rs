@@ -765,6 +765,7 @@ pub fn delta(before: FrameStats, after: FrameStats) -> FrameStats {
         walks: after.walks - before.walks,
         pairs_scored: after.pairs_scored - before.pairs_scored,
         side_reads: after.side_reads - before.side_reads,
+        ahead: after.ahead - before.ahead,
     }
 }
 

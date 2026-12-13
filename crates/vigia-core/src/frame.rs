@@ -42,6 +42,9 @@ pub struct FrameStats {
     pub side_reads: u64,
     /// Status walks: each [`Frame::advance`] that ran.
     pub walks: u64,
+    /// Reads of a file stamped later than the read began, which no wait can
+    /// prove settled, so the file is read again on every frame that asks.
+    pub ahead: u64,
 }
 
 /// A working-tree fingerprint that costs no read: size, modification time and,
@@ -87,6 +90,18 @@ struct Observed {
 /// How far in the past a modification time has to sit before it identifies the
 /// bytes that were read.
 pub(crate) const SETTLE_MARGIN: Duration = Duration::from_secs(2);
+
+/// The fingerprint a read that began at `read_started` leaves behind, counted
+/// as a probe, and as `ahead` when the file is stamped later than that.
+fn observe(stats: &mut FrameStats, path: &Path, read_started: SystemTime) -> Option<Observed> {
+    stats.probes += 1;
+    let print = fingerprint(path)?;
+    stats.ahead += u64::from(read_started < print.settles_from());
+    Some(Observed {
+        print,
+        settled: settled(print.settles_from(), read_started),
+    })
+}
 
 /// Whether a file stamped at `stamp`, observed by a read starting at `read_started`,
 /// identifies the bytes that read returned.
@@ -960,11 +975,7 @@ impl<'w> Frame<'w> {
                 self.stats.measured += 1;
                 self.stats.measured_bytes += span.bytes;
                 let worktree = if change.reads_worktree() {
-                    self.stats.probes += 1;
-                    fingerprint(&path).map(|print| Observed {
-                        print,
-                        settled: settled(print.settles_from(), read_started),
-                    })
+                    observe(&mut self.stats, &path, read_started)
                 } else {
                     None
                 };
@@ -1096,11 +1107,7 @@ impl<'w> Frame<'w> {
             }
         };
         let worktree = if change.reads_worktree() {
-            self.stats.probes += 1;
-            fingerprint(&path).map(|print| Observed {
-                print,
-                settled: settled(print.settles_from(), read_started),
-            })
+            observe(&mut self.stats, &path, read_started)
         } else {
             None
         };
