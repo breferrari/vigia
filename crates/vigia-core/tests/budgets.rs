@@ -6,9 +6,9 @@ use std::cell::RefCell;
 use std::time::Duration;
 
 use support::{
-    COARSE_TICK, FLOOR_TICKS, Scratch, absolute_gates_apply, budget, delta, highlight_delta,
-    highlight_window, holds_p99, holds_p99_rounds, holds_p99_ticked, materialise, settle, time,
-    time_cpu, timed_cpu,
+    COARSE_TICK, FLOOR_TICKS, Scratch, absolute_gates_apply, budget, delta, fetch_all,
+    highlight_delta, highlight_window, holds_p99, holds_p99_rounds, holds_p99_ticked, materialise,
+    settle, time, time_cpu, timed_cpu,
 };
 use vigia_core::{
     ChangeKind, ChangeOptions, FileChange, Frame, FrameStats, HighlightStats, Highlighter,
@@ -439,7 +439,7 @@ fn a_real_frame_holds_the_frame_budget() {
         *marker.borrow_mut() = format!("fn edited_{edits}() {{ }}");
         scratch.edit_line(SHARED_PATH, 0, &marker.borrow());
         edits += 1;
-        time_cpu(|| materialise(frame))
+        time_cpu(|| fetch_all(frame))
     };
 
     for _ in 0..WARMUP_FRAMES {
