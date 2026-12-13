@@ -86,7 +86,7 @@ fn the_watcher_sleeps_until_something_actually_changes() {
 }
 
 /// A folder the watch cannot enter costs that folder only: the rest of the tree
-/// still ticks. On Linux, notify 8 gave up the whole watch for it.
+/// still ticks.
 #[cfg(unix)]
 #[test]
 fn unreadable_folder_watch() {
@@ -121,19 +121,17 @@ fn unreadable_folder_watch() {
     // The chmod can still arrive after the watch is armed, as a tick naming nothing.
     let deadline = Instant::now() + SETTLE;
     let mut seen = Vec::new();
-    while Instant::now() < deadline {
-        let Some(tick) = tick_within(&mut watcher, deadline - Instant::now()) else {
-            break;
-        };
-        if tick.paths.iter().any(|path| path == "a.txt") {
-            seen.clear();
-            break;
+    let found = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match tick_within(&mut watcher, left) {
+            Some(tick) if tick.paths.iter().any(|path| path == "a.txt") => break true,
+            Some(tick) if !left.is_zero() => seen.push(tick.paths),
+            _ => break false,
         }
-        seen.push(tick.paths);
-    }
+    };
     writer.join().expect("writer thread");
     assert!(
-        seen.is_empty() && Instant::now() < deadline,
+        found,
         "a write beside a folder the watch cannot enter produced no tick; ticks seen: {seen:?}"
     );
 }
