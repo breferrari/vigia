@@ -587,8 +587,7 @@ pub fn settled(held: Option<Instant>, now: Instant) -> bool {
     held.is_some_and(|until| now >= until)
 }
 
-/// Every deadline the loop owns. Named: they fold to a minimum, so a value in the
-/// wrong slot is invisible to a test that arms one clock.
+/// Every deadline the loop owns, named, since a minimum hides a value in the wrong slot.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Deadlines {
     /// A held button's next repeat.
