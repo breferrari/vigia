@@ -27,6 +27,15 @@ fn ended_within(bound: Duration) -> Option<Duration> {
 #[test]
 fn walk_thread() {
     let scratch = Scratch::new("walk-thread");
+    // A global Git LFS setup makes the pane drain the walk before handing it
+    // over, which leaves nothing to abandon. The only test in this binary, so
+    // no other thread reads the environment.
+    let home = scratch.root().join(".home");
+    std::fs::create_dir_all(&home).expect("home");
+    unsafe {
+        std::env::set_var("HOME", &home);
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+    }
     for n in 0..20_000 {
         scratch.write(&format!("d{}/f{n}.txt", n % 200), format!("{n}\n"));
     }
@@ -41,11 +50,21 @@ fn walk_thread() {
     };
     assert_eq!(live_walks(), 0, "a walk thread runs with no walk asked for");
 
+    let start = Instant::now();
+    let whole = worktree.changes_with(streamed()).expect("walk").count();
+    let whole_took = start.elapsed();
+    assert_eq!(whole, 200, "the fixture lists other than its new files");
+    ended_within(ENDS_WITHIN);
+
     // Dropped at once, while the walk still loads the index.
-    drop(worktree.changes_with(streamed()).expect("walk"));
+    let walk = worktree.changes_with(streamed()).expect("walk");
+    assert_eq!(live_walks(), 1, "the walk did not start on its own thread");
+    drop(walk);
+    let ended = ended_within(ENDS_WITHIN)
+        .unwrap_or_else(|| panic!("an abandoned walk's thread outlived {ENDS_WITHIN:?}"));
     assert!(
-        ended_within(ENDS_WITHIN).is_some(),
-        "an abandoned walk's thread outlived {ENDS_WITHIN:?}"
+        ended < whole_took / 2,
+        "an abandoned walk ran on: it ended after {ended:?}, and a whole walk takes {whole_took:?}"
     );
 
     let listed = worktree.changes().expect("walk").count();
