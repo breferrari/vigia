@@ -972,7 +972,22 @@ impl Client {
     /// The same server from a nominated copy of the binary, for a test that
     /// needs the image somewhere it is allowed to move it.
     fn spawn_at(binary: &Path, project: Option<&Path>, root: &Path, cwd: Option<&Path>) -> Self {
+        Self::spawn_for(binary, project, root, cwd, None)
+    }
+
+    /// The same server, run for the session `session` when one is named.
+    fn spawn_for(
+        binary: &Path,
+        project: Option<&Path>,
+        root: &Path,
+        cwd: Option<&Path>,
+        session: Option<&str>,
+    ) -> Self {
         let mut command = Command::new(binary);
+        match session {
+            Some(session) => command.env(SESSION_VAR, session),
+            None => command.env_remove(SESSION_VAR),
+        };
         command
             .arg("mcp")
             .stdin(Stdio::piped())
@@ -2475,4 +2490,88 @@ fn server_place_gone() {
     );
     assert_eq!(ids(&mut server), ["m1"]);
     assert!(!server.take_moved(), "a failed move was announced");
+}
+
+/// A place that failed to open is tried again once the session has been
+/// somewhere else.
+#[test]
+fn server_retries_place() {
+    let moves = Moves::new("server-retry");
+    moves.pin(&moves.linked, "l1");
+    moves.register("SessionStart", "s1", moves.main.root());
+    let mut server = moves.server(Some("s1"));
+    let _ = moves.prompt("s1", &moves.linked);
+    let aside = moves.linked.with_extension("aside");
+    fs::rename(&moves.linked, &aside).expect("move the worktree aside");
+    assert!(
+        ids(&mut server).is_empty(),
+        "the server left for a worktree that is gone"
+    );
+    let _ = moves.prompt("s1", moves.main.root());
+    assert!(ids(&mut server).is_empty());
+    fs::rename(&aside, &moves.linked).expect("put it back");
+    let _ = moves.prompt("s1", &moves.linked);
+    assert_eq!(
+        ids(&mut server),
+        ["l1"],
+        "the server never tried the worktree again"
+    );
+}
+
+/// A session with no place, as after its end, is served the worktree the
+/// server started on.
+#[test]
+fn server_returns_home() {
+    let moves = Moves::new("server-home");
+    moves.pin(moves.main.root(), "m1");
+    moves.pin(&moves.linked, "l1");
+    moves.register("SessionStart", "s1", moves.main.root());
+    let mut server = moves.server(Some("s1"));
+    let _ = moves.prompt("s1", &moves.linked);
+    assert_eq!(ids(&mut server), ["l1"]);
+    moves.register("SessionEnd", "s1", &moves.linked);
+    assert_eq!(
+        ids(&mut server),
+        ["m1"],
+        "the server stayed where the ended session was"
+    );
+}
+
+/// A move is announced before the agent calls, and the store it moved to is
+/// watched once the client reads it.
+#[test]
+fn server_announces_move() {
+    let moves = Moves::new("server-announce");
+    moves.register("SessionStart", "s1", moves.main.root());
+    let mut client = Client::spawn_for(
+        Path::new(env!("CARGO_BIN_EXE_vigia")),
+        Some(moves.main.root()),
+        moves.root.path(),
+        None,
+        Some("s1"),
+    );
+    client.request(1, "initialize", init_params("2025-06-18"));
+    assert_eq!(client.request(2, "ping", json!({}))["result"], json!({}));
+    let _ = moves.prompt("s1", &moves.linked);
+    assert_eq!(
+        client.notification()["method"],
+        "notifications/resources/list_changed",
+        "the move was not announced"
+    );
+    let read = client.request(3, "resources/read", json!({ "uri": RESOURCE_URI }));
+    assert!(read["result"].is_object(), "{read}");
+    // The move's own announcement, once the loop re-arms on the new store.
+    assert_eq!(
+        client.notification()["method"],
+        "notifications/resources/list_changed"
+    );
+    assert_eq!(client.request(4, "ping", json!({}))["result"], json!({}));
+    moves.pin(&moves.linked, "l1");
+    assert_eq!(
+        client.notification()["method"],
+        "notifications/resources/list_changed",
+        "a note in the new store was not announced"
+    );
+    let (status, stderr, _) = client.finish();
+    assert!(status.success(), "{status}: {stderr}");
 }

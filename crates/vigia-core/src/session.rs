@@ -235,6 +235,12 @@ impl Whereabouts {
         }
     }
 
+    /// The file `session`'s place is kept in, whether or not it exists.
+    #[must_use]
+    pub fn file(&self, session: &str) -> Option<PathBuf> {
+        is_id(session).then(|| self.dir.join(session))
+    }
+
     /// Where `session` was placed, or `None` when it never was, or the file is
     /// not one this version wrote.
     #[must_use]

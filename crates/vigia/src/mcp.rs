@@ -89,6 +89,9 @@ struct Follows {
     /// A place that could not be opened, not tried again until the session
     /// moves somewhere else.
     stuck: Option<PathBuf>,
+    /// The worktree the server started on, canonical: served again when the
+    /// session has no place, as after its end.
+    home: Option<PathBuf>,
 }
 
 /// A JSON-RPC failure: the code and its message.
@@ -116,9 +119,15 @@ impl Server {
                 session,
                 root,
                 stuck: None,
+                home: None,
             });
+        let site = Site::open(&project, root.as_deref(), &config);
+        let mut follows = follows;
+        if let (Some(follows), Ok(site)) = (&mut follows, &site) {
+            follows.home = Some(site.canonical.clone());
+        }
         Self {
-            site: Site::open(&project, root.as_deref(), &config),
+            site,
             follows,
             moved: false,
             config,
@@ -133,22 +142,38 @@ impl Server {
         let Some(follows) = &mut self.follows else {
             return;
         };
-        let Some(place) = Whereabouts::open(&follows.root).get(&follows.session) else {
+        let place = Whereabouts::open(&follows.root).get(&follows.session);
+        let Some(wanted) = place
+            .map(|place| place.workdir)
+            .or_else(|| follows.home.clone())
+        else {
             return;
         };
         let served = self.site.as_ref().ok().map(|site| &site.canonical);
-        if served == Some(&place.workdir) || follows.stuck.as_ref() == Some(&place.workdir) {
+        if served == Some(&wanted) {
+            follows.stuck = None;
             return;
         }
-        match Site::open(&place.workdir, Some(&follows.root), &self.config) {
+        if follows.stuck.as_ref() == Some(&wanted) {
+            return;
+        }
+        match Site::open(&wanted, Some(&follows.root), &self.config) {
             Ok(site) => {
                 self.site = Ok(site);
                 follows.stuck = None;
                 self.moved = true;
             }
             // The server stays where it was.
-            Err(_) => follows.stuck = Some(place.workdir),
+            Err(_) => follows.stuck = Some(wanted),
         }
+    }
+
+    /// The session's place file, when the server follows one: the loop watches
+    /// it, so a move is announced before the agent next calls.
+    #[must_use]
+    pub fn place_file(&self) -> Option<PathBuf> {
+        let follows = self.follows.as_ref()?;
+        Whereabouts::open(&follows.root).file(&follows.session)
     }
 
     /// Whether the site moved since the last ask, so the loop re-arms its
@@ -1128,6 +1153,9 @@ pub fn serve() -> ExitCode {
     }
     let out = Arc::new(Mutex::new(io::stdout()));
     let mut armed = Armed::NotYet;
+    // A move is announced when the session's place changes, so a client that
+    // reads the resource then is served the new store.
+    let mut place: Option<Option<vigia_core::FileWatch>> = None;
     let stdin = io::stdin();
     for line in stdin.lock().lines() {
         let line = match line {
@@ -1167,6 +1195,13 @@ pub fn serve() -> ExitCode {
         if matches!(armed, Armed::NotYet) && server.initialised() {
             armed = arm(&server, &out);
         }
+        if place.is_none() && server.initialised() {
+            place = Some(server.place_file().and_then(|file| {
+                vigia_core::watch_file(&file, announcer(&out))
+                    .ok()
+                    .flatten()
+            }));
+        }
     }
     ExitCode::SUCCESS
 }
@@ -1175,13 +1210,7 @@ fn arm(server: &Server, out: &Arc<Mutex<io::Stdout>>) -> Armed {
     let Some(store) = server.store() else {
         return Armed::Failed;
     };
-    // One slot: an event that arrives while an announcement is pending is that
-    // announcement, so a burst is one line and a client that stops reading
-    // holds one unit, not a queue of them.
-    let (tx, rx) = mpsc::sync_channel::<()>(1);
-    let watch = match store.watch(move || {
-        let _ = tx.try_send(());
-    }) {
+    let watch = match store.watch(announcer(out)) {
         Ok(Some(watch)) => watch,
         Ok(None) => return Armed::NotYet,
         Err(e) => {
@@ -1189,6 +1218,16 @@ fn arm(server: &Server, out: &Arc<Mutex<io::Stdout>>) -> Armed {
             return Armed::Failed;
         }
     };
+    Armed::Watching { _held: watch }
+}
+
+/// A callback that announces `list_changed` from a thread of its own, which
+/// ends when the callback is dropped.
+fn announcer(out: &Arc<Mutex<io::Stdout>>) -> impl Fn() + Send + 'static {
+    // One slot: an event that arrives while an announcement is pending is that
+    // announcement, so a burst is one line and a client that stops reading
+    // holds one unit, not a queue of them.
+    let (tx, rx) = mpsc::sync_channel::<()>(1);
     let out = Arc::clone(out);
     std::thread::spawn(move || {
         while rx.recv().is_ok() {
@@ -1197,7 +1236,9 @@ fn arm(server: &Server, out: &Arc<Mutex<io::Stdout>>) -> Armed {
             }
         }
     });
-    Armed::Watching { _held: watch }
+    move || {
+        let _ = tx.try_send(());
+    }
 }
 
 /// One message, one line, flushed, under the lock the watch thread shares.
