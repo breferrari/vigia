@@ -295,10 +295,10 @@ impl CompareBlobs for Aliased {
             .get_or_insert_with(|| Filter::new(&repo.to_thread_local()).ok())
             .as_mut()
         else {
-            return Err(failed);
+            return unread(failed);
         };
         if !filter.unresolved_at(rela, entry.mode) {
-            return Err(failed);
+            return unread(failed);
         }
         let stored = rela.to_str().ok().and_then(|name| {
             let content = std::fs::read(workdir.join(name)).ok()?;
@@ -308,6 +308,16 @@ impl CompareBlobs for Aliased {
             gix::objs::compute_hash(entry.id.kind(), gix::object::Kind::Blob, &stored).ok()
         }) == Some(entry.id);
         Ok((!same).then_some(()))
+    }
+}
+
+/// A file that could not be read lists as changed, as git lists it, and its
+/// diff names the error. A file gone since the walk saw it fails the walk, which
+/// is then taken again.
+fn unread(failed: gix::Error) -> gix::Result<Option<()>> {
+    match failed.downcast_any_ref::<std::io::Error>() {
+        Some(read) if read.kind() != std::io::ErrorKind::NotFound => Ok(Some(())),
+        _ => Err(failed),
     }
 }
 
@@ -362,4 +372,40 @@ pub(crate) fn without_drivers(repo: &gix::Repository) -> Result<gix::Repository>
     }
     config.commit().map_err(Error::filter_setup)?;
     Ok(bare)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Error, ErrorKind};
+
+    use gix::error::ErrorExt;
+
+    use super::unread;
+
+    #[test]
+    fn read_errors() {
+        let changed = [
+            Error::from(ErrorKind::PermissionDenied),
+            Error::from(ErrorKind::Interrupted),
+            Error::from(ErrorKind::InvalidData),
+            // What Windows gives a file another process holds open exclusively.
+            Error::from_raw_os_error(32),
+        ];
+        for read in changed {
+            let kind = read.kind();
+            assert_eq!(
+                unread(read.raise()).ok(),
+                Some(Some(())),
+                "a read failing with {kind:?} does not list the file as changed"
+            );
+        }
+        assert!(
+            unread(Error::from(ErrorKind::NotFound).raise()).is_err(),
+            "a file gone since the walk saw it lists as changed"
+        );
+        assert!(
+            unread(gix::error::message("not a read").raise()).is_err(),
+            "a failure that is not a read lists the file as changed"
+        );
+    }
 }
