@@ -38,8 +38,10 @@ for fork in $(tsort "$work/edges"); do
   url="$registry/crates/$fork/$fork-$version.crate"
   rc=0
   code=$(curl -sSL --retry 3 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null) || rc=$?
+  # A `file://` registry, as in the test, answers no HTTP status.
+  case $registry in file://*) [ "$rc $code" != "0 000" ] || code=200 ;; esac
   case "$rc $code" in
-    "0 200" | "0 000") echo "$fork $version is on crates.io" ;;
+    "0 200") echo "$fork $version is on crates.io" ;;
     "37 "* | *" 403" | *" 404")
       echo "::error::publish $fork $version first: cargo publish --manifest-path vendor/$dir/Cargo.toml"
       failed=1
