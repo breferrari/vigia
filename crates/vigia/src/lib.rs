@@ -461,6 +461,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         file: config::Watched::new(config.clone()),
         config_watch: None,
         config_armed: false,
+        untracked_said: None,
         config_stale: false,
         hider: None,
         update_asked: false,
@@ -1203,6 +1204,8 @@ struct Shell {
     config_armed: bool,
     /// A wake said the file changed, so the next paint reads it first.
     config_stale: bool,
+    /// Why untracked files were last left out, as last said.
+    untracked_said: Option<String>,
     /// What tells the tree's watch the `hide` pattern changed, once it is armed.
     hider: Option<vigia_core::Hider>,
     /// Whether the registry has been asked for a newer version since launch.
@@ -2404,6 +2407,17 @@ impl Shell {
     ) -> Result<(), Failure> {
         // The window is rolled here because this is where every frame passes.
         self.history.record_sized([], now);
+        let lost = worktree.untracked_lost();
+        if lost != self.untracked_said {
+            if let Some(why) = &lost {
+                self.say(
+                    format!("untracked files not listed: {why}"),
+                    Voice::Alert,
+                    now,
+                );
+            }
+            self.untracked_said = lost;
+        }
         self.paint(frame, worktree, aside, now)?;
         if self.app.owes_repaint() {
             self.paint(frame, worktree, aside, now)?;

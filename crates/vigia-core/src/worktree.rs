@@ -69,6 +69,8 @@ pub struct Worktree {
     /// Whether the last tracked walk found a deletion, which lasts until it is
     /// committed or restored, so the next walk goes straight to tracking.
     deleted: Cell<bool>,
+    /// Why the last walk lists no untracked file, when it had to leave them out.
+    untracked_lost: RefCell<Option<String>>,
     /// LFS files compared with their local object.
     lfs_compares: Cell<u64>,
     /// Stored blobs read to learn whether they are LFS pointers.
@@ -260,6 +262,7 @@ impl Worktree {
             reloads: Cell::new(0),
             status_walks: Cell::new(0),
             deleted: Cell::new(false),
+            untracked_lost: RefCell::new(None),
             lfs_compares: Cell::new(0),
             lfs_blob_reads: Cell::new(0),
             lfs_verdicts: RefCell::new(HashMap::new()),
@@ -532,17 +535,16 @@ impl Worktree {
     /// when a deletion turned up.
     fn unstaged_walk(&self, track_renames: bool) -> Result<Inner> {
         if !track_renames {
-            return Ok(Inner::Streamed(self.walk(Walk::Streamed)?));
+            return Ok(Inner::Streamed(self.walk(Walk::Streamed, true)?));
         }
         if !self.deleted.get()
-            && let Ok(plain) = Inner::Streamed(self.walk(Walk::Sorted)?).collect::<Result<Vec<_>>>()
+            && let Ok(plain) = self.drained(Walk::Sorted)
             && !plain.iter().any(|c| c.kind == ChangeKind::Removed)
         {
             return Ok(Inner::Collected(plain.into_iter()));
         }
         // Collected rather than streamed costs nothing: tracking buffers the walk.
-        let tracked: Vec<FileChange> =
-            Inner::Streamed(self.walk(Walk::Renames)?).collect::<Result<_>>()?;
+        let tracked = self.drained(Walk::Renames)?;
         // A rename's source is a deletion the plain walk would report as one.
         self.deleted.set(
             tracked
@@ -552,7 +554,29 @@ impl Worktree {
         Ok(Inner::Collected(tracked.into_iter()))
     }
 
-    fn walk(&self, walk: Walk) -> Result<gix::status::index_worktree::Iter> {
+    /// `walk`, drained. A walk that fails is taken again without untracked files,
+    /// so one bad directory entry costs the untracked list rather than the pane.
+    /// `gix` gives the failure no type of its own, so any failure takes that path.
+    fn drained(&self, walk: Walk) -> Result<Vec<FileChange>> {
+        let failed = match Inner::Streamed(self.walk(walk, true)?).collect::<Result<Vec<_>>>() {
+            Ok(changes) => {
+                *self.untracked_lost.borrow_mut() = None;
+                return Ok(changes);
+            }
+            Err(failed) => failed,
+        };
+        let changes = Inner::Streamed(self.walk(walk, false)?).collect::<Result<Vec<_>>>()?;
+        *self.untracked_lost.borrow_mut() = Some(failed.to_string());
+        Ok(changes)
+    }
+
+    /// Why the last walk listed no untracked file, when it had to leave them out.
+    #[must_use]
+    pub fn untracked_lost(&self) -> Option<String> {
+        self.untracked_lost.borrow().clone()
+    }
+
+    fn walk(&self, walk: Walk, untracked: bool) -> Result<gix::status::index_worktree::Iter> {
         use gix::status::plumbing::index_as_worktree_with_renames::Sorting;
         self.status_walks.update(|n| n + 1);
         self.status
@@ -561,7 +585,11 @@ impl Worktree {
             .map_err(|e| Error::Status(Box::new(e)))?
             // Collapsed would report a changed directory as one entry. A
             // monitor has to name the file that changed.
-            .untracked_files(gix::status::UntrackedFiles::Files)
+            .untracked_files(if untracked {
+                gix::status::UntrackedFiles::Files
+            } else {
+                gix::status::UntrackedFiles::None
+            })
             .index_worktree_options_mut(|options| {
                 options.sorting = (walk == Walk::Sorted).then_some(Sorting::ByPathCaseSensitive);
             })

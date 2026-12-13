@@ -1436,3 +1436,34 @@ fn svg_switch_disarms_settle() {
         "the SVG switch dropped the spans and kept their deadline"
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn illformed_untracked() {
+    use std::os::windows::ffi::OsStringExt;
+    let scratch = Scratch::new("frame-illformed-untracked");
+    scratch.write("kept.rs", "one\n");
+    scratch.commit_all("one");
+    scratch.write("kept.rs", "one\ntwo\n");
+    let bad = std::ffi::OsString::from_wide(&[0x61, 0xD800, 0x2E, 0x72, 0x73]);
+    std::fs::write(scratch.root().join(&bad), "x\n").expect("create");
+
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let before = worktree.status_walks();
+    frame.advance().expect("one bad name takes the whole frame down");
+    assert_eq!(
+        frame.files().iter().map(|c| c.path.as_str()).collect::<Vec<_>>(),
+        ["kept.rs"],
+        "the tracked edit is not listed alone"
+    );
+    assert!(
+        worktree.untracked_lost().is_some(),
+        "nothing says untracked files were left out"
+    );
+    eprintln!("walks on a failing frame: {}", worktree.status_walks() - before);
+
+    std::fs::remove_file(scratch.root().join(&bad)).expect("remove");
+    frame.advance().expect("advance");
+    assert_eq!(worktree.untracked_lost(), None, "a clean walk does not clear it");
+}
