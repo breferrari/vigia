@@ -862,10 +862,8 @@ fn places_row_batch() {
     );
 }
 
-/// The staged count beside a pane that shows the same moves paired.
-#[test]
-fn staged_count_pairs() {
-    let scratch = Scratch::new("rename-staged-count-pairs");
+/// Forty binaries moved, edited a tenth, and staged.
+fn staged_moves(scratch: &Scratch) {
     let olds: Vec<Vec<u8>> = (0..40).map(|n| noise(100 + n, 2_000)).collect();
     for (n, old) in olds.iter().enumerate() {
         scratch.write(&format!("old/{n:02}.bin"), old);
@@ -876,6 +874,13 @@ fn staged_count_pairs() {
         scratch.write(&format!("new/{n:02}.bin"), tail_changed(old, 0.1));
     }
     scratch.git(&["add", "-A"]);
+}
+
+/// The staged count beside a pane that shows the same moves paired.
+#[test]
+fn staged_count_pairs() {
+    let scratch = Scratch::new("rename-staged-count-pairs");
+    staged_moves(&scratch);
     let worktree = scratch.worktree();
     // The pane on the staged run, settled with no further event.
     let mut frame = worktree.frame();
@@ -896,16 +901,7 @@ fn staged_count_pairs() {
 #[test]
 fn staged_count_alone() {
     let scratch = Scratch::new("rename-staged-count-alone");
-    let olds: Vec<Vec<u8>> = (0..40).map(|n| noise(100 + n, 2_000)).collect();
-    for (n, old) in olds.iter().enumerate() {
-        scratch.write(&format!("old/{n:02}.bin"), old);
-    }
-    scratch.commit_all("initial");
-    for (n, old) in olds.iter().enumerate() {
-        std::fs::remove_file(scratch.path_of(&format!("old/{n:02}.bin"))).expect("remove");
-        scratch.write(&format!("new/{n:02}.bin"), tail_changed(old, 0.1));
-    }
-    scratch.git(&["add", "-A"]);
+    staged_moves(&scratch);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     let mut pictures = pictures();
@@ -981,11 +977,11 @@ fn staged_count_unaffordable() {
 #[test]
 fn staged_count_past_caches() {
     let scratch = Scratch::new("rename-staged-count-past-caches");
-    scratch.write("gone.bin", &noise(1, 2_000));
+    scratch.write("gone.bin", noise(1, 2_000));
     scratch.commit_all("initial");
     std::fs::remove_file(scratch.path_of("gone.bin")).expect("remove");
     for n in 0..4_100 {
-        scratch.write(&format!("added/{n:04}.bin"), &noise(10 + n, 2_000));
+        scratch.write(&format!("added/{n:04}.bin"), noise(10 + n, 2_000));
     }
     scratch.git(&["add", "-A"]);
     let worktree = scratch.worktree();

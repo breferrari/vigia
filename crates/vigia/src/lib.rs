@@ -1206,8 +1206,7 @@ struct Shell {
     places_stale: bool,
     /// Whether `elsewhere` needs a new count. Counting reads every tree under `HEAD`.
     elsewhere_stale: bool,
-    /// Whether the last count left sides unweighed, which no event will bring
-    /// back: the next turn counts again, once a count, until none is left.
+    /// Whether the last count left sides unweighed.
     recount: bool,
     /// What the pane holds of the store between wakes: the notes as listed and
     /// the ones on their way off the screen.
