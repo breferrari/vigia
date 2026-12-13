@@ -1650,11 +1650,16 @@ struct Locked(Vec<std::path::PathBuf>);
 impl Locked {
     /// Inner folders first, since an outer one locked first cannot be entered.
     fn new(root: &std::path::Path, names: &[&std::ffi::OsStr]) -> Option<Self> {
+        Self::with_mode(root, names, 0o000)
+    }
+
+    /// The same at `mode`, which leaves each folder unlistable.
+    fn with_mode(root: &std::path::Path, names: &[&std::ffi::OsStr], mode: u32) -> Option<Self> {
         use std::os::unix::fs::PermissionsExt;
         let mut locked = Self(Vec::new());
         for name in names {
             let dir = root.join(name);
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("chmod");
             locked.0.push(dir);
         }
         // Root reads through any mode, so there is nothing to test.
@@ -1815,5 +1820,308 @@ fn unenterable_names() {
         worktree.unreadable().len(),
         locked.len(),
         "not every folder is named"
+    );
+}
+
+/// A folder git cannot list, untracked or holding tracked files, is named, as
+/// git warns of it, and the listing is what git lists.
+#[cfg(unix)]
+#[test]
+fn unlistable_folder() {
+    for (mode, tracked, edit) in [
+        (0o000, false, false),
+        (0o111, false, false),
+        (0o111, true, false),
+        (0o111, true, true),
+    ] {
+        let case = format!("mode {mode:o}, tracked {tracked}, edit {edit}");
+        let scratch = Scratch::new("frame-unlistable");
+        scratch.write("top.rs", "one\n");
+        if tracked {
+            scratch.write("box/kept.rs", "one\n");
+        }
+        scratch.commit_all("one");
+        scratch.write("top.rs", "one\ntwo\n");
+        scratch.write("box/new.rs", "one\n");
+        if edit {
+            scratch.write("box/kept.rs", "one\ntwo\n");
+        }
+        let Some(locked) = Locked::with_mode(scratch.root(), &["box".as_ref()], mode) else {
+            eprintln!("unlistable_folder: skipped, a folder with no access is still readable");
+            return;
+        };
+        let worktree = scratch.worktree();
+        let mut frame = worktree.frame();
+        worktree.retry_untracked();
+        frame.advance().expect("advance");
+        let mut git: Vec<String> = scratch
+            .git(&["status", "--porcelain", "-uall"])
+            .lines()
+            .map(|line| line[3..].to_owned())
+            .collect();
+        git.sort_unstable();
+        assert_eq!(listed(&frame), git, "{case}: not what git lists");
+        assert_eq!(
+            *worktree.unreadable(),
+            ["box"],
+            "{case}: the folder is not named"
+        );
+        assert_eq!(worktree.unreadable_more(), 0, "{case}");
+
+        let searches = worktree.listing_searches();
+        frame.advance().expect("advance");
+        assert_eq!(
+            worktree.listing_searches(),
+            searches,
+            "{case}: searched again with nothing moved"
+        );
+        assert_eq!(
+            *worktree.unreadable(),
+            ["box"],
+            "{case}: the name was dropped"
+        );
+
+        drop(locked);
+        worktree.retry_untracked();
+        frame.advance().expect("advance");
+        assert!(
+            worktree.unreadable().is_empty(),
+            "{case}: the name outlived the lock"
+        );
+        assert!(
+            listed(&frame).contains(&"box/new.rs".to_owned()),
+            "{case}: the file inside is not listed once readable"
+        );
+    }
+}
+
+/// A folder under an ignored one is not named: git does not warn of it.
+#[cfg(unix)]
+#[test]
+fn unlistable_ignored() {
+    let scratch = Scratch::new("frame-unlistable-ignored");
+    scratch.write(".gitignore", "build/\n");
+    scratch.write("top.rs", "one\n");
+    scratch.commit_all("one");
+    scratch.write("build/locked/a.o", "x\n");
+    scratch.write("top.rs", "one\ntwo\n");
+    let Some(_locked) = Locked::new(scratch.root(), &["build/locked".as_ref()]) else {
+        eprintln!("unlistable_ignored: skipped, a folder with no access is still readable");
+        return;
+    };
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert_eq!(listed(&frame), ["top.rs"]);
+    assert!(
+        worktree.unreadable().is_empty(),
+        "a folder git ignores is named"
+    );
+    assert_eq!(
+        worktree.unreadable_more(),
+        0,
+        "a folder git ignores is counted"
+    );
+
+    // A folder git does count, deeper than the ignored one, sends the search past it.
+    scratch.write("a/b/zz/new.rs", "one\n");
+    let Some(_also) = Locked::new(scratch.root(), &["a/b/zz".as_ref()]) else {
+        return;
+    };
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert_eq!(
+        *worktree.unreadable(),
+        ["a/b/zz"],
+        "the search named a folder git ignores"
+    );
+}
+
+/// A folder that cannot be entered and one that cannot be listed are both
+/// named, and stay named while nothing moves.
+#[cfg(unix)]
+#[test]
+fn unlistable_beside_unenterable() {
+    let scratch = Scratch::new("frame-unlistable-beside");
+    scratch.write("secret/kept.rs", "one\n");
+    scratch.write("top.rs", "one\n");
+    scratch.commit_all("one");
+    scratch.write("box/new.rs", "one\n");
+    scratch.write("z/new.rs", "one\n");
+    let Some(_locked) = Locked::new(scratch.root(), &["secret".as_ref()]) else {
+        eprintln!(
+            "unlistable_beside_unenterable: skipped, a folder with no access is still readable"
+        );
+        return;
+    };
+    let Some(listing) = Locked::with_mode(scratch.root(), &["box".as_ref()], 0o111) else {
+        return;
+    };
+    let worktree = scratch.worktree();
+    // Room for the root and `box`: with the left-out folder the count is met
+    // there, before `z` and the cap.
+    worktree.cap_listing_search(2);
+    let mut frame = worktree.frame();
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert_eq!(*worktree.unreadable(), ["box", "secret"]);
+    assert_eq!(
+        worktree.unreadable_more(),
+        0,
+        "a left-out folder is counted"
+    );
+    frame.advance().expect("advance");
+    assert_eq!(
+        *worktree.unreadable(),
+        ["box", "secret"],
+        "a name was dropped with nothing moved"
+    );
+    // The walk counts nothing it cannot list, so the name goes.
+    drop(listing);
+    frame.advance().expect("advance");
+    assert_eq!(
+        *worktree.unreadable(),
+        ["secret"],
+        "a folder now listed is still named"
+    );
+}
+
+/// Names are taken literally, and the search stops at its cap, counting the
+/// rest.
+#[cfg(unix)]
+#[test]
+fn unlistable_names() {
+    let scratch = Scratch::new("frame-unlistable-names");
+    scratch.write("top.rs", "one\n");
+    scratch.commit_all("one");
+    let locked: Vec<&std::ffi::OsStr> = vec!["*".as_ref(), "a[b]".as_ref(), ":x".as_ref()];
+    for dir in locked.iter().copied().chain(["ab".as_ref()]) {
+        scratch.write(
+            &std::path::Path::new(dir).join("f.rs").to_string_lossy(),
+            "one\n",
+        );
+    }
+    let Some(_locked) = Locked::new(scratch.root(), &locked) else {
+        eprintln!("unlistable_names: skipped, a folder with no access is still readable");
+        return;
+    };
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert_eq!(listed(&frame), ["ab/f.rs"]);
+    assert_eq!(
+        *worktree.unreadable(),
+        ["*", ":x", "a[b]"],
+        "a name was read as a pattern"
+    );
+
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    worktree.cap_listing_search(2);
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert_eq!(
+        worktree.unreadable().len() + worktree.unreadable_more(),
+        3,
+        "a folder went unsaid"
+    );
+    assert!(
+        worktree.unreadable_more() > 0,
+        "the cap did not stop the search"
+    );
+    let searches = worktree.listing_searches();
+    frame.advance().expect("advance");
+    assert_eq!(
+        worktree.listing_searches(),
+        searches,
+        "a capped search runs on every tick"
+    );
+}
+
+/// A moved entry with the count unchanged does not search again; a named
+/// folder listed again does.
+#[cfg(unix)]
+#[test]
+fn unlistable_swap() {
+    let scratch = Scratch::new("frame-unlistable-swap");
+    scratch.write("top.rs", "one\n");
+    scratch.commit_all("one");
+    scratch.write("one/a.rs", "one\n");
+    scratch.write("two/a.rs", "one\n");
+    let Some(one) = Locked::with_mode(scratch.root(), &["one".as_ref()], 0o111) else {
+        eprintln!("unlistable_swap: skipped, a folder with no access is still readable");
+        return;
+    };
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert_eq!(*worktree.unreadable(), ["one"]);
+
+    let searches = worktree.listing_searches();
+    scratch.write("top.rs", "one\ntwo\n");
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert_eq!(
+        worktree.listing_searches(),
+        searches,
+        "a moved entry searched again"
+    );
+
+    drop(one);
+    let _two = Locked::with_mode(scratch.root(), &["two".as_ref()], 0o111);
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert_eq!(*worktree.unreadable(), ["two"], "the swap was not seen");
+}
+
+/// A named folder that moves is named where it went.
+#[cfg(unix)]
+#[test]
+fn unlistable_renamed() {
+    let scratch = Scratch::new("frame-unlistable-renamed");
+    scratch.write("top.rs", "one\n");
+    scratch.commit_all("one");
+    scratch.write("one/a.rs", "one\n");
+    let Some(_one) = Locked::with_mode(scratch.root(), &["one".as_ref()], 0o111) else {
+        return;
+    };
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert_eq!(*worktree.unreadable(), ["one"]);
+    std::fs::rename(scratch.root().join("one"), scratch.root().join("two")).expect("rename");
+    let _two = Locked::with_mode(scratch.root(), &["two".as_ref()], 0o111);
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert_eq!(*worktree.unreadable(), ["two"], "the old name was kept");
+}
+
+/// Under an ignored folder that holds tracked files, git warns of nothing,
+/// and neither does the pane.
+#[cfg(unix)]
+#[test]
+fn unlistable_tracked_ignored() {
+    let scratch = Scratch::new("frame-unlistable-tracked-ignored");
+    scratch.write(".gitignore", "vendor/\n");
+    scratch.write("vendor/lib.rs", "one\n");
+    scratch.git(&["add", "-f", "vendor/lib.rs", ".gitignore"]);
+    scratch.git(&["commit", "-qm", "one"]);
+    scratch.write("vendor/cache/a.rs", "one\n");
+    let Some(_locked) = Locked::with_mode(scratch.root(), &["vendor/cache".as_ref()], 0o111) else {
+        return;
+    };
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert!(worktree.unreadable().is_empty());
+    assert_eq!(
+        worktree.unreadable_more(),
+        0,
+        "a folder git is silent on is counted"
     );
 }

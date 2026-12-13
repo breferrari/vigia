@@ -182,6 +182,15 @@ fn unreadable_alert(folder: &str) -> String {
     format!("'{folder}/' could not be read: permission denied")
 }
 
+/// The alert for folders a walk could not read that the search did not name.
+fn more_alert(more: usize) -> String {
+    if more == 1 {
+        "1 more folder could not be read".to_owned()
+    } else {
+        format!("{more} more folders could not be read")
+    }
+}
+
 /// What the terminal writer tells this shell, wired to its wake channel.
 fn writer_wakes(tx: &Sender<Wake>) -> writer::Wakes {
     let (cells, lost) = (tx.clone(), tx.clone());
@@ -472,6 +481,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         config_armed: false,
         untracked_said: None,
         unreadable_said: Vec::new(),
+        more_said: 0,
         config_stale: false,
         hider: None,
         update_asked: false,
@@ -1318,6 +1328,8 @@ struct Shell {
     untracked_said: Option<std::sync::Arc<str>>,
     /// The folders last said to be left out because they could not be entered.
     unreadable_said: Vec<String>,
+    /// How many unnamed unreadable folders the last alert counted.
+    more_said: usize,
     /// What tells the tree's watch the `hide` pattern changed, once it is armed.
     hider: Option<vigia_core::Hider>,
     /// Whether the registry has been asked for a newer version since launch.
@@ -2542,6 +2554,13 @@ impl Shell {
             for folder in unreadable.iter().filter(|f| !said.contains(f)) {
                 self.say(unreadable_alert(folder), Voice::Alert, now);
             }
+        }
+        let more = worktree.unreadable_more();
+        if more != self.more_said {
+            if more > 0 {
+                self.say(more_alert(more), Voice::Alert, now);
+            }
+            self.more_said = more;
         }
         self.paint(frame, worktree, aside, now)?;
         if self.app.owes_repaint() {
@@ -3810,6 +3829,8 @@ mod tests {
             super::unreadable_alert("deep/a"),
             "'deep/a/' could not be read: permission denied"
         );
+        assert_eq!(super::more_alert(1), "1 more folder could not be read");
+        assert_eq!(super::more_alert(3), "3 more folders could not be read");
     }
 
     /// An announcement outlasts a receipt, and the one place a notice is armed
