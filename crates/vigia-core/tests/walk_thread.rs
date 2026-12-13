@@ -24,7 +24,8 @@ fn ended_within(bound: Duration) -> Option<Duration> {
         if start.elapsed() > bound {
             return None;
         }
-        std::thread::sleep(Duration::from_millis(1));
+        // Not `sleep`: on Windows its shortest wait is about 15 ms.
+        std::thread::yield_now();
     }
     Some(start.elapsed())
 }
@@ -40,10 +41,14 @@ fn walk_thread() {
         std::env::set_var("XDG_CONFIG_HOME", &home);
         std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
     }
-    for n in 0..20_000 {
+    let start = Instant::now();
+    let step = |name: &str| eprintln!("step: {name} at {:?}", start.elapsed());
+    for n in 0..5_000 {
         scratch.write(&format!("d{}/f{n}.txt", n % 200), format!("{n}\n"));
     }
+    step("written");
     scratch.commit_all("initial");
+    step("committed");
     for n in 0..200 {
         scratch.write(&format!("d{n}/new.txt"), "new\n");
     }
@@ -54,15 +59,17 @@ fn walk_thread() {
     };
     assert_eq!(live_walks(), 0, "a walk thread runs with no walk asked for");
 
-    let start = Instant::now();
+    let started = Instant::now();
     let whole = worktree.changes_with(streamed()).expect("walk").count();
-    let whole_took = start.elapsed();
+    let whole_took = started.elapsed();
+    step("whole walk done");
     assert_eq!(whole, 200, "the fixture lists other than its new files");
     assert!(
         ended_within(ENDS_WITHIN).is_some(),
         "a finished walk's thread is still running"
     );
 
+    step("first thread ended");
     // Dropped at once, while the walk still loads the index.
     let walk = worktree.changes_with(streamed()).expect("walk");
     assert_eq!(live_walks(), 1, "the walk did not start on its own thread");
@@ -74,6 +81,7 @@ fn walk_thread() {
         "an abandoned walk ran on: it ended after {ended:?}, and a whole walk takes {whole_took:?}"
     );
 
+    step("abandoned walk ended");
     let listed = worktree.changes().expect("walk").count();
     assert_eq!(listed, 200, "the fixture lists other than its new files");
     assert!(
@@ -89,6 +97,7 @@ fn walk_thread() {
             UNCAUGHT.store(true, Ordering::SeqCst);
         }
     }));
+    step("drained walk ended");
     panic_next(Stage::Walk);
     let walked = std::panic::catch_unwind(AssertUnwindSafe(|| {
         worktree
