@@ -380,7 +380,7 @@ impl Source {
         match self {
             Self::File(path) => Some(path.clone()),
             Self::Blob { git_dir, id, store } => {
-                let repo = gix::open(git_dir).ok()?;
+                let repo = crate::git::open(git_dir).ok()?;
                 let bytes = repo
                     .find_object(*id)
                     .ok()?
@@ -398,7 +398,7 @@ impl Source {
             Self::File(path) => read_file(path),
             Self::Blob { git_dir, id, store } => {
                 // Opened per read, so the worker keeps no repository handle of its own.
-                let repo = gix::open(git_dir).ok()?;
+                let repo = crate::git::open(git_dir).ok()?;
                 let bytes = repo
                     .find_object(*id)
                     .ok()?
