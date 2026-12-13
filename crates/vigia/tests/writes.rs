@@ -558,91 +558,54 @@ fn a_registered_session_is_read_and_never_written() {
     );
 }
 
-#[test]
-fn a_flip_with_remembering_off_writes_nothing_at_all() {
-    // The half B22 turns on: remembering is opt-in, so the shipped pane writes
-    // nothing whatever the reader presses. The gate is over the file rather than
-    // over the flag, because a flag read the wrong way round still passes a test
-    // that asks the flag.
-    let home = Scratch::new("persist-off-home");
-    let path = home.root().join(".config/vigia/config");
-    let mut app = App::new();
-    assert!(!app.settings().persist, "the shipped pane remembers");
+/// A change made in the menu, written as the shell writes it.
+fn menu_change(
+    app: &mut App,
+    frame: &mut vigia_core::Frame,
+    path: &std::path::Path,
+    action: Action,
+) {
+    let was = app.config();
+    app.apply(action, frame, 0).expect("change");
+    let (wanted, append) = app.menu_writes(&was);
+    config::write_keys(path, &wanted, append).expect("write");
+}
 
-    let mut frame_scratch = Scratch::large_diff("persist-off", FILES, LINES);
-    let worktree = frame_scratch.worktree();
-    let mut frame = worktree.frame();
-    frame.advance().expect("advance");
-
-    for action in [Action::ToggleRail, Action::ToggleWrap] {
-        app.apply(action, &mut frame, 0).expect("flip");
-        if app.settings().persist {
-            config::save(&path, &app.config()).expect("save");
-        }
-    }
-    assert!(
-        !path.exists(),
-        "a flip with remembering off wrote {}",
-        path.display()
-    );
-
-    // And the arm the loop skipped is one a reader reaches: with the row turned on
-    // the same joint puts the file there, so what is asserted above is a write that
-    // was live and held back rather than a call nothing could have made.
-    app.apply(Action::TogglePersist, &mut frame, 0)
-        .expect("turn remembering on");
-    assert!(
-        app.settings().persist,
-        "the row did not turn remembering on"
-    );
-    config::save(&path, &app.config()).expect("save");
-    assert!(
-        path.exists(),
-        "the same save with remembering on wrote nothing"
-    );
-    let _ = &mut frame_scratch;
+fn read(path: &std::path::Path) -> String {
+    std::fs::read_to_string(path).expect("read it back")
 }
 
 #[test]
-fn remembering_writes_what_the_reader_flipped_and_nothing_else() {
-    let home = Scratch::new("persist-on-home");
+fn menu_change_one_line() {
+    // Each change writes only its own key, on a fresh read: the reader's comment,
+    // pattern, an old `persist` line and a line added by hand since launch survive.
+    let home = Scratch::new("menu-write-home");
     let path = home.root().join(".config/vigia/config");
     std::fs::create_dir_all(path.parent().expect("a parent")).expect("make the directory");
-    std::fs::write(&path, "# mine\nhide = ^target/\nrail = off\n").expect("seed the file");
+    let seed = "# mine\nhide = ^target/\npersist = on\nrail = off\n";
+    std::fs::write(&path, seed).expect("seed the file");
 
-    let mut config = config::load(&path).expect("the seed parses");
-    config.persist = true;
-    let mut app = App::configured(&config);
-
-    let mut frame_scratch = Scratch::large_diff("persist-on", FILES, LINES);
+    let mut app = App::configured_in(&config::load(&path).expect("the seed parses"), |_| None);
+    let mut frame_scratch = Scratch::large_diff("menu-write", FILES, LINES);
     let worktree = frame_scratch.worktree();
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
 
-    app.apply(Action::ToggleRail, &mut frame, 0).expect("flip");
-    config::save(
-        &path,
-        &Config {
-            hide: config.hide.clone(),
-            ..app.config()
-        },
-    )
-    .expect("save");
+    menu_change(&mut app, &mut frame, &path, Action::ToggleRail);
+    assert_eq!(
+        read(&path),
+        "# mine\nhide = ^target/\npersist = on\nrail = on\n"
+    );
 
-    let written = std::fs::read_to_string(&path).expect("read it back");
-    assert!(
-        written.contains("# mine"),
-        "the comment is gone:\n{written}"
+    let by_hand = format!("{}single = on # by hand\n", read(&path));
+    std::fs::write(&path, &by_hand).expect("an edit outside the pane");
+    menu_change(&mut app, &mut frame, &path, Action::ToggleWrap);
+    assert_eq!(
+        read(&path),
+        format!("{by_hand}wrap = on\n"),
+        "the second change lost the edit made outside the pane"
     );
-    assert!(
-        written.contains("hide = ^target/"),
-        "the pattern is gone:\n{written}"
-    );
-    assert!(
-        written.contains("rail = on"),
-        "the flip did not land:\n{written}"
-    );
-    // And exactly one file, with no temp left beside it.
+
     let beside: Vec<String> = std::fs::read_dir(path.parent().expect("a parent"))
         .expect("read the directory")
         .filter_map(Result::ok)
@@ -651,7 +614,172 @@ fn remembering_writes_what_the_reader_flipped_and_nothing_else() {
     assert_eq!(
         beside,
         vec!["config".to_owned()],
-        "the save left a file behind"
+        "the write left a file behind"
     );
+    let _ = &mut frame_scratch;
+}
+
+#[test]
+fn menu_change_crlf() {
+    // A file kept on Windows: the change takes the reader's endings, and every other
+    // byte is theirs.
+    let home = Scratch::new("menu-write-crlf");
+    let path = home.root().join("config");
+    let seed = "\u{FEFF}# mine\r\nrail = off\r\nsingle = on";
+    std::fs::write(&path, seed).expect("seed the file");
+    let mut app = App::configured_in(&config::load(&path).expect("the seed parses"), |_| None);
+    let mut frame_scratch = Scratch::large_diff("menu-write-crlf-frame", FILES, LINES);
+    let worktree = frame_scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+
+    menu_change(&mut app, &mut frame, &path, Action::ToggleRail);
+    assert_eq!(read(&path), "\u{FEFF}# mine\r\nrail = on\r\nsingle = on");
+    menu_change(&mut app, &mut frame, &path, Action::ToggleWrap);
+    assert_eq!(
+        read(&path),
+        "\u{FEFF}# mine\r\nrail = on\r\nsingle = on\r\nwrap = on\r\n"
+    );
+    let _ = &mut frame_scratch;
+}
+
+#[test]
+fn first_change_makes_file() {
+    // No file and no folder is a first change, not a refusal.
+    let home = Scratch::new("menu-write-fresh");
+    let path = home.root().join(".config/vigia/config");
+    let mut app = App::configured_in(&Config::default(), |_| None);
+    let mut frame_scratch = Scratch::large_diff("menu-write-fresh-frame", FILES, LINES);
+    let worktree = frame_scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+
+    menu_change(&mut app, &mut frame, &path, Action::ToggleWrap);
+    assert_eq!(read(&path), "wrap = on\n");
+    let _ = &mut frame_scratch;
+}
+
+#[test]
+fn reset_writes_present() {
+    // Reset puts back each key the file has and adds none.
+    let home = Scratch::new("menu-reset-home");
+    let path = home.root().join("config");
+    std::fs::write(
+        &path,
+        "rail = on\n# c\nwrap = on\npictures = kitty\npersist = on\n",
+    )
+    .expect("seed the file");
+    let mut app = App::configured_in(&config::load(&path).expect("the seed parses"), |_| None);
+    let mut frame_scratch = Scratch::large_diff("menu-reset", FILES, LINES);
+    let worktree = frame_scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+
+    menu_change(&mut app, &mut frame, &path, Action::MenuReset);
+    assert_eq!(
+        read(&path),
+        "rail = off\n# c\nwrap = off\npictures = auto\npersist = on\n"
+    );
+
+    // On a pane with no file, a reset writes nothing at all.
+    let fresh = home.root().join("fresh/config");
+    let mut app = App::configured_in(&Config::default(), |_| None);
+    menu_change(&mut app, &mut frame, &fresh, Action::MenuReset);
+    assert!(!fresh.exists(), "a reset made a file");
+    let _ = &mut frame_scratch;
+}
+
+#[test]
+fn held_row_writes_nothing() {
+    // A row the environment holds neither changes nor writes, and wins over the file.
+    let home = Scratch::new("menu-held-home");
+    let path = home.root().join("config");
+    std::fs::write(&path, "pictures = sixel\n").expect("seed the file");
+    let env = |key: &str| (key == "VIGIA_PICTURES").then(|| "kitty".to_owned());
+    let mut app = App::configured_in(&config::load(&path).expect("the seed parses"), env);
+    assert_eq!(
+        vigia::menu::PROTOCOLS[app.settings().protocol],
+        "kitty",
+        "the file won over the environment"
+    );
+    let mut frame_scratch = Scratch::large_diff("menu-held", FILES, LINES);
+    let worktree = frame_scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+
+    app.apply(Action::ToggleMenu, &mut frame, 0).expect("open");
+    let pictures = vigia::menu::TABS
+        .iter()
+        .position(|(name, _)| *name == "Pictures")
+        .expect("a Pictures tab");
+    app.apply(Action::MenuTabTo(pictures), &mut frame, 0)
+        .expect("tab");
+    menu_change(&mut app, &mut frame, &path, Action::MenuChange(1));
+    menu_change(&mut app, &mut frame, &path, Action::MenuReset);
+    assert_eq!(
+        read(&path),
+        "pictures = sixel\n",
+        "a held row wrote the file"
+    );
+    let _ = &mut frame_scratch;
+}
+
+#[test]
+fn refused_write_keeps_change() {
+    // A file the pane cannot write keeps the change for the session, and says so
+    // once for each cause in a row.
+    let home = Scratch::new("menu-refused-home");
+    let blocked = home.root().join("config");
+    std::fs::create_dir_all(&blocked).expect("a directory where the file should be");
+    let mut app = App::configured_in(&Config::default(), |_| None);
+    let mut frame_scratch = Scratch::large_diff("menu-refused", FILES, LINES);
+    let worktree = frame_scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+
+    let mut last = None;
+    let mut alerts = Vec::new();
+    for action in [Action::ToggleRail, Action::ToggleWrap] {
+        let was = app.config();
+        app.apply(action, &mut frame, 0).expect("change");
+        let (wanted, append) = app.menu_writes(&was);
+        alerts.extend(config::alert(
+            &mut last,
+            config::write_keys(&blocked, &wanted, append),
+        ));
+    }
+    assert!(
+        app.settings().rail && app.settings().wrap,
+        "a refused write undid the change"
+    );
+    assert_eq!(
+        alerts.len(),
+        1,
+        "two refusals for one cause alerted twice: {alerts:?}"
+    );
+    assert!(alerts[0].starts_with("not saved: "), "{alerts:?}");
+
+    // A different cause says so again, and a write that lands clears it.
+    std::fs::remove_dir(&blocked).expect("unblock");
+    std::fs::write(&blocked, "rail = on\nrail = on\n").expect("a file that no longer parses");
+    let refused = config::write_keys(&blocked, &[("wrap", "on")], true);
+    assert!(
+        config::alert(&mut last, refused).is_some(),
+        "a new cause was quiet"
+    );
+    assert_eq!(
+        read(&blocked),
+        "rail = on\nrail = on\n",
+        "an invalid file was written over"
+    );
+    std::fs::write(&blocked, "").expect("a file that parses");
+    assert!(
+        config::alert(
+            &mut last,
+            config::write_keys(&blocked, &[("wrap", "on")], true)
+        )
+        .is_none()
+    );
+    assert_eq!(last, None, "a write that landed did not clear the refusal");
     let _ = &mut frame_scratch;
 }

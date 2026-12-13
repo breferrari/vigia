@@ -644,8 +644,10 @@ pub struct Pictures {
     walked: u64,
     /// Whether a delete has to pass through tmux.
     tmux: bool,
-    /// Where the picker goes, until it has been given.
-    picker: Option<mpsc::Sender<Picker>>,
+    /// Where the picker goes.
+    picker: mpsc::Sender<Picker>,
+    /// The picker as last given, for a protocol changed later to start from.
+    given: Option<Picker>,
     /// The cell size pictures are built at now.
     cell: Option<Cell>,
     /// The cell the query found; `None` for half-blocks, whose grid is no cell's.
@@ -871,17 +873,22 @@ impl Pictures {
         let _ = std::thread::Builder::new()
             .name(WORKER.to_owned())
             .spawn(move || {
-                let Ok(base) = picker.recv() else {
+                let Ok(mut base) = picker.recv() else {
                     return;
                 };
-                let queried = (base.font_size().width, base.font_size().height);
-                // Read here: a picker resized for a zoom has lost what the query found.
-                let compress = trusted
-                    && base
-                        .capabilities()
-                        .contains(&ratatui_image::picker::Capability::KittyCompression);
                 let mut resized: Option<(Cell, Picker)> = None;
                 for job in inbox {
+                    // A protocol changed in the menu, taken before the next build.
+                    while let Ok(newer) = picker.try_recv() {
+                        base = newer;
+                        resized = None;
+                    }
+                    let queried = (base.font_size().width, base.font_size().height);
+                    // Read here: a picker resized for a zoom has lost what the query found.
+                    let compress = trusted
+                        && base
+                            .capabilities()
+                            .contains(&ratatui_image::picker::Capability::KittyCompression);
                     let picker = match job.cell {
                         Some(cell) if cell != queried => {
                             if resized.as_ref().is_none_or(|(at, _)| *at != cell) {
@@ -927,7 +934,8 @@ impl Pictures {
             tick: 0,
             walked: 0,
             tmux: false,
-            picker: Some(picked),
+            picker: picked,
+            given: None,
             cell: None,
             queried: None,
             density: 1,
@@ -1106,7 +1114,8 @@ impl Pictures {
 
     /// Say how pictures are encoded, which starts the held jobs. Once only.
     pub fn pick(&mut self, picker: Picker) {
-        if let Some(picked) = self.picker.take() {
+        if self.given.is_none() {
+            self.given = Some(picker.clone());
             self.tmux = picker.tmux_detected();
             let cell = (picker.font_size().width, picker.font_size().height);
             self.cell = Some(cell);
@@ -1119,8 +1128,28 @@ impl Pictures {
             {
                 shown.clear();
             }
-            let _ = picked.send(picker);
+            let _ = self.picker.send(picker);
         }
+    }
+
+    /// Draw every picture again with `protocol`, from the picker [`Self::pick`]
+    /// was given. Nothing before that.
+    pub fn repick(&mut self, protocol: ProtocolType) {
+        let Some(mut picker) = self.given.clone() else {
+            return;
+        };
+        if picker.protocol_type() == protocol {
+            return;
+        }
+        picker.set_protocol_type(protocol);
+        let cell = (picker.font_size().width, picker.font_size().height);
+        self.queried = (protocol != ProtocolType::Halfblocks).then_some(cell);
+        self.retire_all();
+        if let Ok(mut shown) = self.shown.lock() {
+            shown.clear();
+        }
+        self.given = Some(picker.clone());
+        let _ = self.picker.send(picker);
     }
 
     /// Whether a window size can move the cell: not for half-blocks.
@@ -2250,6 +2279,23 @@ fn build(job: &Job, inks: Inks, picker: &Picker, compress: bool) -> Built {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repick_protocol() {
+        let inks = Inks {
+            canvas: (0, 0, 0),
+            changed: (255, 0, 0),
+        };
+        let mut pictures = Pictures::new(inks, Picker::halfblocks(), Box::new(|| {}));
+        assert!(!pictures.follows_cell(), "half-blocks follow a cell");
+        pictures.repick(ProtocolType::Kitty);
+        assert!(
+            pictures.follows_cell(),
+            "a protocol changed in the menu was not taken"
+        );
+        pictures.repick(ProtocolType::Halfblocks);
+        assert!(!pictures.follows_cell(), "the change back was not taken");
+    }
 
     #[test]
     fn kitty_sent_compressed() {

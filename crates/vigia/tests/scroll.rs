@@ -762,12 +762,11 @@ fn tag(action: Action) -> usize {
         Action::MenuMove(_) => 23,
         Action::MenuFlip => 24,
         Action::MenuRow(_) => 25,
-        Action::TogglePersist => 26,
-        Action::MenuReset => 27,
-        Action::Refresh => 28,
-        Action::MenuTab(_) => 29,
-        Action::MenuTabTo(_) => 30,
-        Action::MenuChange(_) => 31,
+        Action::MenuReset => 26,
+        Action::Refresh => 27,
+        Action::MenuTab(_) => 28,
+        Action::MenuTabTo(_) => 29,
+        Action::MenuChange(_) => 30,
     }
 }
 
@@ -818,7 +817,6 @@ fn only_the_action_that_reads_the_height_is_given_one() {
         Action::MenuMove(1),
         Action::MenuFlip,
         Action::MenuRow(0),
-        Action::TogglePersist,
         Action::MenuReset,
         // Mid-track, for the reason `DiffTo` below is: `ListTo(0)` resolves
         // to the first row under any height and could not fail.

@@ -89,7 +89,8 @@ fn each_key_sets_the_state_the_pane_starts_in() {
             "rail",
             Config {
                 follow: true,
-                persist: false,
+                pictures: 0,
+                update: true,
                 rail: true,
                 ..Config::default()
             },
@@ -98,7 +99,8 @@ fn each_key_sets_the_state_the_pane_starts_in() {
             "single",
             Config {
                 follow: true,
-                persist: false,
+                pictures: 0,
+                update: true,
                 single: true,
                 ..Config::default()
             },
@@ -107,7 +109,8 @@ fn each_key_sets_the_state_the_pane_starts_in() {
             "overview",
             Config {
                 follow: true,
-                persist: false,
+                pictures: 0,
+                update: true,
                 overview: true,
                 ..Config::default()
             },
@@ -124,7 +127,8 @@ fn each_key_sets_the_state_the_pane_starts_in() {
         config::from_env(home_env(&home)).expect("a config"),
         Config {
             follow: true,
-            persist: false,
+            pictures: 0,
+            update: true,
             rail: true,
             single: true,
             overview: false,
@@ -153,7 +157,8 @@ fn the_key_still_toggles_from_the_configured_state() {
     // README makes and the one a reader would notice broken.
     let config = Config {
         follow: true,
-        persist: false,
+        pictures: 0,
+        update: true,
         rail: true,
         single: true,
         overview: false,
@@ -343,6 +348,7 @@ fn config_error_spacing() {
             | ConfigError::UnknownKey { .. }
             | ConfigError::BadPattern { .. }
             | ConfigError::UnknownValue { .. }
+            | ConfigError::UnknownChoice { .. }
             | ConfigError::MissingValue { .. }
             | ConfigError::MissingSeparator { .. }
             | ConfigError::RepeatedKey { .. } => err.to_string(),
@@ -365,7 +371,8 @@ fn comments_and_blank_lines_and_a_byte_order_mark_are_all_survivable() {
         config::parse(source).expect("a config"),
         Config {
             follow: true,
-            persist: false,
+            pictures: 0,
+            update: true,
             rail: true,
             single: true,
             overview: false,
@@ -385,7 +392,8 @@ fn comments_and_blank_lines_and_a_byte_order_mark_are_all_survivable() {
         config::parse("\u{FEFF}rail = on\n").expect("a config"),
         Config {
             follow: true,
-            persist: false,
+            pictures: 0,
+            update: true,
             rail: true,
             ..Config::default()
         }
@@ -405,7 +413,8 @@ fn an_empty_home_falls_through_rather_than_being_taken_as_one() {
         config::from_env(lookup).expect("a config"),
         Config {
             follow: true,
-            persist: false,
+            pictures: 0,
+            update: true,
             single: true,
             ..Config::default()
         },
@@ -468,7 +477,8 @@ fn a_railed_default_below_the_arrival_width_keeps_the_request() {
     // §11.2 B14 unchanged, reached from the file instead of from `r`.
     let app = App::configured(&Config {
         follow: true,
-        persist: false,
+        pictures: 0,
+        update: true,
         rail: true,
         ..Config::default()
     });
@@ -514,7 +524,8 @@ fn the_configured_pane_is_the_pane_the_keys_would_have_made() {
 
     let mut configured = App::configured(&Config {
         follow: true,
-        persist: false,
+        pictures: 0,
+        update: true,
         rail: true,
         single: true,
         overview: false,
@@ -587,7 +598,8 @@ fn every_key_is_a_field_and_every_field_is_a_key() {
         config::parse(&source).expect("every key in KEYS parses"),
         Config {
             follow: true,
-            persist: true,
+            pictures: 0,
+            update: true,
             rail: true,
             single: true,
             overview: true,
@@ -650,7 +662,8 @@ fn a_configured_staged_run_is_walked_on_the_first_frame() {
     // What `main` does for a reader whose file says `staged = on`.
     let config = Config {
         follow: true,
-        persist: false,
+        pictures: 0,
+        update: true,
         staged: true,
         ..Config::default()
     };
@@ -744,10 +757,9 @@ fn every_view_toggle_has_a_key_or_a_reason() {
 
 #[test]
 fn every_key_the_file_accepts_is_a_gesture_or_is_config_only() {
-    // The three `SPEC.md` §11.2 B6 names as reaching no key at all, which is why
-    // they cannot come out of the sweep. `persist` joined them with B22: it is a row
-    // of the config menu and no key of its own.
-    const CONFIG_ONLY: [&str; 3] = ["icons", "links", "persist"];
+    // The two `SPEC.md` §11.2 B6 names as reaching no key at all, which is why
+    // they cannot come out of the sweep.
+    const CONFIG_ONLY: [&str; 2] = ["icons", "links"];
 
     let mut reachable: Vec<&str> = actions_keys_reach()
         .iter()
@@ -776,10 +788,10 @@ fn every_key_the_file_accepts_is_a_gesture_or_is_config_only() {
     // them the parser refuses is a list that has drifted, and a key on neither
     // that the parser takes is a setting no gate here can see.
     for key in config::KEYS.into_iter().chain(config::VALUES) {
-        let source = if config::VALUES.contains(&key) {
-            format!("{key} = ^x\n")
-        } else {
-            format!("{key} = on\n")
+        let source = match key {
+            "hide" => format!("{key} = ^x\n"),
+            "pictures" | "update" => format!("{key} = auto\n"),
+            _ => format!("{key} = on\n"),
         };
         assert!(
             config::parse(&source).is_ok(),
@@ -951,9 +963,7 @@ notes = off
 
 #[test]
 fn a_rewrite_keeps_every_comment_and_every_line_it_does_not_own() {
-    let mut config = config::parse(HAND_WRITTEN).expect("the fixture parses");
-    config.single = true;
-    let out = config::rewrite(HAND_WRITTEN, &config);
+    let out = config::rewrite(HAND_WRITTEN, &[("single", "on")], true);
 
     for kept in [
         "# the pane I want",
@@ -981,26 +991,20 @@ fn a_rewrite_keeps_every_comment_and_every_line_it_does_not_own() {
 }
 
 #[test]
-fn a_rewrite_appends_a_key_the_file_lacks_and_never_writes_hide() {
-    let config = config::parse(HAND_WRITTEN).expect("the fixture parses");
-    let out = config::rewrite(HAND_WRITTEN, &config);
-    let back = config::parse(&out).expect("the rewrite parses");
-    assert_eq!(back, config, "the file no longer round trips");
-
-    for key in config::KEYS {
-        assert!(
-            out.lines().any(|line| line.trim_start().starts_with(key)),
-            "the rewrite never writes {key:?}, so a reader cannot see where it stands:\n{out}"
-        );
-    }
-    // `hide` is written exactly once, which is the reader's own line kept rather
-    // than a second one appended: the menu owns no pattern and writes none.
+fn rewrite_appends_missing() {
+    // A key the file lacks is added as one line at the end, and nothing else is.
+    let out = config::rewrite(HAND_WRITTEN, &[("wrap", "on")], true);
     assert_eq!(
-        out.lines()
-            .filter(|line| line.trim_start().starts_with("hide"))
-            .count(),
-        1,
-        "the rewrite wrote `hide`, which no gesture reaches:\n{out}"
+        out,
+        format!("{HAND_WRITTEN}wrap = on\n"),
+        "the write changed more than the one key it was given"
+    );
+    assert!(config::parse(&out).expect("it parses").wrap);
+    // Without `append`, a key the file lacks stays absent.
+    assert_eq!(
+        config::rewrite(HAND_WRITTEN, &[("wrap", "off")], false),
+        HAND_WRITTEN,
+        "a reset added a line the file did not have"
     );
 }
 
@@ -1012,11 +1016,7 @@ fn a_file_notepad_saved_survives_a_rewrite() {
     // second time, and the next launch would refuse the reader's own file with a
     // repeated key it never wrote. The pane would then not start at all.
     let saved = "\u{FEFF}rail = off\nsingle = on\n";
-    let config = Config {
-        rail: true,
-        ..config::parse(saved).expect("the fixture parses")
-    };
-    let out = config::rewrite(saved, &config);
+    let out = config::rewrite(saved, &[("rail", "on")], true);
 
     assert!(
         out.starts_with('\u{FEFF}'),
@@ -1041,11 +1041,7 @@ fn a_file_written_on_windows_stays_written_on_windows() {
     // it back on the first save, so the two would churn the file between them
     // forever.
     let theirs = "# mine\r\nrail = off\r\nsingle = on\r\n";
-    let config = Config {
-        rail: true,
-        ..config::parse(theirs).expect("the fixture parses")
-    };
-    let out = config::rewrite(theirs, &config);
+    let out = config::rewrite(theirs, &[("rail", "on"), ("wrap", "on")], true);
 
     assert!(
         !out.contains('\n') || out.matches("\r\n").count() == out.matches('\n').count(),
@@ -1062,7 +1058,7 @@ fn a_file_written_on_windows_stays_written_on_windows() {
     );
     // And the keys it had to append took the reader's ending too.
     assert!(
-        out.contains("persist = off\r\n"),
+        out.contains("wrap = on\r\n"),
         "an appended key was written with the wrong ending: {out:?}"
     );
 }
@@ -1076,7 +1072,8 @@ fn a_save_refuses_a_file_that_no_longer_parses() {
     let path = home.root().join("config");
     std::fs::write(&path, "rail = off\nrail = on\n").expect("seed a file it refuses");
 
-    let refused = config::save(&path, &Config::default()).expect_err("a save over a bad file");
+    let refused =
+        config::write_keys(&path, &[("rail", "on")], true).expect_err("a write over a bad file");
     assert_matches!(
         &refused, ConfigError::RepeatedKey { key, .. } if key == "rail",
         "the refusal is not the parser's own: {refused:?}"
@@ -1108,8 +1105,8 @@ fn a_rewrite_adds_no_line_the_reader_did_not_have() {
         // machines produces. The first is the one the appended keys take.
         ("both kinds", "rail = off\r\nsingle = off\n", "\r\n"),
     ] {
-        let config = Config::default();
-        let out = config::rewrite(source, &config);
+        let wanted = [("wrap", "off")];
+        let out = config::rewrite(source, &wanted, true);
         assert!(
             config::parse(&out).is_ok(),
             "{what}: the rewrite made a file the next launch refuses:\n{out:?}"
@@ -1128,14 +1125,14 @@ fn a_rewrite_adds_no_line_the_reader_did_not_have() {
             "{what}: the rewrite left the first line with nothing on it:\n{out:?}"
         );
         assert!(
-            out.ends_with(&format!("persist = off{ends}")),
+            out.ends_with(&format!("wrap = off{ends}")),
             "{what}: the appended keys did not take the {ends:?} the file opens \
              with:\n{out:?}"
         );
         // And a second pass is the first, so a flip a minute later changes nothing
         // but the word the reader flipped.
         assert_eq!(
-            config::rewrite(&out, &config),
+            config::rewrite(&out, &wanted, true),
             out,
             "{what}: the rewrite is not settled after one pass"
         );
@@ -1152,11 +1149,7 @@ fn a_repeated_key_is_the_readers_mistake_and_the_rewrite_leaves_it() {
 single = on
 rail = off
 ";
-    let config = Config {
-        rail: true,
-        ..Config::default()
-    };
-    let out = config::rewrite(doubled, &config);
+    let out = config::rewrite(doubled, &[("rail", "on")], true);
     let rails: Vec<&str> = out
         .lines()
         .filter(|line| line.trim_start().starts_with("rail"))
@@ -1179,33 +1172,15 @@ rail = off
 #[test]
 fn a_rewrite_of_a_file_it_wrote_is_the_same_file() {
     // Idempotence, which is what stops a file growing a line every time a reader
-    // flips a row.
-    let config = config::parse(HAND_WRITTEN).expect("the fixture parses");
-    let once = config::rewrite(HAND_WRITTEN, &config);
-    let twice = config::rewrite(&once, &config);
+    // changes a row.
+    let wanted = [("single", "on"), ("wrap", "on")];
+    let once = config::rewrite(HAND_WRITTEN, &wanted, true);
+    let twice = config::rewrite(&once, &wanted, true);
     assert_eq!(once, twice, "a second rewrite is not the first:\n{once}");
 
-    // And from nothing: a reader who never had a file gets one that parses back to
-    // the same pane. `hide` is the one thing that does not survive, because the menu
-    // never writes a pattern and a file written from nothing has none to keep.
-    let fresh = config::rewrite("", &config);
-    assert_eq!(
-        config::parse(&fresh).expect("the fresh file parses"),
-        Config {
-            hide: None,
-            ..config.clone()
-        },
-        "a file written from nothing does not read back:\n{fresh}"
-    );
-    assert!(
-        !fresh.contains("hide"),
-        "a file written from nothing carries a pattern nobody wrote:\n{fresh}"
-    );
-    assert_eq!(
-        config::rewrite(&fresh, &config),
-        fresh,
-        "rewriting a file it wrote from nothing changed it"
-    );
+    // And from nothing: a reader who never had a file gets one line per key.
+    let fresh = config::rewrite("", &wanted, true);
+    assert_eq!(fresh, "single = on\nwrap = on\n");
 }
 
 #[test]
@@ -1213,12 +1188,17 @@ fn a_save_lands_whole_and_says_which_file_it_could_not_write() {
     let scratch = support::Scratch::new("config-save");
     let path = scratch.root().join("nested/vigia/config");
     let config = Config {
-        persist: true,
         rail: true,
         ..Config::default()
     };
 
-    config::save(&path, &config).expect("a save into a directory nobody made");
+    config::write_keys(&path, &[("rail", "on")], true)
+        .expect("a write into a directory nobody made");
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the file"),
+        "rail = on\n",
+        "a first write is not one line"
+    );
     assert_eq!(
         config::load(&path).expect("the saved file parses"),
         config,
@@ -1240,7 +1220,8 @@ fn a_save_lands_whole_and_says_which_file_it_could_not_write() {
     // error names the path rather than only the reason.
     let blocked = scratch.root().join("blocked");
     std::fs::create_dir_all(blocked.join("config")).expect("make the blocking directory");
-    let refused = config::save(&blocked.join("config"), &config).expect_err("a blocked save");
+    let refused = config::write_keys(&blocked.join("config"), &[("rail", "on")], true)
+        .expect_err("a blocked write");
     assert!(
         refused.to_string().contains("config"),
         "the refusal does not name the file: {refused}"
@@ -1277,7 +1258,7 @@ fn a_save_writes_through_a_link_rather_than_over_it() {
         rail: true,
         ..Config::default()
     };
-    config::save(&link, &config).expect("a save through the link");
+    config::write_keys(&link, &[("rail", "on")], true).expect("a write through the link");
 
     assert!(
         std::fs::symlink_metadata(&link)
@@ -1328,7 +1309,8 @@ fn a_save_through_a_link_with_nothing_behind_it_makes_what_it_names() {
             rail: true,
             ..Config::default()
         };
-        config::save(&link, &config).expect("a save through a link with nothing behind it");
+        config::write_keys(&link, &[("rail", "on")], true)
+            .expect("a write through a link with nothing behind it");
 
         assert!(
             std::fs::symlink_metadata(&link)
@@ -1346,4 +1328,40 @@ fn a_save_through_a_link_with_nothing_behind_it_makes_what_it_names() {
             "{what}: what was saved is not what reads back through the link"
         );
     }
+}
+
+#[test]
+fn persist_line_ignored() {
+    // A file from before the menu always remembered still opens, whatever its
+    // `persist` lines say.
+    assert_eq!(
+        config::parse("persist = on\nrail = on\npersist = maybe\n").expect("it parses"),
+        Config {
+            rail: true,
+            ..Config::default()
+        }
+    );
+}
+
+#[test]
+fn pictures_and_update_keys() {
+    let read = config::parse("pictures = halfblocks\nupdate = off\n").expect("it parses");
+    assert_eq!(config::PICTURES[read.pictures], "halfblocks");
+    assert!(!read.update, "update = off was not read");
+    for (key, word) in [
+        ("pictures", "auto"),
+        ("pictures", "kitty"),
+        ("update", "auto"),
+    ] {
+        let one = config::parse(&format!("{key} = {word}\n")).expect("it parses");
+        assert_eq!(config::word_for(key, &one), Some(word), "{key} = {word}");
+    }
+    assert_matches!(
+        config::parse("pictures = blocks\n"),
+        Err(ConfigError::UnknownChoice { line: 1, ref key, .. }) if key == "pictures"
+    );
+    assert_matches!(
+        config::parse("update = on\n"),
+        Err(ConfigError::UnknownChoice { line: 1, ref key, .. }) if key == "update"
+    );
 }
