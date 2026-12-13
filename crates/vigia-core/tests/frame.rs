@@ -1650,11 +1650,16 @@ struct Locked(Vec<std::path::PathBuf>);
 impl Locked {
     /// Inner folders first, since an outer one locked first cannot be entered.
     fn new(root: &std::path::Path, names: &[&std::ffi::OsStr]) -> Option<Self> {
+        Self::with_mode(root, names, 0o000)
+    }
+
+    /// The same at `mode`, which leaves each folder unlistable.
+    fn with_mode(root: &std::path::Path, names: &[&std::ffi::OsStr], mode: u32) -> Option<Self> {
         use std::os::unix::fs::PermissionsExt;
         let mut locked = Self(Vec::new());
         for name in names {
             let dir = root.join(name);
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("chmod");
             locked.0.push(dir);
         }
         // Root reads through any mode, so there is nothing to test.
@@ -1823,7 +1828,6 @@ fn unenterable_names() {
 #[cfg(unix)]
 #[test]
 fn unlistable_folder() {
-    use std::os::unix::fs::PermissionsExt;
     for (mode, tracked, edit) in [
         (0o000, false, false),
         (0o111, false, false),
@@ -1842,12 +1846,10 @@ fn unlistable_folder() {
         if edit {
             scratch.write("box/kept.rs", "one\ntwo\n");
         }
-        let dir = scratch.root().join("box");
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("chmod");
-        if std::fs::read_dir(&dir).is_ok() {
+        let Some(locked) = Locked::with_mode(scratch.root(), &["box".as_ref()], mode) else {
             eprintln!("unlistable_folder: skipped, a folder with no access is still readable");
             return;
-        }
+        };
         let worktree = scratch.worktree();
         let mut frame = worktree.frame();
         worktree.retry_untracked();
@@ -1879,7 +1881,7 @@ fn unlistable_folder() {
             "{case}: the name was dropped"
         );
 
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        drop(locked);
         worktree.retry_untracked();
         frame.advance().expect("advance");
         assert!(
@@ -1916,6 +1918,11 @@ fn unlistable_ignored() {
         worktree.unreadable().is_empty(),
         "a folder git ignores is named"
     );
+    assert_eq!(
+        worktree.unreadable_more(),
+        0,
+        "a folder git ignores is counted"
+    );
 
     // A folder git does count, deeper than the ignored one, sends the search past it.
     scratch.write("a/b/zz/new.rs", "one\n");
@@ -1936,25 +1943,34 @@ fn unlistable_ignored() {
 #[cfg(unix)]
 #[test]
 fn unlistable_beside_unenterable() {
-    use std::os::unix::fs::PermissionsExt;
     let scratch = Scratch::new("frame-unlistable-beside");
     scratch.write("secret/kept.rs", "one\n");
     scratch.write("top.rs", "one\n");
     scratch.commit_all("one");
     scratch.write("box/new.rs", "one\n");
+    scratch.write("z/new.rs", "one\n");
     let Some(_locked) = Locked::new(scratch.root(), &["secret".as_ref()]) else {
         eprintln!(
             "unlistable_beside_unenterable: skipped, a folder with no access is still readable"
         );
         return;
     };
-    let dir = scratch.root().join("box");
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o111)).expect("chmod");
+    let Some(listing) = Locked::with_mode(scratch.root(), &["box".as_ref()], 0o111) else {
+        return;
+    };
     let worktree = scratch.worktree();
+    // Room for the root and `box`: with the left-out folder the count is met
+    // there, before `z` and the cap.
+    worktree.cap_listing_search(2);
     let mut frame = worktree.frame();
     worktree.retry_untracked();
     frame.advance().expect("advance");
     assert_eq!(*worktree.unreadable(), ["box", "secret"]);
+    assert_eq!(
+        worktree.unreadable_more(),
+        0,
+        "a left-out folder is counted"
+    );
     frame.advance().expect("advance");
     assert_eq!(
         *worktree.unreadable(),
@@ -1962,7 +1978,7 @@ fn unlistable_beside_unenterable() {
         "a name was dropped with nothing moved"
     );
     // The walk counts nothing it cannot list, so the name goes.
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    drop(listing);
     frame.advance().expect("advance");
     assert_eq!(
         *worktree.unreadable(),
@@ -2029,24 +2045,15 @@ fn unlistable_names() {
 #[cfg(unix)]
 #[test]
 fn unlistable_swap() {
-    use std::os::unix::fs::PermissionsExt;
     let scratch = Scratch::new("frame-unlistable-swap");
     scratch.write("top.rs", "one\n");
     scratch.commit_all("one");
     scratch.write("one/a.rs", "one\n");
     scratch.write("two/a.rs", "one\n");
-    let mode = |dir: &str, mode| {
-        std::fs::set_permissions(
-            scratch.root().join(dir),
-            std::fs::Permissions::from_mode(mode),
-        )
-        .expect("chmod");
-    };
-    mode("one", 0o111);
-    if std::fs::read_dir(scratch.root().join("one")).is_ok() {
+    let Some(one) = Locked::with_mode(scratch.root(), &["one".as_ref()], 0o111) else {
         eprintln!("unlistable_swap: skipped, a folder with no access is still readable");
         return;
-    }
+    };
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     worktree.retry_untracked();
@@ -2063,10 +2070,58 @@ fn unlistable_swap() {
         "a moved entry searched again"
     );
 
-    mode("one", 0o755);
-    mode("two", 0o111);
+    drop(one);
+    let _two = Locked::with_mode(scratch.root(), &["two".as_ref()], 0o111);
     worktree.retry_untracked();
     frame.advance().expect("advance");
     assert_eq!(*worktree.unreadable(), ["two"], "the swap was not seen");
-    mode("two", 0o755);
+}
+
+/// A named folder that moves is named where it went.
+#[cfg(unix)]
+#[test]
+fn unlistable_renamed() {
+    let scratch = Scratch::new("frame-unlistable-renamed");
+    scratch.write("top.rs", "one\n");
+    scratch.commit_all("one");
+    scratch.write("one/a.rs", "one\n");
+    let Some(_one) = Locked::with_mode(scratch.root(), &["one".as_ref()], 0o111) else {
+        return;
+    };
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert_eq!(*worktree.unreadable(), ["one"]);
+    std::fs::rename(scratch.root().join("one"), scratch.root().join("two")).expect("rename");
+    let _two = Locked::with_mode(scratch.root(), &["two".as_ref()], 0o111);
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert_eq!(*worktree.unreadable(), ["two"], "the old name was kept");
+}
+
+/// Under an ignored folder that holds tracked files, git warns of nothing,
+/// and neither does the pane.
+#[cfg(unix)]
+#[test]
+fn unlistable_tracked_ignored() {
+    let scratch = Scratch::new("frame-unlistable-tracked-ignored");
+    scratch.write(".gitignore", "vendor/\n");
+    scratch.write("vendor/lib.rs", "one\n");
+    scratch.git(&["add", "-f", "vendor/lib.rs", ".gitignore"]);
+    scratch.git(&["commit", "-qm", "one"]);
+    scratch.write("vendor/cache/a.rs", "one\n");
+    let Some(_locked) = Locked::with_mode(scratch.root(), &["vendor/cache".as_ref()], 0o111) else {
+        return;
+    };
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert!(worktree.unreadable().is_empty());
+    assert_eq!(
+        worktree.unreadable_more(),
+        0,
+        "a folder git is silent on is counted"
+    );
 }

@@ -840,7 +840,7 @@ fn prints_of(files: &[Option<PathBuf>; 2]) -> [Option<Fingerprint>; 2] {
 }
 
 /// The ignore rules the repository's config and index name, detached from it.
-fn excludes_of(repo: &gix::Repository) -> Result<gix::worktree::Stack> {
+pub(crate) fn excludes_of(repo: &gix::Repository) -> Result<gix::worktree::Stack> {
     let index = repo
         .index_or_empty()
         .map_err(|e| Error::Watch(Box::new(e)))?;

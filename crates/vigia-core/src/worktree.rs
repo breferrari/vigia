@@ -621,7 +621,7 @@ impl Worktree {
             if walked.is_ok() || kept.files.is_empty() {
                 drop(kept);
                 if walked.is_ok() {
-                    self.note_unlisted();
+                    self.note_unlisted(retry, false);
                 }
                 return walked;
             }
@@ -672,7 +672,7 @@ impl Worktree {
             LeftOut::default()
         };
         if changes.is_ok() {
-            self.note_unlisted();
+            self.note_unlisted(retry, true);
         }
         changes
     }
@@ -723,74 +723,106 @@ impl Worktree {
     }
 
     /// Name the folders the last walk could not list. Searched for when the
-    /// count gix gives changed or a folder named can be listed again, and not
-    /// on every moved entry: at the cap the search costs about one walk.
-    fn note_unlisted(&self) {
+    /// count gix gives changed, or after a moved entry when a named folder lists
+    /// again.
+    fn note_unlisted(&self, retry: bool, renamed: bool) {
         let count = self.read_dir_errors.get();
         let mut unlisted = self.unlisted.borrow_mut();
+        // Readable again, moved or gone.
         let listed_again = || {
-            unlisted
-                .folders
-                .iter()
-                .any(|folder| std::fs::read_dir(self.workdir.join(folder)).is_ok())
+            unlisted.folders.iter().any(|folder| {
+                std::fs::read_dir(self.workdir.join(folder)).map_or_else(
+                    |e| e.kind() != std::io::ErrorKind::PermissionDenied,
+                    |_| true,
+                )
+            })
         };
-        if count == 0 {
-            *unlisted = Unlisted::default();
-        } else if count != unlisted.count || listed_again() {
+        let changed = if count == 0 {
+            std::mem::take(&mut *unlisted).count != 0
+        } else if count != unlisted.count || (retry && listed_again()) {
             let skip = self.unreadable.borrow().folders.clone();
-            let folders = self.unlistable(count, &skip);
+            let (folders, named_elsewhere, capped) = self.unlistable(count, &skip);
+            // A search that read every folder found all there is: the rest of
+            // the count was a folder that went away mid-walk.
+            let more = if capped {
+                (count as usize).saturating_sub(folders.len() + named_elsewhere)
+            } else {
+                0
+            };
             *unlisted = Unlisted {
                 count,
-                more: (count as usize).saturating_sub(folders.len()),
                 folders,
+                more,
             };
+            true
+        } else {
+            false
+        };
+        // `renamed`: the left-out folders were just named afresh, without these.
+        if changed || renamed {
+            let folders = unlisted.folders.clone();
+            drop(unlisted);
+            self.unreadable.borrow_mut().name_unlisted(folders);
         }
-        let folders = unlisted.folders.clone();
-        drop(unlisted);
-        self.unreadable.borrow_mut().name_unlisted(folders);
     }
 
     /// The outermost folders the walk would enter that cannot be listed: a
-    /// breadth-first `read_dir` from the root, past ignored folders, nested
-    /// repositories and `skip`, stopping at `count` found or the cap.
-    fn unlistable(&self, count: u32, skip: &[BString]) -> Vec<String> {
+    /// depth-first `read_dir` from the root, past ignored folders, nested
+    /// repositories and `skip`, stopping at `count` found or the cap. Also how
+    /// many of `skip` cannot be listed, since gix counts those too, and
+    /// whether the cap stopped it.
+    fn unlistable(&self, count: u32, skip: &[BString]) -> (Vec<String>, usize, bool) {
         self.listing_searches.update(|n| n + 1);
         let repo = self.repo();
-        let Ok(index) = repo.index_or_empty() else {
-            return Vec::new();
+        let Ok(mut excludes) = crate::watch::excludes_of(&repo) else {
+            return (Vec::new(), 0, false);
         };
-        let Ok(mut excludes) = repo.excludes(
-            &index,
-            None,
-            gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped,
-        ) else {
-            return Vec::new();
-        };
+        let precompose = repo
+            .filesystem_options()
+            .is_ok_and(|fs| fs.precompose_unicode);
         let cap = self.listing_cap.get();
         let mut found = Vec::new();
-        let mut queue = std::collections::VecDeque::from([BString::default()]);
+        let mut skipped = 0;
+        let mut capped = false;
+        let mut stack = vec![BString::default()];
         let mut read = 0;
-        while let Some(folder) = queue.pop_front() {
-            if found.len() >= count as usize || read >= cap {
+        while let Some(folder) = stack.pop() {
+            if found.len() + skipped >= count as usize {
+                break;
+            }
+            if read >= cap {
+                capped = true;
                 break;
             }
             read += 1;
             let Ok(rela) = gix::path::from_byte_slice(&folder) else {
                 continue;
             };
-            let entries = match std::fs::read_dir(self.workdir.join(rela)) {
-                Ok(entries) => entries,
+            let entries: Vec<_> = match std::fs::read_dir(self.workdir.join(rela)) {
+                Ok(entries) => entries.flatten().collect(),
                 Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
                     found.push(folder.to_str_lossy().into_owned());
                     continue;
                 }
                 Err(_) => continue,
             };
-            for entry in entries.flatten() {
+            // A nested repository is its own walk's, not this one's.
+            if !folder.is_empty() && entries.iter().any(|entry| entry.file_name() == ".git") {
+                continue;
+            }
+            let mut children = Vec::new();
+            for entry in entries {
                 if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                     continue;
                 }
-                let name = gix::path::os_str_into_bstr(&entry.file_name())
+                // As gix names it, so `skip` and the excludes match.
+                let raw = entry.file_name();
+                let name = if precompose {
+                    gix::utils::str::precompose_os_string(raw.as_os_str().into())
+                } else {
+                    raw.as_os_str().into()
+                };
+                let name = gix::path::os_str_into_bstr(&name)
                     .map(ToOwned::to_owned)
                     .unwrap_or_default();
                 if name.is_empty() || (folder.is_empty() && name == ".git") {
@@ -801,17 +833,28 @@ impl Worktree {
                     child.push(b'/');
                 }
                 child.extend_from_slice(&name);
-                let nested = entry.path().join(".git").symlink_metadata().is_ok();
                 let ignored = excludes
-                    .at_entry(child.as_bstr(), Some(gix::index::entry::Mode::DIR))
+                    .at_entry(
+                        child.as_bstr(),
+                        Some(gix::index::entry::Mode::DIR),
+                        &repo.objects,
+                    )
                     .is_ok_and(|platform| platform.is_excluded());
-                if !nested && !ignored && !skip.contains(&child) {
-                    queue.push_back(child);
+                if ignored {
+                    continue;
+                }
+                if !skip.contains(&child) {
+                    children.push(child);
+                } else if std::fs::read_dir(entry.path()).is_err() {
+                    skipped += 1;
                 }
             }
+            // Popped in name order, as git walks.
+            children.sort_unstable_by(|a, b| b.cmp(a));
+            stack.extend(children);
         }
         found.sort_unstable();
-        found
+        (found, skipped, capped)
     }
 
     /// Tracked files whose encoding `gix` cannot resolve and that the walk would
@@ -2994,12 +3037,13 @@ impl LeftOut {
     }
 }
 
-/// Folders a walk could not list: gix's count, and those the search named.
+/// Folders a walk could not list: gix's count when last searched, and those
+/// the search named.
 #[derive(Debug, Default)]
 struct Unlisted {
     count: u32,
     folders: Vec<String>,
-    /// The count past those named.
+    /// The count past those named here and the folders left out.
     more: usize,
 }
 
