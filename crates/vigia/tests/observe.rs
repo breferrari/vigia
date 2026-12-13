@@ -404,6 +404,7 @@ struct Report {
     worst: Vec<Worst>,
     watch: WatchStats,
     frame: FrameStats,
+    ahead: u64,
     highlight: HighlightStats,
     history: HistoryStats,
 }
@@ -596,7 +597,7 @@ impl Report {
             self.frame.measured,
             self.frame.deferred,
             self.frame.probes,
-            self.frame.ahead,
+            self.ahead,
             mib(self.frame.bytes),
         ));
         out.push(format!(
@@ -905,6 +906,7 @@ fn drive(tree: &Path, window: Duration, rx: &mpsc::Receiver<Vec<String>>) -> Rep
         // Filled by the caller, which is the only place the watcher lives.
         watch: WatchStats::default(),
         frame: pane.frame.stats(),
+        ahead: pane.frame.ahead(),
         highlight: pane.highlighter.stats(),
         history: pane.history.stats(),
     }
@@ -1429,6 +1431,7 @@ mod statistic {
                 ticks: 6,
             },
             frame: FrameStats::default(),
+            ahead: 0,
             highlight: HighlightStats::default(),
             history: HistoryStats::default(),
         }

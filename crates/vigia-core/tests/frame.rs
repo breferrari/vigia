@@ -245,11 +245,14 @@ fn ahead_of_clock() {
     let mut frame = worktree.frame();
     settle(&mut frame);
     scratch.edit_line(SECOND, 3, "an edit stamped now");
-    let before = frame.stats();
+    let before = (frame.stats(), frame.ahead());
     diffs(&mut frame);
-    let cost = delta(before, frame.stats());
+    let cost = (
+        delta(before.0, frame.stats()).computed,
+        frame.ahead() - before.1,
+    );
     assert_eq!(
-        (cost.computed, cost.ahead),
+        cost,
         (1, 0),
         "a file stamped now counted as ahead of the clock"
     );
@@ -262,11 +265,14 @@ fn ahead_of_clock() {
         .and_then(|file| file.set_modified(ahead))
         .expect("stamp a year ahead");
     for round in 1..=3 {
-        let before = frame.stats();
+        let before = (frame.stats(), frame.ahead());
         diffs(&mut frame);
-        let cost = delta(before, frame.stats());
+        let cost = (
+            delta(before.0, frame.stats()).computed,
+            frame.ahead() - before.1,
+        );
         assert_eq!(
-            (cost.computed, cost.ahead),
+            cost,
             (1, 1),
             "frame {round}: the file stamped ahead was not read again and counted once"
         );

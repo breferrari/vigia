@@ -42,8 +42,6 @@ pub struct FrameStats {
     pub side_reads: u64,
     /// Status walks: each [`Frame::advance`] that ran.
     pub walks: u64,
-    /// Reads of a file stamped later than the clock when the read finished.
-    pub ahead: u64,
 }
 
 /// A working-tree fingerprint that costs no read: size, modification time and,
@@ -96,11 +94,16 @@ struct Observed {
 pub(crate) const SETTLE_MARGIN: Duration = Duration::from_secs(2);
 
 /// The fingerprint a read that began at `read_started` leaves behind.
-fn observe(stats: &mut FrameStats, path: &Path, read_started: SystemTime) -> Option<Observed> {
+fn observe(
+    stats: &mut FrameStats,
+    ahead: &mut u64,
+    path: &Path,
+    read_started: SystemTime,
+) -> Option<Observed> {
     stats.probes += 1;
     let print = fingerprint(path)?;
     // The clock after the stat, so a write that raced the read is not counted.
-    stats.ahead += u64::from(print.ahead_of(SystemTime::now()));
+    *ahead += u64::from(print.ahead_of(SystemTime::now()));
     Some(Observed {
         print,
         settled: settled(print.settles_from(), read_started),
@@ -454,6 +457,8 @@ pub struct Frame<'w> {
     /// it rather than recovered by scanning. See [`Frame::staged_at`].
     staged_at: usize,
     stats: FrameStats,
+    /// Reads of a file stamped later than the clock when the read finished.
+    ahead: u64,
     /// The moment the last height kept waiting inside the settle margin settles,
     /// for a wake at that moment rather than at the next event.
     settles_at: Option<SystemTime>,
@@ -492,6 +497,7 @@ impl<'w> Frame<'w> {
             hidden: 0,
             staged_at: 0,
             stats: FrameStats::default(),
+            ahead: 0,
             settles_at: None,
         }
     }
@@ -791,6 +797,12 @@ impl<'w> Frame<'w> {
         self.stats
     }
 
+    /// Reads so far of a file stamped later than the clock, which no wait can
+    /// prove settled, so it is read again on every frame that asks for it.
+    pub fn ahead(&self) -> u64 {
+        self.ahead
+    }
+
     /// Diffs currently held between frames.
     pub fn tracked(&self) -> usize {
         self.cached.len()
@@ -979,7 +991,7 @@ impl<'w> Frame<'w> {
                 self.stats.measured += 1;
                 self.stats.measured_bytes += span.bytes;
                 let worktree = if change.reads_worktree() {
-                    observe(&mut self.stats, &path, read_started)
+                    observe(&mut self.stats, &mut self.ahead, &path, read_started)
                 } else {
                     None
                 };
@@ -1111,7 +1123,7 @@ impl<'w> Frame<'w> {
             }
         };
         let worktree = if change.reads_worktree() {
-            observe(&mut self.stats, &path, read_started)
+            observe(&mut self.stats, &mut self.ahead, &path, read_started)
         } else {
             None
         };
