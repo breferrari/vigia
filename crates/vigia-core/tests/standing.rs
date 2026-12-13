@@ -1063,7 +1063,6 @@ fn a_commit_whose_parent_is_gone_is_a_failed_walk_rather_than_a_lost_position() 
     );
 }
 
-/// Runs git in `scratch` with author and committer dates fixed at `date`.
 fn git_at(scratch: &Scratch, date: &str, args: &[&str]) {
     let out = std::process::Command::new("git")
         .args(args)
@@ -1121,6 +1120,7 @@ fn criss_cross(name: &str, main_newer: bool) -> Scratch {
 /// With two merge-bases, the branch point is the one `git merge-base` prints.
 #[test]
 fn criss_cross_base() {
+    let mut picked = Vec::new();
     for main_newer in [true, false] {
         let scratch = criss_cross(&format!("standing-criss-cross-{main_newer}"), main_newer);
         let all = scratch.git(&["merge-base", "--all", "HEAD", "main"]);
@@ -1135,7 +1135,14 @@ fn criss_cross_base() {
             git.trim(),
             "the pane measures from a different merge-base than git (main newer: {main_newer})"
         );
+        picked.push(scratch.git(&["log", "-1", "--format=%s", git.trim()]));
     }
+    // git's pick follows the dates, so a pick that ignores them fails one run.
+    assert_eq!(
+        picked,
+        ["A1\n", "B1\n"],
+        "the fixture is wrong: git's pick did not swap"
+    );
 }
 
 /// A modify/delete conflict where ours deleted the path lists it once, as a
