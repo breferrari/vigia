@@ -254,7 +254,7 @@ fn ahead_of_clock() {
         "a file stamped now counted as ahead of the clock"
     );
     settle(&mut frame);
-    let ahead = std::time::SystemTime::now() + std::time::Duration::from_secs(365 * 24 * 3600);
+    let ahead = SystemTime::now() + Duration::from_secs(365 * 24 * 3600);
     scratch.edit_line(FIRST, 3, "a line the fixture never writes");
     std::fs::File::options()
         .write(true)

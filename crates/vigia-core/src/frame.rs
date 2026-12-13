@@ -42,8 +42,7 @@ pub struct FrameStats {
     pub side_reads: u64,
     /// Status walks: each [`Frame::advance`] that ran.
     pub walks: u64,
-    /// Reads of a file stamped later than the read began, which no wait can
-    /// prove settled, so the file is read again on every frame that asks.
+    /// Reads of a file stamped later than the clock when the read finished.
     pub ahead: u64,
 }
 
@@ -69,6 +68,11 @@ impl Fingerprint {
     pub(crate) fn settles_from(self) -> SystemTime {
         self.mtime.max(self.changed)
     }
+
+    /// Whether the file is stamped later than `now`, which no wait can settle.
+    pub(crate) fn ahead_of(self, now: SystemTime) -> bool {
+        now < self.settles_from()
+    }
 }
 
 /// Whether a config at `now` asks for a reload over the one loaded at `loaded`.
@@ -91,12 +95,12 @@ struct Observed {
 /// bytes that were read.
 pub(crate) const SETTLE_MARGIN: Duration = Duration::from_secs(2);
 
-/// The fingerprint a read that began at `read_started` leaves behind, counted
-/// as a probe, and as `ahead` when the file is stamped later than that.
+/// The fingerprint a read that began at `read_started` leaves behind.
 fn observe(stats: &mut FrameStats, path: &Path, read_started: SystemTime) -> Option<Observed> {
     stats.probes += 1;
     let print = fingerprint(path)?;
-    stats.ahead += u64::from(read_started < print.settles_from());
+    // The clock after the stat, so a write that raced the read is not counted.
+    stats.ahead += u64::from(print.ahead_of(SystemTime::now()));
     Some(Observed {
         print,
         settled: settled(print.settles_from(), read_started),
@@ -380,7 +384,7 @@ fn verdict(
     }
     // A modification time ahead of the clock never settles, so waiting on it would
     // freeze the height for as long as the skew lasts; it is read, as a diff is.
-    if now.duration_since(fresh.settles_from()).is_err() {
+    if fresh.ahead_of(now) {
         return Verdict::Remeasure;
     }
     if settled(fresh.settles_from(), now) {
