@@ -583,14 +583,18 @@ impl Worktree {
             return Inner::Streamed(self.walk(walk, untracked, &left_out.folders)?).collect();
         }
         let mut left_out = Vec::new();
+        let mut searched = false;
         let (changes, lost) = fall_back(|untracked| {
             match Inner::Streamed(self.walk(walk, untracked, &left_out)?).collect() {
-                Err(failed) if untracked && left_out.is_empty() && denied(&failed) => {
+                // Either walk can meet the folder first: the two halves of a
+                // walk run on their own threads.
+                Err(failed) if !searched && denied(&failed) => {
+                    searched = true;
                     left_out = self.unenterable();
                     if left_out.is_empty() {
                         return Err(failed);
                     }
-                    Inner::Streamed(self.walk(walk, true, &left_out)?).collect()
+                    Inner::Streamed(self.walk(walk, untracked, &left_out)?).collect()
                 }
                 walked => walked,
             }
@@ -696,9 +700,10 @@ impl Worktree {
             })
             // Sorts too, which is what makes `Sorted` the same order.
             .index_worktree_rewrites((walk == Walk::Renames).then(exact_rewrites))
-            // Literal, so a folder named `*` or `a[b]` is only itself.
+            // From the root, not the folder the pane started in, and literal, so a
+            // folder named `*` or `a[b]` is only itself.
             .into_index_worktree_iter(left_out.iter().map(|folder| {
-                let mut spec = BString::from(":(exclude,literal)");
+                let mut spec = BString::from(":(top,exclude,literal)");
                 spec.extend_from_slice(folder);
                 spec
             }))
