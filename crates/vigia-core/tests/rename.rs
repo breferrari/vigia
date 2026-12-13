@@ -29,8 +29,7 @@ fn moved(name: &str, files: &[(&str, Vec<u8>)], written: &[(&str, Vec<u8>)]) -> 
     scratch
 }
 
-/// [`moved`] for a fixture of thousands of files: the removed ones go
-/// straight into the object database, never onto disk or through `git add`.
+/// [`moved`] for a fixture of thousands of files.
 fn moved_large(name: &str, files: &[(&str, Vec<u8>)], written: &[(&str, Vec<u8>)]) -> Scratch {
     let scratch = Scratch::new(name);
     scratch.commit_unwritten(files.iter().map(|(path, bytes)| (*path, bytes.as_slice())));
