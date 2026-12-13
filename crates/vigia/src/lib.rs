@@ -177,6 +177,12 @@ const STALE: std::time::Duration = std::time::Duration::from_millis(500);
 const QUERY_DRAIN: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// What the terminal writer tells this shell, wired to its wake channel.
+/// The alert for a folder the walk left out because it could not be entered,
+/// worded as git warns of it.
+fn unreadable_alert(folder: &str) -> String {
+    format!("'{folder}/' could not be read: permission denied")
+}
+
 fn writer_wakes(tx: &Sender<Wake>) -> writer::Wakes {
     let (cells, lost) = (tx.clone(), tx.clone());
     writer::Wakes {
@@ -465,6 +471,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         config_watch: None,
         config_armed: false,
         untracked_said: None,
+        unreadable_said: Vec::new(),
         config_stale: false,
         hider: None,
         update_asked: false,
@@ -1210,6 +1217,8 @@ struct Shell {
     config_stale: bool,
     /// Why untracked files were last left out, as last said.
     untracked_said: Option<std::sync::Arc<str>>,
+    /// The folders last said to be left out because they could not be entered.
+    unreadable_said: Vec<String>,
     /// What tells the tree's watch the `hide` pattern changed, once it is armed.
     hider: Option<vigia_core::Hider>,
     /// Whether the registry has been asked for a newer version since launch.
@@ -2422,6 +2431,11 @@ impl Shell {
             }
             self.untracked_said = lost;
         }
+        let unreadable = worktree.unreadable();
+        let said = std::mem::replace(&mut self.unreadable_said, unreadable.clone());
+        for folder in unreadable.iter().filter(|f| !said.contains(f)) {
+            self.say(unreadable_alert(folder), Voice::Alert, now);
+        }
         self.paint(frame, worktree, aside, now)?;
         if self.app.owes_repaint() {
             self.paint(frame, worktree, aside, now)?;
@@ -3383,6 +3397,14 @@ mod tests {
     /// An announcement outlasts a receipt, and the one place a notice is armed
     /// reads the table rather than the receipt's constant. The minute itself is
     /// `tests/update.rs`'s to hold.
+    #[test]
+    fn unreadable_words() {
+        assert_eq!(
+            super::unreadable_alert("deep/a"),
+            "'deep/a/' could not be read: permission denied"
+        );
+    }
+
     #[test]
     fn an_announcement_outlasts_a_receipt_and_show_reads_the_table() {
         assert!(linger_for(Voice::Arrived) > linger_for(Voice::Said));
