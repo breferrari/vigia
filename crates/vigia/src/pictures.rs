@@ -420,8 +420,9 @@ impl std::fmt::Display for PicturesError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{PICTURES_VAR}: {:?} is not one of auto, kitty, sixel, iterm2, halfblocks",
-            self.value
+            "{PICTURES_VAR}: {:?} is not one of {}",
+            self.value,
+            crate::config::PICTURES.join(", ")
         )
     }
 }
@@ -442,14 +443,16 @@ pub struct Answer {
     pub heard: bool,
 }
 
-/// Which protocol draws the pictures: the override, then the answer, then the
-/// table of terminals, then half-blocks.
-pub fn protocol_of(
-    forced: Option<ProtocolType>,
-    answer: Answer,
-    lookup: &impl Fn(&str) -> Option<String>,
-) -> ProtocolType {
-    forced.unwrap_or_else(|| detected(answer, lookup))
+/// The protocol a word of [`crate::config::PICTURES`] names, or `None` for `auto`.
+#[must_use]
+pub const fn named(at: usize) -> Option<ProtocolType> {
+    match at {
+        1 => Some(ProtocolType::Kitty),
+        2 => Some(ProtocolType::Sixel),
+        3 => Some(ProtocolType::Iterm2),
+        4 => Some(ProtocolType::Halfblocks),
+        _ => None,
+    }
 }
 
 /// The protocol [`PICTURES_VAR`] names, or `None` for `auto` or unset.
@@ -459,14 +462,11 @@ pub fn forced(
     let Some((raw, value)) = crate::colour::override_of(lookup, PICTURES_VAR) else {
         return Ok(None);
     };
-    match value.as_str() {
-        "kitty" => Ok(Some(ProtocolType::Kitty)),
-        "sixel" => Ok(Some(ProtocolType::Sixel)),
-        "iterm2" => Ok(Some(ProtocolType::Iterm2)),
-        "halfblocks" => Ok(Some(ProtocolType::Halfblocks)),
-        "auto" => Ok(None),
-        _ => Err(PicturesError { value: raw }),
-    }
+    crate::config::PICTURES
+        .iter()
+        .position(|word| *word == value)
+        .map(named)
+        .ok_or(PicturesError { value: raw })
 }
 
 /// The protocol the answer and the table give, without the override.
@@ -1115,21 +1115,25 @@ impl Pictures {
     /// Say how pictures are encoded, which starts the held jobs. Once only.
     pub fn pick(&mut self, picker: Picker) {
         if self.given.is_none() {
-            self.given = Some(picker.clone());
             self.tmux = picker.tmux_detected();
             let cell = (picker.font_size().width, picker.font_size().height);
             self.cell = Some(cell);
-            let protocol = picker.protocol_type() != ProtocolType::Halfblocks;
-            self.queried = protocol.then_some(cell);
             // Jobs queued before the cell was known are for a layout that is
             // not drawn: dropped as off screen, and the next frame asks again.
-            if self.device_cell() != BEFORE_CELL
-                && let Ok(mut shown) = self.shown.lock()
-            {
-                shown.clear();
-            }
-            let _ = self.picker.send(picker);
+            let stale = self.device_cell() != BEFORE_CELL;
+            self.give(picker, stale);
         }
+    }
+
+    /// Hand `picker` to the worker, dropping every job queued while `stale`.
+    fn give(&mut self, picker: Picker, stale: bool) {
+        let cell = (picker.font_size().width, picker.font_size().height);
+        self.queried = (picker.protocol_type() != ProtocolType::Halfblocks).then_some(cell);
+        if stale && let Ok(mut shown) = self.shown.lock() {
+            shown.clear();
+        }
+        self.given = Some(picker.clone());
+        let _ = self.picker.send(picker);
     }
 
     /// Draw every picture again with `protocol`, from the picker [`Self::pick`]
@@ -1142,14 +1146,8 @@ impl Pictures {
             return;
         }
         picker.set_protocol_type(protocol);
-        let cell = (picker.font_size().width, picker.font_size().height);
-        self.queried = (protocol != ProtocolType::Halfblocks).then_some(cell);
         self.retire_all();
-        if let Ok(mut shown) = self.shown.lock() {
-            shown.clear();
-        }
-        self.given = Some(picker.clone());
-        let _ = self.picker.send(picker);
+        self.give(picker, true);
     }
 
     /// Whether a window size can move the cell: not for half-blocks.
@@ -3257,7 +3255,7 @@ mod tests {
         answer: Answer,
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Result<ProtocolType, PicturesError> {
-        Ok(protocol_of(forced(&lookup)?, answer, &lookup))
+        Ok(forced(&lookup)?.unwrap_or_else(|| detected(answer, &lookup)))
     }
 
     const KNOWN: Answer = Answer {

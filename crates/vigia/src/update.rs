@@ -21,7 +21,12 @@ pub struct UpdateError {
 
 impl fmt::Display for UpdateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{UPDATE_VAR}: {:?} is not one of auto, off", self.value)
+        write!(
+            f,
+            "{UPDATE_VAR}: {:?} is not one of {}",
+            self.value,
+            crate::config::UPDATE.join(", ")
+        )
     }
 }
 

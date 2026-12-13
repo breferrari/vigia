@@ -61,8 +61,7 @@ pub use input::{
     drag_action, hover_after, patience, repainted, scroll_mark, selection_after, settled,
 };
 pub use menu::{
-    Caret, Menu, MenuRoute, OFF, ON, RESET, SETTINGS, STATE_WIDTH, Setting, Settings, TABS,
-    menu_route,
+    Caret, Menu, MenuRoute, OFF, ON, RESET, SETTINGS, Setting, Settings, TABS, menu_route,
 };
 pub use motion::{
     ALERT_ARRIVING, ARRIVED_LINGER, ARRIVING_FRAME, BOX_ARRIVING, LEAVING, NOTICE_ARRIVING,
@@ -123,14 +122,8 @@ type Aside<'w> = Option<(vigia_core::Standing, vigia_core::Frame<'w>)>;
 /// Why the shell woke up.
 /// The protocol the menu's row `at` draws with, `auto` found from `answer`.
 fn protocol_at(at: usize, answer: pictures::Answer) -> ratatui_image::picker::ProtocolType {
-    use ratatui_image::picker::ProtocolType;
-    match at {
-        1 => ProtocolType::Kitty,
-        2 => ProtocolType::Sixel,
-        3 => ProtocolType::Iterm2,
-        4 => ProtocolType::Halfblocks,
-        _ => pictures::detected(answer, &|key: &str| std::env::var(key).ok()),
-    }
+    pictures::named(at)
+        .unwrap_or_else(|| pictures::detected(answer, &|key: &str| std::env::var(key).ok()))
 }
 
 enum Wake {
@@ -568,10 +561,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         && shell.session.writer().drain(QUERY_DRAIN);
     let (mut picker, answer) = terminal::picker(ask);
     shell.answer = answer;
-    picker.set_protocol_type(protocol_at(shell.app.settings().protocol, answer));
-    let drawn = pictures::drawn(truecolour, picker.protocol_type());
-    shell.app.draw_pictures(drawn);
-    frame.draw_svg(drawn);
+    picker.set_protocol_type(shell.use_protocol(&mut frame));
     shell.pictures.cell_reported(answer.heard, answer.cell);
     shell.pictures.pick(picker);
     shell.app.picture_cell(shell.pictures.device_cell());
@@ -1888,11 +1878,8 @@ impl Shell {
             self.save(&wanted, append);
         }
         if after.protocol != before.protocol {
-            let protocol = protocol_at(after.protocol, self.answer);
+            let protocol = self.use_protocol(frame);
             self.pictures.repick(protocol);
-            let drawn = pictures::drawn(self.truecolour, protocol);
-            self.app.draw_pictures(drawn);
-            frame.draw_svg(drawn);
         }
         if after.updates && !before.updates {
             self.ask_update();
@@ -1925,6 +1912,19 @@ impl Shell {
         if let Some(alert) = config::alert(&mut self.unsaved, result) {
             self.app.warn(alert);
         }
+    }
+
+    /// The protocol the menu's row names, with the pane told whether it draws
+    /// pictures and SVG with it.
+    fn use_protocol(
+        &mut self,
+        frame: &mut vigia_core::Frame,
+    ) -> ratatui_image::picker::ProtocolType {
+        let protocol = protocol_at(self.app.settings().protocol, self.answer);
+        let drawn = pictures::drawn(self.truecolour, protocol);
+        self.app.draw_pictures(drawn);
+        frame.draw_svg(drawn);
+        protocol
     }
 
     /// Ask the registry for a newer version, once a session.

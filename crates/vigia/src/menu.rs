@@ -55,13 +55,6 @@ pub const ON: &str = "on";
 /// And when it is off.
 pub const OFF: &str = "off";
 
-/// Columns the state cell always takes, whichever word is in it.
-///
-/// Fixed rather than measured: `on` and `off` are different widths, and a field
-/// that moved under the eye each time a row was flipped would be worse than one
-/// that does not.
-pub const STATE_WIDTH: usize = 3;
-
 impl Setting {
     /// What the row spells.
     #[must_use]
@@ -156,7 +149,8 @@ pub const BOX_HEIGHT: u16 = 16;
 pub const OUTSIDE_CLOSES: bool = true;
 
 /// The words the protocol row steps through.
-pub const PROTOCOLS: [&str; 5] = ["auto", "kitty", "sixel", "iterm2", "blocks"];
+pub const PROTOCOLS: [&str; crate::config::PICTURES.len()] =
+    ["auto", "kitty", "sixel", "iterm2", "blocks"];
 
 /// One row of a tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

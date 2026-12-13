@@ -127,11 +127,9 @@ fn flips(row: Row) -> Option<Action> {
 /// The protocol and update values as the environment sets them.
 fn menu_env(lookup: impl Fn(&str) -> Option<String>) -> (usize, bool, bool, bool) {
     let pictures = crate::colour::override_of(&lookup, "VIGIA_PICTURES").map(|(_, v)| v);
-    let protocol = pictures.as_deref().and_then(|v| {
-        PROTOCOLS
-            .iter()
-            .position(|w| *w == v || (v == "halfblocks" && *w == "blocks"))
-    });
+    let protocol = pictures
+        .as_deref()
+        .and_then(|v| crate::config::PICTURES.iter().position(|w| *w == v));
     let update = crate::colour::override_of(&lookup, "VIGIA_UPDATE").map(|(_, v)| v);
     (
         protocol.unwrap_or(0),
