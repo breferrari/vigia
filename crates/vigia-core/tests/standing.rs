@@ -1062,3 +1062,119 @@ fn a_commit_whose_parent_is_gone_is_a_failed_walk_rather_than_a_lost_position() 
          end of a commit against a commit: {failed}"
     );
 }
+
+/// Runs git in `scratch` with author and committer dates fixed at `date`.
+fn git_at(scratch: &Scratch, date: &str, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(scratch.path_of(""))
+        .env("GIT_AUTHOR_DATE", date)
+        .env("GIT_COMMITTER_DATE", date)
+        .output()
+        .expect("run git");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A history where `side` and `main` each merged the other's first commit, so
+/// they have two merge-bases. `main_newer` dates `main`'s base after `side`'s.
+fn criss_cross(name: &str, main_newer: bool) -> Scratch {
+    let scratch = Scratch::new(name);
+    let (main_at, side_at) = if main_newer {
+        ("2020-01-03T00:00:00 +0000", "2020-01-02T00:00:00 +0000")
+    } else {
+        ("2020-01-02T00:00:00 +0000", "2020-01-03T00:00:00 +0000")
+    };
+    scratch.write("f.txt", "0\n");
+    scratch.git(&["add", "-A"]);
+    git_at(
+        &scratch,
+        "2020-01-01T00:00:00 +0000",
+        &["commit", "-q", "-m", "c0"],
+    );
+    scratch.git(&["branch", "-M", "main"]);
+    scratch.git(&["checkout", "-q", "-b", "side"]);
+    scratch.write("b.txt", "b\n");
+    scratch.git(&["add", "-A"]);
+    git_at(&scratch, side_at, &["commit", "-q", "-m", "B1"]);
+    scratch.git(&["checkout", "-q", "main"]);
+    scratch.write("a.txt", "a\n");
+    scratch.git(&["add", "-A"]);
+    git_at(&scratch, main_at, &["commit", "-q", "-m", "A1"]);
+    git_at(
+        &scratch,
+        "2020-01-04T00:00:00 +0000",
+        &["merge", "-q", "--no-ff", "side", "-m", "M1"],
+    );
+    scratch.git(&["checkout", "-q", "side"]);
+    git_at(
+        &scratch,
+        "2020-01-05T00:00:00 +0000",
+        &["merge", "-q", "--no-ff", "main~1", "-m", "S1"],
+    );
+    scratch
+}
+
+/// With two merge-bases, the branch point is the one `git merge-base` prints.
+#[test]
+fn criss_cross_base() {
+    for main_newer in [true, false] {
+        let scratch = criss_cross(&format!("standing-criss-cross-{main_newer}"), main_newer);
+        let all = scratch.git(&["merge-base", "--all", "HEAD", "main"]);
+        let all: Vec<&str> = all.lines().collect();
+        assert_eq!(all.len(), 2, "the fixture is wrong: {all:?}");
+        let git = scratch.git(&["merge-base", "HEAD", "main"]);
+        let worktree = Worktree::discover(scratch.path_of("")).expect("discover");
+        let (at, named) = worktree.branch_point().expect("a branch point");
+        assert_eq!(named, "main");
+        assert!(
+            all.contains(&at.to_string().as_str()),
+            "{at} is not a merge-base: {all:?}"
+        );
+        assert_eq!(
+            at.to_string(),
+            git.trim(),
+            "the pane measures from a different merge-base than git (main newer: {main_newer})"
+        );
+    }
+}
+
+/// A modify/delete conflict where ours deleted the path lists it once, as a
+/// conflict, and never also as a new file.
+#[test]
+fn conflict_without_ours() {
+    let scratch = branched("standing-conflict-no-ours");
+    scratch.write(OTHER, "beta\n");
+    scratch.commit_all("theirs edits");
+    scratch.git(&["checkout", "-q", "main"]);
+    scratch.git(&["rm", "-q", OTHER]);
+    scratch.commit_all("ours deletes");
+    scratch.git_may_fail(&["merge", "-q", "work"]);
+    let stages = scratch.git(&["ls-files", "--stage", "--", OTHER]);
+    let stages: Vec<&str> = stages
+        .lines()
+        .map(|line| line.split('\t').next().unwrap().rsplit(' ').next().unwrap())
+        .collect();
+    assert_eq!(
+        stages,
+        ["1", "3"],
+        "the fixture is wrong: no conflict without ours"
+    );
+    let git = scratch.git(&["status", "--porcelain", "--", OTHER]);
+    assert_eq!(git.trim(), format!("DU {OTHER}"), "the fixture is wrong");
+
+    let worktree = Worktree::discover(scratch.path_of("")).expect("discover");
+    let rows: Vec<_> = support::changes_sorted(&worktree)
+        .into_iter()
+        .filter(|change| change.path == OTHER)
+        .map(|change| change.kind)
+        .collect();
+    assert_eq!(
+        rows,
+        [ChangeKind::Conflict],
+        "git lists {OTHER} once, as unmerged"
+    );
+}

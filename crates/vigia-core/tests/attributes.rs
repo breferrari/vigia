@@ -720,3 +720,51 @@ fn dest_diff_keeps_text() {
         "git draws this rename as text and the working tree called it binary"
     );
 }
+
+/// Git for Windows' system `gitattributes` applies, as in `git diff`. It is
+/// read through gix 0.91, which finds it beside the git install.
+#[cfg(windows)]
+#[test]
+fn system_attributes() {
+    let scratch = Scratch::new("attr-system");
+    let file = scratch.git(&["var", "GIT_ATTR_SYSTEM"]);
+    let file = file.trim();
+    let rules = std::fs::read_to_string(file).unwrap_or_default();
+    // A driver rule on a plain extension; a PDF's driver has a rule of its own.
+    let rule = rules.lines().find_map(|line| {
+        let mut parts = line.split_whitespace();
+        let pattern = parts.next()?.strip_prefix("*.")?;
+        let driver = parts.find_map(|p| p.strip_prefix("diff="))?;
+        let plain = pattern.chars().all(|c| c.is_ascii_alphanumeric());
+        (plain && !pattern.eq_ignore_ascii_case("pdf"))
+            .then(|| (pattern.to_owned(), driver.to_owned()))
+    });
+    let Some((extension, driver)) = rule else {
+        eprintln!("system attributes: skipped, no driver rule in {file:?}: {rules:?}");
+        return;
+    };
+    let path = format!("f.{extension}");
+    scratch.write(&path, b"a\x00b\none\n".to_vec());
+    scratch.commit_all("initial");
+    scratch.write(&path, b"a\x00b\ntwo\n".to_vec());
+    let patch = scratch.git_may_fail(&["diff", "--", &path]);
+    let git = patch.contains("Binary files") || !patch.contains("@@");
+    let pane = pane_binary(&scratch, &path);
+    eprintln!(
+        "system attributes: {file} gives *.{extension} diff={driver}; git binary {git}, pane binary {pane}"
+    );
+    assert_eq!(
+        pane, git,
+        "the pane and git disagree under the system rule *.{extension} diff={driver}: {patch}"
+    );
+}
+
+#[cfg(windows)]
+fn pane_binary(scratch: &Scratch, path: &str) -> bool {
+    let worktree = scratch.worktree();
+    let change = changes_sorted(&worktree)
+        .into_iter()
+        .find(|c| c.path == path)
+        .expect("listed");
+    worktree.diff(&change).expect("diff").binary
+}
