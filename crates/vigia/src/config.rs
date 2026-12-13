@@ -325,55 +325,59 @@ pub fn parse(source: &str) -> Result<Config, ConfigError> {
             return Err(ConfigError::MissingValue { line });
         }
 
-        if VALUES.contains(&key) {
-            let choice = |choices: &'static [&'static str]| {
-                choices
-                    .iter()
-                    .position(|word| *word == value)
-                    .ok_or_else(|| ConfigError::UnknownChoice {
-                        line,
-                        key: key.to_owned(),
-                        value: value.to_owned(),
-                        choices,
-                    })
-            };
-            match key {
-                "pictures" => config.pictures = choice(&PICTURES)?,
-                "update" => config.update = choice(&UPDATE)? == 0,
-                _ => {
-                    config.hide =
-                        Some(Hidden::new(value).map_err(|why| ConfigError::BadPattern {
-                            line,
-                            why: why.to_string(),
-                        })?);
-                }
-            }
-            seen.push((key.to_owned(), line));
-            continue;
-        }
-
-        let on = match value {
-            "on" => true,
-            "off" => false,
-            other => {
-                return Err(ConfigError::UnknownValue {
-                    line,
-                    key: key.to_owned(),
-                    value: other.to_owned(),
-                });
-            }
-        };
-
-        if !config.set(key, on) {
-            return Err(ConfigError::UnknownKey {
-                line,
-                key: key.to_owned(),
-            });
-        }
+        assign(&mut config, key, value, line)?;
         seen.push((key.to_owned(), line));
     }
 
     Ok(config)
+}
+
+/// Set `key` to `value`, as the file on `line` spells them.
+fn assign(config: &mut Config, key: &str, value: &str, line: usize) -> Result<(), ConfigError> {
+    if VALUES.contains(&key) {
+        let choice = |choices: &'static [&'static str]| {
+            choices
+                .iter()
+                .position(|word| *word == value)
+                .ok_or_else(|| ConfigError::UnknownChoice {
+                    line,
+                    key: key.to_owned(),
+                    value: value.to_owned(),
+                    choices,
+                })
+        };
+        match key {
+            "pictures" => config.pictures = choice(&PICTURES)?,
+            "update" => config.update = choice(&UPDATE)? == 0,
+            _ => {
+                config.hide = Some(Hidden::new(value).map_err(|why| ConfigError::BadPattern {
+                    line,
+                    why: why.to_string(),
+                })?);
+            }
+        }
+        return Ok(());
+    }
+
+    let on = match value {
+        "on" => true,
+        "off" => false,
+        other => {
+            return Err(ConfigError::UnknownValue {
+                line,
+                key: key.to_owned(),
+                value: other.to_owned(),
+            });
+        }
+    };
+
+    if !config.set(key, on) {
+        return Err(ConfigError::UnknownKey {
+            line,
+            key: key.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// The reader's file with each of `wanted`'s keys set to its word.
@@ -588,23 +592,149 @@ pub enum Refusal {
 /// The alert a write's `result` raises, given the refusals already `said`. A
 /// refusal for a cause already said is quiet, and a write that lands clears them.
 pub fn alert(said: &mut Vec<Refusal>, result: Result<(), ConfigError>) -> Option<String> {
-    let why = match result {
+    match result {
         Ok(()) => {
             said.clear();
-            return None;
+            None
         }
-        Err(why) => why,
-    };
+        Err(why) => first(said, &why).then(|| format!("not saved: {why}")),
+    }
+}
+
+/// Whether `why` is a cause not yet in `said`, which it is added to.
+fn first(said: &mut Vec<Refusal>, why: &ConfigError) -> bool {
     let cause = if matches!(why, ConfigError::Unwritable { .. }) {
         Refusal::Unwritable
     } else {
         Refusal::Invalid
     };
     if said.contains(&cause) {
-        return None;
+        return false;
     }
     said.push(cause);
-    Some(format!("not saved: {why}"))
+    true
+}
+
+/// How long a file that will not read is given to finish being saved before the
+/// pane says so, which is the frame's settle margin.
+pub const REREAD: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The reader's file as the pane last knew it: what it said at the last good read
+/// or the pane's own write, which refusals have been said, and when a file caught
+/// mid-save is read again.
+#[derive(Debug)]
+pub struct Watched {
+    seen: Config,
+    said: Vec<Refusal>,
+    reread: Option<std::time::Instant>,
+}
+
+/// What one read of the file asks the pane to do.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reread {
+    /// Nothing changed, or nothing can be said yet.
+    Quiet,
+    /// Take `to`'s value for each of `keys`.
+    Adopt {
+        /// The file as it now reads.
+        to: Config,
+        /// The keys whose value it changed.
+        keys: Vec<&'static str>,
+    },
+    /// The file still does not read, which the pane says once.
+    Alert(String),
+}
+
+impl Watched {
+    /// A file that said `seen` at launch.
+    #[must_use]
+    pub fn new(seen: Config) -> Self {
+        Self {
+            seen,
+            said: Vec::new(),
+            reread: None,
+        }
+    }
+
+    /// When a file caught mid-save is read again.
+    #[must_use]
+    pub fn due(&self) -> Option<std::time::Instant> {
+        self.reread
+    }
+
+    /// The pane wrote `wanted`, with `result`: what it wrote is the file's from
+    /// now on, and a refusal is the alert [`alert`] decides.
+    pub fn wrote(
+        &mut self,
+        wanted: &[(&str, &str)],
+        result: Result<(), ConfigError>,
+    ) -> Option<String> {
+        if result.is_ok() {
+            for (key, word) in wanted {
+                // A word the pane wrote is one the parser takes.
+                let _ = assign(&mut self.seen, key, word, 0);
+            }
+        }
+        alert(&mut self.said, result)
+    }
+
+    /// Write `wanted` into `path`, as [`write_keys`] does. A file the write makes
+    /// holds only what it wrote, so what the pane knew of the old one is dropped.
+    pub fn write(&mut self, path: &Path, wanted: &[(&str, &str)], append: bool) -> Option<String> {
+        if matches!(path.try_exists(), Ok(false)) {
+            self.seen = Config::default();
+        }
+        let result = write_keys(path, wanted, append);
+        self.wrote(wanted, result)
+    }
+
+    /// The pane could not take `key` and still holds `pane`'s value, so the next
+    /// read offers it again.
+    pub fn refused(&mut self, key: &str, pane: &Config) {
+        if let Some(word) = word_for(key, pane) {
+            let _ = assign(&mut self.seen, key, word, 0);
+        }
+    }
+
+    /// Read `path` at `now`. A file that is gone changes nothing, and one that
+    /// will not read is read again after [`REREAD`] before it is said.
+    pub fn read(&mut self, path: &Path, now: std::time::Instant) -> Reread {
+        let due = self.reread.is_some_and(|at| at <= now);
+        if matches!(path.try_exists(), Ok(false)) {
+            self.reread = None;
+            return Reread::Quiet;
+        }
+        let to = match load(path) {
+            Ok(to) => to,
+            Err(why) if due => {
+                self.reread = None;
+                return if first(&mut self.said, &why) {
+                    Reread::Alert(format!("not reloaded: {why}"))
+                } else {
+                    Reread::Quiet
+                };
+            }
+            Err(_) => {
+                self.reread.get_or_insert(now + REREAD);
+                return Reread::Quiet;
+            }
+        };
+        self.reread = None;
+        self.said.clear();
+        let mut keys: Vec<&'static str> = changed(&self.seen, &to)
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect();
+        if to.hide != self.seen.hide {
+            keys.push("hide");
+        }
+        self.seen = to.clone();
+        if keys.is_empty() {
+            Reread::Quiet
+        } else {
+            Reread::Adopt { to, keys }
+        }
+    }
 }
 
 /// Read and parse a config file.

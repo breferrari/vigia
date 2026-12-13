@@ -1527,3 +1527,100 @@ fn ceiling_lowers_only() {
         "garbage changed the wait"
     );
 }
+
+/// Wait for a wake from `rx`, draining any that follow it.
+fn woke(rx: &mpsc::Receiver<()>, what: &str) {
+    rx.recv_timeout(budget(SETTLE))
+        .unwrap_or_else(|_| panic!("{what} was not reported"));
+    while rx.recv_timeout(IDLE).is_ok() {}
+}
+
+#[test]
+fn file_watch_saves() {
+    // A file is watched through its folder: an edit in place, a save that renames a
+    // new file over it, a removal, and a file made again are each reported. A
+    // neighbour's write is not.
+    let scratch = Scratch::new("file-watch");
+    let folder = scratch.root().join("home");
+    std::fs::create_dir_all(&folder).expect("make the folder");
+    let path = folder.join("config");
+    std::fs::write(&path, "rail = on\n").expect("seed");
+    let (tx, rx) = mpsc::channel();
+    let _watch = vigia_core::watch_file(&path, move || {
+        let _ = tx.send(());
+    })
+    .expect("arm")
+    .expect("the folder exists");
+    // FSEvents can deliver the seed write, made just before the watch armed.
+    while rx.recv_timeout(IDLE).is_ok() {}
+
+    std::fs::write(folder.join("neighbour"), "x").expect("a neighbour");
+    assert!(
+        rx.recv_timeout(IDLE).is_err(),
+        "a neighbour's write was reported"
+    );
+    std::fs::write(&path, "rail = off\n").expect("edit in place");
+    woke(&rx, "an edit in place");
+    let temp = folder.join("config.swp");
+    std::fs::write(&temp, "rail = on\n").expect("the editor's copy");
+    std::fs::rename(&temp, &path).expect("rename over");
+    woke(&rx, "a rename over the file");
+    std::fs::remove_file(&path).expect("remove");
+    woke(&rx, "a removal");
+    std::fs::write(&path, "rail = on\n").expect("make again");
+    woke(&rx, "a file made again");
+}
+
+#[test]
+fn file_watch_link() {
+    // A file kept elsewhere and linked in is watched where it is kept.
+    let scratch = Scratch::new("file-watch-link");
+    std::fs::create_dir_all(scratch.root().join("dots")).expect("make the folder");
+    let kept = scratch.root().join("dots/config");
+    std::fs::write(&kept, "rail = on\n").expect("seed");
+    if !support::made_link(&scratch, &kept.to_string_lossy(), "home/config") {
+        return;
+    }
+    let (tx, rx) = mpsc::channel();
+    let _watch = vigia_core::watch_file(&scratch.root().join("home/config"), move || {
+        let _ = tx.send(());
+    })
+    .expect("arm")
+    .expect("the folders exist");
+    let temp = scratch.root().join("dots/config.tmp");
+    std::fs::write(&temp, "rail = off\n").expect("the editor's copy");
+    std::fs::rename(&temp, &kept).expect("rename over the kept file");
+    woke(&rx, "a save where the link points");
+}
+
+#[test]
+fn file_watch_no_folder() {
+    // A folder that is not there yet has nothing to watch, and none is made for it.
+    let scratch = Scratch::new("file-watch-none");
+    let folder = scratch.root().join("never-made");
+    let armed = vigia_core::watch_file(&folder.join("config"), || {}).expect("not an error");
+    assert!(armed.is_none(), "there is no folder to arm on");
+    assert!(!folder.exists(), "and none was made");
+}
+
+/// A `hide` pattern changed through a [`vigia_core::Hider`] takes effect on the
+/// running watch: a path it no longer covers wakes it.
+#[test]
+fn hider_unhides() {
+    let scratch = Scratch::new("watch-hider");
+    scratch.write("gen/out.txt", "x\n");
+    scratch.commit_all("initial");
+    let scratch = scratch.settled();
+    let worktree = scratch.worktree();
+    let options = WatchOptions {
+        quiet: ORDERING_QUIET,
+        max_delay: Duration::from_secs(5),
+    };
+    let mut watcher = worktree.watch(options).expect("watch");
+    watcher.hide(Some(vigia_core::Hidden::new("^gen/").expect("a pattern")));
+    watcher.hider().hide(None);
+
+    scratch.write("gen/out.txt", "y\n");
+    let tick = tick_within(&mut watcher, SETTLE).expect("a path no longer hidden must tick");
+    assert_eq!(tick.paths, vec!["gen/out.txt".to_owned()]);
+}

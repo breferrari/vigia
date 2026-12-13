@@ -147,6 +147,10 @@ enum Wake {
     Notice(String),
     /// The notes store changed under another process's hand.
     Notes,
+    /// The config file changed, by the pane's hand or the reader's.
+    Config,
+    /// The tree's watch is armed, and this changes what it hides.
+    Watching(vigia_core::Hider),
     /// Enter's post to the registered agent sessions came back.
     Posted(Posted),
     /// The terminal took enough of what was waiting that a skipped frame can draw.
@@ -453,7 +457,11 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         app: App::configured(&config),
         hide: config.hide.clone(),
         config_path,
-        unsaved: Vec::new(),
+        file: config::Watched::new(config.clone()),
+        config_watch: None,
+        config_armed: false,
+        config_stale: false,
+        hider: None,
         update_asked: false,
         answer: pictures::Answer::default(),
         truecolour: false,
@@ -583,6 +591,9 @@ pub fn run(path: &Path) -> Result<(), Failure> {
     // writes there is a wake, never a poll.
     shell.watch_store(&tx, Instant::now());
 
+    // And the config file's, so an edit made outside the pane reaches it.
+    shell.watch_config(Instant::now());
+
     // What the tree is made of, which the changed set cannot say on a tree nobody has
     // written to yet.
     shell
@@ -651,6 +662,8 @@ pub fn run(path: &Path) -> Result<(), Failure> {
             shell.settle_footer(began);
             // A departure's end, which is a deadline this frame may be the one to find.
             shell.settle_notes(began);
+            // And a config file caught mid-save, read again once its window ends.
+            shell.settle_config(&mut frame, began);
             // The margin's end after a print that moved, which no filesystem event marks.
             shell.settle_heights(&mut frame);
             shell.settle_pairs(&mut frame);
@@ -944,6 +957,13 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                 // Marked rather than read here, so a burst of writes in one batch
                 // is one listing.
                 Wake::Notes => shell.notes_stale = true,
+                // Marked for the same reason: an editor's save can be several events.
+                Wake::Config => shell.config_stale = true,
+                // A reload read before the watch was armed changed the pattern too.
+                Wake::Watching(hider) => {
+                    hider.hide(shell.hide.clone());
+                    shell.hider = Some(hider);
+                }
                 Wake::Posted(posted) => {
                     shell.say(post::word(posted).to_owned(), Voice::Said, began)
                 }
@@ -960,6 +980,8 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         shell.settle_footer(began);
         // The store, read back once for the batch, and the departures due.
         shell.settle_notes(began);
+        // And the config file, read back once for the batch.
+        shell.settle_config(&mut frame, began);
         // And the settle deadline, which can fall due under a drained batch too.
         shell.settle_heights(&mut frame);
         // And a rename the worker scored, which pairs on this frame.
@@ -1171,8 +1193,17 @@ struct Shell {
     /// The reader's own config file, where one can be found. `None` with no home,
     /// which is what a refused write says rather than the launch.
     config_path: Option<PathBuf>,
-    /// Why changes in the menu were not saved, each said once. A save clears them.
-    unsaved: Vec<config::Refusal>,
+    /// The file as the pane last knew it, and which refusals it has said.
+    file: config::Watched,
+    /// The watch on the file, armed once its folder exists.
+    config_watch: Option<vigia_core::FileWatch>,
+    /// Whether arming the watch was tried on a folder that exists, so a failure is
+    /// not tried again on every save.
+    config_armed: bool,
+    /// A wake said the file changed, so the next paint reads it first.
+    config_stale: bool,
+    /// What tells the tree's watch the `hide` pattern changed, once it is armed.
+    hider: Option<vigia_core::Hider>,
     /// Whether the registry has been asked for a newer version since launch.
     update_asked: bool,
     /// What the terminal answered, for a protocol changed in the menu to be found from.
@@ -1396,6 +1427,7 @@ impl Shell {
                 // And the frame after the box has left is the one that drops its.
                 closing: self.app.box_ends_in(),
                 held_back: forced_at(self.held_since, self.session.writer().unwritten()),
+                reread: self.file.due(),
             },
             now,
         )
@@ -1877,13 +1909,7 @@ impl Shell {
         if !wanted.is_empty() {
             self.save(&wanted, append);
         }
-        if after.protocol != before.protocol {
-            let protocol = self.use_protocol(frame);
-            self.pictures.repick(protocol);
-        }
-        if after.updates && !before.updates {
-            self.ask_update();
-        }
+        self.settings_moved(before, frame);
         // A pointer can land on the rule and the air around it, and a receipt over a
         // cell that did not change is a receipt for nothing.
         if after == before {
@@ -1901,16 +1927,112 @@ impl Shell {
     /// A refusal keeps the change for the session and says so once for each cause in
     /// a row, as [`config::alert`] decides.
     fn save(&mut self, wanted: &[(&str, &str)], append: bool) {
-        let result = match &self.config_path {
-            Some(path) => config::write_keys(path, wanted, append),
-            None => Err(config::ConfigError::Unwritable {
-                path: PathBuf::from(config::CONFIG_FILE),
-                why: "no home directory".to_owned(),
-            }),
+        let alert = match &self.config_path {
+            Some(path) => self.file.write(path, wanted, append),
+            None => self.file.wrote(
+                wanted,
+                Err(config::ConfigError::Unwritable {
+                    path: PathBuf::from(config::CONFIG_FILE),
+                    why: "no home directory".to_owned(),
+                }),
+            ),
         };
-        if let Some(alert) = config::alert(&mut self.unsaved, result) {
+        let landed = alert.is_none() && self.config_path.is_some();
+        if let Some(alert) = alert {
             self.app.warn(alert);
         }
+        // The first write made the folder, so there is something to watch.
+        if landed && !self.config_armed {
+            self.watch_config(Instant::now());
+        }
+    }
+
+    /// What follows a change of settings beyond the pane's own state: the picture
+    /// protocol, and the update check.
+    fn settings_moved(&mut self, before: crate::menu::Settings, frame: &mut vigia_core::Frame) {
+        let after = self.app.settings();
+        if after.protocol != before.protocol {
+            let protocol = self.use_protocol(frame);
+            self.pictures.repick(protocol);
+        }
+        if after.updates && !before.updates {
+            self.ask_update();
+        }
+    }
+
+    /// Watch the reader's config file, when its folder exists.
+    fn watch_config(&mut self, now: Instant) {
+        let Some(path) = &self.config_path else {
+            return;
+        };
+        let tx = self.wakes.clone();
+        match vigia_core::watch_file(path, move || {
+            let _ = tx.send(Wake::Config);
+        }) {
+            Ok(watch) => {
+                self.config_armed = watch.is_some();
+                // A save between the last read and the arm has no event of its own.
+                self.config_stale |= self.config_armed;
+                self.config_watch = watch;
+            }
+            Err(e) => {
+                self.config_armed = true;
+                self.say(
+                    format!("not watching the config file: {e}"),
+                    Voice::Alert,
+                    now,
+                );
+            }
+        }
+    }
+
+    /// Read the config file back if a wake said it changed or a read caught it
+    /// mid-save, and take what the reader changed in it.
+    fn settle_config(&mut self, frame: &mut vigia_core::Frame, now: Instant) {
+        let due = self.file.due().is_some_and(|at| at <= now);
+        if !std::mem::take(&mut self.config_stale) && !due {
+            return;
+        }
+        let Some(path) = &self.config_path else {
+            return;
+        };
+        match self.file.read(path, now) {
+            config::Reread::Quiet => {}
+            config::Reread::Alert(alert) => self.app.warn(alert),
+            config::Reread::Adopt { to, keys } => self.adopt_file(&to, &keys, frame),
+        }
+    }
+
+    /// Take `to`'s value for each of `keys`, as the file now says it.
+    fn adopt_file(&mut self, to: &Config, keys: &[&str], frame: &mut vigia_core::Frame) {
+        let before = self.app.settings();
+        // Before the rest, so a `staged` change below walks with the new pattern.
+        let hidden = keys.contains(&"hide");
+        if hidden {
+            self.hide.clone_from(&to.hide);
+            frame.hide(to.hide.clone());
+            if let Some(hider) = &self.hider {
+                hider.hide(to.hide.clone());
+            }
+            self.places_stale = true;
+            self.elsewhere_stale = true;
+        }
+        if let Err(e) = self.app.adopt(to, |key| keys.contains(&key), frame, 0) {
+            self.app.warn(e.to_string());
+        }
+        // The one key whose taking can fail: a refused walk is tried again on the
+        // next read rather than left behind the file.
+        if keys.contains(&"staged") && self.app.settings().staged != to.staged {
+            self.file.refused("staged", &self.app.config());
+        }
+        // What the walk keeps changed, and no event says so.
+        if hidden
+            && self.app.settings().staged == before.staged
+            && let Err(e) = frame.advance()
+        {
+            self.walk_failed(frame, &e);
+        }
+        self.settings_moved(before, frame);
     }
 
     /// The protocol the menu's row names, with the pane told whether it draws
@@ -2525,6 +2647,9 @@ fn spawn_watch(path: PathBuf, tx: Sender<Wake>, hide: Option<vigia_core::Hidden>
             }
         };
         watcher.hide(hide);
+        if tx.send(Wake::Watching(watcher.hider())).is_err() {
+            return;
+        }
         // Whether the shell is still there to be told.
         let told = |watcher: &mut vigia_core::Watcher<'_>| match watcher.take_store_notice() {
             Some(message) => tx.send(Wake::Notice(message)).is_ok(),
@@ -3425,6 +3550,14 @@ mod tests {
             "the timeout arm walks status on every timeout, so an ageing wake now \
              costs a tick and the measurement I1's amendment was granted on no \
              longer holds"
+        );
+
+        // And it reads a config file caught mid-save back, or that deadline stays
+        // in the past and the loop spins on a zero timeout.
+        assert!(
+            arm.contains("shell.settle_config("),
+            "the timeout arm never reads the config file back, so a re-read that \
+             falls due on a quiet pane spins the loop"
         );
 
         // The arm draws, and that is a liveness gate rather than a tidiness one.

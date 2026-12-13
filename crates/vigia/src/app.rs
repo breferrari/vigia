@@ -804,6 +804,62 @@ impl App {
         }
     }
 
+    /// Take `to`'s value for each key `named` takes, except a key the environment holds and
+    /// `hide`, which the shell owns. `staged` goes through the toggle that walks it,
+    /// so a walk that fails leaves it as it was.
+    ///
+    /// # Errors
+    ///
+    /// The staged walk failed.
+    pub fn adopt(
+        &mut self,
+        to: &crate::Config,
+        named: impl Fn(&str) -> bool,
+        frame: &mut vigia_core::Frame,
+        height: usize,
+    ) -> vigia_core::Result<bool> {
+        // Destructured with no `..`, so a new setting stops this compiling rather than
+        // being silently left where it was.
+        let crate::Config {
+            follow,
+            rail,
+            single,
+            overview,
+            staged,
+            wrap,
+            notes,
+            icons,
+            links,
+            pictures,
+            update,
+            hide: _,
+        } = *to;
+        for (key, field, value) in [
+            ("follow", &mut self.following, follow),
+            ("rail", &mut self.rail, rail),
+            ("single", &mut self.single, single),
+            ("overview", &mut self.overview, overview),
+            ("wrap", &mut self.wrap, wrap),
+            ("notes", &mut self.notes_shown, notes),
+            ("icons", &mut self.icons, icons),
+            ("links", &mut self.links, links),
+        ] {
+            if named(key) {
+                *field = value;
+            }
+        }
+        if named("pictures") && !self.held.0 {
+            self.protocol = pictures;
+        }
+        if named("update") && !self.held.1 {
+            self.updates = update;
+        }
+        if named("staged") && self.staged != staged {
+            return self.apply(Action::ToggleStaged, frame, height);
+        }
+        Ok(true)
+    }
+
     /// What the menu changed since `was`, as the file's keys with their words, and
     /// whether a key the file lacks is added. `Reset to defaults` writes each key
     /// the environment does not hold as the pane now has it, which is the shipped
@@ -1077,43 +1133,7 @@ impl App {
             // variable holds.
             Action::MenuReset => {
                 self.reset = true;
-                // Destructured with no `..`, so a new setting stops this
-                // compiling rather than being silently left where the reader put it:
-                // a reset that misses a row is a reset nothing on screen can show.
-                let crate::Config {
-                    follow,
-                    rail,
-                    single,
-                    overview,
-                    staged,
-                    wrap,
-                    notes,
-                    icons,
-                    links,
-                    pictures,
-                    update,
-                    // No gesture reaches it, so no reset does either.
-                    hide: _,
-                } = crate::Config::default();
-                self.following = follow;
-                self.rail = rail;
-                self.single = single;
-                self.overview = overview;
-                self.wrap = wrap;
-                self.notes_shown = notes;
-                self.icons = icons;
-                self.links = links;
-                if !self.held.0 {
-                    self.protocol = pictures;
-                }
-                if !self.held.1 {
-                    self.updates = update;
-                }
-                // The one that changes what the frame walks, so it goes through the
-                // arm that walks it and can fail.
-                if self.staged != staged {
-                    return self.apply(Action::ToggleStaged, frame, height);
-                }
+                return self.adopt(&crate::Config::default(), |_| true, frame, height);
             }
             // One overlay at a time, so opening either puts the other away. B22.
             Action::ToggleMenu => {

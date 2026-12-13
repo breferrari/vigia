@@ -1399,3 +1399,156 @@ fn alert_once_per_cause() {
         "a write that landed did not clear what was said"
     );
 }
+
+/// A file in a folder of its own, holding `source`.
+fn reread_file(name: &str, source: &str) -> (support::Scratch, std::path::PathBuf) {
+    let home = support::Scratch::new(name);
+    let path = home.root().join("config");
+    std::fs::write(&path, source).expect("seed the file");
+    (home, path)
+}
+
+/// What one read asked for, as the keys it named.
+fn keys_of(reread: config::Reread) -> Vec<&'static str> {
+    match reread {
+        config::Reread::Adopt { keys, .. } => keys,
+        other => panic!("expected keys, got {other:?}"),
+    }
+}
+
+#[test]
+fn reload_takes_edits() {
+    // An edit by hand is taken key by key, a line deleted by hand puts its key back
+    // to the shipped value, and a value already read is not taken again.
+    let (_home, path) = reread_file("reload-edits", "rail = off\nwrap = off\n");
+    let mut file = config::Watched::new(config::load(&path).expect("parses"));
+    let now = std::time::Instant::now();
+    std::fs::write(&path, "rail = on\nwrap = off\nhide = ^target/\n").expect("edit");
+    assert_eq!(keys_of(file.read(&path, now)), ["rail", "hide"]);
+    assert_eq!(
+        file.read(&path, now),
+        config::Reread::Quiet,
+        "a value already read was taken again"
+    );
+    std::fs::write(&path, "wrap = off\n").expect("delete two lines");
+    let config::Reread::Adopt { to, keys } = file.read(&path, now) else {
+        panic!("a deleted line was not an edit");
+    };
+    assert_eq!(keys, ["rail", "hide"]);
+    assert!(
+        !to.rail && to.hide.is_none(),
+        "a deleted line is the shipped value"
+    );
+}
+
+#[test]
+fn reload_file_gone() {
+    // A file that is gone changes nothing and says nothing, and coming back as it
+    // was is no edit.
+    let (_home, path) = reread_file("reload-gone", "rail = off\n");
+    let mut file = config::Watched::new(config::load(&path).expect("parses"));
+    let now = std::time::Instant::now();
+    std::fs::remove_file(&path).expect("remove");
+    assert_eq!(file.read(&path, now), config::Reread::Quiet);
+    assert_eq!(file.due(), None, "a gone file armed a re-read");
+    std::fs::write(&path, "rail = off\n").expect("put back");
+    assert_eq!(file.read(&path, now), config::Reread::Quiet);
+}
+
+#[test]
+fn reload_mid_save() {
+    // A file caught mid-save is read again after the window, and alerts only if it
+    // is still bad then.
+    let (_home, path) = reread_file("reload-mid-save", "rail = off\n");
+    let mut file = config::Watched::new(config::load(&path).expect("parses"));
+    let start = std::time::Instant::now();
+    std::fs::write(&path, "rail = o").expect("half a save");
+    assert_eq!(file.read(&path, start), config::Reread::Quiet);
+    assert_eq!(file.due(), Some(start + config::REREAD));
+    std::fs::write(&path, "rail = on\n").expect("the rest of it");
+    let later = start + config::REREAD / 2;
+    assert_eq!(keys_of(file.read(&path, later)), ["rail"]);
+    assert_eq!(file.due(), None, "a good read left the re-read armed");
+
+    std::fs::write(&path, "rail = o").expect("a bad save");
+    assert_eq!(file.read(&path, start), config::Reread::Quiet);
+    let due = file.due().expect("armed");
+    assert!(
+        matches!(file.read(&path, due), config::Reread::Alert(_)),
+        "a file still bad after the window was not said"
+    );
+    assert_eq!(
+        file.read(&path, due),
+        config::Reread::Quiet,
+        "a second wake armed nothing"
+    );
+    let again = file.due().expect("armed again");
+    assert_eq!(
+        file.read(&path, again),
+        config::Reread::Quiet,
+        "the same cause was said twice"
+    );
+    assert!(
+        file.wrote(
+            &[("rail", "on")],
+            Err(ConfigError::MissingValue { line: 1 })
+        )
+        .is_none(),
+        "a write refused for the cause a read said was said again"
+    );
+}
+
+#[test]
+fn reload_after_own_write() {
+    // After the pane writes one key, a hand edit of another takes only that one.
+    let (_home, path) = reread_file("reload-own-write", "rail = on\nwrap = on\n");
+    let mut file = config::Watched::new(config::load(&path).expect("parses"));
+    let now = std::time::Instant::now();
+    assert!(file.write(&path, &[("rail", "off")], true).is_none());
+    assert_eq!(
+        file.read(&path, now),
+        config::Reread::Quiet,
+        "the pane's own write came back as an edit"
+    );
+    let edited = read_back(&path).replace("wrap = on", "wrap = off");
+    std::fs::write(&path, edited).expect("edit");
+    assert_eq!(keys_of(file.read(&path, now)), ["wrap"]);
+}
+
+fn read_back(path: &std::path::Path) -> String {
+    std::fs::read_to_string(path).expect("read it back")
+}
+
+#[test]
+fn reload_write_after_gone() {
+    // The pane's write into a deleted file comes back as nothing, rather than
+    // every key it did not write going back to the shipped value.
+    let (_home, path) = reread_file("reload-write-gone", "rail = on\nwrap = on\n");
+    let mut file = config::Watched::new(config::load(&path).expect("parses"));
+    let now = std::time::Instant::now();
+    std::fs::remove_file(&path).expect("remove");
+    assert_eq!(file.read(&path, now), config::Reread::Quiet);
+    assert!(file.write(&path, &[("single", "on")], true).is_none());
+    assert_eq!(
+        file.read(&path, now),
+        config::Reread::Quiet,
+        "the pane's own write into a deleted file reset other keys"
+    );
+}
+
+#[test]
+fn reload_refused_key() {
+    // A key the pane could not take, such as a staged walk that failed, is taken
+    // again on the next read rather than counted as read.
+    let (_home, path) = reread_file("reload-refused", "");
+    let mut file = config::Watched::new(config::load(&path).expect("parses"));
+    let now = std::time::Instant::now();
+    std::fs::write(&path, "staged = on\n").expect("edit");
+    assert_eq!(keys_of(file.read(&path, now)), ["staged"]);
+    file.refused("staged", &Config::default());
+    assert_eq!(
+        keys_of(file.read(&path, now)),
+        ["staged"],
+        "a key the pane refused was not offered again"
+    );
+}
