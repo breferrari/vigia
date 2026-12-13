@@ -2807,7 +2807,7 @@ const SHEET_FRAME: usize = 2;
 const SHEET_TITLE: &str = "─ gestures ";
 
 /// What the rounded rungs splice into the top border, `┐` and `┌` either side.
-const SHEET_SPLICE: &str = " gestures ";
+pub const SHEET_SPLICE: &str = " gestures ";
 
 /// What the sheet says the pane is, above the gestures, widest spelling first.
 pub const SHEET_PURPOSE: [&str; 2] = [
@@ -3166,7 +3166,7 @@ const NAME_WIDTH: usize = {
 const MENU_TITLE: &str = "─ config ";
 
 /// The title spliced into a bar that already has its rule.
-const MENU_SPLICE: &str = " config ";
+pub const MENU_SPLICE: &str = " config ";
 
 /// Rows the description takes: the blank above it and its two lines.
 const MENU_DESCRIBE: usize = 3;
