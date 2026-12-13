@@ -428,21 +428,20 @@ fn a_real_frame_holds_the_frame_budget() {
 const WIDE_FILES: usize = 200;
 
 #[test]
-fn a_wide_frame_holds_the_frame_budget() {
+fn wide_frame_budget() {
     real_frame("i9-wide", WIDE_FILES);
 }
 
 /// I9 over a frame of `files` changed files, one of them edited each frame.
 fn real_frame(name: &str, files: usize) {
+    if !absolute_gates_apply("cargo test --release -p vigia-core --test budgets") {
+        return;
+    }
     let scratch = Scratch::large_diff(name, files, LINES);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     settle(&mut frame);
     assert_eq!(frame.files().len(), files, "fixture is not {files} files");
-
-    if !absolute_gates_apply("cargo test --release -p vigia-core --test budgets") {
-        return;
-    }
 
     let mut edits = 0usize;
     // A cell rather than a `String`, because `holds_p99` re-measures on a breach,
@@ -1834,6 +1833,9 @@ fn unpaired_text_ratchet() {
 fn fingerprint_cost() {
     const STAT_FILES: usize = 1_000;
     const ROUNDS: usize = 20;
+    if !absolute_gates_apply("cargo test --release -p vigia-core --test budgets") {
+        return;
+    }
     let scratch = Scratch::large_diff("fingerprint-cost", STAT_FILES, 1);
     let paths: Vec<_> = (0..STAT_FILES)
         .map(|i| scratch.path_of(&format!("src/mod_{i}.rs")))
@@ -1842,7 +1844,7 @@ fn fingerprint_cost() {
         paths.iter().all(|path| vigia_core::fingerprints(path)),
         "a fixture file did not fingerprint"
     );
-    let (mut ours, mut std) = (Vec::new(), Vec::new());
+    let (mut ours, mut std) = (Samples::new(ROUNDS), Samples::new(ROUNDS));
     for _ in 0..ROUNDS {
         std.push(time(|| {
             for path in &paths {
@@ -1855,11 +1857,14 @@ fn fingerprint_cost() {
             }
         }));
     }
-    let per_file = |mut runs: Vec<Duration>| {
-        runs.sort();
-        runs[ROUNDS / 2].as_secs_f64() * 1e6 / STAT_FILES as f64
+    let per_file = |runs: &Samples| {
+        runs.percentile(0.5)
+            .expect("rounds were timed")
+            .as_secs_f64()
+            * 1e6
+            / STAT_FILES as f64
     };
-    let (ours, std) = (per_file(ours), per_file(std));
+    let (ours, std) = (per_file(&ours), per_file(&std));
     eprintln!(
         "fingerprint: {ours:.2} us per file p50, std's stat {std:.2} us, {:.2} times",
         ours / std

@@ -1,5 +1,5 @@
 //! A file's length and times on Windows, read through one handle that `std`
-//! opens and closes. `std` does not expose the change time (rust-lang/rust#121478).
+//! opens and closes. Stable `std` does not expose the change time.
 
 use std::fs::{File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
@@ -16,9 +16,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 use super::Fingerprint;
 
-/// The fingerprint of `path`, the link itself unless `follow`, or `None` when the
-/// file cannot be opened for its attributes.
-pub(super) fn fingerprint(path: &Path, follow: bool) -> Option<Fingerprint> {
+/// The fingerprint of `path`, the link itself unless `follow`: the open's error,
+/// or `None` when a read on the handle failed.
+pub(super) fn fingerprint(path: &Path, follow: bool) -> std::io::Result<Option<Fingerprint>> {
     let flags = if follow {
         FILE_FLAG_BACKUP_SEMANTICS
     } else {
@@ -28,10 +28,13 @@ pub(super) fn fingerprint(path: &Path, follow: bool) -> Option<Fingerprint> {
         .access_mode(FILE_READ_ATTRIBUTES)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         .custom_flags(flags)
-        .open(path)
-        .ok()?;
-    let basic: FILE_BASIC_INFO = info(&file, FileBasicInfo)?;
-    let standard: FILE_STANDARD_INFO = info(&file, FileStandardInfo)?;
+        .open(path)?;
+    Ok(read(&file))
+}
+
+fn read(file: &File) -> Option<Fingerprint> {
+    let basic: FILE_BASIC_INFO = info(file, FileBasicInfo)?;
+    let standard: FILE_STANDARD_INFO = info(file, FileStandardInfo)?;
     let mtime = time(basic.LastWriteTime)?;
     Some(Fingerprint {
         len: u64::try_from(standard.EndOfFile).ok()?,
@@ -58,21 +61,28 @@ fn info<T: Copy>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> Option<T> {
     let read = unsafe {
         GetFileInformationByHandleEx(file.as_raw_handle(), class, out.as_mut_ptr().cast(), size)
     };
-    // SAFETY: a non-zero return means the call wrote a whole `T`, and every bit
-    // pattern is valid for these plain integer structs.
+    // SAFETY: a non-zero return means the call wrote a whole `T`. Both structs
+    // are integers except `FILE_STANDARD_INFO`'s two `bool`s, which the kernel
+    // writes as 0 or 1.
     (read != 0).then(|| unsafe { out.assume_init() })
 }
 
 /// A Windows file time, in 100 ns ticks since 1601, or `None` for zero, which a
-/// file system without that time reports, and for a time before 1970.
-pub(super) fn time(ticks: i64) -> Option<SystemTime> {
+/// file system without that time reports.
+fn time(ticks: i64) -> Option<SystemTime> {
     const UNIX_FROM_1601: u64 = 116_444_736_000_000_000;
-    let since = u64::try_from(ticks)
-        .ok()
-        .filter(|&t| t != 0)?
-        .checked_sub(UNIX_FROM_1601)?;
-    let nanos = u32::try_from(since % 10_000_000).ok()? * 100;
-    SystemTime::UNIX_EPOCH.checked_add(Duration::new(since / 10_000_000, nanos))
+    let ticks = u64::try_from(ticks).ok().filter(|&t| t != 0)?;
+    if ticks >= UNIX_FROM_1601 {
+        SystemTime::UNIX_EPOCH.checked_add(span(ticks - UNIX_FROM_1601))
+    } else {
+        SystemTime::UNIX_EPOCH.checked_sub(span(UNIX_FROM_1601 - ticks))
+    }
+}
+
+/// `ticks` of 100 ns as a duration.
+fn span(ticks: u64) -> Duration {
+    let nanos = u32::try_from(ticks % 10_000_000).unwrap_or(0) * 100;
+    Duration::new(ticks / 10_000_000, nanos)
 }
 
 #[cfg(test)]
@@ -86,48 +96,65 @@ mod tests {
             None,
             "a file system with no such time reads as 1601"
         );
+        assert_eq!(time(-1), None);
         assert_eq!(time(116_444_736_000_000_000), Some(SystemTime::UNIX_EPOCH));
         assert_eq!(
             time(116_444_736_000_000_001),
             SystemTime::UNIX_EPOCH.checked_add(Duration::from_nanos(100))
         );
-        assert_eq!(time(1), None, "a time before 1970 converted");
-        assert_eq!(time(-1), None);
+        assert_eq!(
+            time(116_444_735_999_999_999),
+            SystemTime::UNIX_EPOCH.checked_sub(Duration::from_nanos(100)),
+            "a time before 1970 did not convert"
+        );
     }
 
     /// The handle and `std` agree on length and mtime, so a file that moves
-    /// between the two paths, locked and then not, reads as unchanged.
+    /// between the two paths, locked and then not, is read again at most once.
     #[test]
     fn matches_std() {
-        let dir = std::env::temp_dir().join(format!("vigia-stat-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "vigia-stat-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |since| since.as_nanos())
+        ));
         std::fs::create_dir_all(dir.join("sub")).expect("mkdir");
         std::fs::write(dir.join("file.rs"), "fn main() {}\n").expect("write");
-        let link = dir.join("link");
-        let mut paths = vec![dir.join("file.rs"), dir.join("sub")];
-        if std::os::windows::fs::symlink_file(dir.join("file.rs"), &link).is_ok() {
-            paths.push(link.clone());
-        }
-        let same = |print: Fingerprint, meta: std::fs::Metadata| {
-            let std = super::super::print_of(&meta).expect("std's fingerprint");
+        let (file_link, dir_link) = (dir.join("file-link"), dir.join("dir-link"));
+        let linked = std::os::windows::fs::symlink_file(dir.join("file.rs"), &file_link).is_ok()
+            && std::os::windows::fs::symlink_dir(dir.join("sub"), &dir_link).is_ok();
+        let same = |print: Option<Fingerprint>, meta: std::io::Result<std::fs::Metadata>| {
+            let std = super::super::print_of(&meta.expect("stat")).expect("std's fingerprint");
+            let print = print.expect("the handle path");
             (print.len, print.mtime) == (std.len, std.mtime)
         };
+        let mut paths = vec![dir.join("file.rs"), dir.join("sub")];
+        if linked {
+            paths.extend([file_link, dir_link]);
+        } else {
+            eprintln!("note: no symlinks here, so links are not compared");
+        }
         for path in &paths {
-            let print = fingerprint(path, false).expect("the handle path");
-            let meta = std::fs::symlink_metadata(path).expect("stat");
+            let print = fingerprint(path, false).expect("open");
             assert!(
-                same(print, meta),
+                same(print, std::fs::symlink_metadata(path)),
                 "{} reads differently through the handle",
                 path.display()
             );
-        }
-        if paths.contains(&link) {
-            let print = fingerprint(&link, true).expect("the followed handle path");
-            let meta = std::fs::metadata(&link).expect("stat");
+            let followed = fingerprint(path, true).expect("open");
             assert!(
-                same(print, meta),
-                "a followed link reads differently through the handle"
+                same(followed, std::fs::metadata(path)),
+                "{} reads differently through the handle when followed",
+                path.display()
             );
         }
+        assert!(
+            fingerprint(&dir.join("gone.rs"), false)
+                .is_err_and(|gone| gone.kind() == std::io::ErrorKind::NotFound),
+            "a missing file did not report not found"
+        );
 
         let held = dir.join("held.rs");
         std::fs::write(&held, "x").expect("write");
@@ -138,7 +165,7 @@ mod tests {
             .open(&held)
             .expect("hold");
         assert!(
-            fingerprint(&held, false).is_some(),
+            fingerprint(&held, false).is_ok_and(|print| print.is_some()),
             "a file held with no sharing did not open"
         );
         drop(lock);

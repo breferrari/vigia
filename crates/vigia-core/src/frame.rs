@@ -255,11 +255,7 @@ mod stat;
 
 /// Fingerprint a working-tree file, or `None` when it cannot be.
 pub(crate) fn fingerprint(path: &Path) -> Option<Fingerprint> {
-    #[cfg(windows)]
-    if let Some(print) = stat::fingerprint(path, false) {
-        return Some(print);
-    }
-    print_of(&std::fs::symlink_metadata(path).ok()?)
+    print_at(path, false)
 }
 
 /// Whether `path` fingerprints, for timing the call from a test.
@@ -270,11 +266,24 @@ pub fn fingerprints(path: &Path) -> bool {
 
 /// [`fingerprint`] of what a symlink points at.
 pub(crate) fn followed_print(path: &Path) -> Option<Fingerprint> {
+    print_at(path, true)
+}
+
+/// The fingerprint of `path`, or of what it links to when `follow`.
+fn print_at(path: &Path, follow: bool) -> Option<Fingerprint> {
     #[cfg(windows)]
-    if let Some(print) = stat::fingerprint(path, true) {
-        return Some(print);
+    match stat::fingerprint(path, follow) {
+        Ok(Some(print)) => return Some(print),
+        // `std` would only fail the same open again.
+        Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => return None,
+        _ => {}
     }
-    print_of(&std::fs::metadata(path).ok()?)
+    let meta = if follow {
+        std::fs::metadata(path)
+    } else {
+        std::fs::symlink_metadata(path)
+    };
+    print_of(&meta.ok()?)
 }
 
 fn print_of(meta: &std::fs::Metadata) -> Option<Fingerprint> {
@@ -290,8 +299,8 @@ fn print_of(meta: &std::fs::Metadata) -> Option<Fingerprint> {
             })
             .unwrap_or(mtime)
     };
-    // Windows reads its change time through `stat`, and comes here only when
-    // that cannot open the file.
+    // Windows reads its change time through a handle, and comes here only when
+    // it cannot open one.
     #[cfg(not(unix))]
     let changed = mtime;
     Some(Fingerprint {

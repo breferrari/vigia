@@ -64,6 +64,11 @@ syntect-upstream = { package = "syntect", version = "=5.3.0", default-features =
 name = "engine"
 harness = false
 
+[target.'cfg(windows)'.dependencies]
+# The change time `std` does not expose, read on a handle `std` opens: SPEC.md
+# section 6. 0.61 is already in the Windows graph through `gix-sec`.
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+
 # **Test-only, and that is the whole point of them being here.** `SPEC.md` §7's
 # absolute tier attributes a wall-clock overshoot to the host or to us by reading
 # thread CPU time beside it, and `std` exposes no CPU clock on any platform. These
@@ -71,11 +76,6 @@ harness = false
 # untouched and the purity gate (which walks `-e normal,build`) cannot see them.
 # Both are pure Rust bindings, so they would not breach §6's no-C-toolchain rule
 # even if they were normal.
-[target.'cfg(windows)'.dependencies]
-# The change time `std` does not expose, read on a handle `std` opens: SPEC.md
-# section 6. 0.61 is already in the Windows graph through `gix-sec`.
-windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
-
 [target.'cfg(unix)'.dev-dependencies]
 libc.workspace = true
 
