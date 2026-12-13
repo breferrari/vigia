@@ -3253,3 +3253,100 @@ fn frame_svgs_match() {
         }
     }
 }
+
+/// A scratch vendor tree holding `forks`, each `(dir, name, needs)`, and a
+/// registry holding `published`. Runs the fork check over them.
+#[cfg(unix)]
+fn forks_published(case: &str, forks: &[(&str, &str, &str)], published: &[&str]) -> (bool, String) {
+    let script = repo_root().join(".github/scripts/forks-published.sh");
+    let root = std::env::temp_dir().join(format!("vigia-forks-{}-{case}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let write = |path: PathBuf, text: String| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+    };
+    for (dir, name, needs) in forks {
+        let fork = root.join("vendor").join(dir);
+        std::fs::create_dir_all(fork.join("patches")).unwrap();
+        let base = name.strip_prefix("vigia-").unwrap_or(name);
+        write(
+            fork.join("PATCHES.md"),
+            format!("Base: `{base}` 1.0.0 from crates.io\n"),
+        );
+        let mut manifest = format!("[package]\nname = \"{name}\"\nversion = \"1.0.0\"\n");
+        if !needs.is_empty() {
+            manifest +=
+                &format!("\n[dependencies.dep]\npackage = \"{needs}\"\nversion = \"1.0.0\"\n");
+        }
+        write(fork.join("Cargo.toml"), manifest);
+    }
+    for name in published {
+        write(
+            root.join(format!("registry/crates/{name}/{name}-1.0.0.crate")),
+            String::new(),
+        );
+    }
+    let out = Command::new("sh")
+        .arg(&script)
+        .arg(&root)
+        .env(
+            "REGISTRY",
+            format!("file://{}", root.join("registry").display()),
+        )
+        .output()
+        .unwrap_or_else(|e| panic!("run {}: {e}", script.display()));
+    let _ = std::fs::remove_dir_all(&root);
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+/// The check names every missing fork, in the order to publish them.
+#[cfg(unix)]
+#[test]
+fn forks_published_check() {
+    let forks = [
+        ("c", "vigia-c", "vigia-b"),
+        ("a", "vigia-a", ""),
+        ("b", "vigia-b", "vigia-a"),
+        ("same", "same", ""),
+    ];
+    let (passed, said) = forks_published("missing", &forks, &["vigia-a"]);
+    assert!(!passed, "a missing fork passed the check: {said}");
+    let b = said.find("publish vigia-b 1.0.0 first").expect(&said);
+    let c = said.find("publish vigia-c 1.0.0 first").expect(&said);
+    assert!(
+        b < c,
+        "vigia-c needs vigia-b, so it is named after it: {said}"
+    );
+    assert!(
+        !said.contains("publish vigia-a") && !said.contains("publish same"),
+        "a published fork, or a [patch] under upstream's name, was refused: {said}"
+    );
+    let (passed, said) = forks_published("all", &forks, &["vigia-a", "vigia-b", "vigia-c"]);
+    assert!(
+        passed,
+        "every fork is published and the check refused: {said}"
+    );
+}
+
+/// The release runs the fork check before any step that writes.
+#[test]
+fn fork_check_runs_first() {
+    let bump = without_comments(&repo_file(".github/workflows/bump.yml"));
+    let step = step_block(&bump, "the forks are on crates.io");
+    assert!(
+        step.contains("sh .github/scripts/forks-published.sh"),
+        "bump.yml's fork step does not run the checked script: {step}"
+    );
+    let at = |name: &str| {
+        bump.find(&format!("- name: {name}"))
+            .unwrap_or_else(|| panic!("bump.yml has no step {name:?}"))
+    };
+    assert!(
+        at("the forks are on crates.io")
+            < at("the tokens can do what the release will ask of them"),
+        "the fork check runs after the token pre-flight, which writes a probe ref to the tap"
+    );
+}
