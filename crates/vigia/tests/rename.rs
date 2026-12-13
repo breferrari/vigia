@@ -443,17 +443,50 @@ fn listing_walks_large() {
     assert!(walked.walks <= 3, "one event walked: {walked:?}");
 }
 
+/// `count` small files under `old/`, committed and in the index but never in
+/// the worktree, so status reads each as deleted. One `git fast-import` stream:
+/// writing, adding and removing them took up to 70 s on Windows.
+fn committed_unseen(scratch: &Scratch, count: usize) {
+    use std::io::Write as _;
+    let branch = scratch.git(&["symbolic-ref", "HEAD"]);
+    let mut stream = format!(
+        "commit {}\ncommitter fixture <fixture@example.com> 0 +0000\ndata 7\ninitial\n",
+        branch.trim()
+    )
+    .into_bytes();
+    for n in 0..count {
+        let body = format!("{n} small\n");
+        write!(
+            stream,
+            "M 100644 inline old/{n:04}.txt\ndata {}\n{body}\n",
+            body.len()
+        )
+        .expect("a stream in memory");
+    }
+    let mut import = std::process::Command::new("git")
+        .args(["fast-import", "--quiet"])
+        .current_dir(scratch.root())
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("git fast-import");
+    import
+        .stdin
+        .take()
+        .expect("its stdin")
+        .write_all(&stream)
+        .expect("the stream");
+    assert!(
+        import.wait().expect("fast-import").success(),
+        "fast-import failed"
+    );
+    scratch.git(&["read-tree", "HEAD"]);
+}
+
 /// `removed` small files and `added` large ones: sizes git never pairs, so a
 /// walk only sizes them.
 fn unpairable(name: &str, removed: usize, added: usize) -> Scratch {
     let scratch = Scratch::new(name);
-    for n in 0..removed {
-        scratch.write(&format!("old/{n:04}.txt"), format!("{n} small\n"));
-    }
-    scratch.commit_all("initial");
-    for n in 0..removed {
-        scratch.remove(&format!("old/{n:04}.txt"));
-    }
+    committed_unseen(&scratch, removed);
     for n in 0..added {
         scratch.write(
             &format!("new/{n:04}.txt"),
