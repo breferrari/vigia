@@ -390,6 +390,8 @@ A `stat` on its own is not proof. The gap is the one git calls *racily clean*: `
 
 **`gix-dir` is not forked to list such a name.** Listing it, as git does, is `gix-dir`'s to fix, and the route there is a report upstream. *Ruled 2026-12-13, reader.* User-facing: none.
 
+**A folder that holds tracked files and cannot be entered is left out, as git leaves it out.** `gix-status` ends the whole walk at the first tracked file it cannot `lstat`, so one such folder would empty the pane. When the walk fails and the system refused access somewhere in the error's sources, the pane finds the outermost such folders by one `lstat` of a child of each folder the index names, stopping after `UNENTERABLE_SEARCH` folders (100,000), and walks again with each left out by a literal pathspec, `:(top,exclude,literal)<folder>`, so it is taken from the root wherever the pane started, and a folder named `*` is only itself. The staged list compares the index with `HEAD` and never enters the folder, so a staged change inside it still lists. One alert per folder says `'<folder>/' could not be read: permission denied`, as git warns of it. The folders stay left out, at one walk a frame, until the watch sees an entry move, as above. *Ruled 2026-12-13, session* ([#874](https://github.com/breferrari/vigia/issues/874)). User-facing: a folder in the worktree that cannot be entered no longer empties the pane; everything outside it still shows, and an alert names the folder.
+
 ## 7. Testing
 
 

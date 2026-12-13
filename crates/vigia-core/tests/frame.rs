@@ -1640,3 +1640,180 @@ fn broken_index() {
         "a broken index is blamed on untracked files"
     );
 }
+
+/// Each name changes permissions on drop, so a failed assert leaves a scratch
+/// directory the cleanup can remove.
+#[cfg(unix)]
+struct Locked(Vec<std::path::PathBuf>);
+
+#[cfg(unix)]
+impl Locked {
+    /// Inner folders first, since an outer one locked first cannot be entered.
+    fn new(root: &std::path::Path, names: &[&std::ffi::OsStr]) -> Option<Self> {
+        use std::os::unix::fs::PermissionsExt;
+        let mut locked = Self(Vec::new());
+        for name in names {
+            let dir = root.join(name);
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+            locked.0.push(dir);
+        }
+        // Root reads through any mode, so there is nothing to test.
+        locked
+            .0
+            .iter()
+            .all(|dir| std::fs::read_dir(dir).is_err())
+            .then_some(locked)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Locked {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        for dir in self.0.iter().rev() {
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+}
+
+/// The frame's paths, sorted.
+#[cfg(unix)]
+fn listed(frame: &vigia_core::Frame<'_>) -> Vec<String> {
+    let mut listed: Vec<String> = frame.files().iter().map(|c| c.path.clone()).collect();
+    listed.sort_unstable();
+    listed
+}
+
+#[cfg(unix)]
+#[test]
+fn unenterable_folder() {
+    let scratch = Scratch::new("frame-unenterable");
+    for name in [
+        "top.rs",
+        "secret/kept.rs",
+        "secret/staged.rs",
+        "secret/inner/z.rs",
+        "deep/a/b/c/inner.rs",
+        "deep/a/b/c/x/y.rs",
+    ] {
+        scratch.write(name, "one\n");
+    }
+    scratch.commit_all("one");
+    scratch.write("top.rs", "one\ntwo\n");
+    scratch.write("secret/kept.rs", "one\ntwo\n");
+    scratch.write("secret/staged.rs", "one\nthree\n");
+    scratch.git(&["add", "secret/staged.rs"]);
+    scratch.write("deep/a/b/c/inner.rs", "one\ntwo\n");
+    let Some(locked) = Locked::new(
+        scratch.root(),
+        &[
+            "secret/inner".as_ref(),
+            "secret".as_ref(),
+            "deep/a/b/c".as_ref(),
+        ],
+    ) else {
+        eprintln!("unenterable_folder: skipped, a folder with no access is still readable");
+        return;
+    };
+
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.show_staged(true);
+    worktree.retry_untracked();
+    let before = worktree.status_walks();
+    frame
+        .advance()
+        .expect("one folder that cannot be entered takes the whole frame down");
+    let walks = worktree.status_walks() - before;
+    assert_eq!(
+        listed(&frame),
+        ["secret/staged.rs", "top.rs"],
+        "not what git lists"
+    );
+    for index in 0..frame.files().len() {
+        frame
+            .diff(index)
+            .expect("a listed file's diff fails the frame");
+    }
+    assert_eq!(
+        *worktree.unreadable(),
+        ["deep/a/b/c", "secret"],
+        "the folders are not each named once, outermost"
+    );
+    // The failed walk and the one with the folders left out; the staged walk is not counted.
+    assert_eq!(walks, 2, "the failing frame walks other than twice");
+
+    let before = worktree.status_walks();
+    frame.advance().expect("advance");
+    assert_eq!(
+        worktree.status_walks() - before,
+        1,
+        "a frame with no entry moved walks again in full"
+    );
+    assert_eq!(
+        worktree.unreadable().len(),
+        2,
+        "the alert's cause is dropped"
+    );
+
+    drop(locked);
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert!(
+        worktree.unreadable().is_empty(),
+        "a clean walk does not clear it"
+    );
+    assert_eq!(
+        listed(&frame),
+        [
+            "deep/a/b/c/inner.rs",
+            "secret/kept.rs",
+            "secret/staged.rs",
+            "top.rs"
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unenterable_names() {
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = Scratch::new("frame-unenterable-names");
+    let mut locked: Vec<&std::ffi::OsStr> = vec!["*".as_ref(), "a[b]".as_ref(), ":x".as_ref()];
+    // Linux takes any bytes in a name; macOS refuses a name that is not UTF-8.
+    if cfg!(target_os = "linux") {
+        locked.push(std::ffi::OsStr::from_bytes(b"n\xff"));
+    }
+    for dir in locked.iter().copied().chain(["ab".as_ref()]) {
+        let dir = scratch.root().join(dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(dir.join("f.rs"), "one\n").expect("write");
+    }
+    scratch.write("top.rs", "one\n");
+    scratch.commit_all("one");
+    for dir in locked.iter().copied().chain(["ab".as_ref()]) {
+        std::fs::write(scratch.root().join(dir).join("f.rs"), "one\ntwo\n").expect("write");
+    }
+    scratch.write("top.rs", "one\ntwo\n");
+    let Some(_locked) = Locked::new(scratch.root(), &locked) else {
+        eprintln!("unenterable_names: skipped, a folder with no access is still readable");
+        return;
+    };
+
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    worktree.retry_untracked();
+    frame
+        .advance()
+        .expect("a folder that cannot be entered takes the whole frame down");
+    assert_eq!(
+        listed(&frame),
+        ["ab/f.rs", "top.rs"],
+        "a folder's name was read as a pattern"
+    );
+    assert_eq!(
+        worktree.unreadable().len(),
+        locked.len(),
+        "not every folder is named"
+    );
+}

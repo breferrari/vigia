@@ -73,6 +73,9 @@ pub struct Worktree {
     untracked_lost: RefCell<Option<std::sync::Arc<str>>>,
     /// Whether the next walk tries untracked files again after leaving them out.
     untracked_retry: Cell<bool>,
+    /// Folders holding tracked files that the last walk left out because they
+    /// could not be entered.
+    unreadable: RefCell<LeftOut>,
     /// LFS files compared with their local object.
     lfs_compares: Cell<u64>,
     /// Stored blobs read to learn whether they are LFS pointers.
@@ -266,6 +269,7 @@ impl Worktree {
             deleted: Cell::new(false),
             untracked_lost: RefCell::new(None),
             untracked_retry: Cell::new(false),
+            unreadable: RefCell::default(),
             lfs_compares: Cell::new(0),
             lfs_blob_reads: Cell::new(0),
             lfs_verdicts: RefCell::new(HashMap::new()),
@@ -540,7 +544,7 @@ impl Worktree {
         // No fallback: a stream cannot be taken again once read from. The pane
         // always tracks renames, so only library callers come this way.
         if !track_renames {
-            return Ok(Inner::Streamed(self.walk(Walk::Streamed, true)?));
+            return Ok(Inner::Streamed(self.walk(Walk::Streamed, true, &[])?));
         }
         if !self.deleted.get()
             && let Ok(plain) = self.drained(Walk::Sorted)
@@ -562,20 +566,104 @@ impl Worktree {
     /// `walk`, drained. A walk that fails is taken again without untracked files,
     /// so one bad directory entry costs the untracked list rather than the pane.
     /// `gix` gives the failure no type of its own, so any failure takes that path.
+    ///
+    /// A walk refused by a folder that holds tracked files and cannot be entered
+    /// is taken again with that folder left out, as git leaves it out.
     fn drained(&self, walk: Walk) -> Result<Vec<FileChange>> {
-        // Until an entry moves, the name that failed the walk is still there, and
-        // a second walk would only fail again.
-        if self.untracked_lost.borrow().is_some() && !self.untracked_retry.replace(false) {
-            return Inner::Streamed(self.walk(walk, false)?).collect();
+        // Until an entry moves, what failed the walk is still there, and a
+        // second walk would only fail again. A retry asked before this walk is
+        // spent by it.
+        let retry = self.untracked_retry.replace(false);
+        if !retry
+            && (self.untracked_lost.borrow().is_some()
+                || !self.unreadable.borrow().folders.is_empty())
+        {
+            let untracked = self.untracked_lost.borrow().is_none();
+            let left_out = self.unreadable.borrow();
+            return Inner::Streamed(self.walk(walk, untracked, &left_out.folders)?).collect();
         }
-        // A retry asked before this walk is spent by it.
-        self.untracked_retry.set(false);
-        let (changes, lost) =
-            fall_back(|untracked| Inner::Streamed(self.walk(walk, untracked)?).collect());
+        let mut left_out = Vec::new();
+        let mut searched = false;
+        let (changes, lost) = fall_back(|untracked| {
+            match Inner::Streamed(self.walk(walk, untracked, &left_out)?).collect() {
+                // Either walk can meet the folder first: the two halves of a
+                // walk run on their own threads.
+                Err(failed) if !searched && denied(&failed) => {
+                    searched = true;
+                    left_out = self.unenterable();
+                    if left_out.is_empty() {
+                        return Err(failed);
+                    }
+                    Inner::Streamed(self.walk(walk, untracked, &left_out)?).collect()
+                }
+                walked => walked,
+            }
+        });
         *self.untracked_lost.borrow_mut() = lost;
+        *self.unreadable.borrow_mut() = LeftOut::new(if changes.is_ok() {
+            left_out
+        } else {
+            Vec::new()
+        });
         changes
     }
 
+    /// The outermost folders holding tracked files that cannot be entered, found
+    /// by one `lstat` of a child of each folder the index names.
+    /// Empty past [`UNENTERABLE_SEARCH`] folders.
+    fn unenterable(&self) -> Vec<BString> {
+        let repo = self.repo();
+        let Ok(index) = repo.index_or_empty() else {
+            return Vec::new();
+        };
+        // Sorted as bytes, so a folder comes before every folder inside it.
+        let mut folders = std::collections::BTreeMap::<&gix::bstr::BStr, &gix::bstr::BStr>::new();
+        for entry in index.entries() {
+            let path = entry.path(&index);
+            for at in path.find_iter(b"/") {
+                // The folder's own child, so a folder deeper down that cannot be
+                // entered is not taken for this one.
+                let child = path[at + 1..]
+                    .find_byte(b'/')
+                    .map_or(path.len(), |n| at + 1 + n);
+                folders
+                    .entry(path[..at].as_bstr())
+                    .or_insert(path[..child].as_bstr());
+                if folders.len() > UNENTERABLE_SEARCH {
+                    return Vec::new();
+                }
+            }
+        }
+        let mut found: Vec<BString> = Vec::new();
+        for (folder, inside) in folders {
+            let under = |outer: &BString| {
+                folder
+                    .strip_prefix(outer.as_slice())
+                    .is_some_and(|rest| rest.starts_with(b"/"))
+            };
+            if found.iter().any(under) {
+                continue;
+            }
+            let Ok(inside) = gix::path::from_byte_slice(inside) else {
+                continue;
+            };
+            if std::fs::symlink_metadata(self.workdir.join(inside))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+            {
+                found.push(folder.to_owned());
+            }
+        }
+        found
+    }
+
+    /// Folders holding tracked files that the last walk left out because they
+    /// could not be entered, as git names them.
+    #[must_use]
+    pub fn unreadable(&self) -> Ref<'_, [String]> {
+        Ref::map(self.unreadable.borrow(), |left_out| {
+            left_out.names.as_slice()
+        })
+    }
     /// Let the next walk try untracked files again, after an entry moved or had
     /// its metadata changed.
     pub fn retry_untracked(&self) {
@@ -588,7 +676,12 @@ impl Worktree {
         self.untracked_lost.borrow().clone()
     }
 
-    fn walk(&self, walk: Walk, untracked: bool) -> Result<gix::status::index_worktree::Iter> {
+    fn walk(
+        &self,
+        walk: Walk,
+        untracked: bool,
+        left_out: &[BString],
+    ) -> Result<gix::status::index_worktree::Iter> {
         use gix::status::plumbing::index_as_worktree_with_renames::Sorting;
         self.status_walks.update(|n| n + 1);
         self.status
@@ -607,7 +700,13 @@ impl Worktree {
             })
             // Sorts too, which is what makes `Sorted` the same order.
             .index_worktree_rewrites((walk == Walk::Renames).then(exact_rewrites))
-            .into_index_worktree_iter(Vec::<BString>::new())
+            // From the root, not the folder the pane started in, and literal, so a
+            // folder named `*` or `a[b]` is only itself.
+            .into_index_worktree_iter(left_out.iter().map(|folder| {
+                let mut spec = BString::from(":(top,exclude,literal)");
+                spec.extend_from_slice(folder);
+                spec
+            }))
             .map_err(|e| Error::Status(Box::new(e)))
     }
 
@@ -2466,6 +2565,41 @@ fn fall_back<T>(
             Err(again) => (Err(again), None),
         },
     }
+}
+
+/// Folders a walk leaves out, as the pathspec takes them and as they are shown.
+#[derive(Default)]
+struct LeftOut {
+    folders: Vec<BString>,
+    names: Vec<String>,
+}
+
+impl LeftOut {
+    fn new(folders: Vec<BString>) -> Self {
+        let names = folders
+            .iter()
+            .map(|f| f.to_str_lossy().into_owned())
+            .collect();
+        Self { folders, names }
+    }
+}
+
+/// Folders the index names past which [`Worktree::unenterable`] stops looking.
+const UNENTERABLE_SEARCH: usize = 100_000;
+
+/// Whether `failed` came of the system refusing access to a path.
+fn denied(failed: &Error) -> bool {
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(failed);
+    while let Some(error) = cause {
+        if error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+        {
+            return true;
+        }
+        cause = error.source();
+    }
+    false
 }
 
 /// Which status walk to take over the working tree.

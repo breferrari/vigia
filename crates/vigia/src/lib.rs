@@ -176,6 +176,12 @@ const STALE: std::time::Duration = std::time::Duration::from_millis(500);
 /// How long the first frame has to reach the terminal before the picture query.
 const QUERY_DRAIN: std::time::Duration = std::time::Duration::from_millis(500);
 
+/// The alert for a folder the walk left out because it could not be entered,
+/// worded as git warns of it.
+fn unreadable_alert(folder: &str) -> String {
+    format!("'{folder}/' could not be read: permission denied")
+}
+
 /// What the terminal writer tells this shell, wired to its wake channel.
 fn writer_wakes(tx: &Sender<Wake>) -> writer::Wakes {
     let (cells, lost) = (tx.clone(), tx.clone());
@@ -465,6 +471,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         config_watch: None,
         config_armed: false,
         untracked_said: None,
+        unreadable_said: Vec::new(),
         config_stale: false,
         hider: None,
         update_asked: false,
@@ -1309,6 +1316,8 @@ struct Shell {
     config_stale: bool,
     /// Why untracked files were last left out, as last said.
     untracked_said: Option<std::sync::Arc<str>>,
+    /// The folders last said to be left out because they could not be entered.
+    unreadable_said: Vec<String>,
     /// What tells the tree's watch the `hide` pattern changed, once it is armed.
     hider: Option<vigia_core::Hider>,
     /// Whether the registry has been asked for a newer version since launch.
@@ -2526,6 +2535,13 @@ impl Shell {
                 );
             }
             self.untracked_said = lost;
+        }
+        if *worktree.unreadable() != *self.unreadable_said {
+            let unreadable = worktree.unreadable().to_vec();
+            let said = std::mem::replace(&mut self.unreadable_said, unreadable.clone());
+            for folder in unreadable.iter().filter(|f| !said.contains(f)) {
+                self.say(unreadable_alert(folder), Voice::Alert, now);
+            }
         }
         self.paint(frame, worktree, aside, now)?;
         if self.app.owes_repaint() {
@@ -3786,6 +3802,14 @@ mod tests {
                  is put in a mode the pane cannot show them"
             );
         }
+    }
+
+    #[test]
+    fn unreadable_words() {
+        assert_eq!(
+            super::unreadable_alert("deep/a"),
+            "'deep/a/' could not be read: permission denied"
+        );
     }
 
     /// An announcement outlasts a receipt, and the one place a notice is armed
