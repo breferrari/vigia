@@ -9,7 +9,7 @@ use crate::change::{ChangeKind, FileChange, Origin, PathKey, Side};
 use crate::error::{Error, Result};
 use crate::filter::Filter;
 use crate::frame::{Fingerprint, Frame, config_moved, followed_print, settled};
-use crate::git;
+use crate::git::{self, Walk};
 use crate::hidden::Hidden;
 use crate::hunk::{self, FileDiff, Text};
 use crate::picture::{self, Format, ImageSide, Picture, Source, Sources};
@@ -2707,7 +2707,7 @@ impl Worktree {
         };
         // `reload` replaces the repository only once the open succeeds, and the
         // walk's copy only once its drivers are gone.
-        if repo.reload().is_ok() {
+        if git::reload(&mut repo).is_ok() {
             // A copy that cannot be stripped keeps the last one, which has no
             // drivers either.
             if let Ok(bare) = git::without_drivers(&repo) {
@@ -3040,17 +3040,6 @@ fn denied(failed: &Error) -> bool {
         cause = error.source();
     }
     false
-}
-
-/// Which status walk to take over the working tree.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Walk {
-    /// As the threads finish, so the first change arrives first.
-    Streamed,
-    /// Buffered and in path order, without rename tracking.
-    Sorted,
-    /// With rename tracking, which sorts as well.
-    Renames,
 }
 
 /// Which comparison is being walked.

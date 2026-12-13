@@ -7,7 +7,24 @@ use std::path::Path;
 use gix::bstr::BString;
 
 use crate::error::{Error, Result};
-use crate::worktree::Walk;
+
+/// Which status walk to take over the working tree.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Walk {
+    /// As the threads finish, so the first change arrives first.
+    Streamed,
+    /// Buffered and in path order, without rename tracking.
+    Sorted,
+    /// With rename tracking, which sorts as well.
+    Renames,
+}
+
+/// `repo` opened again from disk, replaced only once the open succeeds.
+///
+/// Depends on: a failed reload leaving `repo` as it was.
+pub(crate) fn reload(repo: &mut gix::Repository) -> gix::Result<&mut gix::Repository> {
+    repo.reload()
+}
 
 /// The repository holding `path`, searched upward as git does.
 ///
@@ -19,7 +36,8 @@ pub(crate) fn discover(path: impl AsRef<Path>) -> gix::Result<gix::Repository> {
 
 /// The repository at `git_dir`, for a thread that holds no handle of its own.
 ///
-/// Depends on: opening being cheap enough to do once per read off the frame.
+/// Depends on: a common dir or a linked worktree's git dir opening as the
+/// repository it belongs to.
 pub(crate) fn open(git_dir: impl Into<std::path::PathBuf>) -> gix::Result<gix::Repository> {
     gix::open(git_dir)
 }
@@ -27,9 +45,10 @@ pub(crate) fn open(git_dir: impl Into<std::path::PathBuf>) -> gix::Result<gix::R
 /// The working tree against the index: the status walk the frame streams.
 ///
 /// Depends on: untracked files listed one by one, not collapsed to a folder;
-/// `Sorting::ByPathCaseSensitive` giving path order; exact rewrites pairing
-/// only identical content; an `exclude,literal` pathspec keeping a path out of
-/// the walk without failing it; and the iterator ending its walk when dropped.
+/// `Sorting::ByPathCaseSensitive` giving path order, and rename tracking
+/// sorting too; an `exclude,literal` pathspec keeping a path out of the walk
+/// without failing it; and dropping the iterator interrupting its threads,
+/// without joining them, which needs gix's `parallel` feature.
 pub(crate) fn status_walk(
     status: &gix::Repository,
     walk: Walk,
@@ -75,8 +94,8 @@ pub(crate) fn read_dir_errors(iter: &mut gix::status::index_worktree::Iter) -> u
 
 /// The tree `tree` against `index`: the staged run's walk.
 ///
-/// Depends on: the callback seeing each change once, and `TrackRenames::Given`
-/// using exactly the rewrites passed.
+/// Depends on: no pathspec meaning the whole index, the callback seeing each
+/// change once, and `TrackRenames::Given` using exactly the rewrites passed.
 pub(crate) fn tree_index_status(
     repo: &gix::Repository,
     tree: &gix::oid,
@@ -93,6 +112,9 @@ pub(crate) fn tree_index_status(
 
 /// `gix`'s rename tracking for identical content only, so that git's rule, in
 /// [`crate::rename`], scores every other pair.
+///
+/// Depends on: `percentage: None` pairing identical content only, and the
+/// default leaving copies untracked.
 pub(crate) fn exact_rewrites() -> gix::diff::Rewrites {
     gix::diff::Rewrites {
         percentage: None,
@@ -102,8 +124,8 @@ pub(crate) fn exact_rewrites() -> gix::diff::Rewrites {
 
 /// `repo` with every `filter` section removed from its configuration.
 ///
-/// Depends on: a status walk on this clone never running a filter driver, as
-/// SPEC §6 rules them out.
+/// Depends on: an edit to the clone's configuration leaving `repo`'s alone, and
+/// a status walk on the clone running no filter driver.
 pub(crate) fn without_drivers(repo: &gix::Repository) -> Result<gix::Repository> {
     let mut bare = repo.clone();
     let mut config = bare.config_snapshot_mut();
