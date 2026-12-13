@@ -641,7 +641,7 @@ impl Store {
         let backend = arm(
             &[target],
             mode,
-            move |path| dirs.iter().any(|dir| concerns(dir, path)),
+            move |path, _| dirs.iter().any(|dir| concerns(dir, path)),
             changed,
         )?;
         Ok(Some(StoreWatch { _backend: backend }))

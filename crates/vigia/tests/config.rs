@@ -1552,3 +1552,25 @@ fn reload_refused_key() {
         "a key the pane refused was not offered again"
     );
 }
+
+#[test]
+fn watch_alert_once() {
+    // A watch that cannot be armed is said once per cause, however often it is
+    // tried again, and a watch that arms clears it.
+    let mut file = config::Watched::new(Config::default());
+    let limit = || Err("too many watches".to_owned());
+    assert_eq!(
+        file.armed(limit()).as_deref(),
+        Some("not watching the config file: too many watches")
+    );
+    assert_eq!(file.armed(limit()), None, "the same cause was said again");
+    assert!(
+        file.armed(Err("gone".to_owned())).is_some(),
+        "a new cause was not said"
+    );
+    assert_eq!(file.armed(Ok(())), None);
+    assert!(
+        file.armed(Err("gone".to_owned())).is_some(),
+        "a cause after a watch that armed was not said"
+    );
+}
