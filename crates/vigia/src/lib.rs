@@ -1183,7 +1183,7 @@ struct Shell {
     config_path: Option<PathBuf>,
     /// Why the last change in the menu was not saved, once said. A save clears it.
     unsaved: Option<config::Refusal>,
-    /// Whether this session has asked the registry for a newer version.
+    /// Whether the registry has been asked for a newer version since launch.
     update_asked: bool,
     /// What the terminal answered, for a protocol changed in the menu to be found from.
     answer: pictures::Answer,
