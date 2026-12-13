@@ -85,6 +85,59 @@ fn the_watcher_sleeps_until_something_actually_changes() {
     );
 }
 
+/// A folder the watch cannot enter costs that folder only: the rest of the tree
+/// still ticks. On Linux, notify 8 gave up the whole watch for it.
+#[cfg(unix)]
+#[test]
+fn unreadable_folder_watch() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("watch-unreadable-folder");
+    scratch.write("a.txt", "x\n");
+    scratch.write("secret/b.txt", "x\n");
+    scratch.commit_all("initial");
+    let scratch = scratch.settled();
+    let secret = scratch.path_of("secret");
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    struct Restore(std::path::PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+    let _restore = Restore(secret.clone());
+    if std::fs::read_dir(&secret).is_ok() {
+        eprintln!("skipped: the folder is still readable, as it is for root");
+        return;
+    }
+    let worktree = scratch.worktree();
+    let mut watcher = worktree
+        .watch(WatchOptions::default())
+        .expect("a folder the watch cannot enter stopped the whole watch");
+    let target = scratch.path_of("a.txt");
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(DELAY);
+        std::fs::write(&target, "y\n").expect("write from the other thread");
+    });
+    // The chmod can still arrive after the watch is armed, as a tick naming nothing.
+    let deadline = Instant::now() + SETTLE;
+    let mut seen = Vec::new();
+    while Instant::now() < deadline {
+        let Some(tick) = tick_within(&mut watcher, deadline - Instant::now()) else {
+            break;
+        };
+        if tick.paths.iter().any(|path| path == "a.txt") {
+            seen.clear();
+            break;
+        }
+        seen.push(tick.paths);
+    }
+    writer.join().expect("writer thread");
+    assert!(
+        seen.is_empty() && Instant::now() < deadline,
+        "a write beside a folder the watch cannot enter produced no tick; ticks seen: {seen:?}"
+    );
+}
+
 #[test]
 fn an_idle_worktree_produces_no_tick_and_accepts_nothing() {
     let scratch = committed_scratch("watch-idle");
