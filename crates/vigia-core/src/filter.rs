@@ -21,14 +21,14 @@ pub(crate) struct Filter {
 }
 
 /// A path's `diff` attribute.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Diff {
     /// `diff`: diff it as text.
     Set,
     /// `-diff`, or `binary`: never as text.
     Unset,
-    /// `diff=<driver>`: as text, through a driver.
-    Driver,
+    /// `diff=<driver>`: as the driver's config says.
+    Driver(String),
 }
 
 impl Filter {
@@ -91,7 +91,9 @@ impl Filter {
                 ("filter", gix::attrs::StateRef::Value(name)) => cleaned = name.as_bstr() == "lfs",
                 ("diff", gix::attrs::StateRef::Unset) => diff = Some(Diff::Unset),
                 ("diff", gix::attrs::StateRef::Set) => diff = Some(Diff::Set),
-                ("diff", gix::attrs::StateRef::Value(_)) => diff = Some(Diff::Driver),
+                ("diff", gix::attrs::StateRef::Value(name)) => {
+                    diff = Some(Diff::Driver(name.as_bstr().to_string()));
+                }
                 _ => {}
             }
         }

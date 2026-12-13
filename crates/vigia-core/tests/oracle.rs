@@ -47,11 +47,12 @@ const BASE: usize = 9;
 const BINARY: usize = 5;
 
 /// The attribute rules a case can write, the last removing the file.
-const RULES: [&str; 5] = [
+const RULES: [&str; 6] = [
     "*.bin binary\n",
     "*.md -diff\n",
     "*.txt text eol=crlf\n",
     "*.dat diff\n",
+    "*.dat diff=foo\n",
     "",
 ];
 
@@ -773,6 +774,23 @@ fn oracle_set_diff() {
     run(
         &[
             Op::Attributes { rule: 3 },
+            Op::MoveBinary {
+                to: 15,
+                keep: 12,
+                seed: 0,
+            },
+        ],
+        false,
+    );
+}
+
+#[test]
+fn oracle_driver_bytes() {
+    // A binary file moved onto a path whose driver sets no `binary`: git checks
+    // the bytes on both sides.
+    run(
+        &[
+            Op::Attributes { rule: 4 },
             Op::MoveBinary {
                 to: 15,
                 keep: 12,
