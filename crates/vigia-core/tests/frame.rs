@@ -191,6 +191,89 @@ fn a_same_length_edit_is_noticed() {
     assert_same(&after, &fresh(&worktree), "after a same-length edit");
 }
 
+/// Runs `edit` on `rela`, then puts its modification time back, as `cp -p`,
+/// `rsync -t` and `touch -r` do.
+fn mtime_restored(scratch: &Scratch, rela: &str, edit: impl FnOnce()) {
+    let path = scratch.path_of(rela);
+    let before = std::fs::metadata(&path)
+        .and_then(|meta| meta.modified())
+        .expect("the mtime");
+    edit();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|file| file.set_modified(before))
+        .expect("restore the mtime");
+}
+
+/// Settles a frame, edits [`FIRST`] with its mtime restored, and returns the
+/// diffs from before and after with a fresh computation.
+fn restored_edit(name: &str, same_length: bool) -> [Vec<FileDiff>; 3] {
+    let scratch = Scratch::large_diff(name, FILES, LINES);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    settle(&mut frame);
+    let before = diffs(&mut frame);
+    let len = |scratch: &Scratch| {
+        std::fs::metadata(scratch.path_of(FIRST))
+            .expect("stat")
+            .len()
+    };
+    let len_before = len(&scratch);
+    mtime_restored(&scratch, FIRST, || {
+        if same_length {
+            scratch.scribble_line(FIRST, 3, '@');
+        } else {
+            scratch.edit_line(FIRST, 3, "a line longer than any the fixture writes");
+        }
+    });
+    assert_eq!(
+        len(&scratch) == len_before,
+        same_length,
+        "the edit's length is not what this test claims"
+    );
+    let after = diffs(&mut frame);
+    [before, after, fresh(&worktree)]
+}
+
+#[test]
+fn restored_mtime_same_length() {
+    let [before, after, fresh] = restored_edit("frame-restored-same", true);
+    if cfg!(windows) {
+        // Stable std exposes no change time on Windows, and git there takes its
+        // ctime from the creation time, so neither sees this write.
+        assert_eq!(
+            after, before,
+            "a same-length write with its mtime restored was noticed on Windows: \
+             the Windows half of #16 landed, so assert the fresh diff here"
+        );
+    } else {
+        assert!(
+            before != after,
+            "a same-length write with its mtime restored was reused as if nothing changed"
+        );
+        assert_same(
+            &after,
+            &fresh,
+            "after a same-length write with its mtime restored",
+        );
+    }
+}
+
+#[test]
+fn restored_mtime_new_length() {
+    let [before, after, fresh] = restored_edit("frame-restored-length", false);
+    assert!(
+        before != after,
+        "a length change with its mtime restored was reused as if nothing changed"
+    );
+    assert_same(
+        &after,
+        &fresh,
+        "after a length change with its mtime restored",
+    );
+}
+
 #[test]
 fn an_idle_frame_recomputes_nothing() {
     let scratch = Scratch::large_diff("frame-idle", FILES, LINES);
