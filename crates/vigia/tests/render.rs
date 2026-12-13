@@ -1753,12 +1753,6 @@ fn a_nameless_worktree_draws_no_separator_with_nothing_on_its_left() {
         ("ideographic space", "\u{3000}"),
         ("tab", "\t"),
         ("space then zero-width", " \u{200B}"),
-        // The fourth class, and the one no width measurement can catch: these
-        // report a column each and `trim` keeps them, but `ratatui` drops any
-        // grapheme containing a control before it reaches a cell, so the name
-        // measures nonzero and draws nothing.
-        ("escape", "\u{001B}"),
-        ("bell", "\u{0007}"),
     ];
 
     for (label, name) in names {
@@ -1792,6 +1786,63 @@ fn a_nameless_worktree_draws_no_separator_with_nothing_on_its_left() {
             "a {label} worktree name drew the count at only {saw_the_count} of \
              120 widths, so the guard is dropping the fact rather than the \
              separator"
+        );
+    }
+}
+
+#[test]
+fn worktree_name_cut() {
+    // The name draws as a content row does: a control character draws as `·`,
+    // and trailing whitespace is kept, so the mark says only what was lost.
+    let view = one_file();
+    let names = [
+        ("trailing spaces", "vigia  ", "vigia  "),
+        ("escapes", "\u{1b}\u{1b}\u{1b}\u{1b}vigia", "····vigia"),
+        ("bell only", "\u{7}", "·"),
+    ];
+    for (label, name, drawn) in names {
+        let named = Chrome {
+            menu: None,
+            pressed: None,
+            gripped: None,
+            scrolling: None,
+            worktree: name.to_owned(),
+            ..chrome()
+        };
+        for width in 1..=40u16 {
+            let header = row_text(&screen(width, 8, &view, &named), 0);
+            let shown = header.trim_start();
+            // The name leads the header, so what it shows is a prefix of `drawn`,
+            // and `›` follows it only when part of `drawn` is missing.
+            let kept: String = shown
+                .chars()
+                .zip(drawn.chars())
+                .take_while(|(a, b)| a == b)
+                .map(|(a, _)| a)
+                .collect();
+            if kept.is_empty() {
+                continue;
+            }
+            let after = shown[kept.len()..].chars().next();
+            if kept == drawn {
+                assert_ne!(
+                    after,
+                    Some('›'),
+                    "at {width} columns the whole {label} name {drawn:?} drew, \
+                     and was still marked as cut: {header:?}"
+                );
+            } else if after == Some('›') {
+                assert!(
+                    drawn.starts_with(&kept),
+                    "at {width} columns the {label} name was marked as cut \
+                     after {kept:?}: {header:?}"
+                );
+            }
+        }
+        let wide = row_text(&screen(80, 8, &view, &named), 0);
+        assert!(
+            wide.trim_start().starts_with(drawn),
+            "at 80 columns the {label} name does not draw as {drawn:?}: {wide:?}"
         );
     }
 }
@@ -6155,7 +6206,7 @@ fn a_nameless_worktree_on_a_branch_draws_no_leading_separator() {
     // The seam the separator's guard exists against, reached from a new direction.
     let view = a_list_of(3, 3, 0);
     let mut narrowed = false;
-    for worktree in ["", " ", "\u{200b}", "\u{7}"] {
+    for worktree in ["", " ", "\u{200b}"] {
         let chrome = Chrome {
             menu: None,
             worktree: worktree.to_owned(),

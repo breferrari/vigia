@@ -845,11 +845,11 @@ fn header_left(chrome: &Chrome, view: &View) -> Vec<(String, Option<usize>)> {
     // The branch is drawn always, rather than on the empty state alone.
     let named = branch.map(str::trim).filter(|branch| !branch.is_empty());
 
+    let shown = worktree_name(worktree);
     // Measured rather than tested for emptiness: a worktree called `a zero-width
     // space` is a non-empty string that draws nothing, and joining it would lead
     // the pane with a separator that has nothing on its left to join.
-    let visible = worktree.trim().replace(|c: char| c.is_control(), "");
-    let name = (width_of(&visible) != 0).then_some(worktree);
+    let name = (width_of(shown.trim()) != 0).then_some(shown.as_str());
     // Widest first, dropping one fact per rung in the order §11.1 rules: rightmost
     // first, because each qualifies the one before it, then the branch, then the
     // name, which B3's empty state leans on to say which repository this is.
@@ -6192,6 +6192,11 @@ struct Printed {
 fn walk_of(room: usize) -> u64 {
     room.saturating_mul(CHARS_PER_COLUMN)
         .saturating_add(TAB_STOP) as u64
+}
+
+/// A worktree's name as a content row draws it, so what is measured is what is drawn.
+pub(crate) fn worktree_name(name: &str) -> String {
+    printable(name, &mut 0, usize::MAX, 0).text
 }
 
 /// Make one line of file content safe to write into terminal cells.
