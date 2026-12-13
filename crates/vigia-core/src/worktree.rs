@@ -2087,6 +2087,10 @@ impl Worktree {
             Diff::Set => Some(true),
             // No textconv runs here, so a PDF's driver would diff its bytes.
             Diff::Driver(_) if picture::pdf_path(path) => None,
+            // A driver name asks for an SVG's text diff, not its pictures.
+            Diff::Driver(name) if picture::svg_named(path) => {
+                self.driver_text(&name).or(Some(true))
+            }
             Diff::Driver(name) => self.driver_text(&name),
         }
     }
