@@ -1786,6 +1786,25 @@ fn a_direction_mark_expires_where_a_held_button_does_not() {
 }
 
 #[test]
+fn recount_deadline() {
+    let now = Instant::now();
+    let owed = Deadlines {
+        recount: true,
+        ..Deadlines::default()
+    };
+    assert_eq!(
+        patience(owed, now),
+        Some(Duration::ZERO),
+        "an owed count waited"
+    );
+    assert_eq!(
+        patience(Deadlines::default(), now),
+        None,
+        "a count owed nothing armed a wake"
+    );
+}
+
+#[test]
 fn nothing_armed_means_no_deadline_at_all() {
     // The invariant every clock shares, and the one a source gate cannot see.
     let now = Instant::now();

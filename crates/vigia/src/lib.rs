@@ -487,6 +487,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         notes_stale: false,
         places_stale: false,
         elsewhere_stale: true,
+        recount: false,
         ledger: Ledger::default(),
         note_effects: NoteEffects::default(),
         box_effect: None,
@@ -1205,6 +1206,9 @@ struct Shell {
     places_stale: bool,
     /// Whether `elsewhere` needs a new count. Counting reads every tree under `HEAD`.
     elsewhere_stale: bool,
+    /// Whether the last count left sides unweighed, which no event will bring
+    /// back: the next turn counts again, once a count, until none is left.
+    recount: bool,
     /// What the pane holds of the store between wakes: the notes as listed and
     /// the ones on their way off the screen.
     ledger: Ledger,
@@ -1358,6 +1362,7 @@ impl Shell {
                 // The frame owns the instant its last waiting file settles, and is
                 // asked at decide time, as the window is.
                 settling: frame.settles_in(SystemTime::now()),
+                recount: self.recount,
                 // The effect says when it is finished, so the clock is asked for a
                 // frame only while one is running and goes untimed the moment none is.
                 arriving: self.effects_running().then(|| now + ARRIVING_FRAME),
@@ -2302,16 +2307,21 @@ impl Shell {
 
         // On a frame with nothing to draw, where the work went, which for a commit
         // that changed nothing is not whatever happens to be staged now.
+        let mut owed = false;
         self.elsewhere = elsewhere_of(
             self.elsewhere,
             &mut self.elsewhere_stale,
             self.screen.files == 0 && !self.app.staged() && frame.is_live(),
             || {
-                worktree
+                let counted = worktree
                     .count_framed(vigia_core::Origin::Staged, self.hide.as_ref())
-                    .unwrap_or_default()
+                    .unwrap_or_default();
+                owed = worktree.count_unweighed();
+                counted
             },
         );
+        self.recount = owed;
+        self.elsewhere_stale |= owed;
 
         // Rebuilt so a notice raised by the collect above, and the notes it
         // counted, reach this frame rather than the next one. Safe to differ from

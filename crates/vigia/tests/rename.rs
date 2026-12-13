@@ -913,8 +913,32 @@ fn staged_count_alone() {
     frame.advance().expect("advance");
     settle(&mut frame, &mut pictures, Duration::from_secs(120));
     assert_eq!(frame.files().len(), 0, "the pane is not empty");
-    let counted = worktree
+    // As the pane counts: again while the last count left sides, as no event
+    // would bring another.
+    let mut counts = 0;
+    let counted = loop {
+        let counted = worktree
+            .count_framed(vigia_core::Origin::Staged, None)
+            .expect("count");
+        counts += 1;
+        if !worktree.count_unweighed() || counts == 20 {
+            break counted;
+        }
+    };
+    assert_eq!(
+        counted.shown, 40,
+        "the count of 40 staged moves, after {counts} counts"
+    );
+    assert!(
+        !worktree.count_unweighed(),
+        "a count of weighed sides is still owed"
+    );
+    let again = worktree
         .count_framed(vigia_core::Origin::Staged, None)
         .expect("count");
-    assert_eq!(counted.shown, 40, "the count of 40 staged moves");
+    assert_eq!(again.shown, 40, "a count with nothing owed");
+    assert!(
+        !worktree.count_unweighed(),
+        "a count with nothing left owes another"
+    );
 }

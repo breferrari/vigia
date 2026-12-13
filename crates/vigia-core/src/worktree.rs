@@ -125,6 +125,8 @@ pub struct Worktree {
     /// Whether a worker takes the sides a walk cannot afford to size, with
     /// [`rename::Rest`]. Without one, a settle walk sizes them.
     sides_handed: Cell<bool>,
+    /// Whether the last count left a side or a pair unweighed.
+    count_left: Cell<bool>,
     /// Each side this walk holds a size for, over every run it pairs, by blob
     /// id or file stamp: whether it was handed on.
     walk_sides: RefCell<HashMap<u64, bool>>,
@@ -185,6 +187,7 @@ impl Worktree {
             blob_sizes: RefCell::new(HashMap::new()),
             sides_left: Cell::new(false),
             sides_handed: Cell::new(false),
+            count_left: Cell::new(false),
             walk_sides: RefCell::default(),
             room_wanted: Cell::new(false),
             pairs_unlisted: Cell::new(false),
@@ -498,6 +501,13 @@ impl Worktree {
         self.count_on(rename::FRAME_BUDGET, origin, hide)
     }
 
+    /// Whether the last count left a side or a pair unweighed for want of
+    /// budget, so counting again would weigh more of them.
+    #[doc(hidden)]
+    pub fn count_unweighed(&self) -> bool {
+        self.count_left.get()
+    }
+
     /// A count on `budget`, with the frame's pairs left as they were.
     fn count_on(&self, budget: u64, origin: Origin, hide: Option<&Hidden>) -> Result<Counted> {
         let budget = self.pair_budget.replace(budget);
@@ -509,7 +519,13 @@ impl Worktree {
             self.pairs_unlisted.get(),
             self.room_wanted.get(),
         );
+        // The count's rest is dropped below, so nothing it hands on is weighed.
+        let handed = self.sides_handed.replace(false);
+        self.sides_left.set(false);
         let counted = self.count_walk(origin, hide);
+        self.count_left
+            .set(self.sides_left.get() || !self.unscored.borrow().is_empty());
+        self.sides_handed.set(handed);
         self.pair_budget.set(budget);
         self.unscored.replace(unscored);
         self.rest.replace(rest);
