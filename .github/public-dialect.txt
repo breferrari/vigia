@@ -12,3 +12,4 @@ ruled 20*
 the reader flipped
 bind the reader
 the reader's own
+the reader's notes
