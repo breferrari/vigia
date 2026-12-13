@@ -444,7 +444,18 @@ fn unresolved_encoding_names() {
             .find(|c| c.path == "a.txt")
             .unwrap_or_else(|| panic!("{encoding}: a.txt is not reported"));
         match worktree.diff(change) {
-            Err(Error::Filter { path, .. }) => assert_eq!(path, "a.txt", "{encoding}"),
+            Err(Error::Filter { path, source }) => {
+                assert_eq!(path, "a.txt", "{encoding}");
+                let chain =
+                    std::iter::successors(Some(&*source as &dyn std::error::Error), |e| e.source())
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(": ");
+                assert!(
+                    chain.contains("isn't available"),
+                    "{encoding}: the filter failed for another reason: {chain}"
+                );
+            }
             other => panic!(
                 "{encoding}: expected the named filter error, got \
                  {other:?}; if it decodes now, check it against git and pin the decode"
