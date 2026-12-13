@@ -1198,15 +1198,10 @@ impl Scratch {
         self.git(&["commit", "-q", "-m", message]);
     }
 
-    /// Move `rela`'s modification time well behind the settle margin, which a
-    /// write a moment ago has not reached.
-    pub fn backdate(&self, rela: &str) {
-        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        std::fs::File::options()
-            .write(true)
-            .open(self.path_of(rela))
-            .and_then(|file| file.set_modified(past))
-            .expect("back-date the file");
+    /// Wait out the settle margin, so every file written so far counts as
+    /// settled. Setting an mtime back cannot do this: it moves the change time.
+    pub fn wait_settled(&self) {
+        std::thread::sleep(SETTLE_WAIT);
     }
 
     /// Wait until nothing under the fixture is still moving.
