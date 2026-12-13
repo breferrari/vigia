@@ -26,7 +26,7 @@
 | `w` | wrap a long line onto the row below, or clip it |
 | `c` | show or hide note rows |
 | `Enter` `Esc` | in a box: send, or cancel |
-| `m` `Esc` | every on/off setting, in one box |
+| `m` `Esc` | the config menu |
 | `?` `Esc` | all of this, on screen |
 | `q` `Ctrl+C` | quit |
 
@@ -47,7 +47,7 @@
 | just point | it marks itself |
 | `Shift`+drag | your terminal selects text |
 
-**`m` opens every on/off setting in one box**, the ones above and the two only the config file sets, with `↑` `↓` to move and `Space` to flip. `Save settings` keeps what you flip for next time, and `Reset to defaults` puts every row back. **`?` draws every gesture on this page**, a page at a time where the pane is small. Both draw over rows that are already there, and `Esc` puts either away.
+**`m` opens the config menu**: every on/off setting, the picture protocol and the update check, with `↑` `↓` to move and `Space` to change. Every change is saved to the config file at once, and `Reset to defaults` puts every row back. **`?` draws every gesture on this page**, a page at a time where the pane is small. Both draw over rows that are already there, and `Esc` puts either away.
 
 <details>
 <summary><b>The small print on the keys</b></summary>

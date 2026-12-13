@@ -9,9 +9,9 @@ Three independent settings decide how the pane is **drawn**, and most confusion 
 | 🎨 **Palette** | `VIGIA_THEME` (a name, or a path) → `~/.config/vigia/theme` → **your terminal's own background** → `ansi` |
 | 🔦 **Depth** | `VIGIA_COLOR` → `NO_COLOR` → `TERM=dumb` → `COLORTERM` → `TERM_PROGRAM` → `TERM` → 16 |
 | ✏️ **Glyphs** | `VIGIA_GLYPHS` → `TERM=dumb`/`linux` → **an engine that draws octants and names its version** → `TERM_PROGRAM` → `WT_SESSION` → `TERM` → braille, or blocks on a bare Windows console |
-| 🖼️ **Pictures** | `VIGIA_PICTURES` → **your terminal's answer** (Kitty graphics, then Sixel) → `TERM_PROGRAM`/`TERM`/`WT_SESSION`, when the cell size is known → half-blocks, at 24-bit colour only |
-| 🪟 **View** | `~/.config/vigia/config` → everything off, except `links` and `notes`, and nothing hidden |
-| 🔔 **Updates** | one look at crates.io when the pane opens, and a footer line only if there is a newer release. `VIGIA_UPDATE=off` declines it |
+| 🖼️ **Pictures** | `VIGIA_PICTURES` → `pictures` in `~/.config/vigia/config` → **your terminal's answer** (Kitty graphics, then Sixel) → `TERM_PROGRAM`/`TERM`/`WT_SESSION`, when the cell size is known → half-blocks, at 24-bit colour only |
+| 🪟 **View** | `~/.config/vigia/config` → everything off, except `follow`, `links` and `notes`, and nothing hidden |
+| 🔔 **Updates** | one look at crates.io when the pane opens, and a footer line only if there is a newer release. `VIGIA_UPDATE=off` or `update = off` declines it |
 
 ```sh
 VIGIA_THEME=ansi     # the fallback: the sixteen names, inherited from your scheme
@@ -20,9 +20,9 @@ VIGIA_THEME=light    # the same design for a light terminal
 VIGIA_THEME=~/themes/mine
 ```
 
-Nothing else is read. There is no flag for any of them, and no setting in one can change another.
+Nothing else is read, except that the config file can set pictures and updates. There is no flag for any of them, and no setting in one can change another.
 
-The update look is one request, once, and it never repeats. It costs the opening frame nothing, because it runs beside the pane and not in front of it. Every way it can go wrong (no network, a slow answer, a reply that makes no sense) has the same result as having nothing to say: **silence**. If you prefer that it does not ask at all, set `VIGIA_UPDATE=off`.
+The update look is one request when the pane opens, and one more if you turn Update check on in the menu. It costs the opening frame nothing, because it runs beside the pane and not in front of it. Every way it can go wrong (no network, a slow answer, a reply that makes no sense) has the same result as having nothing to say: **silence**. If you prefer that it does not ask at all, set `update = off` or `VIGIA_UPDATE=off`.
 
 A theme file is usually about three lines. `base` picks a palette to start from and every line after it overrides one thing, so this keeps your terminal's own sixteen colours and adds the two backgrounds `ansi` declines to guess:
 
@@ -155,7 +155,7 @@ set -ga terminal-features ",*:clipboard"
 
 `f`, `r`, `s`, `o`, `a`, `w` and `c` change what the body is made of. Press `m` and flip them there:
 
-![The vigia pane with the config menu open over it: every on and off setting with where it stands, a row to save the settings and a row to reset them.](../assets/frame-menu.svg)
+![The vigia pane with the config menu open over it: every setting with where it stands, under the tabs View, Look, Pictures, Notes and App.](../assets/frame-menu.svg)
 
 Or say so once by hand:
 
