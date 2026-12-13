@@ -1332,8 +1332,7 @@ fn a_save_through_a_link_with_nothing_behind_it_makes_what_it_names() {
 
 #[test]
 fn persist_line_ignored() {
-    // A file from before the menu always remembered still opens, whatever its
-    // `persist` lines say.
+    // A file with `persist` lines opens, whatever they say.
     assert_eq!(
         config::parse("persist = on\nrail = on\npersist = maybe\n").expect("it parses"),
         Config {
@@ -1376,4 +1375,27 @@ fn rewrite_keeps_spacing() {
     ] {
         assert_eq!(config::rewrite(source, &[("rail", "off")], true), wanted);
     }
+}
+
+#[test]
+fn alert_once_per_cause() {
+    // One alert for each cause until a write lands, however the causes alternate.
+    let unwritable = || {
+        Err(ConfigError::Unwritable {
+            path: "config".into(),
+            why: "denied".to_owned(),
+        })
+    };
+    let invalid = || Err(ConfigError::MissingValue { line: 1 });
+    let mut said = Default::default();
+    let alerts = [unwritable(), invalid(), unwritable(), invalid()]
+        .into_iter()
+        .filter_map(|result| config::alert(&mut said, result))
+        .count();
+    assert_eq!(alerts, 2, "a cause already said alerted again");
+    assert!(config::alert(&mut said, Ok(())).is_none());
+    assert!(
+        config::alert(&mut said, unwritable()).is_some(),
+        "a write that landed did not clear what was said"
+    );
 }

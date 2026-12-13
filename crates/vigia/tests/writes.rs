@@ -721,6 +721,23 @@ fn held_row_writes_nothing() {
         "pictures = sixel\n",
         "a held row wrote the file"
     );
+
+    // And the update row, held off over a file that says auto.
+    std::fs::write(&path, "update = auto\n").expect("seed the file");
+    let env = |key: &str| (key == "VIGIA_UPDATE").then(|| "off".to_owned());
+    let mut app = App::configured_in(&config::load(&path).expect("the seed parses"), env);
+    assert!(!app.settings().updates, "the file won over the environment");
+    app.apply(Action::ToggleMenu, &mut frame, 0).expect("open");
+    let tab = vigia::menu::TABS
+        .iter()
+        .position(|(name, _)| *name == "App")
+        .expect("an App tab");
+    app.apply(Action::MenuTabTo(tab), &mut frame, 0)
+        .expect("tab");
+    menu_change(&mut app, &mut frame, &path, Action::MenuChange(1));
+    menu_change(&mut app, &mut frame, &path, Action::MenuReset);
+    assert!(!app.settings().updates, "a held row changed");
+    assert_eq!(read(&path), "update = auto\n", "a held row wrote the file");
     let _ = &mut frame_scratch;
 }
 
@@ -737,7 +754,7 @@ fn refused_write_keeps_change() {
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
 
-    let mut last = None;
+    let mut last = Vec::new();
     let mut alerts = Vec::new();
     for action in [Action::ToggleRail, Action::ToggleWrap] {
         let was = app.config();
@@ -780,6 +797,39 @@ fn refused_write_keeps_change() {
         )
         .is_none()
     );
-    assert_eq!(last, None, "a write that landed did not clear the refusal");
+    assert!(
+        last.is_empty(),
+        "a write that landed did not clear the refusal"
+    );
+    let _ = &mut frame_scratch;
+}
+
+#[test]
+fn reset_failed_walk() {
+    // A reset whose staged walk fails leaves the pane staged, and the file says
+    // what the pane shows.
+    let home = Scratch::new("menu-reset-fails-home");
+    let path = home.root().join("config");
+    std::fs::write(&path, "staged = on\nrail = on\n").expect("seed the file");
+    let mut app = App::configured_in(&config::load(&path).expect("the seed parses"), |_| None);
+    let mut frame_scratch = Scratch::large_diff("menu-reset-fails", FILES, LINES);
+    let worktree = frame_scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    std::fs::remove_dir_all(frame_scratch.root().join(".git")).expect("break the repository");
+
+    let was = app.config();
+    let walked = app.apply(Action::MenuReset, &mut frame, 0);
+    let (wanted, append) = app.menu_writes(&was);
+    config::write_keys(&path, &wanted, append).expect("write");
+    let staged = app.settings().staged;
+    assert_eq!(
+        read(&path),
+        format!(
+            "staged = {}\nrail = off\n",
+            if staged { "on" } else { "off" }
+        ),
+        "the file and the pane disagree after a reset whose walk said {walked:?}"
+    );
     let _ = &mut frame_scratch;
 }

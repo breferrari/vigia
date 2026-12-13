@@ -559,6 +559,9 @@ struct Job {
 /// A cell's width and height in pixels.
 pub type Cell = (u16, u16);
 
+/// What the worker built for a key, at which cell, and with which picker.
+type Finished = (Arc<Key>, Option<Cell>, u64, Option<Built>);
+
 /// A window's size in cells and in pixels, as `crossterm::terminal::window_size`
 /// reports it.
 pub type Window = ratatui::crossterm::terminal::WindowSize;
@@ -633,7 +636,7 @@ pub struct Pictures {
     order: Vec<Arc<Key>>,
     jobs: mpsc::Sender<Job>,
     /// Each finished job, with `None` for one skipped.
-    done: mpsc::Receiver<(Arc<Key>, Option<Cell>, Option<Built>)>,
+    done: mpsc::Receiver<Finished>,
     /// Kitty images whose picture is gone, waiting to be deleted.
     retired: Vec<u32>,
     /// When each kept picture was last on screen, in [`Pictures::keep`] calls.
@@ -645,7 +648,9 @@ pub struct Pictures {
     /// Whether a delete has to pass through tmux.
     tmux: bool,
     /// Where the picker goes.
-    picker: mpsc::Sender<Picker>,
+    picker: mpsc::Sender<(Picker, u64)>,
+    /// How many pickers have been given, which tags what each one built.
+    picked: u64,
     /// The picker as last given, for a protocol changed later to start from.
     given: Option<Picker>,
     /// The cell size pictures are built at now.
@@ -863,7 +868,7 @@ impl Pictures {
             });
         let (jobs, inbox) = mpsc::channel::<Job>();
         let (outbox, done) = mpsc::channel();
-        let (picked, picker) = mpsc::channel::<Picker>();
+        let (picked, picker) = mpsc::channel::<(Picker, u64)>();
         let shown = Arc::new(Mutex::new(HashSet::new()));
         let still = Arc::clone(&shown);
         let decoded = Arc::new(AtomicU64::new(0));
@@ -873,14 +878,14 @@ impl Pictures {
         let _ = std::thread::Builder::new()
             .name(WORKER.to_owned())
             .spawn(move || {
-                let Ok(mut base) = picker.recv() else {
+                let Ok((mut base, mut generation)) = picker.recv() else {
                     return;
                 };
                 let mut resized: Option<(Cell, Picker)> = None;
                 for job in inbox {
                     // A protocol changed in the menu, taken before the next build.
-                    while let Ok(newer) = picker.try_recv() {
-                        base = newer;
+                    while let Ok((newer, given)) = picker.try_recv() {
+                        (base, generation) = (newer, given);
                         resized = None;
                     }
                     let queried = (base.font_size().width, base.font_size().height);
@@ -914,7 +919,7 @@ impl Pictures {
                     // what it cost.
                     counted.fetch_add(DECODED.take(), Ordering::Relaxed);
                     vigia_core::armed(Stage::Worker);
-                    if outbox.send((job.key, job.cell, built)).is_err() {
+                    if outbox.send((job.key, job.cell, generation, built)).is_err() {
                         break;
                     }
                     if let Ok(wake) = wake.lock() {
@@ -936,6 +941,7 @@ impl Pictures {
             tmux: false,
             picker: picked,
             given: None,
+            picked: 0,
             cell: None,
             queried: None,
             density: 1,
@@ -1133,7 +1139,8 @@ impl Pictures {
             shown.clear();
         }
         self.given = Some(picker.clone());
-        let _ = self.picker.send(picker);
+        self.picked += 1;
+        let _ = self.picker.send((picker, self.picked));
     }
 
     /// Draw every picture again with `protocol`, from the picker [`Self::pick`]
@@ -1342,11 +1349,12 @@ impl Pictures {
 
     /// Take in what the worker finished since the last call.
     fn collect(&mut self) {
-        while let Ok((key, cell, built)) = self.done.try_recv() {
+        while let Ok((key, cell, picked, built)) = self.done.try_recv() {
             self.pending.remove(&key);
-            // Built at a cell the window has since left: asked for again.
+            // Built at a cell the window has since left, or with a protocol since
+            // changed: asked for again.
             let at = cell.or(self.queried.map(|queried| self.scaled(queried)));
-            if at.is_some() && at != self.built_cell() {
+            if picked != self.picked || (at.is_some() && at != self.built_cell()) {
                 self.retired
                     .extend(built.iter().flat_map(|built| built.kitty.iter()));
                 continue;
@@ -2277,6 +2285,37 @@ fn build(job: &Job, inks: Inks, picker: &Picker, compress: bool) -> Built {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repick_drops_stale() {
+        // A picture built with the protocol in use before a change is not drawn.
+        let inks = Inks {
+            canvas: (0, 0, 0),
+            changed: (255, 0, 0),
+        };
+        let mut pictures = Pictures::new(inks, Picker::halfblocks(), Box::new(|| {}));
+        let (finished, done) = mpsc::channel();
+        pictures.done = done;
+        let key = Arc::new(Key {
+            path: "a.png".to_owned(),
+            before: Some(1),
+            after: Some(2),
+            shape: Shape {
+                kind: Kind::Three,
+                rows: 1,
+                slots: Vec::new(),
+            },
+        });
+        finished
+            .send((Arc::clone(&key), None, pictures.picked, Some(undecoded())))
+            .expect("send");
+        pictures.repick(ProtocolType::Kitty);
+        pictures.collect();
+        assert!(
+            pictures.get(&key).is_none(),
+            "a picture built before the change was kept"
+        );
+    }
 
     #[test]
     fn repick_protocol() {

@@ -80,7 +80,7 @@ pub const PICTURES: [&str; 5] = ["auto", "kitty", "sixel", "iterm2", "halfblocks
 /// The words `update` takes, which are `VIGIA_UPDATE`'s.
 pub const UPDATE: [&str; 2] = ["auto", "off"];
 
-/// A key the menu once wrote and no longer reads. A line setting it is skipped.
+/// A key that is skipped wherever it is set.
 const RETIRED: &str = "persist";
 
 impl Config {
@@ -585,12 +585,12 @@ pub enum Refusal {
     Invalid,
 }
 
-/// The alert a write's `result` raises, given the refusal `last` said. A refusal
-/// for the reason last said is quiet, and a write that lands clears it.
-pub fn alert(last: &mut Option<Refusal>, result: Result<(), ConfigError>) -> Option<String> {
+/// The alert a write's `result` raises, given the refusals already `said`. A
+/// refusal for a cause already said is quiet, and a write that lands clears them.
+pub fn alert(said: &mut Vec<Refusal>, result: Result<(), ConfigError>) -> Option<String> {
     let why = match result {
         Ok(()) => {
-            *last = None;
+            said.clear();
             return None;
         }
         Err(why) => why,
@@ -600,7 +600,11 @@ pub fn alert(last: &mut Option<Refusal>, result: Result<(), ConfigError>) -> Opt
     } else {
         Refusal::Invalid
     };
-    (last.replace(cause) != Some(cause)).then(|| format!("not saved: {why}"))
+    if said.contains(&cause) {
+        return None;
+    }
+    said.push(cause);
+    Some(format!("not saved: {why}"))
 }
 
 /// Read and parse a config file.

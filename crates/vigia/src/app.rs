@@ -805,8 +805,9 @@ impl App {
     }
 
     /// What the menu changed since `was`, as the file's keys with their words, and
-    /// whether a key the file lacks is added. `Reset to defaults` puts back each key
-    /// the environment does not hold and adds none, since an absent key is already
+    /// whether a key the file lacks is added. `Reset to defaults` writes each key
+    /// the environment does not hold as the pane now has it, which is the shipped
+    /// value unless a walk refused it, and adds none, since an absent key is already
     /// the shipped value.
     pub fn menu_writes(
         &mut self,
@@ -815,7 +816,7 @@ impl App {
         if !std::mem::replace(&mut self.reset, false) {
             return (crate::config::changed(was, &self.config()), true);
         }
-        let shipped = crate::Config::default();
+        let now = self.config();
         let held = self.held;
         let keys = crate::config::KEYS
             .iter()
@@ -825,7 +826,7 @@ impl App {
                 "update" => !held.1,
                 _ => true,
             })
-            .filter_map(|key| Some((*key, crate::config::word_for(key, &shipped)?)))
+            .filter_map(|key| Some((*key, crate::config::word_for(key, &now)?)))
             .collect();
         (keys, false)
     }
@@ -1076,7 +1077,7 @@ impl App {
             // variable holds.
             Action::MenuReset => {
                 self.reset = true;
-                // Destructured with no `..`, so an eleventh setting stops this
+                // Destructured with no `..`, so a new setting stops this
                 // compiling rather than being silently left where the reader put it:
                 // a reset that misses a row is a reset nothing on screen can show.
                 let crate::Config {

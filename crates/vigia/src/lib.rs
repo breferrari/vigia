@@ -119,13 +119,13 @@ pub type Failure = Box<dyn std::error::Error>;
 /// rebuilt so its re-diff is incremental through I2a's machinery. §3's I4 carries it.
 type Aside<'w> = Option<(vigia_core::Standing, vigia_core::Frame<'w>)>;
 
-/// Why the shell woke up.
 /// The protocol the menu's row `at` draws with, `auto` found from `answer`.
 fn protocol_at(at: usize, answer: pictures::Answer) -> ratatui_image::picker::ProtocolType {
     pictures::named(at)
         .unwrap_or_else(|| pictures::detected(answer, &|key: &str| std::env::var(key).ok()))
 }
 
+/// Why the shell woke up.
 enum Wake {
     /// The terminal reported something.
     Input(ratatui::crossterm::event::Event),
@@ -453,7 +453,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         app: App::configured(&config),
         hide: config.hide.clone(),
         config_path,
-        unsaved: None,
+        unsaved: Vec::new(),
         update_asked: false,
         answer: pictures::Answer::default(),
         truecolour: false,
@@ -1171,8 +1171,8 @@ struct Shell {
     /// The reader's own config file, where one can be found. `None` with no home,
     /// which is what a refused write says rather than the launch.
     config_path: Option<PathBuf>,
-    /// Why the last change in the menu was not saved, once said. A save clears it.
-    unsaved: Option<config::Refusal>,
+    /// Why changes in the menu were not saved, each said once. A save clears them.
+    unsaved: Vec<config::Refusal>,
     /// Whether the registry has been asked for a newer version since launch.
     update_asked: bool,
     /// What the terminal answered, for a protocol changed in the menu to be found from.
@@ -1895,9 +1895,8 @@ impl Shell {
         ));
     }
 
-    /// Write `wanted` into the reader's own file, on the change rather than on exit,
-    /// which `SPEC.md` §11.2 B22 rules and I8 is the reason for: the process can be
-    /// ended in ways it runs no code for.
+    /// Write `wanted` into the reader's own file, on the change rather than on exit:
+    /// the process can be ended in ways it runs no code for.
     ///
     /// A refusal keeps the change for the session and says so once for each cause in
     /// a row, as [`config::alert`] decides.
@@ -3685,9 +3684,9 @@ mod tests {
         );
 
         // The menu writes the file and a key does not. `Shell` is private and no test
-        // can build one, so this is the join read rather than driven: `SPEC.md` §11.2
-        // B22. A write in `Shell::apply` would reach every key, and one missing from
-        // `flip_menu` would leave every gate over the writer green with nothing saved.
+        // can build one, so this is the join read rather than driven. A write in
+        // `Shell::apply` would reach every key, and one missing from `flip_menu` would
+        // leave every gate over the writer green with nothing saved.
         let applies = code
             .find("fn apply(\n        &mut self,\n        action: Action,")
             .expect("`Shell::apply` is gone");
