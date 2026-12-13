@@ -2933,7 +2933,23 @@ fn verdict(diff: Option<crate::filter::Diff>, path: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{COMPARE_CHUNK, git_separators, same_readers};
+    use super::{COMPARE_CHUNK, Swapped, Walked, git_separators, same_readers};
+
+    #[test]
+    fn count_unwinds_back() {
+        // A panic in a count puts the frame's walk state back.
+        let frame = Walked::new(7, false);
+        frame.sides_left.set(true);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _count = Swapped::new(&frame, Walked::new(3, true));
+            assert_eq!(frame.pair_budget.get(), 3, "the count's state is live");
+            panic!("a count that fails");
+        }));
+        assert!(caught.is_err());
+        assert_eq!(frame.pair_budget.get(), 7, "the frame's budget");
+        assert!(frame.sides_left.get(), "the frame's sides left");
+        assert!(!frame.counting.get(), "the frame left counting");
+    }
 
     /// A reader of `len` zero bytes, with a byte flipped at `flip`, that
     /// counts what it hands out and refuses a read past one chunk.
