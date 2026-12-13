@@ -55,7 +55,8 @@ pub struct Tick {
     pub paths: Vec<String>,
     /// How many paths this burst evicted to stay within [`HISTORY_PATHS`].
     pub dropped: u32,
-    /// Whether an entry was created, removed or renamed since the last tick.
+    /// Whether an entry was created, removed, renamed or had its metadata changed
+    /// since the last tick.
     pub entries_moved: bool,
 }
 
@@ -112,6 +113,8 @@ struct Accepted {
     relevant: bool,
     /// Where the view should move, if this event said.
     newest: Option<String>,
+    /// It named something in the worktree outside `.git`.
+    in_tree: bool,
 }
 
 /// Counters, so I1 can be asserted rather than believed.
@@ -248,7 +251,8 @@ pub struct Watcher<'repo> {
     /// Set by anything that changes the rules, and cleared once a stack is built
     /// from them.
     stack_stale: bool,
-    /// An entry was created, removed or renamed since the last tick.
+    /// An entry in the worktree was created, removed, renamed or had its
+    /// metadata changed since the last tick.
     entries_moved: bool,
     /// When the rules were last refreshed. See [`RULES_EVERY`].
     refreshed_at: Option<Instant>,
@@ -639,11 +643,13 @@ impl<'repo> Watcher<'repo> {
             self.stats.filtered += 1;
             return Some(Accepted::default());
         }
-        self.entries_moved |= matches!(
+        let moved = matches!(
             event.kind,
             EventKind::Create(_)
                 | EventKind::Remove(_)
-                | EventKind::Modify(notify::event::ModifyKind::Name(_))
+                | EventKind::Modify(
+                    notify::event::ModifyKind::Name(_) | notify::event::ModifyKind::Metadata(_)
+                )
         );
 
         // An ignored or hidden `.gitattributes` is not one git reads here.
@@ -661,6 +667,7 @@ impl<'repo> Watcher<'repo> {
         }
 
         let accepted = accept_paths(&event.paths, |path| self.relative(path));
+        self.entries_moved |= moved && accepted.in_tree;
         if !accepted.relevant {
             self.stats.filtered += 1;
         }
@@ -1054,6 +1061,7 @@ fn accept_paths<'p>(
             continue;
         };
         accepted.relevant = true;
+        accepted.in_tree |= rela != Path::new(".git");
         // Relevant, because a directory made after the watch was armed is seen
         // only through its own event. Never the newest: Windows reports the
         // parent after a save inside it, and no row is a directory.
@@ -1270,6 +1278,9 @@ mod tests {
             EventKind::Modify(notify::event::ModifyKind::Name(
                 notify::event::RenameMode::Both,
             )),
+            EventKind::Modify(notify::event::ModifyKind::Metadata(
+                notify::event::MetadataKind::Permissions,
+            )),
         ];
         for kind in moves {
             watcher.entries_moved = false;
@@ -1279,6 +1290,16 @@ mod tests {
                 "{kind:?} does not count as an entry moving"
             );
         }
+        watcher.entries_moved = false;
+        let lock = Message::Event(Box::new(
+            notify::Event::new(EventKind::Create(notify::event::CreateKind::File))
+                .add_path(tree.join(".git").join("index.lock")),
+        ));
+        watcher.accept(lock).expect("not a stop");
+        assert!(
+            !watcher.entries_moved,
+            "git's own lock file counts as an entry moving"
+        );
     }
 
     /// The same burst in the worktree, which already holds: `a`'s event alone

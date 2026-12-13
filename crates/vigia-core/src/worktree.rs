@@ -568,14 +568,16 @@ impl Worktree {
         if self.untracked_lost.borrow().is_some() && !self.untracked_retry.replace(false) {
             return Inner::Streamed(self.walk(walk, false)?).collect();
         }
+        // A retry asked before this walk is spent by it.
+        self.untracked_retry.set(false);
         let (changes, lost) =
             fall_back(|untracked| Inner::Streamed(self.walk(walk, untracked)?).collect());
         *self.untracked_lost.borrow_mut() = lost;
         changes
     }
 
-    /// Let the next walk try untracked files again, after an entry was created,
-    /// removed or renamed.
+    /// Let the next walk try untracked files again, after an entry moved or had
+    /// its metadata changed.
     pub fn retry_untracked(&self) {
         self.untracked_retry.set(true);
     }

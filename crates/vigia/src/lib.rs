@@ -132,7 +132,8 @@ enum Wake {
     Input(ratatui::crossterm::event::Event),
     /// The working tree changed, coalesced into one signal by the core.
     Tick(Vec<String>),
-    /// An entry was created, removed or renamed: sent just before its tick.
+    /// An entry was created, removed, renamed or had its metadata changed: sent
+    /// just before its tick.
     Moved,
     /// The watch stopped, so the shell is a still picture.
     WatchLost(String),
