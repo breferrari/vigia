@@ -291,14 +291,22 @@ impl CompareBlobs for Aliased {
             filter,
         } = self;
         let rela = entry.path(index);
+        if failed.downcast_any_ref::<std::io::Error>().is_some() {
+            // The chain also carries reads of attributes and objects, so the
+            // file itself is opened to see whether it is the one that failed.
+            let opened = gix::path::from_bstr(rela)
+                .map_err(std::io::Error::other)
+                .and_then(|relative| std::fs::File::open(workdir.join(relative)).map(drop));
+            return unread(failed, opened);
+        }
         let Some(filter) = filter
             .get_or_insert_with(|| Filter::new(&repo.to_thread_local()).ok())
             .as_mut()
         else {
-            return unread(failed);
+            return Err(failed);
         };
         if !filter.unresolved_at(rela, entry.mode) {
-            return unread(failed);
+            return Err(failed);
         }
         let stored = rela.to_str().ok().and_then(|name| {
             let content = std::fs::read(workdir.join(name)).ok()?;
@@ -311,12 +319,12 @@ impl CompareBlobs for Aliased {
     }
 }
 
-/// A file that could not be read lists as changed, as git lists it, and its
-/// diff names the error. A file gone since the walk saw it fails the walk, which
-/// is then taken again.
-fn unread(failed: gix::Error) -> gix::Result<Option<()>> {
-    match failed.downcast_any_ref::<std::io::Error>() {
-        Some(read) if read.kind() != std::io::ErrorKind::NotFound => Ok(Some(())),
+/// A file that cannot be opened lists as changed, as git lists it, and its
+/// diff names the error. A file gone since the walk saw it, or one that opens,
+/// leaves `failed` to fail the walk, which is then taken again.
+fn unread(failed: gix::Error, opened: std::io::Result<()>) -> gix::Result<Option<()>> {
+    match opened {
+        Err(open) if open.kind() != std::io::ErrorKind::NotFound => Ok(Some(())),
         _ => Err(failed),
     }
 }
@@ -384,28 +392,30 @@ mod tests {
 
     #[test]
     fn read_errors() {
-        let changed = [
+        let failed = || gix::error::message("the walk's read failed").raise();
+        let mut changed = vec![
             Error::from(ErrorKind::PermissionDenied),
-            Error::from(ErrorKind::Interrupted),
             Error::from(ErrorKind::InvalidData),
-            // What Windows gives a file another process holds open exclusively.
-            Error::from_raw_os_error(32),
         ];
-        for read in changed {
-            let kind = read.kind();
+        // What Windows gives a file another process holds open without sharing.
+        if cfg!(windows) {
+            changed.push(Error::from_raw_os_error(32));
+        }
+        for open in changed {
+            let kind = open.kind();
             assert_eq!(
-                unread(read.raise()).ok(),
+                unread(failed(), Err(open)).ok(),
                 Some(Some(())),
-                "a read failing with {kind:?} does not list the file as changed"
+                "a file failing to open with {kind:?} does not list as changed"
             );
         }
         assert!(
-            unread(Error::from(ErrorKind::NotFound).raise()).is_err(),
+            unread(failed(), Err(Error::from(ErrorKind::NotFound))).is_err(),
             "a file gone since the walk saw it lists as changed"
         );
         assert!(
-            unread(gix::error::message("not a read").raise()).is_err(),
-            "a failure that is not a read lists the file as changed"
+            unread(failed(), Ok(())).is_err(),
+            "a file that opens lists as changed for a failure elsewhere"
         );
     }
 }

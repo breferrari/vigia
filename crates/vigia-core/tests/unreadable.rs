@@ -404,6 +404,7 @@ fn unreadable_tracked_file() {
     }
     // Root reads through any mode, so there is nothing to test.
     if std::fs::read(&locked.0[0]).is_ok() {
+        eprintln!("skipped: the file is still readable, as it is for root");
         return;
     }
 
@@ -439,6 +440,37 @@ fn unreadable_tracked_file() {
     assert!(
         reason.contains("Permission denied"),
         "the diff names another error: {reason}"
+    );
+}
+
+/// A readable file in a folder whose `.gitattributes` cannot be read is not
+/// listed for a failure that is not its own.
+#[cfg(unix)]
+#[test]
+fn unreadable_attributes() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("core-unreadable-attributes");
+    scratch.write("sub/.gitattributes", "*.txt text\n");
+    scratch.write("sub/a.txt", "one\n");
+    scratch.write("top.txt", "two\n");
+    scratch.commit_all("initial");
+    // The same bytes again: its stat moves, so the walk reads it.
+    scratch.write("sub/a.txt", "one\n");
+    scratch.write("top.txt", "two, longer\n");
+    let locked = Unreadable(vec![scratch.root().join("sub/.gitattributes")]);
+    std::fs::set_permissions(&locked.0[0], std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    if std::fs::read(&locked.0[0]).is_ok() {
+        eprintln!("skipped: the file is still readable, as it is for root");
+        return;
+    }
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    // The walk still fails here, as git's warning has no counterpart yet.
+    let _ = frame.advance();
+    let listed: Vec<String> = frame.files().iter().map(|c| c.path.clone()).collect();
+    assert!(
+        !listed.iter().any(|path| path == "sub/a.txt"),
+        "a readable, unchanged file lists for its folder's attributes: {listed:?}"
     );
 }
 
