@@ -1158,12 +1158,17 @@ struct Waiting {
 /// The line when a message arrives.
 #[derive(Debug)]
 struct Showing {
-    /// The flashed message, or `None` for a standing warning.
-    flashed: Option<String>,
+    /// The flashed message and what it is still owed, departure included, or
+    /// `None` for a standing warning.
+    flashed: Option<(String, std::time::Duration)>,
     voice: Voice,
-    /// What it is still owed, departure included.
-    left: std::time::Duration,
     leaving: bool,
+}
+
+/// What a message whose settled time ends at `spent` is still owed at `now`,
+/// its departure included.
+fn owed(spent: Instant, voice: Voice, now: Instant) -> std::time::Duration {
+    (spent + duration_for(voice)).saturating_duration_since(now)
 }
 
 /// What an arrival asks of the line.
@@ -1183,9 +1188,12 @@ impl Waiting {
     /// alert waits first in line with what it had left.
     fn arrive(&mut self, message: String, voice: Voice, showing: Option<Showing>) -> Arrival {
         if voice == Voice::Alert {
-            let shown = showing
-                .as_ref()
-                .is_some_and(|s| !s.leaving && s.flashed.as_deref() == Some(message.as_str()));
+            let shown = showing.as_ref().is_some_and(|s| {
+                !s.leaving
+                    && s.flashed
+                        .as_ref()
+                        .is_some_and(|(shown, _)| *shown == message)
+            });
             if shown || self.alerts.iter().any(|(waiting, _)| *waiting == message) {
                 return Arrival::Wait;
             }
@@ -1200,12 +1208,17 @@ impl Waiting {
             return Arrival::Wait;
         }
         match (showing.voice, showing.flashed) {
-            (Voice::Alert, Some(alert)) if voice == Voice::Said => {
-                self.alerts
-                    .push_front((alert, showing.left.max(ALERT_RETURN)));
+            (Voice::Alert, Some((alert, left))) if voice == Voice::Said => {
+                self.alerts.push_front((alert, left.max(ALERT_RETURN)));
                 Arrival::Leave(Voice::Alert)
             }
             (Voice::Alert, Some(_)) => Arrival::Wait,
+            // An announcement is read when the reader looks back, so an alert
+            // puts it back in line rather than ending it.
+            (Voice::Arrived, Some((announced, _))) if voice == Voice::Alert => {
+                self.notice.get_or_insert((announced, Voice::Arrived));
+                Arrival::Leave(Voice::Arrived)
+            }
             (shown, _) => Arrival::Leave(shown),
         }
     }
@@ -2347,14 +2360,12 @@ impl Shell {
     /// than a swap between frames.
     fn say(&mut self, message: String, voice: Voice, now: Instant) {
         let showing = self.app.voice().map(|shown| Showing {
-            flashed: self.app.flashed().map(|(message, _)| message.to_owned()),
-            voice: shown,
-            left: self
+            flashed: self
                 .app
-                .flash_until()
-                .map_or(std::time::Duration::ZERO, |spent| {
-                    (spent + duration_for(shown)).saturating_duration_since(now)
-                }),
+                .flashed()
+                .zip(self.app.flash_until())
+                .map(|(message, spent)| (message.to_owned(), owed(spent, shown, now))),
+            voice: shown,
             leaving: self.leaving.is_some(),
         });
         match self.waiting.arrive(message, voice, showing) {
@@ -2840,18 +2851,16 @@ mod tests {
 
         fn on(message: &str, voice: Voice, left: u64) -> Option<Showing> {
             Some(Showing {
-                flashed: Some(message.to_owned()),
+                flashed: Some((message.to_owned(), Duration::from_secs(left))),
                 voice,
-                left: Duration::from_secs(left),
                 leaving: false,
             })
         }
 
         fn leaving() -> Option<Showing> {
             Some(Showing {
-                flashed: Some("gone".to_owned()),
+                flashed: Some(("gone".to_owned(), Duration::ZERO)),
                 voice: Voice::Said,
-                left: Duration::ZERO,
                 leaving: true,
             })
         }
@@ -3038,6 +3047,55 @@ mod tests {
         }
 
         #[test]
+        fn alert_over_arrived() {
+            let mut waiting = Waiting::default();
+            let asked = waiting.arrive("A".into(), Voice::Alert, on("update", Voice::Arrived, 50));
+            assert_eq!(asked, Arrival::Leave(Voice::Arrived));
+            assert_eq!(
+                said(&mut waiting),
+                line(&[
+                    ("A", Voice::Alert, FULL),
+                    ("update", Voice::Arrived, linger_for(Voice::Arrived)),
+                ]),
+                "an alert ended an announcement for good"
+            );
+        }
+
+        #[test]
+        fn receipt_over_arrived() {
+            let mut waiting = Waiting::default();
+            let asked = waiting.arrive(
+                "copied".into(),
+                Voice::Said,
+                on("update", Voice::Arrived, 50),
+            );
+            assert_eq!(
+                asked,
+                Arrival::Leave(Voice::Arrived),
+                "a receipt waited behind an announcement"
+            );
+            assert_eq!(
+                said(&mut waiting),
+                line(&[("copied", Voice::Said, linger_for(Voice::Said))])
+            );
+        }
+
+        #[test]
+        fn owed_time() {
+            let now = Instant::now();
+            let spent = now + Duration::from_secs(2);
+            assert_eq!(
+                owed(spent, Voice::Alert, now),
+                Duration::from_secs(2) + ALERT_ARRIVING,
+                "the departure was not counted in what the alert is owed"
+            );
+            assert_eq!(
+                owed(now, Voice::Alert, now + ALERT_ARRIVING * 2),
+                Duration::ZERO
+            );
+        }
+
+        #[test]
         fn no_cap() {
             let mut waiting = Waiting::default();
             for n in 0..10 {
@@ -3052,7 +3110,6 @@ mod tests {
             let standing = Some(Showing {
                 flashed: None,
                 voice: Voice::Alert,
-                left: Duration::ZERO,
                 leaving: false,
             });
             let asked = waiting.arrive("copied".into(), Voice::Said, standing);
