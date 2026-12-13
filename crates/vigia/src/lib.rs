@@ -132,6 +132,9 @@ enum Wake {
     Input(ratatui::crossterm::event::Event),
     /// The working tree changed, coalesced into one signal by the core.
     Tick(Vec<String>),
+    /// An entry was created, removed, renamed or had its metadata changed: sent
+    /// just before its tick.
+    Moved,
     /// The watch stopped, so the shell is a still picture.
     WatchLost(String),
     /// Terminal input stopped, so nothing can reach the shell any more.
@@ -461,6 +464,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         file: config::Watched::new(config.clone()),
         config_watch: None,
         config_armed: false,
+        untracked_said: None,
         config_stale: false,
         hider: None,
         update_asked: false,
@@ -886,6 +890,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                         Err(e) => shell.app.warn(e.to_string()),
                     }
                 }
+                Wake::Moved => worktree.retry_untracked(),
                 Wake::Tick(paths) => {
                     // Before anything reads the burst, because a hidden path is
                     // not a change this pane is having: it must reach neither the
@@ -1203,6 +1208,8 @@ struct Shell {
     config_armed: bool,
     /// A wake said the file changed, so the next paint reads it first.
     config_stale: bool,
+    /// Why untracked files were last left out, as last said.
+    untracked_said: Option<std::sync::Arc<str>>,
     /// What tells the tree's watch the `hide` pattern changed, once it is armed.
     hider: Option<vigia_core::Hider>,
     /// Whether the registry has been asked for a newer version since launch.
@@ -2404,6 +2411,17 @@ impl Shell {
     ) -> Result<(), Failure> {
         // The window is rolled here because this is where every frame passes.
         self.history.record_sized([], now);
+        let lost = worktree.untracked_lost();
+        if lost != self.untracked_said {
+            if let Some(why) = &lost {
+                self.say(
+                    format!("untracked files not listed: {why}"),
+                    Voice::Alert,
+                    now,
+                );
+            }
+            self.untracked_said = lost;
+        }
         self.paint(frame, worktree, aside, now)?;
         if self.app.owes_repaint() {
             self.paint(frame, worktree, aside, now)?;
@@ -2679,6 +2697,9 @@ fn spawn_watch(path: PathBuf, tx: Sender<Wake>, hide: Option<vigia_core::Hidden>
         // every tick triggers one status walk, and a walk finds whatever the events
         // missed.
         while let Some(tick) = watcher.next_tick() {
+            if tick.entries_moved && tx.send(Wake::Moved).is_err() {
+                return;
+            }
             if tx.send(Wake::Tick(tick.paths)).is_err() || !told(&mut watcher) {
                 return;
             }
