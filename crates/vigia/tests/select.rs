@@ -828,6 +828,7 @@ fn a_press_while_the_sheet_is_up_opens_nothing() {
         width: 20,
         height: 10,
         close: (48, 4),
+        ..vigia::Sheet::default()
     });
     assert!(
         standing(&press(2, 12), regions, None).is_none(),

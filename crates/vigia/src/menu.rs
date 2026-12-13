@@ -145,59 +145,155 @@ pub struct Settings {
     pub links: bool,
     /// Whether a flip is written back into the reader's own file.
     pub persist: bool,
+    /// The picture protocol, as an index into [`PROTOCOLS`]. In memory only, until the file takes it.
+    pub protocol: usize,
+    /// Whether `VIGIA_PICTURES` holds it.
+    pub protocol_env: bool,
+    /// Whether the update check runs. In memory only, until the file takes it.
+    pub updates: bool,
+    /// Whether `VIGIA_UPDATE` holds it.
+    pub updates_env: bool,
 }
 
-/// One drawn row of the menu, in the order it draws them.
-///
-/// Not [`SETTINGS`], because two of the rows are neither: `SPEC.md` §11.2 B22 puts
-/// remembering and the reset under a rule of their own, and the rule and the air
-/// around it are rows a caret may not land on.
+/// The box's width in columns, on a pane wide enough.
+pub const BOX_WIDTH: u16 = 64;
+/// The box's height in rows, on a pane tall enough.
+pub const BOX_HEIGHT: u16 = 16;
+
+/// Whether a press outside the box closes the menu, as a press outside the
+/// note box closes it, rather than doing nothing.
+pub const OUTSIDE_CLOSES: bool = true;
+
+/// The words the protocol row steps through.
+pub const PROTOCOLS: [&str; 5] = ["auto", "kitty", "sixel", "iterm2", "blocks"];
+
+/// One row of a tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Row {
     /// A toggle, with its state beside it.
     Toggle(Setting),
-    /// Air. Drawn blank and skipped.
-    Gap,
-    /// The rule that separates what the pane is from what is kept.
-    Rule,
-    /// The one row that throws something away, drawn as the act it is and with no
-    /// state cell.
+    /// The picture protocol, a value Space steps through.
+    Protocol,
+    /// The update check.
+    Updates,
+    /// Put every setting back. No value.
     Reset,
 }
 
-/// Every drawn row, top to bottom.
-pub const ROWS: [Row; 14] = [
-    Row::Toggle(Setting::Follow),
-    Row::Toggle(Setting::Rail),
-    Row::Toggle(Setting::Single),
-    Row::Toggle(Setting::Overview),
-    Row::Toggle(Setting::Staged),
-    Row::Toggle(Setting::Wrap),
-    Row::Toggle(Setting::Notes),
-    Row::Toggle(Setting::Icons),
-    Row::Toggle(Setting::Links),
-    Row::Gap,
-    Row::Rule,
-    Row::Gap,
-    Row::Toggle(Setting::Persist),
-    Row::Reset,
+/// The tabs, their names and their rows.
+pub const TABS: [(&str, &[Row]); 5] = [
+    (
+        "View",
+        &[
+            Row::Toggle(Setting::Follow),
+            Row::Toggle(Setting::Staged),
+            Row::Toggle(Setting::Single),
+            Row::Toggle(Setting::Overview),
+        ],
+    ),
+    (
+        "Look",
+        &[
+            Row::Toggle(Setting::Rail),
+            Row::Toggle(Setting::Wrap),
+            Row::Toggle(Setting::Icons),
+            Row::Toggle(Setting::Links),
+        ],
+    ),
+    ("Pictures", &[Row::Protocol]),
+    ("Notes", &[Row::Toggle(Setting::Notes)]),
+    ("App", &[Row::Updates, Row::Reset]),
 ];
+
+/// The most rows any tab has, which sizes the box on every tab.
+pub const TALLEST: usize = {
+    let (mut at, mut most) = (0, 0);
+    while at < TABS.len() {
+        if TABS[at].1.len() > most {
+            most = TABS[at].1.len();
+        }
+        at += 1;
+    }
+    most
+};
+
+/// The rows of tab `tab`.
+#[must_use]
+pub fn rows(tab: usize) -> &'static [Row] {
+    TABS.get(tab).map_or(&[], |(_, rows)| rows)
+}
 
 /// What the reset row spells.
 pub const RESET: &str = "Reset to defaults";
 
 impl Row {
-    /// Whether the caret may land here.
+    /// What the row spells.
     #[must_use]
-    pub const fn selectable(self) -> bool {
-        matches!(self, Self::Toggle(_) | Self::Reset)
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Toggle(Setting::Notes) => "Show notes",
+            Self::Toggle(setting) => setting.label(),
+            Self::Protocol => "Protocol",
+            Self::Updates => "Check for updates",
+            Self::Reset => RESET,
+        }
+    }
+
+    /// The one line the description slot draws for it.
+    #[must_use]
+    pub const fn describe(self, settings: Settings) -> &'static str {
+        match self {
+            Self::Protocol if settings.protocol_env => {
+                "Held by VIGIA_PICTURES. Unset it to choose here."
+            }
+            Self::Updates if settings.updates_env => {
+                "Held by VIGIA_UPDATE. Unset it to choose here."
+            }
+            Self::Toggle(Setting::Follow) => "Jump to each change as it lands.",
+            Self::Toggle(Setting::Staged) => "Show staged changes as well.",
+            Self::Toggle(Setting::Single) => "Show one file at a time.",
+            Self::Toggle(Setting::Overview) => "List the changed files, no diff.",
+            Self::Toggle(Setting::Rail) => "Keep the file list beside the diff.",
+            Self::Toggle(Setting::Wrap) => "Carry long lines onto the next row.",
+            Self::Toggle(Setting::Icons) => "Show an icon for each file's type.",
+            Self::Toggle(Setting::Links) => "Make paths clickable links.",
+            Self::Toggle(Setting::Notes) => "Show the notes pinned to lines.",
+            Self::Toggle(Setting::Persist) => "",
+            Self::Protocol => "Which image protocol draws pictures.",
+            Self::Updates => "Look for a new release at launch.",
+            Self::Reset => "Put every setting back as shipped.",
+        }
+    }
+
+    /// The word in the value column, and whether an environment variable holds it.
+    #[must_use]
+    pub fn value(self, settings: Settings) -> Option<(&'static str, bool, bool)> {
+        match self {
+            Self::Toggle(setting) => {
+                let on = setting.of(settings);
+                Some((if on { ON } else { OFF }, on, false))
+            }
+            Self::Protocol => Some((
+                PROTOCOLS[settings.protocol % PROTOCOLS.len()],
+                true,
+                settings.protocol_env,
+            )),
+            Self::Updates => Some((
+                if settings.updates { ON } else { OFF },
+                settings.updates,
+                settings.updates_env,
+            )),
+            Self::Reset => None,
+        }
     }
 }
 
 /// Where the reader is inside the menu, which is all that survives between frames.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Caret {
-    /// The row it is on, as an index into [`ROWS`].
+    /// The tab it is on, as an index into [`TABS`].
+    pub tab: usize,
+    /// The row it is on, as an index into the tab's rows.
     pub at: usize,
     /// The first row the window shows.
     pub top: usize,
@@ -214,16 +310,13 @@ pub struct Menu {
 
 impl Caret {
     /// The window's first row, clamped so the caret is always drawn.
-    ///
-    /// Resolved on demand rather than when the caret moves, because how many rows
-    /// fit is a property of the pane and the pane resizes without anybody pressing
-    /// anything.
     #[must_use]
     pub fn window(self, rows: usize) -> usize {
-        if rows == 0 || rows >= ROWS.len() {
+        let of = self::rows(self.tab).len();
+        if rows == 0 || rows >= of {
             return 0;
         }
-        let top = self.top.min(ROWS.len() - rows);
+        let top = self.top.min(of - rows);
         if self.at < top {
             self.at
         } else if self.at >= top + rows {
@@ -232,30 +325,22 @@ impl Caret {
             top
         }
     }
-}
 
-impl Caret {
-    /// Where `by` rows from here lands, skipping the rows a caret may not sit on.
-    ///
-    /// A step is a step over *selectable* rows, so the rule and the air around it
-    /// cost the reader no keystroke, and the ends clamp rather than wrap: a list
-    /// that jumps from its last row to its first moves the eye further than the key
-    /// asked to.
+    /// Where `by` rows from here lands, clamped at both ends.
     #[must_use]
     pub fn stepped(self, by: isize) -> usize {
-        let mut at = self.at;
-        for _ in 0..by.unsigned_abs() {
-            let next = (at..ROWS.len())
-                .skip(1)
-                .chain(std::iter::empty())
-                .find(|row| ROWS[*row].selectable());
-            let back = (0..at).rev().find(|row| ROWS[*row].selectable());
-            match if by > 0 { next } else { back } {
-                Some(landed) => at = landed,
-                None => break,
-            }
+        let last = self::rows(self.tab).len().saturating_sub(1);
+        self.at.saturating_add_signed(by).min(last)
+    }
+
+    /// The same caret on another tab, wrapping at both ends.
+    #[must_use]
+    pub fn tabbed(self, to: usize) -> Self {
+        Self {
+            tab: to % TABS.len(),
+            at: 0,
+            top: 0,
         }
-        at
     }
 }
 
@@ -272,6 +357,12 @@ pub enum MenuRoute {
     Flip,
     /// Flip the row this many rows down the drawn window.
     Row(u16),
+    /// Move to the tab this many along, negative for back.
+    Tab(isize),
+    /// Move to this tab.
+    TabTo(usize),
+    /// Change the caret's row this way: back for negative.
+    Change(isize),
     /// Put the menu away and do nothing else with the event.
     Close,
     /// The menu's own, and it means nothing: a press on its frame, a key's
@@ -306,27 +397,35 @@ fn key_route(key: &KeyEvent, drawn: bool) -> MenuRoute {
     if key.kind == KeyEventKind::Release {
         return MenuRoute::Inert;
     }
-    // Shift-arrows scroll the pinned list, and that keeps working: the mode owns
-    // the bare arrows and not the modified ones.
-    if key
-        .modifiers
-        .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL)
-    {
-        return MenuRoute::Through;
+    // Before the modifier check: Shift-Tab arrives as `BackTab` with SHIFT held.
+    match key.code {
+        KeyCode::Tab if drawn => return MenuRoute::Tab(1),
+        KeyCode::BackTab if drawn => return MenuRoute::Tab(-1),
+        _ => {}
+    }
+    // The menu is modal. The quit keys still quit and `Ctrl-L` still redraws; every other key the menu does not own does
+    // nothing while the box is drawn.
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        return if matches!(key.code, KeyCode::Char('c' | 'd' | 'l')) || !drawn {
+            MenuRoute::Through
+        } else {
+            MenuRoute::Inert
+        };
     }
     match key.code {
         KeyCode::Esc => MenuRoute::Close,
+        KeyCode::Char('m') if drawn => MenuRoute::Close,
+        KeyCode::Char('q') => MenuRoute::Through,
         _ if !drawn => MenuRoute::Through,
         KeyCode::Down => MenuRoute::Move(1),
         KeyCode::Up => MenuRoute::Move(-1),
+        KeyCode::Left => MenuRoute::Change(-1),
+        KeyCode::Right => MenuRoute::Change(1),
         // `Space` toggles a list row in every toolkit there is. `Enter` is
         // universal for the same act and stays bound, but the edge names
         // `Space`, because `Enter` already means *commit* on this pane.
         KeyCode::Char(' ') | KeyCode::Enter => MenuRoute::Flip,
-        // `j` and `k` are not the caret's. They scroll the diff behind the menu,
-        // which is what every other letter does too, and taking them would make
-        // the mode wider than the edge says it is.
-        _ => MenuRoute::Through,
+        _ => MenuRoute::Inert,
     }
 }
 
@@ -341,13 +440,27 @@ fn mouse_route(mouse: &MouseEvent, over: Option<Sheet>) -> MenuRoute {
             if (mouse.column, mouse.row) == over.close {
                 return MenuRoute::Close;
             }
+            if let Some(hit) = over.strip.hit(mouse.column, mouse.row) {
+                return match hit {
+                    crate::input::StripHit::Tab(to) => MenuRoute::TabTo(to),
+                    crate::input::StripHit::Step(by) => MenuRoute::Tab(by),
+                };
+            }
             over.row_at(mouse.row)
                 .map_or(MenuRoute::Inert, MenuRoute::Row)
         }
-        MouseEventKind::Down(_) if !inside => MenuRoute::Close,
-        // The wheel passes through, so the diff still scrolls behind it, which is
-        // what B21's box already does and what stops the overlay feeling modal
-        // in a way it is not.
+        MouseEventKind::Down(_) if !inside => {
+            if OUTSIDE_CLOSES {
+                MenuRoute::Close
+            } else {
+                MenuRoute::Inert
+            }
+        }
+        // Inside the box the wheel steps the rows, and only when they overflow.
+        MouseEventKind::ScrollDown if inside && over.overflow => MenuRoute::Move(1),
+        MouseEventKind::ScrollUp if inside && over.overflow => MenuRoute::Move(-1),
+        MouseEventKind::ScrollDown | MouseEventKind::ScrollUp if inside => MenuRoute::Inert,
+        // Outside it the wheel scrolls the diff behind, as the note box's does.
         _ => MenuRoute::Through,
     }
 }

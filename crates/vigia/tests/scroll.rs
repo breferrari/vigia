@@ -765,6 +765,9 @@ fn tag(action: Action) -> usize {
         Action::TogglePersist => 26,
         Action::MenuReset => 27,
         Action::Refresh => 28,
+        Action::MenuTab(_) => 29,
+        Action::MenuTabTo(_) => 30,
+        Action::MenuChange(_) => 31,
     }
 }
 
