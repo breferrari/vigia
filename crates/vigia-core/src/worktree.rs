@@ -71,6 +71,8 @@ pub struct Worktree {
     deleted: Cell<bool>,
     /// Why the last walk lists no untracked file, when it had to leave them out.
     untracked_lost: RefCell<Option<String>>,
+    /// Whether the next walk tries untracked files again after leaving them out.
+    untracked_retry: Cell<bool>,
     /// LFS files compared with their local object.
     lfs_compares: Cell<u64>,
     /// Stored blobs read to learn whether they are LFS pointers.
@@ -263,6 +265,7 @@ impl Worktree {
             status_walks: Cell::new(0),
             deleted: Cell::new(false),
             untracked_lost: RefCell::new(None),
+            untracked_retry: Cell::new(false),
             lfs_compares: Cell::new(0),
             lfs_blob_reads: Cell::new(0),
             lfs_verdicts: RefCell::new(HashMap::new()),
@@ -558,10 +561,21 @@ impl Worktree {
     /// so one bad directory entry costs the untracked list rather than the pane.
     /// `gix` gives the failure no type of its own, so any failure takes that path.
     fn drained(&self, walk: Walk) -> Result<Vec<FileChange>> {
+        // Until an entry moves, the name that failed the walk is still there, and
+        // a second walk would only fail again.
+        if self.untracked_lost.borrow().is_some() && !self.untracked_retry.replace(false) {
+            return Inner::Streamed(self.walk(walk, false)?).collect();
+        }
         let (changes, lost) =
             fall_back(|untracked| Inner::Streamed(self.walk(walk, untracked)?).collect());
         *self.untracked_lost.borrow_mut() = lost;
         changes
+    }
+
+    /// Let the next walk try untracked files again, after an entry was created,
+    /// removed or renamed.
+    pub fn retry_untracked(&self) {
+        self.untracked_retry.set(true);
     }
 
     /// Why the last walk listed no untracked file, when it had to leave them out.

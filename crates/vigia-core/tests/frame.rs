@@ -1467,12 +1467,26 @@ fn illformed_untracked() {
         worktree.untracked_lost().is_some(),
         "nothing says untracked files were left out"
     );
-    eprintln!(
-        "walks on a failing frame: {}",
-        worktree.status_walks() - before
+    assert_eq!(
+        worktree.status_walks() - before,
+        2,
+        "the failing frame walks twice"
+    );
+
+    let before = worktree.status_walks();
+    frame.advance().expect("advance");
+    assert_eq!(
+        worktree.status_walks() - before,
+        1,
+        "a frame with no entry moved walks the failing walk again"
+    );
+    assert!(
+        worktree.untracked_lost().is_some(),
+        "the alert's cause is dropped"
     );
 
     std::fs::remove_file(scratch.root().join(&bad)).expect("remove");
+    worktree.retry_untracked();
     frame.advance().expect("advance");
     assert_eq!(
         worktree.untracked_lost(),
@@ -1489,8 +1503,16 @@ fn broken_index() {
     scratch.write("kept.rs", "one\ntwo\n");
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
-    std::fs::write(scratch.root().join(".git/index"), b"DIRC not an index").expect("break the index");
+    std::fs::write(scratch.root().join(".git/index"), b"DIRC not an index")
+        .expect("break the index");
 
-    assert!(frame.advance().is_err(), "a broken index reads as a clean walk");
-    assert_eq!(worktree.untracked_lost(), None, "a broken index is blamed on untracked files");
+    assert!(
+        frame.advance().is_err(),
+        "a broken index reads as a clean walk"
+    );
+    assert_eq!(
+        worktree.untracked_lost(),
+        None,
+        "a broken index is blamed on untracked files"
+    );
 }

@@ -132,6 +132,8 @@ enum Wake {
     Input(ratatui::crossterm::event::Event),
     /// The working tree changed, coalesced into one signal by the core.
     Tick(Vec<String>),
+    /// An entry was created, removed or renamed: sent just before its tick.
+    Moved,
     /// The watch stopped, so the shell is a still picture.
     WatchLost(String),
     /// Terminal input stopped, so nothing can reach the shell any more.
@@ -887,6 +889,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                         Err(e) => shell.app.warn(e.to_string()),
                     }
                 }
+                Wake::Moved => worktree.retry_untracked(),
                 Wake::Tick(paths) => {
                     // Before anything reads the burst, because a hidden path is
                     // not a change this pane is having: it must reach neither the
@@ -2693,6 +2696,9 @@ fn spawn_watch(path: PathBuf, tx: Sender<Wake>, hide: Option<vigia_core::Hidden>
         // every tick triggers one status walk, and a walk finds whatever the events
         // missed.
         while let Some(tick) = watcher.next_tick() {
+            if tick.entries_moved && tx.send(Wake::Moved).is_err() {
+                return;
+            }
             if tx.send(Wake::Tick(tick.paths)).is_err() || !told(&mut watcher) {
                 return;
             }

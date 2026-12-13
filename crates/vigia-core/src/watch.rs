@@ -55,6 +55,8 @@ pub struct Tick {
     pub paths: Vec<String>,
     /// How many paths this burst evicted to stay within [`HISTORY_PATHS`].
     pub dropped: u32,
+    /// Whether an entry was created, removed or renamed since the last tick.
+    pub entries_moved: bool,
 }
 
 impl Tick {
@@ -246,6 +248,8 @@ pub struct Watcher<'repo> {
     /// Set by anything that changes the rules, and cleared once a stack is built
     /// from them.
     stack_stale: bool,
+    /// An entry was created, removed or renamed since the last tick.
+    entries_moved: bool,
     /// When the rules were last refreshed. See [`RULES_EVERY`].
     refreshed_at: Option<Instant>,
     /// Unused. Keeps `Watcher<'repo>` source-compatible.
@@ -389,6 +393,7 @@ impl<'repo> Watcher<'repo> {
             rule_files,
             rule_prints,
             stack_stale: false,
+            entries_moved: false,
             refreshed_at: None,
             _worktree: PhantomData,
             roots,
@@ -592,6 +597,7 @@ impl<'repo> Watcher<'repo> {
                 coalesced_for: started.elapsed(),
                 paths,
                 dropped,
+                entries_moved: std::mem::take(&mut self.entries_moved),
             });
         }
     }
@@ -633,6 +639,12 @@ impl<'repo> Watcher<'repo> {
             self.stats.filtered += 1;
             return Some(Accepted::default());
         }
+        self.entries_moved |= matches!(
+            event.kind,
+            EventKind::Create(_)
+                | EventKind::Remove(_)
+                | EventKind::Modify(notify::event::ModifyKind::Name(_))
+        );
 
         // An ignored or hidden `.gitattributes` is not one git reads here.
         if self.store_deferred
@@ -1236,6 +1248,37 @@ mod tests {
         assert!(!tmp.relevant, "the store's download directory ticked");
         let itself = watcher.accept(created(git)).expect("not a stop");
         assert!(!itself.relevant, "the git dir's own event ticked");
+    }
+
+    #[test]
+    fn entries_moved() {
+        let (_base, tree) = fresh_repo("entries-moved");
+        let repo = gix::open(&tree).expect("open");
+        let mut watcher = watch_with(&tree, &repo, |backend, path, mode| {
+            backend.watch(path, mode)
+        });
+        let event =
+            |kind| Message::Event(Box::new(notify::Event::new(kind).add_path(tree.join("f"))));
+        let data = EventKind::Modify(notify::event::ModifyKind::Data(
+            notify::event::DataChange::Content,
+        ));
+        watcher.accept(event(data)).expect("not a stop");
+        assert!(!watcher.entries_moved, "a write counts as an entry moving");
+        let moves = [
+            EventKind::Create(notify::event::CreateKind::File),
+            EventKind::Remove(notify::event::RemoveKind::File),
+            EventKind::Modify(notify::event::ModifyKind::Name(
+                notify::event::RenameMode::Both,
+            )),
+        ];
+        for kind in moves {
+            watcher.entries_moved = false;
+            watcher.accept(event(kind)).expect("not a stop");
+            assert!(
+                watcher.entries_moved,
+                "{kind:?} does not count as an entry moving"
+            );
+        }
     }
 
     /// The same burst in the worktree, which already holds: `a`'s event alone
