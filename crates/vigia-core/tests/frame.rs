@@ -282,25 +282,15 @@ fn ahead_of_clock() {
 #[test]
 fn restored_mtime_same_length() {
     let [before, after, fresh] = restored_edit("frame-restored-same", true);
-    if cfg!(windows) {
-        // Stable std exposes no change time on Windows, and git there takes its
-        // ctime from the creation time, so neither sees this write.
-        assert_eq!(
-            after, before,
-            "a same-length write with its mtime restored was noticed on Windows: \
-             the Windows half of #16 landed, so assert the fresh diff here"
-        );
-    } else {
-        assert!(
-            before != after,
-            "a same-length write with its mtime restored was reused as if nothing changed"
-        );
-        assert_same(
-            &after,
-            &fresh,
-            "after a same-length write with its mtime restored",
-        );
-    }
+    assert!(
+        before != after,
+        "a same-length write with its mtime restored was reused as if nothing changed"
+    );
+    assert_same(
+        &after,
+        &fresh,
+        "after a same-length write with its mtime restored",
+    );
 }
 
 #[test]

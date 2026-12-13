@@ -51,7 +51,7 @@ pub use change::{ChangeKind, FileChange, Origin};
 pub use emphasis::{Emphasis, mark};
 pub use error::{Error, Result};
 pub use filewatch::{FileWatch, watch_file};
-pub use frame::{Churn, Frame, FrameStats};
+pub use frame::{Churn, Frame, FrameStats, fingerprints};
 pub use hidden::{Hidden, NotAPattern};
 pub use highlight::{
     CHECKPOINT_STRIDE, Class, HighlightStats, Highlighter, Pass, RETAINED_HUNKS, Span, Uncompiled,
