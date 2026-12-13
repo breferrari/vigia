@@ -639,3 +639,99 @@ fn source_attribute_counts() {
         "git calls the rename from notes.md binary and this diffed it as text"
     );
 }
+
+/// The staged rename that lands on `to`, and whether git's own numstat calls it
+/// binary.
+fn staged_rename(scratch: &Scratch, to: &str) -> (vigia_core::FileChange, bool) {
+    scratch.git(&["add", "-A"]);
+    let staged = scratch.git(&["diff", "--cached", "-M", "--numstat"]);
+    let git_binary = staged.lines().any(|line| line.starts_with("-\t-\t"));
+    let worktree = scratch.worktree();
+    let change = worktree
+        .changes_of(
+            vigia_core::Origin::Staged,
+            vigia_core::ChangeOptions::default(),
+        )
+        .expect("a walk")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("every change")
+        .into_iter()
+        .find(|c| c.path == to)
+        .expect("listed");
+    assert!(change.kind.source().is_some(), "not paired as a rename");
+    (change, git_binary)
+}
+
+/// A binary file moved onto a path that sets `diff` is binary: the old side
+/// has no attribute at its own path, so its bytes decide, as git decides them.
+#[test]
+fn dest_diff_sniffs_source() {
+    let scratch = Scratch::new("attr-dest-diff");
+    let mut bytes = numbered_lines(12).into_bytes();
+    bytes.extend_from_slice(b"\x00\x01\x02\n");
+    scratch.write("f.bin", &bytes);
+    scratch.write(".gitattributes", "*.dat diff\n");
+    scratch.commit_all("initial");
+    std::fs::rename(scratch.path_of("f.bin"), scratch.path_of("blob.dat")).expect("rename");
+    let (change, git_binary) = staged_rename(&scratch, "blob.dat");
+    assert!(
+        git_binary,
+        "the fixture is wrong: git did not call it binary"
+    );
+    assert!(
+        scratch.worktree().diff(&change).expect("diff").binary,
+        "git calls the move of a binary file onto `*.dat diff` binary and this drew it as text"
+    );
+}
+
+/// A file whose old path sets `diff` moves to a path with no attribute and
+/// loses its NUL: the old side is text by its attribute and the new side by
+/// its bytes, so the pair is text, as git draws it.
+#[test]
+fn source_diff_is_text() {
+    let scratch = Scratch::new("attr-source-diff");
+    let mut bytes = numbered_lines(40).into_bytes();
+    bytes.extend_from_slice(b"tail \x00 byte\n");
+    scratch.write("notes.dat", &bytes);
+    scratch.write(".gitattributes", "*.dat diff\n");
+    scratch.commit_all("initial");
+    std::fs::remove_file(scratch.path_of("notes.dat")).expect("remove");
+    let mut moved = numbered_lines(40).into_bytes();
+    moved.extend_from_slice(b"tail byte\n");
+    scratch.write("notes.txt", &moved);
+    let (change, git_binary) = staged_rename(&scratch, "notes.txt");
+    assert!(!git_binary, "the fixture is wrong: git called it binary");
+    assert!(
+        !scratch.worktree().diff(&change).expect("diff").binary,
+        "git draws this rename as text and this called it binary"
+    );
+}
+
+/// A text file moved onto a path that sets `diff`, and given a NUL there, is
+/// text in the working tree too: the new side is text by its attribute however
+/// its bytes sniff, and the old side's bytes hold no NUL.
+#[test]
+fn dest_diff_keeps_text() {
+    let scratch = Scratch::new("attr-dest-text");
+    scratch.write("notes.txt", numbered_lines(40));
+    scratch.write(".gitattributes", "*.dat diff\n");
+    scratch.commit_all("initial");
+    std::fs::remove_file(scratch.path_of("notes.txt")).expect("remove");
+    let mut moved = numbered_lines(40).into_bytes();
+    moved.extend_from_slice(b"tail \x00 byte\n");
+    scratch.write("notes.dat", &moved);
+
+    let worktree = scratch.worktree();
+    let change = changes_sorted(&worktree)
+        .into_iter()
+        .find(|c| c.path == "notes.dat")
+        .expect("listed");
+    assert!(change.kind.source().is_some(), "not paired as a rename");
+    let binary = worktree.diff(&change).expect("diff").binary;
+    let (_, git_binary) = staged_rename(&scratch, "notes.dat");
+    assert!(!git_binary, "the fixture is wrong: git called it binary");
+    assert!(
+        !binary,
+        "git draws this rename as text and the working tree called it binary"
+    );
+}

@@ -201,13 +201,42 @@ impl FileDiff {
     }
 }
 
-/// Whether a change is binary: the `diff` attribute where it says, and the
-/// bytes where it does not, which is git's order.
-fn binary(before: &[u8], after: &[u8], diff: Option<bool>) -> bool {
-    match diff {
-        Some(text) => !text,
-        None => is_binary(before) || is_binary(after),
+/// What the `diff` attribute says about each side of a change, at that side's
+/// own path: text, never text, or nothing, which leaves it to the bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Text {
+    pub(crate) before: Option<bool>,
+    pub(crate) after: Option<bool>,
+}
+
+impl From<Option<bool>> for Text {
+    fn from(both: Option<bool>) -> Self {
+        Self {
+            before: both,
+            after: both,
+        }
     }
+}
+
+impl Text {
+    /// What the attributes alone say about the pair: binary when either side is
+    /// never text, text when both are text, and nothing otherwise.
+    pub(crate) fn pair(self) -> Option<bool> {
+        match (self.before, self.after) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), Some(true)) => Some(true),
+            _ => None,
+        }
+    }
+}
+
+/// Whether a change is binary: either side binary by its attribute, or by its
+/// bytes where its attribute does not say, which is git's rule.
+fn binary(before: &[u8], after: &[u8], text: Text) -> bool {
+    let side = |verdict: Option<bool>, bytes: &[u8]| {
+        verdict.map_or_else(|| is_binary(bytes), |text| !text)
+    };
+    side(text.before, before) || side(text.after, after)
 }
 
 /// Whether `data` should be treated as binary.
@@ -306,9 +335,9 @@ fn bounds(
 }
 
 /// How tall this file's diff is, without building any of it.
-pub(crate) fn measure(before: &[u8], after: &[u8], diff: Option<bool>) -> FileSpan {
+pub(crate) fn measure(before: &[u8], after: &[u8], diff: impl Into<Text>) -> FileSpan {
     let bytes = (before.len() + after.len()) as u64;
-    if binary(before, after, diff) {
+    if binary(before, after, diff.into()) {
         return FileSpan {
             binary: true,
             bytes,
@@ -343,10 +372,15 @@ pub(crate) fn measure(before: &[u8], after: &[u8], diff: Option<bool>) -> FileSp
     span
 }
 
-pub(crate) fn compute(path: String, before: &[u8], after: &[u8], diff: Option<bool>) -> FileDiff {
+pub(crate) fn compute(
+    path: String,
+    before: &[u8],
+    after: &[u8],
+    diff: impl Into<Text>,
+) -> FileDiff {
     let bytes = (before.len() + after.len()) as u64;
 
-    if binary(before, after, diff) {
+    if binary(before, after, diff.into()) {
         return FileDiff {
             path,
             binary: true,
