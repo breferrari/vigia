@@ -1141,6 +1141,39 @@ impl Scratch {
         id
     }
 
+    /// Commit `files` as one `git fast-import` stream and read them into the
+    /// index, never onto disk, so status reads each as deleted. `git add` over
+    /// thousands of files is slow on Windows.
+    pub fn commit_unwritten<'a>(&self, files: impl IntoIterator<Item = (&'a str, &'a [u8])>) {
+        use std::io::Write as _;
+        let mut import = Command::new("git")
+            .args(["fast-import", "--quiet"])
+            .current_dir(&self.path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("git fast-import runs");
+        {
+            let mut stream = std::io::BufWriter::new(import.stdin.take().expect("its stdin"));
+            stream
+                .write_all(
+                    b"commit refs/heads/main\ncommitter vigia <vigia@example.com> 0 +0000\ndata 7\ninitial\n",
+                )
+                .expect("the stream");
+            for (path, bytes) in files {
+                write!(stream, "M 100644 inline {path}\ndata {}\n", bytes.len())
+                    .expect("the stream");
+                stream.write_all(bytes).expect("the stream");
+                stream.write_all(b"\n").expect("the stream");
+            }
+            stream.flush().expect("the stream");
+        }
+        assert!(
+            import.wait().expect("it ends").success(),
+            "fast-import failed"
+        );
+        self.git(&["read-tree", "HEAD"]);
+    }
+
     /// Stage everything and commit.
     pub fn commit_all(&self, message: &str) {
         self.git(&["add", "-A"]);
