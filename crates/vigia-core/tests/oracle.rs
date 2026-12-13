@@ -767,7 +767,6 @@ fn oracle_unset_diff() {
 }
 
 #[test]
-#[ignore = "vigia decides binary at the destination's path: #795"]
 fn oracle_set_diff() {
     // A binary file moved onto a path `*.dat diff` covers: git checks the old
     // side by its own path and bytes.
