@@ -721,50 +721,45 @@ fn dest_diff_keeps_text() {
     );
 }
 
-/// Git for Windows' system `gitattributes` applies, as in `git diff`. It is
-/// read through gix 0.91, which finds it beside the git install.
+/// Git for Windows' system `gitattributes` reaches the pane, as it reaches git.
+/// A NUL file reads as text only through the system rule's driver, so the
+/// pane's verdict shows whether it read the file. The driver's own tool is not
+/// run: `astextplain` refuses a file that is not a document.
 #[cfg(windows)]
 #[test]
 fn system_attributes() {
     let scratch = Scratch::new("attr-system");
-    let file = scratch.git(&["var", "GIT_ATTR_SYSTEM"]);
-    let file = file.trim();
-    let rules = std::fs::read_to_string(file).unwrap_or_default();
-    // A driver rule on a plain extension; a PDF's driver has a rule of its own.
-    let rule = rules.lines().find_map(|line| {
-        let mut parts = line.split_whitespace();
-        let pattern = parts.next()?.strip_prefix("*.")?;
-        let driver = parts.find_map(|p| p.strip_prefix("diff="))?;
-        let plain = pattern.chars().all(|c| c.is_ascii_alphanumeric());
-        (plain && !pattern.eq_ignore_ascii_case("pdf"))
-            .then(|| (pattern.to_owned(), driver.to_owned()))
+    let found = ["doc", "docx", "rtf"].into_iter().find_map(|extension| {
+        let path = format!("f.{extension}");
+        let said = scratch.git(&["check-attr", "diff", "--", &path]);
+        let driver = said.trim().rsplit(": ").next()?.to_owned();
+        (!["unspecified", "set", "unset"].contains(&driver.as_str())).then_some((path, driver))
     });
-    let Some((extension, driver)) = rule else {
-        eprintln!("system attributes: skipped, no driver rule in {file:?}: {rules:?}");
+    let Some((path, driver)) = found else {
+        eprintln!("system attributes: skipped, git gives no driver to doc, docx or rtf");
         return;
     };
-    let path = format!("f.{extension}");
-    scratch.write(&path, b"a\x00b\none\n".to_vec());
+    let key = format!("diff.{driver}.textconv");
+    let textconv = scratch.git_may_fail(&["config", &key]);
+    if textconv.trim().is_empty() {
+        eprintln!("system attributes: skipped, {path} has diff={driver} and no {key}");
+        return;
+    }
+    scratch.write(&path, b"a\x00b\none\n");
     scratch.commit_all("initial");
-    scratch.write(&path, b"a\x00b\ntwo\n".to_vec());
-    let patch = scratch.git_may_fail(&["diff", "--", &path]);
-    let git = patch.contains("Binary files") || !patch.contains("@@");
-    let pane = pane_binary(&scratch, &path);
-    eprintln!(
-        "system attributes: {file} gives *.{extension} diff={driver}; git binary {git}, pane binary {pane}"
-    );
-    assert_eq!(
-        pane, git,
-        "the pane and git disagree under the system rule *.{extension} diff={driver}: {patch}"
-    );
-}
-
-#[cfg(windows)]
-fn pane_binary(scratch: &Scratch, path: &str) -> bool {
+    scratch.write(&path, b"a\x00b\ntwo\n");
     let worktree = scratch.worktree();
     let change = changes_sorted(&worktree)
         .into_iter()
         .find(|c| c.path == path)
         .expect("listed");
-    worktree.diff(&change).expect("diff").binary
+    let pane = worktree.diff(&change).expect("diff").binary;
+    eprintln!(
+        "system attributes: {path} has diff={driver}, {key} = {}; pane binary {pane}",
+        textconv.trim()
+    );
+    assert!(
+        !pane,
+        "git's system rule gives {path} diff={driver} with a textconv, so git draws it as text; the pane did not read the rule"
+    );
 }

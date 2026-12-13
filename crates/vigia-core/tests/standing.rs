@@ -1067,7 +1067,7 @@ fn a_commit_whose_parent_is_gone_is_a_failed_walk_rather_than_a_lost_position() 
 fn git_at(scratch: &Scratch, date: &str, args: &[&str]) {
     let out = std::process::Command::new("git")
         .args(args)
-        .current_dir(scratch.path_of(""))
+        .current_dir(scratch.root())
         .env("GIT_AUTHOR_DATE", date)
         .env("GIT_COMMITTER_DATE", date)
         .output()
@@ -1127,13 +1127,9 @@ fn criss_cross_base() {
         let all: Vec<&str> = all.lines().collect();
         assert_eq!(all.len(), 2, "the fixture is wrong: {all:?}");
         let git = scratch.git(&["merge-base", "HEAD", "main"]);
-        let worktree = Worktree::discover(scratch.path_of("")).expect("discover");
+        let worktree = Worktree::discover(scratch.root()).expect("discover");
         let (at, named) = worktree.branch_point().expect("a branch point");
         assert_eq!(named, "main");
-        assert!(
-            all.contains(&at.to_string().as_str()),
-            "{at} is not a merge-base: {all:?}"
-        );
         assert_eq!(
             at.to_string(),
             git.trim(),
@@ -1153,20 +1149,14 @@ fn conflict_without_ours() {
     scratch.git(&["rm", "-q", OTHER]);
     scratch.commit_all("ours deletes");
     scratch.git_may_fail(&["merge", "-q", "work"]);
-    let stages = scratch.git(&["ls-files", "--stage", "--", OTHER]);
-    let stages: Vec<&str> = stages
-        .lines()
-        .map(|line| line.split('\t').next().unwrap().rsplit(' ').next().unwrap())
-        .collect();
+    let git = scratch.git(&["status", "--porcelain", "--", OTHER]);
     assert_eq!(
-        stages,
-        ["1", "3"],
+        git.trim(),
+        format!("DU {OTHER}"),
         "the fixture is wrong: no conflict without ours"
     );
-    let git = scratch.git(&["status", "--porcelain", "--", OTHER]);
-    assert_eq!(git.trim(), format!("DU {OTHER}"), "the fixture is wrong");
 
-    let worktree = Worktree::discover(scratch.path_of("")).expect("discover");
+    let worktree = Worktree::discover(scratch.root()).expect("discover");
     let rows: Vec<_> = support::changes_sorted(&worktree)
         .into_iter()
         .filter(|change| change.path == OTHER)
