@@ -49,8 +49,8 @@ const WARMUP_FRAMES: usize = 50;
 /// Frames actually sampled.
 const SAMPLED_FRAMES: usize = 250;
 
-/// Frames counted for walks before the debug return.
-const WALK_FRAMES: usize = 5;
+/// Untracked files beside the deletion in `deletion_frame`.
+const BESIDE_DELETION: usize = 20;
 
 /// Files in the small fixture, which differs from the large one only in count.
 const FEW_FILES: usize = 4;
@@ -1283,20 +1283,20 @@ fn lfs_compare_repo(name: &str, content: bool) -> Scratch {
     scratch
 }
 
-/// The I9 fixture beside a committed `src/gone.rs` and 20 untracked files, with
+/// The I9 fixture beside a committed `src/gone.rs` and [`BESIDE_DELETION`] untracked files, with
 /// `src/gone.rs` removed from the worktree when `deleted`.
 fn deletion_repo(name: &str, deleted: bool) -> Scratch {
     let scratch = Scratch::new(name);
     scratch.write("src/gone.rs", support::generated(LINES, "gone"));
     scratch.fill_large_diff(FILES, LINES);
-    for at in 0..20 {
+    for at in 0..BESIDE_DELETION {
         scratch.write(
             &format!("new/untracked_{at}.rs"),
             support::generated(LINES, &format!("new{at}")),
         );
     }
     if deleted {
-        std::fs::remove_file(scratch.path_of("src/gone.rs")).expect("remove");
+        scratch.remove("src/gone.rs");
     }
     scratch
 }
@@ -1307,24 +1307,15 @@ fn deletion_repo(name: &str, deleted: bool) -> Scratch {
 #[test]
 fn deletion_frame() {
     let deleted = deletion_repo("budget-deletion", true);
-    let kept = deletion_repo("budget-deletion-kept", false);
-    let (deleted_tree, kept_tree) = (deleted.worktree(), kept.worktree());
-    let (mut deleted_frame, mut kept_frame) = (deleted_tree.frame(), kept_tree.frame());
+    let deleted_tree = deleted.worktree();
+    let mut deleted_frame = deleted_tree.frame();
     settle(&mut deleted_frame);
-    settle(&mut kept_frame);
     assert!(
         deleted_frame
             .files()
             .iter()
             .any(|change| change.path == "src/gone.rs" && change.kind == ChangeKind::Removed),
         "src/gone.rs is not listed as removed, so no deletion stands"
-    );
-    assert!(
-        !kept_frame
-            .files()
-            .iter()
-            .any(|change| change.path == "src/gone.rs"),
-        "the arm with nothing deleted lists src/gone.rs"
     );
 
     let mut edits = 0usize;
@@ -1334,20 +1325,31 @@ fn deletion_frame() {
         time_cpu(|| materialise(frame))
     };
 
-    // Untimed, so a debug run checks the walk count.
+    // Before the debug return, so the pull request suite counts the walks.
     let walks = deleted_tree.status_walks();
-    for _ in 0..WALK_FRAMES {
+    for _ in 0..TICKS {
         next_frame(&deleted, &mut deleted_frame);
     }
     assert_eq!(
         deleted_tree.status_walks() - walks,
-        WALK_FRAMES as u64,
+        TICKS as u64,
         "a frame with a deletion standing did not take exactly one walk"
     );
 
     if !absolute_gates_apply("cargo test --release -p vigia-core --test budgets") {
         return;
     }
+    let kept = deletion_repo("budget-deletion-kept", false);
+    let kept_tree = kept.worktree();
+    let mut kept_frame = kept_tree.frame();
+    settle(&mut kept_frame);
+    assert!(
+        !kept_frame
+            .files()
+            .iter()
+            .any(|change| change.path == "src/gone.rs"),
+        "the arm with nothing deleted lists src/gone.rs"
+    );
     for _ in 0..WARMUP_FRAMES {
         next_frame(&deleted, &mut deleted_frame);
         next_frame(&kept, &mut kept_frame);
@@ -1366,7 +1368,9 @@ fn deletion_frame() {
         at(&without, 0.99)
     );
     holds_p99(
-        "I9: a frame over 101 files while a deletion stands beside 20 untracked files",
+        &format!(
+            "I9: a frame over {FILES} edited files while a deletion stands beside {BESIDE_DELETION} untracked files"
+        ),
         budget(I9_FRAME),
         &with,
         String::new,
