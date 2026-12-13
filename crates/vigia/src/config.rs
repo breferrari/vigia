@@ -678,6 +678,24 @@ impl Watched {
         alert(&mut self.said, result)
     }
 
+    /// Write `wanted` into `path`, as [`write_keys`] does. A file the write makes
+    /// holds only what it wrote, so what the pane knew of the old one is dropped.
+    pub fn write(&mut self, path: &Path, wanted: &[(&str, &str)], append: bool) -> Option<String> {
+        if matches!(path.try_exists(), Ok(false)) {
+            self.seen = Config::default();
+        }
+        let result = write_keys(path, wanted, append);
+        self.wrote(wanted, result)
+    }
+
+    /// The pane could not take `key` and still holds `pane`'s value, so the next
+    /// read offers it again.
+    pub fn refused(&mut self, key: &str, pane: &Config) {
+        if let Some(word) = word_for(key, pane) {
+            let _ = assign(&mut self.seen, key, word, 0);
+        }
+    }
+
     /// Read `path` at `now`. A file that is gone changes nothing, and one that
     /// will not read is read again after [`REREAD`] before it is said.
     pub fn read(&mut self, path: &Path, now: std::time::Instant) -> Reread {

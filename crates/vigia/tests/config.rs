@@ -1504,9 +1504,7 @@ fn reload_after_own_write() {
     let (_home, path) = reread_file("reload-own-write", "rail = on\nwrap = on\n");
     let mut file = config::Watched::new(config::load(&path).expect("parses"));
     let now = std::time::Instant::now();
-    let wanted = [("rail", "off")];
-    let wrote = config::write_keys(&path, &wanted, true);
-    assert!(file.wrote(&wanted, wrote).is_none());
+    assert!(file.write(&path, &[("rail", "off")], true).is_none());
     assert_eq!(
         file.read(&path, now),
         config::Reread::Quiet,
@@ -1519,4 +1517,38 @@ fn reload_after_own_write() {
 
 fn read_back(path: &std::path::Path) -> String {
     std::fs::read_to_string(path).expect("read it back")
+}
+
+#[test]
+fn reload_write_after_gone() {
+    // The pane's write into a deleted file comes back as nothing, rather than
+    // every key it did not write going back to the shipped value.
+    let (_home, path) = reread_file("reload-write-gone", "rail = on\nwrap = on\n");
+    let mut file = config::Watched::new(config::load(&path).expect("parses"));
+    let now = std::time::Instant::now();
+    std::fs::remove_file(&path).expect("remove");
+    assert_eq!(file.read(&path, now), config::Reread::Quiet);
+    assert!(file.write(&path, &[("single", "on")], true).is_none());
+    assert_eq!(
+        file.read(&path, now),
+        config::Reread::Quiet,
+        "the pane's own write into a deleted file reset other keys"
+    );
+}
+
+#[test]
+fn reload_refused_key() {
+    // A key the pane could not take, such as a staged walk that failed, is taken
+    // again on the next read rather than counted as read.
+    let (_home, path) = reread_file("reload-refused", "");
+    let mut file = config::Watched::new(config::load(&path).expect("parses"));
+    let now = std::time::Instant::now();
+    std::fs::write(&path, "staged = on\n").expect("edit");
+    assert_eq!(keys_of(file.read(&path, now)), ["staged"]);
+    file.refused("staged", &Config::default());
+    assert_eq!(
+        keys_of(file.read(&path, now)),
+        ["staged"],
+        "a key the pane refused was not offered again"
+    );
 }

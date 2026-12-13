@@ -1600,3 +1600,25 @@ fn file_watch_no_folder() {
     assert!(armed.is_none(), "there is no folder to arm on");
     assert!(!folder.exists(), "and none was made");
 }
+
+/// A `hide` pattern changed through a [`vigia_core::Hider`] takes effect on the
+/// running watch: a path it no longer covers wakes it.
+#[test]
+fn hider_unhides() {
+    let scratch = Scratch::new("watch-hider");
+    scratch.write("gen/out.txt", "x\n");
+    scratch.commit_all("initial");
+    let scratch = scratch.settled();
+    let worktree = scratch.worktree();
+    let options = WatchOptions {
+        quiet: ORDERING_QUIET,
+        max_delay: Duration::from_secs(5),
+    };
+    let mut watcher = worktree.watch(options).expect("watch");
+    watcher.hide(Some(vigia_core::Hidden::new("^gen/").expect("a pattern")));
+    watcher.hider().hide(None);
+
+    scratch.write("gen/out.txt", "y\n");
+    let tick = tick_within(&mut watcher, SETTLE).expect("a path no longer hidden must tick");
+    assert_eq!(tick.paths, vec!["gen/out.txt".to_owned()]);
+}

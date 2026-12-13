@@ -662,6 +662,8 @@ pub fn run(path: &Path) -> Result<(), Failure> {
             shell.settle_footer(began);
             // A departure's end, which is a deadline this frame may be the one to find.
             shell.settle_notes(began);
+            // And a config file caught mid-save, read again once its window ends.
+            shell.settle_config(&mut frame, began);
             // The margin's end after a print that moved, which no filesystem event marks.
             shell.settle_heights(&mut frame);
             shell.settle_pairs(&mut frame);
@@ -1925,15 +1927,18 @@ impl Shell {
     /// A refusal keeps the change for the session and says so once for each cause in
     /// a row, as [`config::alert`] decides.
     fn save(&mut self, wanted: &[(&str, &str)], append: bool) {
-        let result = match &self.config_path {
-            Some(path) => config::write_keys(path, wanted, append),
-            None => Err(config::ConfigError::Unwritable {
-                path: PathBuf::from(config::CONFIG_FILE),
-                why: "no home directory".to_owned(),
-            }),
+        let alert = match &self.config_path {
+            Some(path) => self.file.write(path, wanted, append),
+            None => self.file.wrote(
+                wanted,
+                Err(config::ConfigError::Unwritable {
+                    path: PathBuf::from(config::CONFIG_FILE),
+                    why: "no home directory".to_owned(),
+                }),
+            ),
         };
-        let landed = result.is_ok();
-        if let Some(alert) = self.file.wrote(wanted, result) {
+        let landed = alert.is_none() && self.config_path.is_some();
+        if let Some(alert) = alert {
             self.app.warn(alert);
         }
         // The first write made the folder, so there is something to watch.
@@ -2012,6 +2017,11 @@ impl Shell {
         }
         if let Err(e) = self.app.adopt(to, |key| keys.contains(&key), frame, 0) {
             self.app.warn(e.to_string());
+        }
+        // The one key whose taking can fail: a refused walk is tried again on the
+        // next read rather than left behind the file.
+        if keys.contains(&"staged") && self.app.settings().staged != to.staged {
+            self.file.refused("staged", &self.app.config());
         }
         // What the walk keeps changed, and no event says so.
         if hidden
@@ -3538,6 +3548,14 @@ mod tests {
             "the timeout arm walks status on every timeout, so an ageing wake now \
              costs a tick and the measurement I1's amendment was granted on no \
              longer holds"
+        );
+
+        // And it reads a config file caught mid-save back, or that deadline stays
+        // in the past and the loop spins on a zero timeout.
+        assert!(
+            arm.contains("shell.settle_config("),
+            "the timeout arm never reads the config file back, so a re-read that \
+             falls due on a quiet pane spins the loop"
         );
 
         // The arm draws, and that is a liveness gate rather than a tidiness one.
