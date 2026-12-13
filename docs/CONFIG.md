@@ -170,11 +170,12 @@ wrap     = on     # a long line continues on the row below
 notes    = off    # the note rows under their lines; this is the off switch
 icons    = on     # a file-type glyph before every listed path (needs a Nerd Font)
 links    = off    # paths are clickable file:// links; this is the off switch
-persist  = on     # write what you flip in the menu back into this file
+pictures = auto   # how pictures are drawn: auto, kitty, sixel, iterm2 or halfblocks
+update   = off    # stop looking for a newer version; this is the off switch
 hide     = ^target/|\.lock$   # paths to keep out of the pane entirely
 ```
 
-Same shape as the theme file: one key per line, `#` for a comment, and a key it does not know is an error and not ignored. No file is the ordinary case. The keys still work, so a setting is a starting point rather than a decision: `s` gives the whole diff back for as long as you want it. With `persist` on, the menu writes your flips back here and leaves every other line exactly as you wrote it, `hide` and your comments included.
+Same shape as the theme file: one key per line, `#` for a comment, and a key it does not know is an error and not ignored. No file is the ordinary case. The keys still work, so a setting is a starting point rather than a decision: `s` gives the whole diff back for as long as you want it. Every change you make in the menu is written here at once. Only that one line changes, so every other line stays exactly as you wrote it, `hide` and your comments included, and an edit you made by hand since the pane opened is kept. A line saying `persist`, from an older version, is skipped. `VIGIA_PICTURES` and `VIGIA_UPDATE` take the same words as `pictures` and `update`, and win over the file while they are set.
 
 **`hide` is the one setting that takes a value rather than `on` or `off`.** It is a regular expression, and it is *searched* rather than anchored, so `^target/|\.lock$` reads the way it looks and a bare `target` hides every path with that word anywhere in it. A matching file is gone from the list, the diff and the counts. The header says `12 hidden` beside the changed count, so you always know something is being kept from you. If your pattern covers everything that changed, the empty pane says `12 hidden` and does not pretend the tree is clean. The notes server does not take the pattern: it is about what the pane draws, and your agent has no pane. A pattern that does not compile is an error with its line on it, before the screen is taken. `#` still opens a comment, so a pattern that needs a literal one writes `[#]`. There is no key for it, deliberately: a gesture is for what changes while you are watching, and a file is for what was true before you opened the pane.
 
