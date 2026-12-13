@@ -415,10 +415,8 @@ fn an_unhonourable_attribute_names_the_file_it_came_from() {
     }
 }
 
-/// Two names macOS's iconv decodes and gix-encoding 0.1 does not resolve, so
-/// the pane names the file in an error. Before gix 0.91 both
-/// decoded, as KOI8-R and EUC-KR. When a gix release resolves them this fails,
-/// and the bump turns it into a decode check.
+/// Names gix does not resolve, though git with macOS's iconv decodes them. A
+/// gix release that resolves one fails this; pin its decode against git then.
 #[test]
 fn unresolved_encoding_names() {
     for (encoding, word) in [
@@ -426,12 +424,14 @@ fn unresolved_encoding_names() {
         ("ks_c_5601-1987", &[0xC7, 0xD1][..]),
     ] {
         let scratch = Scratch::new("normalise-unresolved-encoding");
+        // Committed before the attribute, because git on Linux refuses to add a
+        // file marked `ks_c_5601-1987`.
+        scratch.write("a.txt", "plain\n");
+        scratch.commit_all("initial");
         scratch.write(
             ".gitattributes",
             format!("a.txt working-tree-encoding={encoding}\n"),
         );
-        scratch.write("a.txt", "plain\n");
-        scratch.commit_all("initial");
         let mut after = b"plain\n".to_vec();
         after.extend_from_slice(word);
         after.push(b'\n');
@@ -446,7 +446,7 @@ fn unresolved_encoding_names() {
         match worktree.diff(change) {
             Err(Error::Filter { path, .. }) => assert_eq!(path, "a.txt", "{encoding}"),
             other => panic!(
-                "{encoding}: expected the named filter error gix-encoding 0.1 gives, got \
+                "{encoding}: expected the named filter error, got \
                  {other:?}; if it decodes now, check it against git and pin the decode"
             ),
         }
