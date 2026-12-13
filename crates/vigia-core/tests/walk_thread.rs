@@ -44,10 +44,14 @@ fn walk_thread() {
     let start = Instant::now();
     let step = |name: &str| eprintln!("step: {name} at {:?}", start.elapsed());
     for n in 0..5_000 {
-        scratch.write(&format!("d{}/f{n}.txt", n % 200), format!("{n}\n"));
+        // One content, so the commit hashes and writes one blob.
+        scratch.write(&format!("d{}/f{n}.txt", n % 200), "x\n");
     }
     step("written");
-    scratch.commit_all("initial");
+    // Without fsync or gc: the commit is most of this test's time on Windows.
+    let quick = ["-c", "core.fsync=none", "-c", "gc.auto=0"];
+    scratch.git(&[&quick[..], &["add", "-A"]].concat());
+    scratch.git(&[&quick[..], &["commit", "-q", "-m", "initial"]].concat());
     step("committed");
     for n in 0..200 {
         scratch.write(&format!("d{n}/new.txt"), "new\n");
