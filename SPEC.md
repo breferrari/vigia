@@ -248,6 +248,8 @@ Cargo workspace, two crates:
 
 The split is a dependency decision, not a hedge. The TUI renders whatever the core produces, so the core has to work first or the TUI is built on sand.
 
+**`FrameStats` is a diagnostic, outside `vigia-core`'s semver promise.** Its fields are the frame's own counters, which the tests and the shell read, and a field may be added in a minor release. Code outside the workspace that builds the struct with a literal can break on such a release; reading its fields does not. *Ruled 2026-12-13, reader* ([#872](https://github.com/breferrari/vigia/issues/872)). User-facing: none.
+
 ### Dependencies, and what each one costs
 
 **The workspace's minimum Rust is the latest stable release, 1.100 today.** CI builds with the latest stable and denies warnings, so a minimum below it is a promise no job tests, and holding one back keeps the code off the newest standard library. When a new stable lands, `rust-version` moves to it. *Ruled 2026-10-19, reader.* User-facing: building vigia from source needs the latest stable Rust.
