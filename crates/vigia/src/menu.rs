@@ -30,9 +30,6 @@ pub enum Setting {
     Icons,
     /// No key either.
     Links,
-    /// Write what the reader flips back into the file. No key: the menu's own row
-    /// and nothing else, which is what keeps it a thing the reader asked for.
-    Persist,
 }
 
 /// Every toggle, in the order the menu draws them.
@@ -40,7 +37,7 @@ pub enum Setting {
 /// The order is the reader's drawing: what the body is made of first, then what
 /// a listed path carries. `b` is absent because where the pane stands is a
 /// state rather than a setting, which is `SPEC.md` §11.2 B22's rule.
-pub const SETTINGS: [Setting; 10] = [
+pub const SETTINGS: [Setting; 9] = [
     Setting::Follow,
     Setting::Rail,
     Setting::Single,
@@ -50,7 +47,6 @@ pub const SETTINGS: [Setting; 10] = [
     Setting::Notes,
     Setting::Icons,
     Setting::Links,
-    Setting::Persist,
 ];
 
 /// What the state cell spells when a setting is on.
@@ -58,13 +54,6 @@ pub const ON: &str = "on";
 
 /// And when it is off.
 pub const OFF: &str = "off";
-
-/// Columns the state cell always takes, whichever word is in it.
-///
-/// Fixed rather than measured: `on` and `off` are different widths, and a field
-/// that moved under the eye each time a row was flipped would be worse than one
-/// that does not.
-pub const STATE_WIDTH: usize = 3;
 
 impl Setting {
     /// What the row spells.
@@ -80,7 +69,6 @@ impl Setting {
             Self::Notes => "Notes",
             Self::Icons => "File icons",
             Self::Links => "Path links",
-            Self::Persist => "Save settings",
         }
     }
 
@@ -97,7 +85,6 @@ impl Setting {
             Self::Notes => Action::ToggleNotes,
             Self::Icons => Action::ToggleIcons,
             Self::Links => Action::ToggleLinks,
-            Self::Persist => Action::TogglePersist,
         }
     }
 
@@ -114,7 +101,6 @@ impl Setting {
             Self::Notes => settings.notes,
             Self::Icons => settings.icons,
             Self::Links => settings.links,
-            Self::Persist => settings.persist,
         }
     }
 }
@@ -143,13 +129,11 @@ pub struct Settings {
     pub icons: bool,
     /// Whether a listed path is an OSC 8 hyperlink.
     pub links: bool,
-    /// Whether a flip is written back into the reader's own file.
-    pub persist: bool,
-    /// The picture protocol, as an index into [`PROTOCOLS`]. In memory only, until the file takes it.
+    /// The picture protocol, as an index into [`PROTOCOLS`].
     pub protocol: usize,
     /// Whether `VIGIA_PICTURES` holds it.
     pub protocol_env: bool,
-    /// Whether the update check runs. In memory only, until the file takes it.
+    /// Whether the update check runs.
     pub updates: bool,
     /// Whether `VIGIA_UPDATE` holds it.
     pub updates_env: bool,
@@ -165,7 +149,8 @@ pub const BOX_HEIGHT: u16 = 16;
 pub const OUTSIDE_CLOSES: bool = true;
 
 /// The words the protocol row steps through.
-pub const PROTOCOLS: [&str; 5] = ["auto", "kitty", "sixel", "iterm2", "blocks"];
+pub const PROTOCOLS: [&str; crate::config::PICTURES.len()] =
+    ["auto", "kitty", "sixel", "iterm2", "blocks"];
 
 /// One row of a tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,9 +243,8 @@ impl Row {
             Self::Toggle(Setting::Icons) => "Show an icon for each file's type.",
             Self::Toggle(Setting::Links) => "Make paths clickable links.",
             Self::Toggle(Setting::Notes) => "Show the notes pinned to lines.",
-            Self::Toggle(Setting::Persist) => "",
             Self::Protocol => "Which image protocol draws pictures.",
-            Self::Updates => "Look for a new release at launch.",
+            Self::Updates => "Look for a new release now and at launch.",
             Self::Reset => "Put every setting back as shipped.",
         }
     }

@@ -21,7 +21,12 @@ pub struct UpdateError {
 
 impl fmt::Display for UpdateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{UPDATE_VAR}: {:?} is not one of auto, off", self.value)
+        write!(
+            f,
+            "{UPDATE_VAR}: {:?} is not one of {}",
+            self.value,
+            crate::config::UPDATE.join(", ")
+        )
     }
 }
 
@@ -82,6 +87,13 @@ fn triple(version: &str) -> Option<(u64, u64, u64)> {
     let minor = number(parts.next()?)?;
     let patch = number(parts.next()?)?;
     parts.next().is_none().then_some((major, minor, patch))
+}
+
+/// Run `ask` unless `asked` says it already ran, so a session asks at most once.
+pub fn once(asked: &mut bool, ask: impl FnOnce()) {
+    if !std::mem::replace(asked, true) {
+        ask();
+    }
 }
 
 /// Ask `check` on a thread, and hand whatever it answers to `say`.
@@ -195,4 +207,16 @@ pub fn provider_runs_here() -> bool {
         && is_aarch64_feature_detected!("aes")
         && is_aarch64_feature_detected!("pmull")
         && is_aarch64_feature_detected!("sha2")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn asks_once() {
+        let (mut asked, mut asks) = (false, 0);
+        for _ in 0..3 {
+            super::once(&mut asked, || asks += 1);
+        }
+        assert_eq!(asks, 1, "a session asked the registry more than once");
+    }
 }
