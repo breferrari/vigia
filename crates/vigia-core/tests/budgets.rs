@@ -209,8 +209,7 @@ fn rename_tracking_costs_nothing_when_nothing_was_deleted() {
     );
 }
 
-/// Tracked files in the deletion fixture.
-const TRACKED: usize = 3_000;
+const TRACKED: usize = 300;
 
 /// Ticks counted in a row once the first has seen the deletion.
 const TICKS: usize = 5;

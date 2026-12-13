@@ -65,13 +65,12 @@ pub struct Worktree {
     loaded_config: Cell<Option<Fingerprint>>,
     /// How many reloads have landed, so a frame can drop what it cached before one.
     reloads: Cell<u64>,
+    status_walks: Cell<u64>,
     /// Whether the last tracked walk found a deletion, which lasts until it is
     /// committed or restored, so the next walk goes straight to tracking.
     deleted: Cell<bool>,
     /// LFS files compared with their local object.
     lfs_compares: Cell<u64>,
-    /// Status walks taken.
-    status_walks: Cell<u64>,
     /// Stored blobs read to learn whether they are LFS pointers.
     lfs_blob_reads: Cell<u64>,
     /// Whether the configuration names Git LFS, read with it.
@@ -168,9 +167,9 @@ impl Worktree {
             filter_sources,
             loaded_config: Cell::new(None),
             reloads: Cell::new(0),
+            status_walks: Cell::new(0),
             deleted: Cell::new(false),
             lfs_compares: Cell::new(0),
-            status_walks: Cell::new(0),
             lfs_blob_reads: Cell::new(0),
             lfs_verdicts: RefCell::new(HashMap::new()),
             lfs_missing: RefCell::new(Vec::new()),
