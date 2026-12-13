@@ -447,13 +447,13 @@ fn listing_walks_large() {
 /// walk only sizes them.
 fn unpairable(name: &str, removed: usize, added: usize) -> Scratch {
     let scratch = Scratch::new(name);
-    for n in 0..removed {
-        scratch.write(&format!("old/{n:04}.txt"), format!("{n} small\n"));
-    }
-    scratch.commit_all("initial");
-    for n in 0..removed {
-        scratch.remove(&format!("old/{n:04}.txt"));
-    }
+    let olds: Vec<(String, String)> = (0..removed)
+        .map(|n| (format!("old/{n:04}.txt"), format!("{n} small\n")))
+        .collect();
+    scratch.commit_unwritten(
+        olds.iter()
+            .map(|(path, body)| (path.as_str(), body.as_bytes())),
+    );
     for n in 0..added {
         scratch.write(
             &format!("new/{n:04}.txt"),
