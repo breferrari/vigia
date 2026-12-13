@@ -410,7 +410,7 @@ impl Worktree {
         let Some((oid, size)) = self.stored_pointer(id, &change.path) else {
             return false;
         };
-        let path = self.workdir.join(&change.path);
+        let path = change.under(&self.workdir);
         let started = std::time::SystemTime::now();
         let Some(print) = followed_print(&path) else {
             return false;
@@ -489,7 +489,7 @@ impl Worktree {
         }
         self.lfs_budget.update(|v| v - size);
         self.lfs_compares.update(|v| v + 1);
-        match same_bytes(&self.workdir.join(&to.path), &object, size) {
+        match same_bytes(&to.under(&self.workdir), &object, size) {
             Some(true) => LfsScore::Scored(score(oid)),
             _ => missed(),
         }
@@ -819,7 +819,7 @@ impl Worktree {
                     Some((at, size, key))
                 }
                 Side::Worktree => {
-                    let meta = std::fs::symlink_metadata(self.workdir.join(&change.path)).ok()?;
+                    let meta = std::fs::symlink_metadata(change.under(&self.workdir)).ok()?;
                     if !meta.is_file() {
                         return None;
                     }
@@ -836,15 +836,14 @@ impl Worktree {
                             Some(pointer) => pointer,
                             None => {
                                 if !spend(rename::READ_COST) {
-                                    let path = self.workdir.join(&change.path);
+                                    let path = change.under(&self.workdir);
                                     defer(stamp, rename::Unsized::Pointer(stamp, path));
                                     return None;
                                 }
                                 self.side_reads.update(|v| v + 1);
                                 // A read that failed is asked again on the next walk, and
                                 // owes no wake: one would walk an idle pane flat out.
-                                let Ok(read) = std::fs::read(self.workdir.join(&change.path))
-                                else {
+                                let Ok(read) = std::fs::read(change.under(&self.workdir)) else {
                                     return None;
                                 };
                                 let pointer = picture::lfs_oid(&read).is_some();
@@ -1217,7 +1216,7 @@ impl Worktree {
             before: from.before.map(blob),
             after: match to.after {
                 Some(Side::Blob(id)) => Some(blob(id)),
-                Some(Side::Worktree) => Some(Source::File(self.workdir.join(&to.path))),
+                Some(Side::Worktree) => Some(Source::File(to.under(&self.workdir))),
                 None => None,
             },
         }
@@ -1791,7 +1790,7 @@ impl Worktree {
                 return None;
             }
             Some(Side::Worktree) => {
-                let path = self.workdir.join(&change.path);
+                let path = change.under(&self.workdir);
                 // A link's bytes are its target, and a fifo blocks whoever opens it.
                 if change.maybe_symlink
                     && !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file())
@@ -1849,7 +1848,7 @@ impl Worktree {
         };
         let after = match change.after {
             Some(Side::Worktree) => {
-                let path = self.workdir.join(&change.path);
+                let path = change.under(&self.workdir);
                 let meta = std::fs::symlink_metadata(&path).ok()?;
                 // A link's bytes are its target, and a fifo blocks whoever opens it.
                 if !meta.is_file() || meta.len() > picture::PDF_LIMIT {
@@ -1889,7 +1888,7 @@ impl Worktree {
         };
         let after = match change.after {
             Some(Side::Worktree) => {
-                let path = self.workdir.join(&change.path);
+                let path = change.under(&self.workdir);
                 let meta = std::fs::symlink_metadata(&path).ok()?;
                 // A link's bytes are its target, and a fifo blocks whoever opens it.
                 if !meta.is_file() {
@@ -1979,7 +1978,7 @@ impl Worktree {
         let after = match change.after {
             Some(Side::Blob(id)) => Some(blob(id)),
             Some(Side::Worktree) => {
-                let path = self.workdir.join(&change.path);
+                let path = change.under(&self.workdir);
                 let pointer = std::fs::metadata(&path)
                     .ok()
                     .filter(|meta| meta.len() < picture::POINTER_MAX as u64)
@@ -2006,7 +2005,7 @@ impl Worktree {
         if let Some(side) = picture.after.as_mut() {
             side.stamp = match change.after {
                 Some(Side::Blob(id)) => picture::blob_stamp(&id),
-                _ => std::fs::metadata(self.workdir.join(&change.path)).map_or_else(
+                _ => std::fs::metadata(change.under(&self.workdir)).map_or_else(
                     |_| picture::unread_stamp(&change.path),
                     |meta| picture::path_stamp(&change.path, &meta),
                 ),
@@ -2116,7 +2115,7 @@ impl Worktree {
         if change.after != Some(Side::Worktree) || change.maybe_symlink {
             return None;
         }
-        let file = std::fs::File::open(self.workdir.join(&change.path)).ok()?;
+        let file = std::fs::File::open(change.under(&self.workdir)).ok()?;
         let mut window = Vec::with_capacity(hunk::BINARY_SNIFF_LEN);
         file.take(hunk::BINARY_SNIFF_LEN as u64)
             .read_to_end(&mut window)
@@ -2295,7 +2294,7 @@ impl Worktree {
     /// Read a working-tree file as git would store it.
     fn read_worktree(&self, change: &FileChange, probes: &mut u64) -> Result<Vec<u8>> {
         let rela_path = change.path.as_str();
-        let full = self.workdir.join(rela_path);
+        let full = change.under(&self.workdir);
 
         // Counted, and that is what gives this branch a failing test.
         if change.maybe_symlink {
@@ -2461,6 +2460,13 @@ impl<'h> Changes<'h> {
 
 fn path_of(raw: &gix::bstr::BStr) -> String {
     raw.to_str_lossy().into_owned()
+}
+
+/// `raw`'s bytes when [`path_of`] cannot spell them.
+fn raw_of(raw: &gix::bstr::BStr) -> Option<Box<[u8]>> {
+    std::str::from_utf8(raw)
+        .is_err()
+        .then(|| Box::<[u8]>::from(raw.as_ref()))
 }
 
 /// Whether this item's working-tree side may be a symlink.
@@ -2674,6 +2680,7 @@ fn committed_change(change: &gix::diff::tree_with_rewrites::Change) -> Option<Fi
         maybe_symlink: false,
         regular: change.entry_mode().is_blob(),
         mode_changed: false,
+        raw: raw_of(change.location()),
     })
 }
 
@@ -2762,6 +2769,7 @@ fn staged_change(change: &gix::diff::index::ChangeRef<'_, '_>) -> Option<FileCha
         maybe_symlink: true,
         regular: plain_file(mode),
         mode_changed: false,
+        raw: raw_of(change.location()),
     })
 }
 
@@ -2805,6 +2813,7 @@ impl Iterator for Inner {
             };
 
             let path = path_of(item.rela_path());
+            let raw = raw_of(item.rela_path());
 
             let (kind, index_blob) = match (&summary, &item) {
                 (Summary::Added, _) => (ChangeKind::Added, None),
@@ -2857,6 +2866,7 @@ impl Iterator for Inner {
                 before: index_blob,
                 // The working tree, unless there is nothing there to read.
                 after,
+                raw,
                 maybe_symlink: maybe_symlink(&item, &summary),
                 regular: regular(&item, &summary),
                 mode_changed: matches!(

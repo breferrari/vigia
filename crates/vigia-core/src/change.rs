@@ -58,7 +58,8 @@ pub enum ChangeKind {
 /// One changed path, without its content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileChange {
-    /// Repository-relative path, always with `/` separators.
+    /// Repository-relative path, always with `/` separators, for display: bytes
+    /// that are not UTF-8 read as U+FFFD, so two paths can display alike.
     pub path: String,
     /// What happened to it.
     pub kind: ChangeKind,
@@ -74,6 +75,8 @@ pub struct FileChange {
     pub(crate) regular: bool,
     /// Whether the status walk saw the executable bit change.
     pub(crate) mode_changed: bool,
+    /// The path's bytes, kept only where `path` could not spell them.
+    pub(crate) raw: Option<Box<[u8]>>,
 }
 
 impl ChangeKind {
@@ -88,6 +91,21 @@ impl ChangeKind {
 }
 
 impl FileChange {
+    /// The path's own bytes: what identifies the file and reaches the disk.
+    pub(crate) fn key(&self) -> &[u8] {
+        self.raw.as_deref().unwrap_or(self.path.as_bytes())
+    }
+
+    /// Where the file is under `workdir`.
+    pub(crate) fn under(&self, workdir: &std::path::Path) -> std::path::PathBuf {
+        #[cfg(unix)]
+        if let Some(raw) = &self.raw {
+            use std::os::unix::ffi::OsStrExt;
+            return workdir.join(std::ffi::OsStr::from_bytes(raw));
+        }
+        workdir.join(&self.path)
+    }
+
     /// Every path this change answers to: its own, then the one a rename or a
     /// copy left behind, so a note pinned under the old path finds it.
     pub fn paths(&self) -> impl Iterator<Item = &str> {
@@ -97,6 +115,11 @@ impl FileChange {
     /// Whether this change can have hunks at all.
     pub fn is_diffable(&self) -> bool {
         !matches!(self.kind, ChangeKind::Conflict | ChangeKind::TypeChange)
+    }
+
+    /// The working-tree file this change's diff reads, under `workdir`.
+    pub fn worktree_file(&self, workdir: &std::path::Path) -> Option<std::path::PathBuf> {
+        self.reads_worktree().then(|| self.under(workdir))
     }
 
     /// Whether computing this change's diff has to read the working tree.

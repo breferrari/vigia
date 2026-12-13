@@ -618,6 +618,22 @@ pub fn materialise(frame: &mut Frame) {
     for i in 0..frame.files().len() {
         frame.diff(i).expect("diff");
     }
+    files_exist(frame);
+}
+
+/// Every file a frame's diffs read from the working tree is there.
+pub fn files_exist(frame: &Frame) {
+    let workdir = frame.worktree().workdir();
+    for change in frame.files() {
+        if let Some(file) = change.worktree_file(workdir) {
+            assert!(
+                std::fs::symlink_metadata(&file).is_ok(),
+                "{} reads {} from the working tree, which is not there",
+                change.path,
+                file.display()
+            );
+        }
+    }
 }
 
 /// Wait for the frame's files to become provably unchanged, then prove they did.
