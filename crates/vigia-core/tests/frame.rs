@@ -1713,3 +1713,49 @@ fn unenterable_folder() {
         ]
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn unenterable_names() {
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = Scratch::new("frame-unenterable-names");
+    let mut locked: Vec<&std::ffi::OsStr> = vec!["*".as_ref(), "a[b]".as_ref(), ":x".as_ref()];
+    // Linux takes any bytes in a name; macOS refuses a name that is not UTF-8.
+    if cfg!(target_os = "linux") {
+        locked.push(std::ffi::OsStr::from_bytes(b"n\xff"));
+    }
+    for dir in locked.iter().copied().chain(["ab".as_ref()]) {
+        let dir = scratch.root().join(dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(dir.join("f.rs"), "one\n").expect("write");
+    }
+    scratch.write("top.rs", "one\n");
+    scratch.commit_all("one");
+    for dir in locked.iter().copied().chain(["ab".as_ref()]) {
+        std::fs::write(scratch.root().join(dir).join("f.rs"), "one\ntwo\n").expect("write");
+    }
+    scratch.write("top.rs", "one\ntwo\n");
+    let Some(_locked) = Locked::new(scratch.root(), &locked) else {
+        eprintln!("unenterable_names: skipped, a folder with no access is still readable");
+        return;
+    };
+
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    worktree.retry_untracked();
+    frame
+        .advance()
+        .expect("a folder that cannot be entered takes the whole frame down");
+    let mut listed: Vec<&str> = frame.files().iter().map(|c| c.path.as_str()).collect();
+    listed.sort_unstable();
+    assert_eq!(
+        listed,
+        ["ab/f.rs", "top.rs"],
+        "a folder's name was read as a pattern"
+    );
+    assert_eq!(
+        worktree.unreadable().len(),
+        locked.len(),
+        "not every folder is named"
+    );
+}
