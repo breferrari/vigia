@@ -71,6 +71,11 @@ harness = false
 # untouched and the purity gate (which walks `-e normal,build`) cannot see them.
 # Both are pure Rust bindings, so they would not breach §6's no-C-toolchain rule
 # even if they were normal.
+[target.'cfg(windows)'.dependencies]
+# The change time `std` does not expose, read on a handle `std` opens: SPEC.md
+# section 6. 0.61 is already in the Windows graph through `gix-sec`.
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+
 [target.'cfg(unix)'.dev-dependencies]
 libc.workspace = true
 
