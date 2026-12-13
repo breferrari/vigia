@@ -55,10 +55,13 @@ pub enum ChangeKind {
     IntentToAdd,
 }
 
+/// A path's own bytes, as a map key.
+pub(crate) type PathKey = Box<[u8]>;
+
 /// One changed path, without its content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileChange {
-    /// Repository-relative path, always with `/` separators.
+    /// Repository-relative path, always with `/` separators, for display.
     pub path: String,
     /// What happened to it.
     pub kind: ChangeKind,
@@ -74,6 +77,10 @@ pub struct FileChange {
     pub(crate) regular: bool,
     /// Whether the status walk saw the executable bit change.
     pub(crate) mode_changed: bool,
+    /// The path's bytes, kept only where `path` could not spell them.
+    pub(crate) raw: Option<PathKey>,
+    /// The same for the path a rename or a copy came from.
+    pub(crate) raw_from: Option<PathKey>,
 }
 
 impl ChangeKind {
@@ -88,6 +95,22 @@ impl ChangeKind {
 }
 
 impl FileChange {
+    /// The path's own bytes: what identifies the file and reaches the disk.
+    pub(crate) fn key(&self) -> &[u8] {
+        self.raw.as_deref().unwrap_or(self.path.as_bytes())
+    }
+
+    /// The bytes of the path a rename or a copy came from.
+    pub(crate) fn source_key(&self) -> Option<&[u8]> {
+        let from = self.kind.source()?;
+        Some(self.raw_from.as_deref().unwrap_or(from.as_bytes()))
+    }
+
+    /// Where the file is under `workdir`.
+    pub(crate) fn disk_path(&self, workdir: &std::path::Path) -> std::path::PathBuf {
+        workdir.join(gix::path::from_byte_slice(self.key()).unwrap_or(self.path.as_ref()))
+    }
+
     /// Every path this change answers to: its own, then the one a rename or a
     /// copy left behind, so a note pinned under the old path finds it.
     pub fn paths(&self) -> impl Iterator<Item = &str> {
@@ -97,6 +120,12 @@ impl FileChange {
     /// Whether this change can have hunks at all.
     pub fn is_diffable(&self) -> bool {
         !matches!(self.kind, ChangeKind::Conflict | ChangeKind::TypeChange)
+    }
+
+    /// The working-tree file this change's diff reads, under `workdir`.
+    #[doc(hidden)]
+    pub fn worktree_file(&self, workdir: &std::path::Path) -> Option<std::path::PathBuf> {
+        self.reads_worktree().then(|| self.disk_path(workdir))
     }
 
     /// Whether computing this change's diff has to read the working tree.

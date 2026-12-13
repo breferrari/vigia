@@ -378,6 +378,8 @@ A `stat` on its own is not proof. The gap is the one git calls *racily clean*: `
 
 **And it assumes the local clock stamps the modification time.** The margin compares a filesystem timestamp against the clock of this process. On a network filesystem the skew of the server subtracts directly from the margin: a server two seconds behind consumes the whole margin, and the flooring problem returns. Local worktrees are unaffected, and a monitor beside an agent watches local worktrees.
 
+**A changed file is known by its path's bytes, and its name is only for display.** Git stores a path as bytes, and on Linux they need not be UTF-8: a Latin-1 name in an older repository is the common case. The name a row shows reads such bytes as U+FFFD, so it is not the file. The frame's caches key on the bytes, and every read and `stat` of the working tree builds its path from them, so a file with such a name shows its own diff, and two names that read alike keep two diffs. macOS refuses such names on APFS, and Git for Windows cannot add a name that is not valid UTF-16, so neither platform tracks one. *Ruled 2026-12-13, session* ([#17](https://github.com/breferrari/vigia/issues/17)). User-facing: a changed file whose name is not valid UTF-8 shows its own diff.
+
 ## 7. Testing
 
 

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::change::{ChangeKind, FileChange, Origin, Side};
+use crate::change::{ChangeKind, FileChange, Origin, PathKey, Side};
 use crate::error::Result;
 use crate::hidden::Hidden;
 use crate::hunk::{FileDiff, FileSpan};
@@ -161,7 +161,7 @@ fn apply_sizes(sizes: &HashMap<u64, (u32, u32)>, picture: &mut crate::Picture) -
 /// One cache, split by which run a change came from.
 #[derive(Debug)]
 struct Cache<T> {
-    runs: [HashMap<String, T>; 2],
+    runs: [HashMap<PathKey, T>; 2],
 }
 
 impl<T> Default for Cache<T> {
@@ -181,33 +181,33 @@ impl<T> Cache<T> {
     }
 
     fn get(&self, change: &FileChange) -> Option<&T> {
-        self.runs[Self::of(change.origin)].get(change.path.as_str())
+        self.runs[Self::of(change.origin)].get(change.key())
     }
 
     fn get_mut(&mut self, change: &FileChange) -> Option<&mut T> {
-        self.runs[Self::of(change.origin)].get_mut(change.path.as_str())
+        self.runs[Self::of(change.origin)].get_mut(change.key())
     }
 
     /// Store `value` for this change, keeping the key the map already owns.
     fn put(&mut self, change: &FileChange, value: T) {
         let run = &mut self.runs[Self::of(change.origin)];
-        match run.get_mut(change.path.as_str()) {
+        match run.get_mut(change.key()) {
             Some(slot) => *slot = value,
             None => {
-                run.insert(change.path.clone(), value);
+                run.insert(Box::from(change.key()), value);
             }
         }
     }
 
     fn remove(&mut self, change: &FileChange) -> Option<T> {
-        self.runs[Self::of(change.origin)].remove(change.path.as_str())
+        self.runs[Self::of(change.origin)].remove(change.key())
     }
 
     /// Move this change's entry out of `previous` and into this cache, carrying
-    /// the `String` the old map owns rather than allocating a new one.
+    /// the key the old map owns rather than allocating a new one.
     fn migrate(&mut self, previous: &mut Self, change: &FileChange, mut then: impl FnMut(&mut T)) {
         let run = Self::of(change.origin);
-        if let Some((path, mut value)) = previous.runs[run].remove_entry(change.path.as_str()) {
+        if let Some((path, mut value)) = previous.runs[run].remove_entry(change.key()) {
             then(&mut value);
             self.runs[run].insert(path, value);
         }
@@ -406,7 +406,7 @@ pub struct Frame<'w> {
     spans: Cache<Measured>,
     /// The attributes files in the changed set, and what they looked like, as of
     /// the last tick.
-    attributes: HashMap<String, Option<Fingerprint>>,
+    attributes: HashMap<PathKey, Option<Fingerprint>>,
     /// The same for `.git/info/attributes`, which the filter reads from disk.
     info_attributes: Option<Fingerprint>,
     /// The worktree's config reload count as of the last tick.
@@ -550,13 +550,13 @@ impl<'w> Frame<'w> {
 
         // And what was computed under the old rules goes with it.
         let taken_at = SystemTime::now();
-        let attributes: HashMap<String, Option<Fingerprint>> = files
+        let attributes: HashMap<PathKey, Option<Fingerprint>> = files
             .iter()
             .filter(|change| change.rewrites_attributes())
             .map(|change| {
-                let path = self.worktree.workdir().join(&change.path);
+                let path = change.disk_path(self.worktree.workdir());
                 self.stats.probes += 1;
-                (change.path.clone(), fingerprint(&path))
+                (Box::from(change.key()), fingerprint(&path))
             })
             .collect();
         // Only the files that have a fingerprint have to prove it.
@@ -756,6 +756,12 @@ impl<'w> Frame<'w> {
         self.settles_at = None;
     }
 
+    /// The worktree this frame walks.
+    #[doc(hidden)]
+    pub fn worktree(&self) -> &'w Worktree {
+        self.worktree
+    }
+
     /// The changed files, in the order status reported them.
     pub fn files(&self) -> &[FileChange] {
         &self.files
@@ -898,7 +904,7 @@ impl<'w> Frame<'w> {
         {
             return Ok(());
         }
-        let path = self.worktree.workdir().join(&change.path);
+        let path = change.disk_path(self.worktree.workdir());
         let mut probed = false;
         let mut fresh = || {
             probed = true;
@@ -1025,7 +1031,7 @@ impl<'w> Frame<'w> {
     /// [`Error::of_one_file`]: crate::Error::of_one_file
     pub fn diff(&mut self, index: usize) -> Result<(&FileChange, &FileDiff)> {
         let change = &self.files[index];
-        let path = self.worktree.workdir().join(&change.path);
+        let path = change.disk_path(self.worktree.workdir());
 
         // Lazily, for the reason [`reusable`] gives: a `stat` this answer will
         // not read is a syscall bought for nothing, and `probes` should count
@@ -1208,6 +1214,8 @@ mod tests {
             maybe_symlink: false,
             regular: true,
             mode_changed: false,
+            raw: None,
+            raw_from: None,
         }
     }
 
@@ -1222,6 +1230,8 @@ mod tests {
             maybe_symlink: true,
             regular: true,
             mode_changed: false,
+            raw: None,
+            raw_from: None,
         }
     }
 
