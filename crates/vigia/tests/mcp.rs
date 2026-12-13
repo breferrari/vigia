@@ -2092,7 +2092,13 @@ impl Moves {
         let payload =
             json!({"session_id": session, "hook_event_name": "UserPromptSubmit", "cwd": cwd})
                 .to_string();
-        pending_with(&payload, self.env())
+        // Claude Code documents the socket variables only for the hooks that
+        // run before SessionStart, so a prompt hook here has neither.
+        let project = self.main.root();
+        pending_with(&payload, move |key: &str| match key {
+            SOCKET_VAR | TOKEN_VAR => None,
+            _ => self.env_from(project)(key),
+        })
     }
 
     /// The sessions a pane in `workdir` would post to.
@@ -2119,7 +2125,7 @@ fn session_follows_worktree() {
         "the start did not register"
     );
 
-    drop(moves.prompt("s1", &moves.linked));
+    let _ = moves.prompt("s1", &moves.linked);
     assert_eq!(
         moves.reached(&moves.linked),
         ["s1"],
@@ -2130,7 +2136,7 @@ fn session_follows_worktree() {
         "the main checkout still reaches it"
     );
 
-    drop(moves.prompt("s1", moves.main.root()));
+    let _ = moves.prompt("s1", moves.main.root());
     assert_eq!(
         moves.reached(moves.main.root()),
         ["s1"],
@@ -2148,7 +2154,7 @@ fn session_stays_put() {
     let moves = Moves::new("moves-stay");
     moves.register("SessionStart", "s1", moves.main.root());
 
-    drop(moves.prompt("s1", moves.other.root()));
+    let _ = moves.prompt("s1", moves.other.root());
     assert_eq!(
         moves.reached(moves.main.root()),
         ["s1"],
@@ -2159,7 +2165,7 @@ fn session_stays_put() {
         "another repository's pane reaches it"
     );
 
-    drop(moves.prompt("s1", &moves.main.root().join("src")));
+    let _ = moves.prompt("s1", &moves.main.root().join("src"));
     assert_eq!(
         moves.reached(moves.main.root()),
         ["s1"],
@@ -2203,7 +2209,7 @@ fn older_and_ended() {
     );
 
     moves.register("SessionStart", "s1", moves.main.root());
-    drop(moves.prompt("s1", &moves.linked));
+    let _ = moves.prompt("s1", &moves.linked);
     // A move cut short after the switch leaves the old file behind.
     older
         .put(&support::registration("s1", "inbox.sock"))
@@ -2279,5 +2285,45 @@ fn prompt_reads_moved() {
     assert!(
         moves.prompt("s1", &moves.linked).is_some(),
         "a prompt from where it already is missed the note"
+    );
+}
+
+/// A subfolder of a linked worktree moves the session to that worktree's root,
+/// and a folder outside any repository does not move it.
+#[test]
+fn subfolder_and_outside() {
+    let moves = Moves::new("moves-sub");
+    let src = moves.linked.join("src");
+    moves.register("SessionStart", "s1", moves.main.root());
+    let outside = TempDir::new("moves-sub-outside");
+    let _ = moves.prompt("s1", outside.path());
+    assert_eq!(
+        moves.reached(moves.main.root()),
+        ["s1"],
+        "a folder outside moved it"
+    );
+    let _ = moves.prompt("s1", &src);
+    assert_eq!(
+        moves.reached(&moves.linked),
+        ["s1"],
+        "the linked subfolder did not move it"
+    );
+    assert!(moves.reached(moves.main.root()).is_empty());
+}
+
+/// A 1.3.0 registration under the project is cleared by an end reported from a
+/// linked worktree.
+#[test]
+fn end_clears_older() {
+    let moves = Moves::new("moves-end");
+    let state = state_of(moves.root.path());
+    Registry::open(&state, moves.main.root())
+        .expect("registry")
+        .put(&support::registration("s1", "inbox.sock"))
+        .expect("put");
+    moves.register("SessionEnd", "s1", &moves.linked);
+    assert!(
+        moves.reached(moves.main.root()).is_empty(),
+        "the older registration survived the end"
     );
 }

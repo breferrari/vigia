@@ -833,14 +833,19 @@ fn place(
     }
 }
 
-/// Clear `session` from the worktree it was placed in and from `worktree`'s,
-/// which is where a hook older than the place would have put it, then forget
-/// its place.
-fn forget(root: &Path, session: &str, worktree: Option<&Worktree>) -> vigia_core::Result<()> {
+/// Clear `session` from the worktree it was placed in, the one it ends in and
+/// the project's, where an older hook put it, then forget its place.
+fn forget(
+    root: &Path,
+    session: &str,
+    hook: &Value,
+    env: &impl Fn(&str) -> Option<String>,
+) -> vigia_core::Result<()> {
     if let Some(placed) = Registry::of_session(root, session) {
         placed.remove(session)?;
     }
-    if let Some(worktree) = worktree {
+    let project = project_dir(env).and_then(|dir| Worktree::discover(dir).ok());
+    for worktree in [hook_worktree(hook, env), project].into_iter().flatten() {
         Registry::open(root, worktree.workdir())?.remove(session)?;
     }
     Whereabouts::open(root).clear(session)
@@ -857,10 +862,11 @@ fn follow(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf
     if placed.cwd == cwd {
         return Some(placed.workdir);
     }
-    if let (Some(Hooked::Put(registration)), Some(worktree)) =
-        (hooked(hook, env), hook_worktree(hook, env))
-        // A move that fails leaves the session where it was, which the next
-        // prompt tries again; it is not worth a line in front of the prompt.
+    // The registration moves as it was written: the socket variables are
+    // documented only for the hooks before SessionStart.
+    if let Some(registration) = Registry::of_session(&root, session)?.get(session)
+        && let Some(worktree) = hook_worktree(hook, env)
+        // A failed move retries on the next prompt.
         && place(&root, &registration, worktree.workdir(), cwd).is_ok()
     {
         return Some(worktree.workdir().to_path_buf());
@@ -901,10 +907,9 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
     let Some(root) = state::state_root(cfg!(windows), &env) else {
         return ExitCode::SUCCESS;
     };
-    let worktree = hook_worktree(&hook, &env);
     let done = match &wanted {
         Hooked::Put(registration) => {
-            let Some(worktree) = worktree else {
+            let Some(worktree) = hook_worktree(&hook, &env) else {
                 return ExitCode::SUCCESS;
             };
             place(
@@ -914,7 +919,7 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
                 hook_cwd(&hook).unwrap_or_default(),
             )
         }
-        Hooked::Clear(session) => forget(&root, session, worktree.as_ref()),
+        Hooked::Clear(session) => forget(&root, session, &hook, &env),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,

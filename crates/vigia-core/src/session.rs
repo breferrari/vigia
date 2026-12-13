@@ -117,6 +117,13 @@ impl Registry {
         rename_into_place(&tmp, &done).map_err(|source| Error::session(&done, source))
     }
 
+    /// The registration `session` has here, if it has one this version reads.
+    #[must_use]
+    pub fn get(&self, session: &str) -> Option<Registration> {
+        let bytes = fs::read(self.path_of(session).ok()?).ok()?;
+        decode(&bytes).filter(|it| it.session == session)
+    }
+
     /// Forget the session `session`. One already gone is not an error: a
     /// `SessionEnd` hook may run after the file has been cleared some other way.
     ///
