@@ -4,7 +4,7 @@ mod support;
 
 use std::assert_matches;
 use support::{Numstat, Scratch, changes_sorted, delta, numbered_lines};
-use vigia_core::{Error, Frame, Worktree};
+use vigia_core::{ChangeKind, Error, Frame, Worktree};
 
 /// The reported case: a CRLF worktree file over an LF blob, and no real edit.
 #[test]
@@ -415,53 +415,90 @@ fn an_unhonourable_attribute_names_the_file_it_came_from() {
     }
 }
 
-/// Names gix does not resolve, though git with macOS's iconv decodes them. A
-/// gix release that resolves one fails this; pin its decode against git then.
+/// The two labels v1.2.3 decoded through the web's encoding labels, which `gix`
+/// does not resolve, decode as v1.2.3 decoded them. The blob holds the text in
+/// UTF-8 and the worktree the same text in the legacy bytes, so only an exact
+/// decode diffs as nothing: raw bytes would differ, and a refused label errors.
 #[test]
-fn unresolved_encoding_names() {
-    for (encoding, word) in [
-        ("koi8", &[0xC1u8][..]),
-        ("ks_c_5601-1987", &[0xC7, 0xD1][..]),
+fn aliased_encoding_names() {
+    // KOI8-R: 0x80 to 0xBF decode too (`─`, `÷`, `ё`, `╓`, `Ё`), where iconv's
+    // own `koi8` refuses them, and 0xA4 is `є` in KOI8-U. CP949: `갂` is past
+    // EUC-KR.
+    let koi8: (&[u8], &str) = (&[0xC1, 0x80, 0x9F, 0xA3, 0xA4, 0xB3], "а─÷ё╓Ё");
+    let cp949: (&[u8], &str) = (&[0xC7, 0xD1, 0xB1, 0xDB, 0x81, 0x41], "한글갂");
+    for (label, (bytes, text)) in [
+        ("koi8", koi8),
+        ("KOI8", koi8),
+        ("ks_c_5601-1987", cp949),
+        ("KS_C_5601-1987", cp949),
     ] {
-        let scratch = Scratch::new("normalise-unresolved-encoding");
-        // Committed before the attribute, because git on Linux refuses to add a
-        // file marked `ks_c_5601-1987`.
-        scratch.write("a.txt", "plain\n");
-        scratch.commit_all("initial");
-        scratch.write(
-            ".gitattributes",
-            format!("a.txt working-tree-encoding={encoding}\n"),
+        let diff = decoded(
+            &format!("a.txt working-tree-encoding={label}\n"),
+            bytes,
+            text,
         );
-        let mut after = b"plain\n".to_vec();
-        after.extend_from_slice(word);
-        after.push(b'\n');
-        scratch.write("a.txt", &after);
-
-        let worktree = scratch.worktree();
-        let changes = changes_sorted(&worktree);
-        let change = changes
-            .iter()
-            .find(|c| c.path == "a.txt")
-            .unwrap_or_else(|| panic!("{encoding}: a.txt is not reported"));
-        match worktree.diff(change) {
-            Err(Error::Filter { path, source }) => {
-                assert_eq!(path, "a.txt", "{encoding}");
-                let chain =
-                    std::iter::successors(Some(&*source as &dyn std::error::Error), |e| e.source())
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join(": ");
-                assert!(
-                    chain.contains("isn't available"),
-                    "{encoding}: the filter failed for another reason: {chain}"
-                );
-            }
-            other => panic!(
-                "{encoding}: expected the named filter error, got \
-                 {other:?}; if it decodes now, check it against git and pin the decode"
-            ),
-        }
+        assert_eq!(
+            diff,
+            Ok((0, 0)),
+            "{label}: not decoded as v1.2.3 decoded it"
+        );
     }
+}
+
+/// The other attributes on an aliased file still apply as written.
+#[test]
+fn aliased_keeps_attributes() {
+    let crlf = |attributes: &str| {
+        let bytes = [0xC1, b'\r', b'\n', 0xC2, b'\r', b'\n'];
+        let line = format!("a.txt working-tree-encoding=koi8 {attributes}\n");
+        decoded(&line, &bytes, "а\nб\n")
+    };
+    assert_eq!(
+        crlf("text eol=crlf"),
+        Ok((0, 0)),
+        "`text` stopped normalising"
+    );
+    assert_eq!(
+        crlf("-text"),
+        Ok((2, 2)),
+        "`-text` was lost, so the line endings were normalised"
+    );
+    // The pane runs no driver, so `filter=` beside the label is carried and
+    // changes nothing.
+    assert_eq!(
+        crlf("filter=strip text eol=crlf"),
+        Ok((0, 0)),
+        "`filter=` broke the attributes rewritten around it"
+    );
+
+    let ident = decoded(
+        "a.txt working-tree-encoding=koi8 ident\n",
+        b"$Id: 0123456789abcdef0123456789abcdef01234567 $\n\xC1\n",
+        "$Id$\nа\n",
+    );
+    assert_eq!(ident, Ok((0, 0)), "`ident` was lost");
+}
+
+/// What changed in `a.txt`, committed as `text` in UTF-8 and changed on disk
+/// to `bytes` under `attributes`, as lines added and removed: none when it is
+/// not listed.
+fn decoded(attributes: &str, bytes: &[u8], text: &str) -> Result<(u32, u32), String> {
+    let scratch = Scratch::new("normalise-aliased-encoding");
+    scratch.write("a.txt", text);
+    scratch.commit_all("initial");
+    // After the commit, because git on Linux refuses to add a file marked
+    // `ks_c_5601-1987`.
+    scratch.write(".gitattributes", attributes);
+    scratch.write("a.txt", bytes);
+    let worktree = scratch.worktree();
+    let changes = changes_sorted(&worktree);
+    let Some(change) = changes.iter().find(|c| c.path == "a.txt") else {
+        return Ok((0, 0));
+    };
+    let diff = worktree
+        .diff(change)
+        .map_err(|error| format!("{error:?}"))?;
+    Ok((diff.added, diff.removed))
 }
 
 /// A filter that cannot be assembled fails the diff rather than falling back.
@@ -884,4 +921,433 @@ fn encoding_families() {
             "{encoding}: git reports one added line"
         );
     }
+}
+
+/// Files committed under `KOI8-R` and `CP949`, then marked with the names v1.2.3
+/// also read, plus one marked with a name nothing reads, and one ordinary file.
+fn relabelled(name: &str) -> Scratch {
+    let scratch = Scratch::new(name);
+    scratch.write(
+        ".gitattributes",
+        "koi8.txt working-tree-encoding=KOI8-R\n\
+         kept.txt working-tree-encoding=KOI8-R\n\
+         gone.txt working-tree-encoding=KOI8-R\n\
+         ks.txt working-tree-encoding=CP949\n",
+    );
+    // `а`, then `가`.
+    for path in ["koi8.txt", "kept.txt", "gone.txt"] {
+        scratch.write(path, [0xC1, b'\n']);
+    }
+    scratch.write("ks.txt", [0xB0, 0xA1, b'\n']);
+    scratch.write("odd.txt", "ab\n");
+    scratch.write("top.rs", "one\n");
+    // Stamped before the index, so a stat that matches is trusted rather than
+    // re-checked as git re-checks a file written in the index's own second.
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    std::fs::File::options()
+        .write(true)
+        .open(scratch.root().join("odd.txt"))
+        .and_then(|file| file.set_modified(past))
+        .expect("stamp odd.txt");
+    scratch.commit_all("initial");
+    scratch.write(
+        ".gitattributes",
+        "koi8.txt working-tree-encoding=koi8\n\
+         kept.txt working-tree-encoding=KOI8\n\
+         gone.txt working-tree-encoding=koi8\n\
+         ks.txt working-tree-encoding=ks_c_5601-1987\n\
+         odd.txt working-tree-encoding=x-no-such-encoding\n",
+    );
+    scratch
+}
+
+/// An edit that keeps a file's size makes `gix` convert it, and a name `gix`
+/// cannot resolve ends its whole walk. The walk leaves those files out and they
+/// are decided here, as git decides them, beside everything else.
+#[test]
+fn unresolved_encoding_walk() {
+    let scratch = relabelled("normalise-unresolved-walk");
+    // Same size: `б`, `각`, and the same bytes written again.
+    scratch.write("koi8.txt", [0xC2, b'\n']);
+    scratch.write("ks.txt", [0xB0, 0xA2, b'\n']);
+    scratch.write("kept.txt", [0xC1, b'\n']);
+    scratch.write("odd.txt", "ac\n");
+    scratch.write("top.rs", "two\n");
+    std::fs::remove_file(scratch.root().join("gone.txt")).expect("remove");
+
+    let worktree = scratch.worktree();
+    let (walks, passes) = (worktree.status_walks(), worktree.attribute_passes());
+    let changes = worktree
+        .changes()
+        .expect("one file in an encoding gix cannot name takes the whole walk down")
+        .map(|c| c.expect("change"))
+        .collect::<Vec<_>>();
+    let kinds: Vec<(&str, &ChangeKind)> =
+        changes.iter().map(|c| (c.path.as_str(), &c.kind)).collect();
+    assert_eq!(
+        kinds,
+        [
+            (".gitattributes", &ChangeKind::Modified),
+            ("gone.txt", &ChangeKind::Removed),
+            ("koi8.txt", &ChangeKind::Modified),
+            ("ks.txt", &ChangeKind::Modified),
+            ("odd.txt", &ChangeKind::Modified),
+            ("top.rs", &ChangeKind::Modified),
+        ],
+        "not what git lists: kept.txt holds what was committed"
+    );
+    // The plain walk fails, then walks with the files left out; it found a
+    // removal, so the rename walk runs too, already leaving them out.
+    assert_eq!(
+        worktree.status_walks() - walks,
+        3,
+        "the failing walk walks other than three times"
+    );
+    assert_eq!(
+        worktree.attribute_passes() - passes,
+        1,
+        "the index is searched other than once"
+    );
+
+    for path in ["koi8.txt", "ks.txt"] {
+        let change = changes.iter().find(|c| c.path == path).expect("listed");
+        let diff = worktree
+            .diff(change)
+            .unwrap_or_else(|e| panic!("{path}: {e:?}"));
+        assert_eq!((diff.added, diff.removed), (1, 1), "{path}: not decoded");
+    }
+    let odd = changes
+        .iter()
+        .find(|c| c.path == "odd.txt")
+        .expect("listed");
+    let error = format!(
+        "{:?}",
+        worktree.diff(odd).expect_err("an unknown name decodes")
+    );
+    assert!(
+        error.contains("odd.txt") && error.contains("isn't available"),
+        "the diff does not say why: {error}"
+    );
+
+    let (walks, passes) = (worktree.status_walks(), worktree.attribute_passes());
+    let again = worktree.changes().expect("changes").count();
+    assert_eq!(again, changes.len(), "the next walk lists something else");
+    assert_eq!(
+        worktree.status_walks() - walks,
+        1,
+        "the next walk walks other than once"
+    );
+    assert_eq!(
+        worktree.attribute_passes() - passes,
+        0,
+        "the next walk searches the index"
+    );
+
+    // As after an entry moves.
+    worktree.retry_untracked();
+    let (walks, passes) = (worktree.status_walks(), worktree.attribute_passes());
+    let again = worktree.changes().expect("changes").count();
+    assert_eq!(again, changes.len(), "a retry lists something else");
+    assert_eq!(
+        worktree.status_walks() - walks,
+        1,
+        "a retry walks other than once"
+    );
+    assert_eq!(
+        worktree.attribute_passes() - passes,
+        0,
+        "a retry searches the index"
+    );
+}
+
+/// A left-out file that changed neither content nor mode is not listed, and a
+/// mode change alone is.
+#[cfg(unix)]
+#[test]
+fn unresolved_encoding_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = relabelled("normalise-unresolved-mode");
+    scratch.write("kept.txt", [0xC1, b'\n']);
+    let exec = scratch.root().join("koi8.txt");
+    std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    scratch.write("ks.txt", [0xB0, 0xA2, b'\n']);
+
+    let worktree = scratch.worktree();
+    let (walks, passes) = (worktree.status_walks(), worktree.attribute_passes());
+    let listed: Vec<String> = changes_sorted(&worktree)
+        .into_iter()
+        .map(|c| c.path)
+        .collect();
+    assert_eq!(
+        listed,
+        [".gitattributes", "koi8.txt", "ks.txt"],
+        "kept.txt was touched only, and koi8.txt changed mode"
+    );
+    // The failed walk and the one with the files left out.
+    assert_eq!(
+        worktree.status_walks() - walks,
+        2,
+        "the failing walk walks other than twice"
+    );
+    assert_eq!(
+        worktree.attribute_passes() - passes,
+        1,
+        "the index is searched other than once"
+    );
+}
+
+/// A left-out file that becomes a link, a folder, or reached through a link is
+/// listed as the walk lists one: a type change, then a removal twice.
+#[cfg(unix)]
+#[test]
+fn unresolved_encoding_kinds() {
+    let scratch = Scratch::new("normalise-unresolved-kinds");
+    scratch.write(
+        ".gitattributes",
+        "link.txt working-tree-encoding=KOI8-R\n\
+         folder.txt working-tree-encoding=KOI8-R\n\
+         sub/a.txt working-tree-encoding=KOI8-R\n",
+    );
+    for path in ["link.txt", "folder.txt", "sub/a.txt", "real/a.txt"] {
+        scratch.write(path, [0xC1, b'\n']);
+    }
+    scratch.write("odd.txt", "ab\n");
+    scratch.commit_all("initial");
+    scratch.write(
+        ".gitattributes",
+        "link.txt working-tree-encoding=koi8\n\
+         folder.txt working-tree-encoding=koi8\n\
+         sub/a.txt working-tree-encoding=koi8\n\
+         odd.txt working-tree-encoding=x-no-such-encoding\n",
+    );
+    // Same size, so the walk reads them, fails, and leaves them out.
+    scratch.write("odd.txt", "ac\n");
+    for path in ["link.txt", "folder.txt", "sub/a.txt"] {
+        scratch.write(path, [0xC2, b'\n']);
+    }
+    let worktree = scratch.worktree();
+    changes_sorted(&worktree);
+    assert_eq!(
+        worktree.left_out_files(),
+        4,
+        "the fixture is wrong: not all are left out"
+    );
+    let root = scratch.root();
+    std::fs::remove_file(root.join("link.txt")).expect("remove");
+    std::os::unix::fs::symlink("real/a.txt", root.join("link.txt")).expect("link");
+    std::fs::remove_file(root.join("folder.txt")).expect("remove");
+    scratch.write("folder.txt/inside", "x\n");
+    std::fs::remove_dir_all(root.join("sub")).expect("remove");
+    std::os::unix::fs::symlink("real", root.join("sub")).expect("link");
+
+    let changes = changes_sorted(&worktree);
+    let kind = |path: &str| {
+        changes
+            .iter()
+            .find(|c| c.path == path)
+            .map(|c| c.kind.clone())
+    };
+    assert_eq!(
+        kind("link.txt"),
+        Some(ChangeKind::TypeChange),
+        "a file now a link"
+    );
+    assert_eq!(
+        kind("folder.txt"),
+        Some(ChangeKind::Removed),
+        "a file now a folder"
+    );
+    assert_eq!(
+        kind("sub/a.txt"),
+        Some(ChangeKind::Removed),
+        "a file reached through a link"
+    );
+}
+
+/// Pairing renames converts every untracked file, so an untracked file in an
+/// encoding `gix` cannot resolve fails the rename walk. The walk is taken without
+/// pairing, and the untracked files still list.
+#[test]
+fn unresolved_untracked() {
+    let scratch = Scratch::new("normalise-unresolved-untracked");
+    scratch.write("gone.rs", "one\n");
+    scratch.write("top.rs", "one\n");
+    scratch.commit_all("initial");
+    scratch.write(".gitattributes", "*.txt working-tree-encoding=koi8\n");
+    scratch.write("new.txt", [0xC1, b'\n']);
+    std::fs::remove_file(scratch.root().join("gone.rs")).expect("remove");
+
+    let worktree = scratch.worktree();
+    let listed = |worktree: &Worktree| -> Vec<(String, ChangeKind)> {
+        changes_sorted(worktree)
+            .into_iter()
+            .map(|c| (c.path, c.kind))
+            .collect()
+    };
+    let expected = [
+        (".gitattributes".to_owned(), ChangeKind::Added),
+        ("gone.rs".to_owned(), ChangeKind::Removed),
+        ("new.txt".to_owned(), ChangeKind::Added),
+    ];
+    assert_eq!(
+        listed(&worktree),
+        expected,
+        "the untracked files are dropped"
+    );
+    assert_eq!(
+        worktree.untracked_lost(),
+        None,
+        "the pane says untracked files are lost"
+    );
+
+    let walks = worktree.status_walks();
+    assert_eq!(
+        listed(&worktree),
+        expected,
+        "the next walk lists something else"
+    );
+    assert_eq!(
+        worktree.status_walks() - walks,
+        1,
+        "the next walk tries pairing renames again"
+    );
+}
+
+/// A left-out file replaced by a fifo is never opened.
+#[cfg(unix)]
+#[test]
+fn unresolved_fifo() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let scratch = Scratch::new("normalise-unresolved-fifo");
+    scratch.write(".gitattributes", "run.txt working-tree-encoding=KOI8-R\n");
+    scratch.write("run.txt", [0xC1, b'\n']);
+    let run = scratch.root().join("run.txt");
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    scratch.write("odd.txt", "ab\n");
+    scratch.commit_all("initial");
+    scratch.write(
+        ".gitattributes",
+        "run.txt working-tree-encoding=koi8\nodd.txt working-tree-encoding=koi8\n",
+    );
+    // Same size, so the walk fails and both are left out.
+    scratch.write("run.txt", [0xC2, b'\n']);
+    scratch.write("odd.txt", "ac\n");
+    let worktree = scratch.worktree();
+    changes_sorted(&worktree);
+    std::fs::remove_file(&run).expect("remove");
+    let made = std::process::Command::new("mkfifo")
+        .args(["-m", "755"])
+        .arg(&run)
+        .status()
+        .is_ok_and(|status| status.success());
+    if !made {
+        return;
+    }
+
+    let root = scratch.root().to_path_buf();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let worktree = vigia_core::Worktree::discover(&root).expect("discover");
+        let changes = changes_sorted(&worktree);
+        let change = changes.iter().find(|c| c.path == "run.txt").cloned();
+        let read = change.map(|change| worktree.diff(&change).is_ok());
+        let _ = tx.send(read);
+    });
+    // Detached on purpose: a thread parked in `open` never returns.
+    match rx.recv_timeout(support::ceiling(Duration::from_secs(10))) {
+        Ok(read) => assert_eq!(
+            read,
+            Some(true),
+            "the fifo is not listed, or its diff fails"
+        ),
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!("the walk is inside an open of the fifo"),
+        Err(mpsc::RecvTimeoutError::Disconnected) => panic!("the walk panicked"),
+    }
+}
+
+/// A left-out file that leaves the index lists as the walk lists it.
+#[test]
+fn unresolved_untracked_again() {
+    let scratch = relabelled("normalise-unresolved-rm");
+    scratch.write("koi8.txt", [0xC2, b'\n']);
+    let worktree = scratch.worktree();
+    changes_sorted(&worktree);
+    scratch.git(&["rm", "-q", "--cached", "koi8.txt"]);
+    worktree.retry_untracked();
+    let kind = changes_sorted(&worktree)
+        .into_iter()
+        .find(|c| c.path == "koi8.txt")
+        .map(|c| c.kind);
+    assert_eq!(
+        kind,
+        Some(ChangeKind::Added),
+        "a file no longer tracked is hidden"
+    );
+}
+
+/// Only a file the walk would read is left out, however many carry the label.
+#[test]
+fn unresolved_few() {
+    let scratch = Scratch::new("normalise-unresolved-few");
+    scratch.write(".gitattributes", "*.txt working-tree-encoding=KOI8-R\n");
+    for n in 0..40 {
+        scratch.write(&format!("f{n}.txt"), [0xC1, b'\n']);
+    }
+    // Stamped before the index, so the walk trusts their stat.
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    for n in 0..40 {
+        std::fs::File::options()
+            .write(true)
+            .open(scratch.root().join(format!("f{n}.txt")))
+            .and_then(|file| file.set_modified(past))
+            .expect("stamp");
+    }
+    scratch.commit_all("initial");
+    scratch.write(".gitattributes", "*.txt working-tree-encoding=koi8\n");
+    scratch.write("f0.txt", [0xC2, b'\n']);
+    let worktree = scratch.worktree();
+    let listed: Vec<String> = changes_sorted(&worktree)
+        .into_iter()
+        .map(|c| c.path)
+        .collect();
+    assert_eq!(listed, [".gitattributes", "f0.txt"], "not what git lists");
+    assert_eq!(
+        worktree.left_out_files(),
+        1,
+        "files the walk would not read are left out"
+    );
+}
+
+/// A left-out file that comes into conflict lists as the conflict it is.
+#[test]
+fn unresolved_conflict() {
+    let scratch = relabelled("normalise-unresolved-conflict");
+    scratch.write("koi8.txt", [0xC2, b'\n']);
+    let worktree = scratch.worktree();
+    changes_sorted(&worktree);
+    assert!(
+        worktree.left_out_files() > 0,
+        "the fixture is wrong: nothing is left out"
+    );
+
+    scratch.git(&["checkout", "-q", "--", "."]);
+    scratch.git(&["checkout", "-q", "-b", "side"]);
+    scratch.write("koi8.txt", [0xC3, b'\n']);
+    scratch.git(&["commit", "-q", "-am", "side"]);
+    scratch.git(&["checkout", "-q", "-"]);
+    scratch.write("koi8.txt", [0xC4, b'\n']);
+    scratch.git(&["commit", "-q", "-am", "main"]);
+    let _ = std::process::Command::new("git")
+        .args(["merge", "-q", "side"])
+        .current_dir(scratch.root())
+        .output();
+    worktree.retry_untracked();
+    let kind = changes_sorted(&worktree)
+        .into_iter()
+        .find(|c| c.path == "koi8.txt")
+        .map(|c| c.kind);
+    assert_eq!(kind, Some(ChangeKind::Conflict), "the conflict is hidden");
 }
