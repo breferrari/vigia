@@ -1451,9 +1451,15 @@ fn illformed_untracked() {
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     let before = worktree.status_walks();
-    frame.advance().expect("one bad name takes the whole frame down");
+    frame
+        .advance()
+        .expect("one bad name takes the whole frame down");
     assert_eq!(
-        frame.files().iter().map(|c| c.path.as_str()).collect::<Vec<_>>(),
+        frame
+            .files()
+            .iter()
+            .map(|c| c.path.as_str())
+            .collect::<Vec<_>>(),
         ["kept.rs"],
         "the tracked edit is not listed alone"
     );
@@ -1461,9 +1467,30 @@ fn illformed_untracked() {
         worktree.untracked_lost().is_some(),
         "nothing says untracked files were left out"
     );
-    eprintln!("walks on a failing frame: {}", worktree.status_walks() - before);
+    eprintln!(
+        "walks on a failing frame: {}",
+        worktree.status_walks() - before
+    );
 
     std::fs::remove_file(scratch.root().join(&bad)).expect("remove");
     frame.advance().expect("advance");
-    assert_eq!(worktree.untracked_lost(), None, "a clean walk does not clear it");
+    assert_eq!(
+        worktree.untracked_lost(),
+        None,
+        "a clean walk does not clear it"
+    );
+}
+
+#[test]
+fn broken_index() {
+    let scratch = Scratch::new("frame-broken-index");
+    scratch.write("kept.rs", "one\n");
+    scratch.commit_all("one");
+    scratch.write("kept.rs", "one\ntwo\n");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    std::fs::write(scratch.root().join(".git/index"), b"DIRC not an index").expect("break the index");
+
+    assert!(frame.advance().is_err(), "a broken index reads as a clean walk");
+    assert_eq!(worktree.untracked_lost(), None, "a broken index is blamed on untracked files");
 }

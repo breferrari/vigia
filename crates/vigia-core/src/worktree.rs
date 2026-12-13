@@ -558,16 +558,10 @@ impl Worktree {
     /// so one bad directory entry costs the untracked list rather than the pane.
     /// `gix` gives the failure no type of its own, so any failure takes that path.
     fn drained(&self, walk: Walk) -> Result<Vec<FileChange>> {
-        let failed = match Inner::Streamed(self.walk(walk, true)?).collect::<Result<Vec<_>>>() {
-            Ok(changes) => {
-                *self.untracked_lost.borrow_mut() = None;
-                return Ok(changes);
-            }
-            Err(failed) => failed,
-        };
-        let changes = Inner::Streamed(self.walk(walk, false)?).collect::<Result<Vec<_>>>()?;
-        *self.untracked_lost.borrow_mut() = Some(failed.to_string());
-        Ok(changes)
+        let (changes, lost) =
+            fall_back(|untracked| Inner::Streamed(self.walk(walk, untracked)?).collect());
+        *self.untracked_lost.borrow_mut() = lost;
+        changes
     }
 
     /// Why the last walk listed no untracked file, when it had to leave them out.
@@ -2440,6 +2434,18 @@ pub struct Changes<'h> {
     hidden: usize,
 }
 
+/// `walk(true)`, or `walk(false)` and why when the first fails. A second failure
+/// is the walk's error: the repository itself is broken.
+fn fall_back<T>(mut walk: impl FnMut(bool) -> Result<T>) -> (Result<T>, Option<String>) {
+    match walk(true) {
+        Ok(found) => (Ok(found), None),
+        Err(failed) => match walk(false) {
+            Ok(found) => (Ok(found), Some(failed.to_string())),
+            Err(again) => (Err(again), None),
+        },
+    }
+}
+
 /// Which status walk to take over the working tree.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Walk {
@@ -2992,6 +2998,55 @@ pub fn indexed_extensions(root: &Path, per_extension: usize) -> Vec<Indexed> {
 
 #[cfg(test)]
 mod tests {
+    fn failing(why: &str) -> crate::Error {
+        crate::Error::Status(why.into())
+    }
+
+    #[test]
+    fn fall_back_clean() {
+        let mut asked = Vec::new();
+        let (found, lost) = super::fall_back(|untracked| {
+            asked.push(untracked);
+            Ok(1)
+        });
+        assert_eq!((found.ok(), lost, asked), (Some(1), None, vec![true]));
+    }
+
+    #[test]
+    fn fall_back_untracked() {
+        let mut asked = Vec::new();
+        let (found, lost) = super::fall_back(|untracked| {
+            asked.push(untracked);
+            if untracked {
+                Err(failing("bad name"))
+            } else {
+                Ok(1)
+            }
+        });
+        assert_eq!(
+            found.ok(),
+            Some(1),
+            "the walk without untracked files is not taken"
+        );
+        assert_eq!(asked, [true, false]);
+        assert!(
+            lost.is_some_and(|why| why.contains("bad name")),
+            "the reason is lost"
+        );
+    }
+
+    #[test]
+    fn fall_back_broken() {
+        let (found, lost) = super::fall_back::<u8>(|untracked| {
+            Err(failing(if untracked { "first" } else { "second" }))
+        });
+        assert!(
+            found.is_err_and(|e| e.to_string().contains("second")),
+            "a repository that fails both walks is papered over"
+        );
+        assert_eq!(lost, None);
+    }
+
     use super::{COMPARE_CHUNK, Swapped, Walked, git_separators, same_readers};
 
     #[test]
