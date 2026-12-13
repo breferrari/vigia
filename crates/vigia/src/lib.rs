@@ -1204,7 +1204,13 @@ impl Waiting {
         let Some(showing) = showing else {
             return Arrival::Next;
         };
-        if showing.leaving {
+        // With no more than its departure left, its time is up and the next
+        // paint sends it away.
+        let spent = showing
+            .flashed
+            .as_ref()
+            .is_some_and(|(_, left)| *left <= duration_for(showing.voice));
+        if showing.leaving || spent {
             return Arrival::Wait;
         }
         match (showing.voice, showing.flashed) {
@@ -3022,7 +3028,12 @@ mod tests {
         #[test]
         fn return_floor() {
             let mut waiting = Waiting::default();
-            waiting.arrive("copied".into(), Voice::Said, on("A", Voice::Alert, 0));
+            let little = Some(Showing {
+                flashed: Some(("A".to_owned(), Duration::from_millis(600))),
+                voice: Voice::Alert,
+                leaving: false,
+            });
+            waiting.arrive("copied".into(), Voice::Said, little);
             waiting.next();
             assert_eq!(
                 waiting.next(),
@@ -3077,6 +3088,25 @@ mod tests {
             assert_eq!(
                 said(&mut waiting),
                 line(&[("copied", Voice::Said, linger_for(Voice::Said))])
+            );
+        }
+
+        #[test]
+        fn spent_alert() {
+            let mut waiting = Waiting::default();
+            let spent = Some(Showing {
+                flashed: Some(("A".to_owned(), ALERT_ARRIVING)),
+                voice: Voice::Alert,
+                leaving: false,
+            });
+            assert_eq!(
+                waiting.arrive("copied".into(), Voice::Said, spent),
+                Arrival::Wait
+            );
+            assert_eq!(
+                said(&mut waiting),
+                line(&[("copied", Voice::Said, linger_for(Voice::Said))]),
+                "an alert whose time was up came back"
             );
         }
 
