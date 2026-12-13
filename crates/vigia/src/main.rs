@@ -9,7 +9,7 @@ use vigia::{Request, VERSION};
 fn main() -> ExitCode {
     // Before any thread exists, in every mode.
     vigia::install_abort_hook();
-    // Before any watcher, which sizes itself from the limit.
+    // Before any watcher, so FSEvents has room for every watched root.
     vigia::limits::raise_open_files();
     // Everything after the program name, so the classifier can see how *many*
     // there are. Passing it one argument is what let `vigia . --colour=never`

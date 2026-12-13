@@ -2,7 +2,7 @@
 
 /// Raise the soft limit on open files to the most this process may have, on
 /// macOS, where launchd starts it at 256. Call before any watcher exists: notify
-/// sizes its `FSEvents` budget from the soft limit, at a twelfth of it.
+/// refuses a new `FSEvents` root past a twelfth of the soft limit.
 pub fn raise_open_files() {
     raise();
 }
