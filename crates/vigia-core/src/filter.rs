@@ -145,44 +145,23 @@ impl Filter {
         Ok((diff, cleaned))
     }
 
-    /// The tracked files whose `working-tree-encoding` names an encoding `gix`
-    /// cannot resolve, which fail `gix`'s own status walk. One attribute lookup
-    /// per index entry.
-    pub(crate) fn unresolved(&mut self) -> Vec<gix::bstr::BString> {
-        use gix::index::entry::{Flags, Mode};
-        let Filter {
-            stack,
-            index,
-            objects,
-            ..
-        } = self;
+    /// Whether `rela_path`'s `working-tree-encoding` names an encoding `gix`
+    /// cannot resolve, which fails `gix`'s own conversion.
+    pub(crate) fn unresolved_at(
+        &mut self,
+        rela_path: &gix::bstr::BStr,
+        mode: gix::index::entry::Mode,
+    ) -> bool {
+        let Filter { stack, objects, .. } = self;
         let mut outcome = stack.selected_attribute_matches(["working-tree-encoding"]);
-        let mut found = Vec::new();
-        for entry in index.entries() {
-            // What `gix` never converts: a conflict, a link, a submodule, an
-            // entry with no content yet, and one kept out of the worktree.
-            if entry.stage_raw() != 0
-                || !matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE)
-                || entry
-                    .flags
-                    .intersects(Flags::INTENT_TO_ADD | Flags::SKIP_WORKTREE)
-            {
-                continue;
-            }
-            let path = entry.path(index);
-            let Ok(platform) = stack.at_entry(path, Some(entry.mode), &*objects) else {
-                continue;
-            };
-            platform.matching_attributes(&mut outcome);
-            let unresolved = outcome.iter_selected().any(|found| {
-                matches!(found.assignment.state, StateRef::Value(label)
-                    if gix::filter::plumbing::encoding::Encoding::for_label(label.as_bstr().as_bytes()).is_none())
-            });
-            if unresolved {
-                found.push(path.to_owned());
-            }
-        }
-        found
+        let Ok(platform) = stack.at_entry(rela_path, Some(mode), &*objects) else {
+            return false;
+        };
+        platform.matching_attributes(&mut outcome);
+        outcome.iter_selected().any(|found| {
+            matches!(found.assignment.state, StateRef::Value(label)
+                if gix::filter::plumbing::encoding::Encoding::for_label(label.as_bstr().as_bytes()).is_none())
+        })
     }
 
     /// `content`, as git would store it for `rela_path`.

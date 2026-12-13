@@ -962,8 +962,8 @@ fn relabelled(name: &str) -> Scratch {
 }
 
 /// An edit that keeps a file's size makes `gix` convert it, and a name `gix`
-/// cannot resolve ends its whole walk. The walk leaves those files out and they
-/// are decided here, as git decides them, beside everything else.
+/// cannot resolve fails that conversion. Those files are decided as git
+/// decides them, beside everything else, in one walk.
 #[test]
 fn unresolved_encoding_walk() {
     let scratch = relabelled("normalise-unresolved-walk");
@@ -976,7 +976,7 @@ fn unresolved_encoding_walk() {
     std::fs::remove_file(scratch.root().join("gone.txt")).expect("remove");
 
     let worktree = scratch.worktree();
-    let (walks, passes) = (worktree.status_walks(), worktree.attribute_passes());
+    let walks = worktree.status_walks();
     let changes = worktree
         .changes()
         .expect("one file in an encoding gix cannot name takes the whole walk down")
@@ -996,17 +996,11 @@ fn unresolved_encoding_walk() {
         ],
         "not what git lists: kept.txt holds what was committed"
     );
-    // The plain walk fails, then walks with the files left out; it found a
-    // removal, so the rename walk runs too, already leaving them out.
+    // The plain walk found a removal, so the rename walk runs too.
     assert_eq!(
         worktree.status_walks() - walks,
-        3,
-        "the failing walk walks other than three times"
-    );
-    assert_eq!(
-        worktree.attribute_passes() - passes,
-        1,
-        "the index is searched other than once"
+        2,
+        "the walk walks other than twice"
     );
 
     for path in ["koi8.txt", "ks.txt"] {
@@ -1029,7 +1023,7 @@ fn unresolved_encoding_walk() {
         "the diff does not say why: {error}"
     );
 
-    let (walks, passes) = (worktree.status_walks(), worktree.attribute_passes());
+    let walks = worktree.status_walks();
     let again = worktree.changes().expect("changes").count();
     assert_eq!(again, changes.len(), "the next walk lists something else");
     assert_eq!(
@@ -1037,15 +1031,10 @@ fn unresolved_encoding_walk() {
         1,
         "the next walk walks other than once"
     );
-    assert_eq!(
-        worktree.attribute_passes() - passes,
-        0,
-        "the next walk searches the index"
-    );
 
     // As after an entry moves.
     worktree.retry_untracked();
-    let (walks, passes) = (worktree.status_walks(), worktree.attribute_passes());
+    let walks = worktree.status_walks();
     let again = worktree.changes().expect("changes").count();
     assert_eq!(again, changes.len(), "a retry lists something else");
     assert_eq!(
@@ -1053,14 +1042,9 @@ fn unresolved_encoding_walk() {
         1,
         "a retry walks other than once"
     );
-    assert_eq!(
-        worktree.attribute_passes() - passes,
-        0,
-        "a retry searches the index"
-    );
 }
 
-/// A left-out file that changed neither content nor mode is not listed, and a
+/// A file with an unresolved label that changed neither content nor mode is not listed, and a
 /// mode change alone is.
 #[cfg(unix)]
 #[test]
@@ -1073,7 +1057,7 @@ fn unresolved_encoding_mode() {
     scratch.write("ks.txt", [0xB0, 0xA2, b'\n']);
 
     let worktree = scratch.worktree();
-    let (walks, passes) = (worktree.status_walks(), worktree.attribute_passes());
+    let walks = worktree.status_walks();
     let listed: Vec<String> = changes_sorted(&worktree)
         .into_iter()
         .map(|c| c.path)
@@ -1083,20 +1067,14 @@ fn unresolved_encoding_mode() {
         [".gitattributes", "koi8.txt", "ks.txt"],
         "kept.txt was touched only, and koi8.txt changed mode"
     );
-    // The failed walk and the one with the files left out.
     assert_eq!(
         worktree.status_walks() - walks,
-        2,
-        "the failing walk walks other than twice"
-    );
-    assert_eq!(
-        worktree.attribute_passes() - passes,
         1,
-        "the index is searched other than once"
+        "the walk walks other than once"
     );
 }
 
-/// A left-out file that becomes a link, a folder, or reached through a link is
+/// A file with an unresolved label that becomes a link, a folder, or reached through a link is
 /// listed as the walk lists one: a type change, then a removal twice.
 #[cfg(unix)]
 #[test]
@@ -1120,18 +1098,13 @@ fn unresolved_encoding_kinds() {
          sub/a.txt working-tree-encoding=koi8\n\
          odd.txt working-tree-encoding=x-no-such-encoding\n",
     );
-    // Same size, so the walk reads them, fails, and leaves them out.
+    // Same size, so the walk converts them.
     scratch.write("odd.txt", "ac\n");
     for path in ["link.txt", "folder.txt", "sub/a.txt"] {
         scratch.write(path, [0xC2, b'\n']);
     }
     let worktree = scratch.worktree();
     changes_sorted(&worktree);
-    assert_eq!(
-        worktree.left_out_files(),
-        4,
-        "the fixture is wrong: not all are left out"
-    );
     let root = scratch.root();
     std::fs::remove_file(root.join("link.txt")).expect("remove");
     std::os::unix::fs::symlink("real/a.txt", root.join("link.txt")).expect("link");
@@ -1213,7 +1186,7 @@ fn unresolved_untracked() {
     );
 }
 
-/// A left-out file replaced by a fifo is never opened.
+/// A file with an unresolved label replaced by a fifo is never opened.
 #[cfg(unix)]
 #[test]
 fn unresolved_fifo() {
@@ -1232,7 +1205,7 @@ fn unresolved_fifo() {
         ".gitattributes",
         "run.txt working-tree-encoding=koi8\nodd.txt working-tree-encoding=koi8\n",
     );
-    // Same size, so the walk fails and both are left out.
+    // Same size, so the walk converts both.
     scratch.write("run.txt", [0xC2, b'\n']);
     scratch.write("odd.txt", "ac\n");
     let worktree = scratch.worktree();
@@ -1268,7 +1241,7 @@ fn unresolved_fifo() {
     }
 }
 
-/// A left-out file that leaves the index lists as the walk lists it.
+/// A file with an unresolved label that leaves the index lists as the walk lists it.
 #[test]
 fn unresolved_untracked_again() {
     let scratch = relabelled("normalise-unresolved-rm");
@@ -1288,7 +1261,7 @@ fn unresolved_untracked_again() {
     );
 }
 
-/// Only a file the walk would read is left out, however many carry the label.
+/// Only a file the walk would read is listed, however many carry the label.
 #[test]
 fn unresolved_few() {
     let scratch = Scratch::new("normalise-unresolved-few");
@@ -1314,24 +1287,15 @@ fn unresolved_few() {
         .map(|c| c.path)
         .collect();
     assert_eq!(listed, [".gitattributes", "f0.txt"], "not what git lists");
-    assert_eq!(
-        worktree.left_out_files(),
-        1,
-        "files the walk would not read are left out"
-    );
 }
 
-/// A left-out file that comes into conflict lists as the conflict it is.
+/// A file with an unresolved label that comes into conflict lists as the conflict it is.
 #[test]
 fn unresolved_conflict() {
     let scratch = relabelled("normalise-unresolved-conflict");
     scratch.write("koi8.txt", [0xC2, b'\n']);
     let worktree = scratch.worktree();
     changes_sorted(&worktree);
-    assert!(
-        worktree.left_out_files() > 0,
-        "the fixture is wrong: nothing is left out"
-    );
 
     scratch.git(&["checkout", "-q", "--", "."]);
     scratch.git(&["checkout", "-q", "-b", "side"]);
@@ -1350,4 +1314,39 @@ fn unresolved_conflict() {
         .find(|c| c.path == "koi8.txt")
         .map(|c| c.kind);
     assert_eq!(kind, Some(ChangeKind::Conflict), "the conflict is hidden");
+}
+
+/// A file under an aliased label, renamed to a path outside the label's
+/// pattern, lists as one rename.
+#[test]
+fn unresolved_renamed_out() {
+    let scratch = Scratch::new("normalise-unresolved-renamed-out");
+    scratch.write(".gitattributes", "a.txt working-tree-encoding=KOI8-R\n");
+    scratch.write("a.txt", "hello\n");
+    scratch.commit_all("initial");
+    scratch.write(".gitattributes", "a.txt working-tree-encoding=koi8\n");
+    // Read by the walk, which converts it under the label `gix` cannot resolve.
+    scratch.write("a.txt", "hello\n");
+    let worktree = scratch.worktree();
+    changes_sorted(&worktree);
+
+    let root = scratch.root();
+    std::fs::rename(root.join("a.txt"), root.join("b.md")).expect("rename");
+    let kinds: Vec<(String, ChangeKind)> = changes_sorted(&worktree)
+        .into_iter()
+        .map(|c| (c.path, c.kind))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (".gitattributes".to_owned(), ChangeKind::Modified),
+            (
+                "b.md".to_owned(),
+                ChangeKind::Renamed {
+                    from: "a.txt".to_owned()
+                }
+            ),
+        ],
+        "the rename is not paired"
+    );
 }

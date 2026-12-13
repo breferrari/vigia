@@ -68,7 +68,6 @@ pub struct Worktree {
     /// How many reloads have landed, so a frame can drop what it cached before one.
     reloads: Cell<u64>,
     status_walks: Cell<u64>,
-    attribute_passes: Cell<u64>,
     /// Whether the last tracked walk found a deletion, which lasts until it is
     /// committed or restored, so the next walk goes straight to tracking.
     deleted: Cell<bool>,
@@ -279,7 +278,6 @@ impl Worktree {
             loaded_config: Cell::new(None),
             reloads: Cell::new(0),
             status_walks: Cell::new(0),
-            attribute_passes: Cell::new(0),
             deleted: Cell::new(false),
             untracked_lost: RefCell::new(None),
             untracked_retry: Cell::new(false),
@@ -568,12 +566,7 @@ impl Worktree {
         // No fallback: a stream cannot be taken again once read from. The pane
         // always tracks renames, so only library callers come this way.
         if !track_renames {
-            return Ok(Inner::Streamed(self.walk(
-                Walk::Streamed,
-                true,
-                &[],
-                &[],
-            )?));
+            return Ok(Inner::Streamed(self.walk(Walk::Streamed, true, &[])?));
         }
         if !self.deleted.get()
             && let Ok(plain) = self.drained(Walk::Sorted)
@@ -596,12 +589,11 @@ impl Worktree {
     /// so one bad directory entry costs the untracked list rather than the pane.
     /// `gix` gives the failure no type of its own, so any failure takes that path.
     ///
-    /// Before that, what `gix` ends a whole walk on for one entry is looked for
-    /// and left out: a folder holding tracked files that cannot be entered, which
-    /// git leaves out too, and a tracked file whose encoding `gix` cannot
-    /// resolve, which [`Worktree::decided`] answers for instead. A rename walk
-    /// that still fails is taken without pairing renames, since pairing
-    /// converts every untracked file, before it is taken without them.
+    /// Before that, a folder holding tracked files that cannot be entered, which
+    /// ends a whole walk in `gix`, is looked for and left out, as git leaves it
+    /// out. A rename walk that still fails is taken without pairing renames,
+    /// since pairing converts every untracked file, before it is taken without
+    /// them.
     fn drained(&self, asked: Walk) -> Result<Vec<FileChange>> {
         // Until an entry moves, what failed the walk is still there, and a
         // second walk would only fail again. A retry asked before this walk is
@@ -618,41 +610,26 @@ impl Worktree {
         let kept = self.unreadable.borrow();
         if !retry && (lost || !kept.is_empty()) {
             let walked = self.walk_without(walk, !lost, &kept);
-            // A walk that fails with files left out may have met a new one.
-            if walked.is_ok() || kept.files.is_empty() {
-                drop(kept);
-                if walked.is_ok() {
-                    self.note_unlisted(retry, false);
-                }
-                return walked;
+            drop(kept);
+            if walked.is_ok() {
+                self.note_unlisted(retry, false);
             }
+            return walked;
         }
-        // A moved entry asks for a fresh walk, which still keeps the files out:
-        // they fail it until committed, and a new one is found by searching again.
-        let mut left_out = LeftOut {
-            files: kept.files.clone(),
-            ..LeftOut::default()
-        };
         drop(kept);
-        let (mut folders, mut files) = (false, false);
+        let mut left_out = LeftOut::default();
+        let mut folders = false;
         let (changes, lost) = fall_back(|untracked| {
             loop {
                 let failed = match self.walk_without(walk, untracked, &left_out) {
                     Err(failed) => failed,
                     walked => return walked,
                 };
-                // Either walk can meet the folder first: the two halves of a walk
-                // run on their own threads.
                 let mut found = false;
                 if !folders && denied(&failed) {
                     folders = true;
                     left_out.folders = self.unenterable();
                     found |= !left_out.folders.is_empty();
-                }
-                if !files {
-                    files = true;
-                    left_out.files = self.unresolved();
-                    found |= !left_out.files.is_empty();
                 }
                 if !found && walk != Walk::Renames {
                     return Err(failed);
@@ -668,7 +645,7 @@ impl Worktree {
         }
         *self.untracked_lost.borrow_mut() = lost;
         *self.unreadable.borrow_mut() = if changes.is_ok() {
-            LeftOut::new(left_out.folders, left_out.files)
+            LeftOut::new(left_out.folders)
         } else {
             LeftOut::default()
         };
@@ -678,43 +655,22 @@ impl Worktree {
         changes
     }
 
-    /// `walk` with `left_out` excluded, and the files it leaves out decided here.
-    /// A file left out that is no longer tracked once, unconflicted, is the
-    /// walk's again.
+    /// `walk` with `left_out`'s folders excluded, drained.
     fn walk_without(
         &self,
         walk: Walk,
         untracked: bool,
         left_out: &LeftOut,
     ) -> Result<Vec<FileChange>> {
-        if left_out.files.is_empty() {
-            return self.drain(self.walk(walk, untracked, &left_out.folders, &[])?);
-        }
-        let index = self
-            .repo()
-            .index_or_empty()
-            .map_err(|e| Error::Status(Box::new(e)))?;
-        let files: Vec<&BString> = left_out
-            .files
-            .iter()
-            .filter(|path| {
-                index.entry_range(path.as_bstr()).is_some_and(|range| {
-                    range.len() == 1 && index.entries()[range.start].stage_raw() == 0
-                })
-            })
-            .collect();
-        let mut changes = self.drain(self.walk(walk, untracked, &left_out.folders, &files)?)?;
-        changes.extend(self.decided(&index, &files));
-        changes.sort_by(|a, b| a.key().cmp(b.key()));
-        Ok(changes)
+        self.drain(self.walk(walk, untracked, &left_out.folders)?)
     }
 
     /// Every change of a walk, and how many folders it could not list.
-    fn drain(&self, iter: gix::status::index_worktree::Iter) -> Result<Vec<FileChange>> {
-        let mut inner = Inner::Streamed(iter);
+    fn drain(&self, walking: git::Walking) -> Result<Vec<FileChange>> {
+        let mut inner = Inner::Streamed(walking);
         let changes = inner.by_ref().collect::<Result<Vec<_>>>()?;
-        if let Inner::Streamed(iter) = &mut inner {
-            self.read_dir_errors.set(git::read_dir_errors(iter));
+        if let Inner::Streamed(walking) = &inner {
+            self.read_dir_errors.set(walking.read_dir_errors());
         }
         Ok(changes)
     }
@@ -854,106 +810,6 @@ impl Worktree {
         (found, skipped, capped)
     }
 
-    /// Tracked files whose encoding `gix` cannot resolve and that the walk would
-    /// read: one attribute pass over the index, and an `lstat` of each found.
-    fn unresolved(&self) -> Vec<BString> {
-        self.attribute_passes.update(|n| n + 1);
-        let labelled = self
-            .with_filter(|filter| Ok(filter.unresolved()))
-            .unwrap_or_default();
-        if labelled.is_empty() {
-            return labelled;
-        }
-        let repo = self.repo();
-        let Ok(index) = repo.index_or_empty() else {
-            return labelled;
-        };
-        let rules = Rules::of(&repo);
-        drop(repo);
-        labelled
-            .into_iter()
-            .filter(|path| {
-                let Some(entry) = index.entry_by_path(path.as_bstr()) else {
-                    return false;
-                };
-                let Ok(relative) = gix::path::from_bstr(path.as_bstr()) else {
-                    return true;
-                };
-                gix::index::fs::Metadata::from_path_no_follow(&self.workdir.join(relative))
-                    .is_ok_and(|metadata| {
-                        !metadata.is_dir()
-                            && rules
-                                .compared(entry, &metadata, &index)
-                                .is_some_and(|(reads, _)| reads)
-                    })
-            })
-            .collect()
-    }
-
-    /// What `gix`'s walk reports for each of `files`, decided as it decides it,
-    /// with the file converted by [`Filter`]. A file that cannot be read or
-    /// converted is listed as changed, and its diff says why.
-    fn decided(&self, index: &gix::index::File, files: &[&BString]) -> Vec<FileChange> {
-        use std::io::ErrorKind;
-        let rules = Rules::of(&self.repo());
-        let mut links = gix::status::plumbing::SymlinkCheck::new(self.workdir.clone());
-        let mut verdict = |entry: &gix::index::Entry, change: &FileChange| {
-            let Ok(relative) = gix::path::from_bstr(entry.path(index)) else {
-                return Some((ChangeKind::Modified, false));
-            };
-            // A path through a link is removed, as the walk has it.
-            let full = match links.verified_path(relative.as_ref()) {
-                Ok(full) => full.to_owned(),
-                Err(e) if e.kind() == ErrorKind::PermissionDenied => {
-                    return Some((ChangeKind::Modified, false));
-                }
-                Err(_) => return Some((ChangeKind::Removed, false)),
-            };
-            let metadata = match gix::index::fs::Metadata::from_path_no_follow(&full) {
-                Ok(metadata) if !metadata.is_dir() => metadata,
-                Err(e) if e.kind() != ErrorKind::NotFound => {
-                    return Some((ChangeKind::Modified, false));
-                }
-                _ => return Some((ChangeKind::Removed, false)),
-            };
-            let Some((reads, mode_changed)) = rules.compared(entry, &metadata, index) else {
-                return Some((ChangeKind::TypeChange, false));
-            };
-            if !reads {
-                return None;
-            }
-            let same = self.read_worktree(change, &mut 0).ok().and_then(|stored| {
-                gix::objs::compute_hash(rules.hash, gix::object::Kind::Blob, &stored).ok()
-            }) == Some(entry.id);
-            (!same || mode_changed).then_some((ChangeKind::Modified, mode_changed))
-        };
-        files
-            .iter()
-            .filter_map(|rela| {
-                let entry = index.entry_by_path(rela.as_bstr())?;
-                let (path, raw) = names(rela.as_bstr());
-                let mut change = FileChange {
-                    path,
-                    kind: ChangeKind::Modified,
-                    origin: Origin::Unstaged,
-                    before: Some(entry.id),
-                    after: Some(Side::Worktree),
-                    // So a diff read looks at what is there before opening it.
-                    maybe_symlink: true,
-                    regular: true,
-                    mode_changed: false,
-                    raw,
-                    raw_from: None,
-                };
-                let (kind, mode_changed) = verdict(entry, &change)?;
-                change.after = reads_side(&kind);
-                change.kind = kind;
-                change.mode_changed = mode_changed;
-                Some(change)
-            })
-            .collect()
-    }
-
     /// The outermost folders holding tracked files that cannot be entered, found
     /// by one `lstat` of a child of each folder the index names.
     /// Empty past [`UNENTERABLE_SEARCH`] folders.
@@ -1029,15 +885,9 @@ impl Worktree {
         self.untracked_lost.borrow().clone()
     }
 
-    fn walk(
-        &self,
-        walk: Walk,
-        untracked: bool,
-        folders: &[BString],
-        files: &[&BString],
-    ) -> Result<gix::status::index_worktree::Iter> {
+    fn walk(&self, walk: Walk, untracked: bool, folders: &[BString]) -> Result<git::Walking> {
         self.status_walks.update(|n| n + 1);
-        git::status_walk(&self.status.borrow(), walk, untracked, folders, files)
+        git::status_walk(&self.status.borrow(), walk, untracked, folders)
     }
 
     /// How many changes one comparison holds, without keeping any of them.
@@ -2754,14 +2604,6 @@ impl Worktree {
         self.status_walks.get()
     }
 
-    /// How many times the index was searched for encodings `gix` cannot
-    /// resolve. A test seam.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn attribute_passes(&self) -> u64 {
-        self.attribute_passes.get()
-    }
-
     /// How many times a walk's unlisted folders were searched for. A test seam.
     #[doc(hidden)]
     #[must_use]
@@ -2773,14 +2615,6 @@ impl Worktree {
     #[doc(hidden)]
     pub fn cap_listing_search(&self, cap: usize) {
         self.listing_cap.set(cap);
-    }
-
-    /// How many tracked files the walk leaves out for [`Worktree::decided`]. A
-    /// test seam.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn left_out_files(&self) -> usize {
-        self.unreadable.borrow().files.len()
     }
 
     pub(crate) fn reloads(&self) -> u64 {
@@ -2926,74 +2760,25 @@ fn fall_back<T>(
     }
 }
 
-/// What deciding a file as the status walk does takes from the repository.
-struct Rules {
-    symlinks: bool,
-    executable_bit: bool,
-    hash: gix::hash::Kind,
-    stat: gix::index::entry::stat::Options,
-}
-
-impl Rules {
-    fn of(repo: &gix::Repository) -> Self {
-        let caps = repo.filesystem_options().unwrap_or_default();
-        Self {
-            symlinks: caps.symlink,
-            executable_bit: caps.executable_bit,
-            hash: repo.object_hash(),
-            stat: repo.stat_options().unwrap_or_default(),
-        }
-    }
-
-    /// Whether the walk reads `entry`'s file to compare it, and whether its
-    /// executable bit changed, or `None` for a change of type.
-    fn compared(
-        &self,
-        entry: &gix::index::Entry,
-        metadata: &gix::index::fs::Metadata,
-        index: &gix::index::File,
-    ) -> Option<(bool, bool)> {
-        use gix::index::entry::mode::Change;
-        let mode_changed =
-            match entry
-                .mode
-                .change_to_match_fs(metadata, self.symlinks, self.executable_bit)
-            {
-                Some(Change::Type { .. }) => return None,
-                Some(Change::ExecutableBit) => true,
-                None => false,
-            };
-        let trusted = gix::index::entry::Stat::from_fs(metadata).is_ok_and(|now| {
-            now.matches(&entry.stat, self.stat) && !now.is_racy(index.timestamp(), self.stat)
-        });
-        Some((mode_changed || !trusted, mode_changed))
-    }
-}
-
 /// What a walk leaves out: folders it cannot enter, as the pathspec takes them
-/// and as they are shown, and files [`Worktree::decided`] answers for.
+/// and as they are shown.
 #[derive(Default)]
 struct LeftOut {
     folders: Vec<BString>,
     names: Vec<String>,
-    files: Vec<BString>,
 }
 
 impl LeftOut {
-    fn new(folders: Vec<BString>, files: Vec<BString>) -> Self {
+    fn new(folders: Vec<BString>) -> Self {
         let names = folders
             .iter()
             .map(|f| f.to_str_lossy().into_owned())
             .collect();
-        Self {
-            folders,
-            names,
-            files,
-        }
+        Self { folders, names }
     }
 
     fn is_empty(&self) -> bool {
-        self.folders.is_empty() && self.files.is_empty()
+        self.folders.is_empty()
     }
 
     /// The names: the folders left out and the folders the walk could not list.
@@ -3050,8 +2835,8 @@ fn denied(failed: &Error) -> bool {
               to shrink a value that exists once per frame"
 )]
 enum Inner {
-    /// The working tree against the index, streamed off `gix`'s own iterator.
-    Streamed(gix::status::index_worktree::Iter),
+    /// The working tree against the index, streamed off the walk's thread.
+    Streamed(git::Walking),
     /// A walk that had to be drained before it could be handed on, which is any
     /// comparison against a tree: `Origin` says which one, and a `since` run is
     /// collected the same way while being unstaged.
@@ -3392,7 +3177,7 @@ impl Iterator for Inner {
         loop {
             let item = match inner.next()? {
                 Ok(item) => item,
-                Err(e) => return Some(Err(Error::Status(Box::new(e)))),
+                Err(e) => return Some(Err(e)),
             };
 
             // `None` means the entry carries no user-visible change: either an

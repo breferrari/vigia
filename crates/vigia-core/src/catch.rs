@@ -51,6 +51,8 @@ pub enum Stage {
     Worker = 4,
     /// The thread that scores renames, outside any catch.
     Pairs = 5,
+    /// The status walk's thread.
+    Walk = 6,
 }
 
 /// Make the next picture panic at `stage`, as a malformed file would. A test
