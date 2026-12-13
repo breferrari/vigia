@@ -125,6 +125,13 @@ pub struct Worktree {
     /// Whether a worker takes the sides a walk cannot afford to size, with
     /// [`rename::Rest`]. Without one, a settle walk sizes them.
     sides_handed: Cell<bool>,
+    /// Whether a count is walking: its sides are bounded as handed ones are,
+    /// and left for the next count rather than handed.
+    counting: Cell<bool>,
+    /// Whether the last count left a side or a pair that another would weigh.
+    count_unweighed: Cell<bool>,
+    /// How many times the size cache was emptied to make room.
+    size_clears: Cell<u64>,
     /// Each side this walk holds a size for, over every run it pairs, by blob
     /// id or file stamp: whether it was handed on.
     walk_sides: RefCell<HashMap<u64, bool>>,
@@ -185,6 +192,9 @@ impl Worktree {
             blob_sizes: RefCell::new(HashMap::new()),
             sides_left: Cell::new(false),
             sides_handed: Cell::new(false),
+            counting: Cell::new(false),
+            count_unweighed: Cell::new(false),
+            size_clears: Cell::new(0),
             walk_sides: RefCell::default(),
             room_wanted: Cell::new(false),
             pairs_unlisted: Cell::new(false),
@@ -498,6 +508,13 @@ impl Worktree {
         self.count_on(rename::FRAME_BUDGET, origin, hide)
     }
 
+    /// Whether the last count left a side or a pair unweighed for want of
+    /// budget, and weighed something itself, so counting again would weigh more.
+    #[doc(hidden)]
+    pub fn count_unweighed(&self) -> bool {
+        self.count_unweighed.get()
+    }
+
     /// A count on `budget`, with the frame's pairs left as they were.
     fn count_on(&self, budget: u64, origin: Origin, hide: Option<&Hidden>) -> Result<Counted> {
         let budget = self.pair_budget.replace(budget);
@@ -505,11 +522,27 @@ impl Worktree {
         let rest = self.rest.take();
         let sides = self.walk_sides.take();
         let left = (
-            self.sides_left.get(),
+            self.sides_left.replace(false),
             self.pairs_unlisted.get(),
             self.room_wanted.get(),
         );
+        let before = (
+            self.side_reads.get(),
+            self.pairs_scored.get(),
+            self.size_clears.get(),
+        );
+        // The count's rest is dropped below, so nothing it hands on is weighed.
+        self.counting.set(true);
         let counted = self.count_walk(origin, hide);
+        self.counting.set(false);
+        let weighed = self.side_reads.get() > before.0 || self.pairs_scored.get() > before.1;
+        // A pair past the whole budget, or more sides than the caches hold,
+        // would owe a count forever.
+        self.count_unweighed.set(
+            (self.sides_left.get() || !self.unscored.borrow().is_empty())
+                && weighed
+                && self.size_clears.get() == before.2,
+        );
         self.pair_budget.set(budget);
         self.unscored.replace(unscored);
         self.rest.replace(rest);
@@ -652,11 +685,11 @@ impl Worktree {
             self.pair_budget.update(|v| v - cost);
             true
         };
-        let handing = || self.sides_handed.get() && !self.listing.get();
+        let handing = || self.sides_handed.get() && !self.listing.get() && !self.counting.get();
         // Whether the caches have room for the walk to hold `key`'s size. Past
         // it, the side waits for the next event.
         let room = |key: u64| -> bool {
-            if !handing() {
+            if !handing() && !self.counting.get() {
                 return true;
             }
             let mut sides = self.walk_sides.borrow_mut();
@@ -707,6 +740,7 @@ impl Worktree {
                             let mut sizes = self.blob_sizes.borrow_mut();
                             if sizes.len() >= SIDES_KEPT {
                                 sizes.clear();
+                                self.size_clears.update(|v| v + 1);
                             }
                             sizes.insert(id, size);
                             size
@@ -747,6 +781,7 @@ impl Worktree {
                                 let mut seen = self.worktree_pointers.borrow_mut();
                                 if seen.len() >= SIDES_KEPT {
                                     seen.clear();
+                                    self.size_clears.update(|v| v + 1);
                                 }
                                 seen.insert(stamp, pointer);
                                 pointer

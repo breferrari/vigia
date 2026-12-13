@@ -1237,6 +1237,7 @@ fn a_step_button_the_sheet_covers_arms_nothing() {
             // `hover_at` still answers `Button` for it, where this answers `None`
             // for every cell of the sheet including that one.
             close: (78, 2),
+            ..Sheet::default()
         }),
         ..bare
     };
@@ -1292,6 +1293,7 @@ fn a_track_the_sheet_covers_grabs_nothing() {
             width: 10,
             height: 4,
             close: (78, 10),
+            ..Sheet::default()
         }),
         ..bare
     };
@@ -1351,6 +1353,7 @@ fn a_track_the_sheet_covers_grabs_nothing() {
             width: 10,
             height: 4,
             close: (79, 12),
+            ..Sheet::default()
         }),
         ..bare
     };
@@ -1782,6 +1785,25 @@ fn a_direction_mark_expires_where_a_held_button_does_not() {
         SCROLL_LINGER < STEP_DELAY,
         "the direction mark outlives the delay before a button repeats, which \
          makes it a claim about the past rather than about now"
+    );
+}
+
+#[test]
+fn recount_deadline() {
+    let now = Instant::now();
+    let owed = Deadlines {
+        recount: true,
+        ..Deadlines::default()
+    };
+    assert_eq!(
+        patience(owed, now),
+        Some(Duration::ZERO),
+        "an owed count waited"
+    );
+    assert_eq!(
+        patience(Deadlines::default(), now),
+        None,
+        "a count owed nothing armed a wake"
     );
 }
 
@@ -2396,6 +2418,7 @@ fn the_note_edge_is_one_column_at_the_content_origin_and_the_sheet_swallows_it()
             width: 80,
             height: 20,
             close: (78, 0),
+            ..Sheet::default()
         }),
         ..regions
     };
