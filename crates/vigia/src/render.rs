@@ -3510,12 +3510,7 @@ impl MenuPlan {
     /// two arrow cells.
     fn collapsed_strip(&self, tab: usize) -> (String, (u16, u16)) {
         // Padded to the widest name, so the arrows keep their cells on every tab.
-        let text = format!(
-            "{:<NAME_WIDTH$} {}/{}",
-            TABS[tab].0,
-            tab + 1,
-            TABS.len()
-        );
+        let text = format!("{:<NAME_WIDTH$} {}/{}", TABS[tab].0, tab + 1, TABS.len());
         let x = self.area.x + u16::try_from(self.inset).unwrap_or(0);
         let end = x + u16::try_from(width_of(&text) + 3).unwrap_or(1);
         (text, (x, end))
