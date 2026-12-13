@@ -1615,17 +1615,27 @@ fn file_watch_folder_swapped() {
     let (watch, rx) = file_armed(&path);
     std::fs::remove_dir(&folder).expect("remove the folder");
     std::fs::create_dir(&folder).expect("make it again at once");
-    woke(&rx, "the folder's removal");
-    assert!(watch.lost(), "a folder made again is not the one watched");
+    // Windows sends no event for a watched folder's own removal or rename, so
+    // there is nothing to record there. Armed again, a save is seen everywhere.
+    if !cfg!(windows) {
+        woke(&rx, "the folder's removal");
+        assert!(watch.lost(), "a folder made again is not the one watched");
+    }
+    drop(watch);
+    let (watch, rx) = file_armed(&path);
+    std::fs::write(&path, "rail = off\n").expect("save");
+    woke(&rx, "a save in the folder made again");
     drop(watch);
 
     let (watch, rx) = file_armed(&path);
     std::fs::rename(&folder, scratch.root().join("home.bak")).expect("rename it away");
-    woke(&rx, "the folder renamed away");
-    assert!(
-        watch.lost(),
-        "the folder renamed away is not the one watched"
-    );
+    if !cfg!(windows) {
+        woke(&rx, "the folder renamed away");
+        assert!(
+            watch.lost(),
+            "the folder renamed away is not the one watched"
+        );
+    }
 }
 
 /// Arm on `path`, sending each wake to a fresh channel, with nothing queued.
@@ -1678,8 +1688,13 @@ fn file_watch_folder_gone() {
     assert!(!watch.waiting(), "armed on the folder itself");
 
     std::fs::remove_dir_all(&folder).expect("remove the folder");
-    woke(&rx, "the folder's removal");
-    assert!(watch.lost(), "the folder went from under the watch");
+    woke(&rx, "the file's removal with its folder");
+    // Windows sends no event for a watched folder's own removal.
+    assert_eq!(
+        watch.lost(),
+        !cfg!(windows),
+        "whether the folder's own removal was seen"
+    );
     drop(watch);
     let (watch, rx) = file_armed(&path);
     assert!(watch.waiting(), "armed on the folder above once it is gone");
@@ -1693,7 +1708,9 @@ fn file_watch_folder_gone() {
     std::fs::remove_file(&path).expect("remove the file");
     woke(&rx, "the file's removal");
     std::fs::remove_dir(&folder).expect("remove the empty folder");
-    woke(&rx, "an empty folder's removal");
+    if !cfg!(windows) {
+        woke(&rx, "an empty folder's removal");
+    }
 }
 
 /// A `hide` pattern changed through a [`vigia_core::Hider`] takes effect on the
