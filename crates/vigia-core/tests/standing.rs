@@ -260,6 +260,35 @@ fn a_path_renamed_twice_arrives_once_under_its_last_name() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn non_utf8_middle() {
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = branched("position-non-utf8-middle");
+    let middle = scratch
+        .root()
+        .join(std::ffi::OsStr::from_bytes(b"src/m\xE9.rs"));
+    if let Err(error) = std::fs::rename(scratch.root().join(KEPT), &middle) {
+        eprintln!("skipped: this filesystem refuses a name that is not UTF-8: {error}");
+        return;
+    }
+    scratch.git(&["add", "-A"]);
+    scratch.git(&["commit", "-m", "move it once"]);
+    std::fs::rename(&middle, scratch.root().join("src/last.rs")).expect("move it again");
+
+    let worktree = Worktree::discover(scratch.root()).expect("discover");
+    let (at, named) = worktree.branch_point().expect("a branch point");
+    let mut frame = worktree.frame();
+    frame.stand(Standing::Since { at, named });
+    frame.advance().expect("advance");
+
+    assert_eq!(
+        paths(&frame),
+        vec!["src/last.rs".to_owned()],
+        "a middle name that is not UTF-8 stays as a row of its own"
+    );
+}
+
 /// A conflicted path is a conflict since the branch point too.
 ///
 /// The tree walk reports no unmerged path, so this one never reaches `compose`

@@ -61,8 +61,7 @@ pub(crate) type PathKey = Box<[u8]>;
 /// One changed path, without its content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileChange {
-    /// Repository-relative path, always with `/` separators, for display: bytes
-    /// that are not UTF-8 read as U+FFFD, so two paths can display alike.
+    /// Repository-relative path, always with `/` separators, for display.
     pub path: String,
     /// What happened to it.
     pub kind: ChangeKind,
@@ -100,7 +99,7 @@ impl FileChange {
     }
 
     /// Where the file is under `workdir`.
-    pub(crate) fn under(&self, workdir: &std::path::Path) -> std::path::PathBuf {
+    pub(crate) fn disk_path(&self, workdir: &std::path::Path) -> std::path::PathBuf {
         workdir.join(gix::path::from_byte_slice(self.key()).unwrap_or(self.path.as_ref()))
     }
 
@@ -117,7 +116,7 @@ impl FileChange {
 
     /// The working-tree file this change's diff reads, under `workdir`.
     pub fn worktree_file(&self, workdir: &std::path::Path) -> Option<std::path::PathBuf> {
-        self.reads_worktree().then(|| self.under(workdir))
+        self.reads_worktree().then(|| self.disk_path(workdir))
     }
 
     /// Whether computing this change's diff has to read the working tree.

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::change::{ChangeKind, FileChange, Origin, Side};
+use crate::change::{ChangeKind, FileChange, Origin, PathKey, Side};
 use crate::error::Result;
 use crate::hidden::Hidden;
 use crate::hunk::{FileDiff, FileSpan};
@@ -161,7 +161,7 @@ fn apply_sizes(sizes: &HashMap<u64, (u32, u32)>, picture: &mut crate::Picture) -
 /// One cache, split by which run a change came from.
 #[derive(Debug)]
 struct Cache<T> {
-    runs: [HashMap<crate::change::PathKey, T>; 2],
+    runs: [HashMap<PathKey, T>; 2],
 }
 
 impl<T> Default for Cache<T> {
@@ -406,7 +406,7 @@ pub struct Frame<'w> {
     spans: Cache<Measured>,
     /// The attributes files in the changed set, and what they looked like, as of
     /// the last tick.
-    attributes: HashMap<crate::change::PathKey, Option<Fingerprint>>,
+    attributes: HashMap<PathKey, Option<Fingerprint>>,
     /// The same for `.git/info/attributes`, which the filter reads from disk.
     info_attributes: Option<Fingerprint>,
     /// The worktree's config reload count as of the last tick.
@@ -550,11 +550,11 @@ impl<'w> Frame<'w> {
 
         // And what was computed under the old rules goes with it.
         let taken_at = SystemTime::now();
-        let attributes: HashMap<crate::change::PathKey, Option<Fingerprint>> = files
+        let attributes: HashMap<PathKey, Option<Fingerprint>> = files
             .iter()
             .filter(|change| change.rewrites_attributes())
             .map(|change| {
-                let path = change.under(self.worktree.workdir());
+                let path = change.disk_path(self.worktree.workdir());
                 self.stats.probes += 1;
                 (Box::from(change.key()), fingerprint(&path))
             })
@@ -903,7 +903,7 @@ impl<'w> Frame<'w> {
         {
             return Ok(());
         }
-        let path = change.under(self.worktree.workdir());
+        let path = change.disk_path(self.worktree.workdir());
         let mut probed = false;
         let mut fresh = || {
             probed = true;
@@ -1030,7 +1030,7 @@ impl<'w> Frame<'w> {
     /// [`Error::of_one_file`]: crate::Error::of_one_file
     pub fn diff(&mut self, index: usize) -> Result<(&FileChange, &FileDiff)> {
         let change = &self.files[index];
-        let path = change.under(self.worktree.workdir());
+        let path = change.disk_path(self.worktree.workdir());
 
         // Lazily, for the reason [`reusable`] gives: a `stat` this answer will
         // not read is a syscall bought for nothing, and `probes` should count
