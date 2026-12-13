@@ -826,9 +826,7 @@ impl Worktree {
             if let Some(spans) = cut.borrow().get(&at) {
                 return spans.clone();
             }
-            let unset = self
-                .diff_attribute(&changes[at])
-                .is_ok_and(|text| text.pair() == Some(false));
+            let unset = self.diff_attribute(&changes[at]).is_ok_and(Text::unset);
             let spans =
                 bytes_of(at).map(|bytes| std::rc::Rc::new(rename::Spans::of_side(&bytes, unset)));
             cut.borrow_mut().insert(at, spans.clone());
@@ -1670,17 +1668,17 @@ impl Worktree {
 
         let diff = self.diff_attribute(change)?;
         if let Some((mut picture, cost)) = self.drawn_vector(change, svg, diff) {
-            let mut drawn = hunk::compute(change.path.clone(), &[], &[], Some(false));
+            let mut drawn = hunk::compute(change.path.clone(), &[], &[], Text::BINARY);
             drawn.bytes = cost;
             self.stamp(change, &mut picture);
             drawn.picture = Some(picture);
             return Ok(drawn);
         }
         if let Some(window) = self.early_binary(change, diff) {
-            let mut binary = hunk::compute(change.path.clone(), &[], &[], Some(false));
+            let mut binary = hunk::compute(change.path.clone(), &[], &[], Text::BINARY);
             binary.bytes = window.len() as u64;
             // Nothing was sniffed when the attribute decided.
-            let sniffed = (diff.pair() != Some(false)).then_some(window.as_slice());
+            let sniffed = (!diff.unset()).then_some(window.as_slice());
             binary.picture = self.early_picture(change, sniffed, &mut binary.bytes);
             if let Some(picture) = binary.picture.as_mut() {
                 self.stamp(change, picture);
@@ -1744,15 +1742,10 @@ impl Worktree {
     }
 
     /// The picture of a changed SVG or PDF, and the bytes read to learn it:
-    /// none when an attribute says how to diff it, or a side gives no size.
+    /// none when an attribute makes it binary or the new path's attribute says
+    /// how to diff it, or a side gives no size.
     fn drawn_vector(&self, change: &FileChange, svg: bool, diff: Text) -> Option<(Picture, u64)> {
-        // An attribute at the new path, or one that makes the old side binary.
-        let named = if diff.before == Some(false) {
-            Some(false)
-        } else {
-            diff.after
-        };
-        if !svg || named.is_some() {
+        if !svg || diff.unset() || diff.after.is_some() {
             return None;
         }
         let mut cost = 0;
@@ -2023,12 +2016,12 @@ impl Worktree {
 
         let diff = self.diff_attribute(change)?;
         if let Some((_, cost)) = self.drawn_vector(change, svg, diff) {
-            let mut drawn = hunk::measure(&[], &[], Some(false));
+            let mut drawn = hunk::measure(&[], &[], Text::BINARY);
             drawn.bytes = cost;
             return Ok(drawn);
         }
         if let Some(window) = self.early_binary(change, diff) {
-            let mut binary = hunk::measure(&[], &[], Some(false));
+            let mut binary = hunk::measure(&[], &[], Text::BINARY);
             binary.bytes = window.len() as u64;
             return Ok(binary);
         }
@@ -2041,10 +2034,8 @@ impl Worktree {
     /// nothing is read, or the working-tree side's first sniff window holds a NUL.
     fn early_binary(&self, change: &FileChange, diff: Text) -> Option<Vec<u8>> {
         use std::io::Read;
-        match diff.pair() {
-            Some(false) => return Some(Vec::new()),
-            Some(true) => return None,
-            None => {}
+        if diff.unset() {
+            return Some(Vec::new());
         }
         // The working-tree side is text by its attribute, so its bytes decide nothing.
         if diff.after.is_some() {
@@ -2071,14 +2062,14 @@ impl Worktree {
         // runs no clean filter on a symlink.
         let pointer = change.before.is_some() && change.after == Some(Side::Worktree);
         if cleaned && pointer && !change.maybe_symlink {
-            return Ok(Some(false).into());
+            return Ok(Text::BINARY);
         }
         let after = verdict(diff, &change.path);
         let before = match change.kind.source() {
-            Some(source) => verdict(
-                self.with_filter(|filter| filter.diff_attribute(source))?.0,
-                source,
-            ),
+            Some(source) => {
+                let (from, _) = self.with_filter(|filter| filter.diff_attribute(source))?;
+                verdict(from, source)
+            }
             None => after,
         };
         Ok(Text { before, after })
