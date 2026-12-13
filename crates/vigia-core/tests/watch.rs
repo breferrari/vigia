@@ -1551,6 +1551,8 @@ fn file_watch_saves() {
     })
     .expect("arm")
     .expect("the folder exists");
+    // FSEvents can deliver the seed write, made just before the watch armed.
+    while rx.recv_timeout(IDLE).is_ok() {}
 
     std::fs::write(folder.join("neighbour"), "x").expect("a neighbour");
     assert!(
