@@ -38,6 +38,7 @@ fn tick_within(watcher: &mut Watcher<'_>, timeout: Duration) -> Option<Tick> {
         if finished.recv_timeout(support::ceiling(timeout)).is_err() {
             step("stop");
             stop.stop();
+            step("stopped");
         }
     });
 
@@ -589,6 +590,7 @@ fn linked_scratch(name: &str) -> Scratch {
     );
     scratch.commit_all("second");
     scratch.git(&["worktree", "add", "-q", "-b", "side", "linked"]);
+    step("settle");
     scratch.settled()
 }
 
@@ -597,15 +599,16 @@ fn linked_watch(scratch: &Scratch) -> vigia_core::Worktree {
     vigia_core::Worktree::discover(scratch.path_of("linked")).expect("discover")
 }
 
-/// A watch on a linked worktree. The steps go to stderr, which nextest prints
-/// when a test times out, so a hang names the step it stopped in.
+/// A watch on `worktree`, between steps.
 fn linked_watcher(worktree: &vigia_core::Worktree) -> Watcher<'_> {
     step("watch");
     let watcher = worktree.watch(WatchOptions::default()).expect("watch");
-    step("change");
+    step("watching");
     watcher
 }
 
+/// One step to stderr, which nextest prints when a test times out, so a hang
+/// names the step it stopped in.
 fn step(name: &str) {
     eprintln!("step: {name}");
 }
@@ -690,8 +693,9 @@ fn a_linked_worktrees_index_does_not_tick_the_main_one() {
 ",
     );
     let scratch = scratch.settled();
+    step("discover");
     let worktree = scratch.worktree();
-    let mut watcher = worktree.watch(WatchOptions::default()).expect("watch");
+    let mut watcher = linked_watcher(&worktree);
 
     // Writes `.git/worktrees/linked/index`, inside the main worktree's `.git`.
     scratch.git(&["-C", "linked", "add", "a.txt"]);
