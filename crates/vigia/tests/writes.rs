@@ -833,3 +833,75 @@ fn reset_failed_walk() {
     );
     let _ = &mut frame_scratch;
 }
+
+#[test]
+fn reload_keeps_presses() {
+    // A key pressed and not saved survives an edit of another key, an edit to the
+    // value the pane already has changes nothing, and a held row ignores the file.
+    let home = Scratch::new("reload-presses-home");
+    let path = home.root().join("config");
+    std::fs::write(&path, "rail = off\nwrap = on\npictures = sixel\n").expect("seed the file");
+    let env = |key: &str| (key == "VIGIA_PICTURES").then(|| "kitty".to_owned());
+    let seen = config::load(&path).expect("the seed parses");
+    let mut app = App::configured_in(&seen, env);
+    let mut file = config::Watched::new(seen);
+    let mut frame_scratch = Scratch::large_diff("reload-presses", FILES, LINES);
+    let worktree = frame_scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let now = std::time::Instant::now();
+    let mut reload = |app: &mut App, frame: &mut Frame| {
+        if let config::Reread::Adopt { to, keys } = file.read(&path, now) {
+            app.adopt(&to, &keys, frame, 0).expect("adopt");
+        }
+    };
+
+    app.apply(Action::ToggleRail, &mut frame, 0)
+        .expect("press r");
+    assert!(app.settings().rail);
+    std::fs::write(&path, "rail = off\nwrap = off\npictures = sixel\n").expect("edit wrap");
+    reload(&mut app, &mut frame);
+    assert!(!app.settings().wrap, "the edit was not taken");
+    assert!(
+        app.settings().rail,
+        "a press was undone by an edit of another key"
+    );
+
+    let before = app.settings();
+    std::fs::write(&path, "rail = on\nwrap = off\npictures = halfblocks\n").expect("edit");
+    reload(&mut app, &mut frame);
+    assert_eq!(
+        app.settings(),
+        before,
+        "a same value or a held row changed the pane"
+    );
+    assert_eq!(vigia::menu::PROTOCOLS[app.settings().protocol], "kitty");
+    let _ = &mut frame_scratch;
+}
+
+#[test]
+fn reload_walks_staged() {
+    // `staged` edited by hand walks, as the key does.
+    let home = Scratch::new("reload-staged-home");
+    let path = home.root().join("config");
+    std::fs::write(&path, "").expect("seed the file");
+    let seen = config::load(&path).expect("the seed parses");
+    let mut app = App::configured_in(&seen, |_| None);
+    let mut file = config::Watched::new(seen);
+    let mut frame_scratch = Scratch::large_diff("reload-staged", FILES, LINES);
+    let worktree = frame_scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let staged = app.settings().staged;
+    std::fs::write(
+        &path,
+        format!("staged = {}\n", if staged { "off" } else { "on" }),
+    )
+    .expect("edit");
+    let config::Reread::Adopt { to, keys } = file.read(&path, std::time::Instant::now()) else {
+        panic!("the edit was not read");
+    };
+    app.adopt(&to, &keys, &mut frame, 0).expect("adopt");
+    assert_eq!(app.settings().staged, !staged, "the edit was not taken");
+    let _ = &mut frame_scratch;
+}

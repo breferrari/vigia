@@ -30,6 +30,7 @@ mod catch;
 mod change;
 mod emphasis;
 mod error;
+mod filewatch;
 mod filter;
 mod frame;
 mod hidden;
@@ -49,6 +50,7 @@ pub use catch::{Stage, armed, catching, caught, panic_next};
 pub use change::{ChangeKind, FileChange, Origin};
 pub use emphasis::{Emphasis, mark};
 pub use error::{Error, Result};
+pub use filewatch::{FileWatch, watch_file};
 pub use frame::{Churn, Frame, FrameStats};
 pub use hidden::{Hidden, NotAPattern};
 pub use highlight::{
@@ -69,7 +71,7 @@ pub use rename::{Candidate, PairKey, Rest, SideSizes, candidate_score, pair_scor
 pub use session::{Registration, Registry};
 pub use standing::{Reading, Standing};
 pub use timing::{FrameTiming, Samples};
-pub use watch::{Stop, Tick, WatchOptions, WatchStats, Watcher};
+pub use watch::{Hider, Stop, Tick, WatchOptions, WatchStats, Watcher};
 pub use worktree::{
     ChangeOptions, Changes, Counted, INDEXED_EXTENSION, INDEXED_EXTENSIONS, INDEXED_PATH, Indexed,
     Landmark, Page, SHORT_ID, Worktree, indexed_extensions, listing_walks,

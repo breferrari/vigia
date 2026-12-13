@@ -667,6 +667,8 @@ pub struct Deadlines {
     pub closing: Option<Instant>,
     /// When a screen held back for a slow terminal is drawn anyway.
     pub held_back: Option<Instant>,
+    /// When a config file caught mid-save is read again.
+    pub reread: Option<Instant>,
 }
 
 /// How long the loop may block before some clock here has to act.
@@ -684,6 +686,7 @@ pub fn patience(due: Deadlines, now: Instant) -> Option<Duration> {
         due.departing.map(since),
         due.closing.map(since),
         due.held_back.map(since),
+        due.reread.map(since),
     ]
     .into_iter()
     .flatten()

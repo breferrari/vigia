@@ -588,23 +588,151 @@ pub enum Refusal {
 /// The alert a write's `result` raises, given the refusals already `said`. A
 /// refusal for a cause already said is quiet, and a write that lands clears them.
 pub fn alert(said: &mut Vec<Refusal>, result: Result<(), ConfigError>) -> Option<String> {
-    let why = match result {
+    match result {
         Ok(()) => {
             said.clear();
-            return None;
+            None
         }
-        Err(why) => why,
-    };
+        Err(why) => first(said, &why).then(|| format!("not saved: {why}")),
+    }
+}
+
+/// Whether `why` is a cause not yet in `said`, which it is added to.
+fn first(said: &mut Vec<Refusal>, why: &ConfigError) -> bool {
     let cause = if matches!(why, ConfigError::Unwritable { .. }) {
         Refusal::Unwritable
     } else {
         Refusal::Invalid
     };
     if said.contains(&cause) {
-        return None;
+        return false;
     }
     said.push(cause);
-    Some(format!("not saved: {why}"))
+    true
+}
+
+/// How long a file that will not read is given to finish being saved before the
+/// pane says so, which is the frame's settle margin.
+pub const REREAD: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The reader's file as the pane last knew it: what it said at the last good read
+/// or the pane's own write, which refusals have been said, and when a file caught
+/// mid-save is read again.
+#[derive(Debug)]
+pub struct Watched {
+    seen: Config,
+    said: Vec<Refusal>,
+    reread: Option<std::time::Instant>,
+}
+
+/// What one read of the file asks the pane to do.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reread {
+    /// Nothing changed, or nothing can be said yet.
+    Quiet,
+    /// Take `to`'s value for each of `keys`.
+    Adopt {
+        /// The file as it now reads.
+        to: Config,
+        /// The keys whose value it changed.
+        keys: Vec<&'static str>,
+    },
+    /// The file still does not read, which the pane says once.
+    Alert(String),
+}
+
+impl Watched {
+    /// A file that said `seen` at launch.
+    #[must_use]
+    pub fn new(seen: Config) -> Self {
+        Self {
+            seen,
+            said: Vec::new(),
+            reread: None,
+        }
+    }
+
+    /// When a file caught mid-save is read again.
+    #[must_use]
+    pub fn due(&self) -> Option<std::time::Instant> {
+        self.reread
+    }
+
+    /// The pane wrote `wanted`, with `result`: what it wrote is the file's from
+    /// now on, and a refusal is the alert [`alert`] decides.
+    pub fn wrote(
+        &mut self,
+        wanted: &[(&str, &str)],
+        result: Result<(), ConfigError>,
+    ) -> Option<String> {
+        if result.is_ok() {
+            for (key, word) in wanted {
+                set_word(&mut self.seen, key, word);
+            }
+        }
+        alert(&mut self.said, result)
+    }
+
+    /// Read `path` at `now`. A file that is gone changes nothing, and one that
+    /// will not read is read again after [`REREAD`] before it is said.
+    pub fn read(&mut self, path: &Path, now: std::time::Instant) -> Reread {
+        let due = self.reread.is_some_and(|at| at <= now);
+        let read = match std::fs::read_to_string(path) {
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => {
+                self.reread = None;
+                return Reread::Quiet;
+            }
+            Err(why) => Err(ConfigError::Unreadable {
+                path: path.to_owned(),
+                why: why.to_string(),
+            }),
+            Ok(source) => parse(&source),
+        };
+        let to = match read {
+            Ok(to) => to,
+            Err(why) if due => {
+                self.reread = None;
+                return match first(&mut self.said, &why) {
+                    true => Reread::Alert(format!("not reloaded: {why}")),
+                    false => Reread::Quiet,
+                };
+            }
+            Err(_) => {
+                self.reread.get_or_insert(now + REREAD);
+                return Reread::Quiet;
+            }
+        };
+        self.reread = None;
+        self.said.clear();
+        let mut keys: Vec<&'static str> = changed(&self.seen, &to)
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect();
+        if to.hide != self.seen.hide {
+            keys.push("hide");
+        }
+        self.seen = to.clone();
+        if keys.is_empty() {
+            Reread::Quiet
+        } else {
+            Reread::Adopt { to, keys }
+        }
+    }
+}
+
+/// Set `key` to `word`, both as the file spells them.
+fn set_word(config: &mut Config, key: &str, word: &str) {
+    match key {
+        "pictures" => {
+            if let Some(at) = PICTURES.iter().position(|named| *named == word) {
+                config.pictures = at;
+            }
+        }
+        "update" => config.update = word == UPDATE[0],
+        _ => {
+            config.set(key, word == "on");
+        }
+    }
 }
 
 /// Read and parse a config file.
