@@ -782,3 +782,139 @@ fn walks_after(scratch: &Scratch, files: usize) -> Walked {
     assert_eq!(frame.files().len(), files, "the fixture paired something");
     walked
 }
+
+/// `side` text files moved and edited, as git pairs them.
+fn moved_edited(scratch: &Scratch, from: &str, to: &str, side: usize, seed: usize) {
+    let body = |n: usize, edit: bool| -> String {
+        (0..80)
+            .map(|line| {
+                let word = if edit && line % 20 == 0 {
+                    "edited"
+                } else {
+                    "kept"
+                };
+                format!("{seed:04} {n:04} {line:03} {word}\n")
+            })
+            .collect()
+    };
+    for n in 0..side {
+        scratch.write(&format!("{from}/{n:04}.txt"), body(n, false));
+    }
+    scratch.commit_all(&format!("{from} written"));
+    for n in 0..side {
+        std::fs::remove_file(scratch.path_of(&format!("{from}/{n:04}.txt"))).expect("remove");
+        scratch.write(&format!("{to}/{n:04}.txt"), body(n, true));
+    }
+}
+
+/// One event as the shell paints it, with the places row open beside the pane
+/// when `places` is given: the walk, `score_pairs`, then the row, which a
+/// filesystem event alone makes stale. What the pane walked and shows paired.
+fn shell_event(scratch: &Scratch, places: bool) -> (u64, usize) {
+    let worktree = scratch.worktree();
+    let (at, named) = worktree.branch_point().expect("branch point");
+    let mut frame = worktree.frame();
+    let mut aside = places.then(|| {
+        let mut made = worktree.frame();
+        made.stand(vigia_core::Standing::Since { at, named });
+        made
+    });
+    let mut pictures = pictures();
+    frame.hand_sides(true);
+    frame.advance().expect("advance");
+    pictures.score_pairs(&frame);
+    if let Some(aside) = &mut aside {
+        aside.advance().expect("places row");
+    }
+    settle(&mut frame, &mut pictures, Duration::from_secs(120));
+    let paired = frame
+        .files()
+        .iter()
+        .filter(|change| matches!(change.kind, ChangeKind::Renamed { .. }))
+        .count();
+    (frame.stats().walks, paired)
+}
+
+#[test]
+fn places_row_batch() {
+    const SIDE: usize = 300;
+    let scratch = Scratch::new("rename-places-row-batch");
+    scratch.write("base.txt", "one\n");
+    scratch.commit_all("base");
+    scratch.git(&["branch", "-M", "main"]);
+    scratch.git(&["checkout", "-q", "-b", "work"]);
+    // On the branch, so only the places row sees them.
+    moved_edited(&scratch, "branch-old", "branch-new", SIDE, 1);
+    scratch.commit_all("moved on the branch");
+    // In the working tree, which the pane and the row both see.
+    moved_edited(&scratch, "old", "new", SIDE, 2);
+
+    let (alone, paired) = shell_event(&scratch, false);
+    assert_eq!(paired, SIDE, "the pane alone paired {paired} of {SIDE}");
+    let (walks, paired) = shell_event(&scratch, true);
+    assert_eq!(
+        paired, SIDE,
+        "with the places row open the pane paired {paired} of {SIDE}"
+    );
+    assert!(
+        walks <= alone.max(3),
+        "the places row cost the pane {walks} walks, against {alone} alone"
+    );
+}
+
+/// The staged count beside a pane that shows the same moves paired.
+#[test]
+fn staged_count_pairs() {
+    let scratch = Scratch::new("rename-staged-count-pairs");
+    let olds: Vec<Vec<u8>> = (0..40).map(|n| noise(100 + n, 2_000)).collect();
+    for (n, old) in olds.iter().enumerate() {
+        scratch.write(&format!("old/{n:02}.bin"), old);
+    }
+    scratch.commit_all("initial");
+    for (n, old) in olds.iter().enumerate() {
+        std::fs::remove_file(scratch.path_of(&format!("old/{n:02}.bin"))).expect("remove");
+        scratch.write(&format!("new/{n:02}.bin"), tail_changed(old, 0.1));
+    }
+    scratch.git(&["add", "-A"]);
+    let worktree = scratch.worktree();
+    // The pane on the staged run, settled with no further event.
+    let mut frame = worktree.frame();
+    frame.show_staged(true);
+    let mut pictures = pictures();
+    frame.hand_sides(true);
+    frame.advance().expect("advance");
+    settle(&mut frame, &mut pictures, Duration::from_secs(120));
+    assert_eq!(frame.files().len(), 40, "the pane did not pair the moves");
+    // What the empty pane's count says on the next event, on a frame's budget.
+    let counted = worktree
+        .count_framed(vigia_core::Origin::Staged, None)
+        .expect("count");
+    assert_eq!(counted.shown, 40, "the count disagrees with the pane");
+}
+
+/// The count alone, as an empty pane makes it, with nothing else pairing.
+#[test]
+fn staged_count_alone() {
+    let scratch = Scratch::new("rename-staged-count-alone");
+    let olds: Vec<Vec<u8>> = (0..40).map(|n| noise(100 + n, 2_000)).collect();
+    for (n, old) in olds.iter().enumerate() {
+        scratch.write(&format!("old/{n:02}.bin"), old);
+    }
+    scratch.commit_all("initial");
+    for (n, old) in olds.iter().enumerate() {
+        std::fs::remove_file(scratch.path_of(&format!("old/{n:02}.bin"))).expect("remove");
+        scratch.write(&format!("new/{n:02}.bin"), tail_changed(old, 0.1));
+    }
+    scratch.git(&["add", "-A"]);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut pictures = pictures();
+    frame.hand_sides(true);
+    frame.advance().expect("advance");
+    settle(&mut frame, &mut pictures, Duration::from_secs(120));
+    assert_eq!(frame.files().len(), 0, "the pane is not empty");
+    let counted = worktree
+        .count_framed(vigia_core::Origin::Staged, None)
+        .expect("count");
+    assert_eq!(counted.shown, 40, "the count of 40 staged moves");
+}
