@@ -58,6 +58,12 @@ const RESOURCE_NOT_FOUND: i64 = -32002;
 /// answer to every request, and the sentence is the answer.
 pub struct Server {
     site: Result<Site, String>,
+    /// The session this server runs for, when the client names it.
+    follows: Option<Follows>,
+    /// The site moved since [`Server::take_moved`] last asked.
+    moved: bool,
+    /// The view defaults every site is opened with.
+    config: Config,
     /// The config file did not parse, so the unstaged diff is read alone.
     notice: Option<String>,
     /// Whether `initialize` has been answered, after which the store's changes
@@ -69,8 +75,23 @@ pub struct Server {
 /// defaults that decide what the frame walks.
 struct Site {
     worktree: Worktree,
+    /// The worktree root, canonical, as a session's place names it.
+    canonical: PathBuf,
     store: Store,
     config: Config,
+}
+
+/// The session a server follows, and the state root its place and its stores
+/// are kept under.
+struct Follows {
+    session: String,
+    root: PathBuf,
+    /// A place that could not be opened, not tried again until the session
+    /// moves somewhere else.
+    stuck: Option<PathBuf>,
+    /// The worktree the server started on, canonical: served again when the
+    /// session has no place, as after its end.
+    home: Option<PathBuf>,
 }
 
 /// A JSON-RPC failure: the code and its message.
@@ -90,11 +111,75 @@ impl Server {
                 Some(format!("{e}; reading the unstaged diff alone")),
             ),
         };
+        let root = state::state_root(cfg!(windows), &env);
+        // Observed in the server's environment, not documented.
+        let follows = env(SESSION_VAR)
+            .zip(root.clone())
+            .map(|(session, root)| Follows {
+                session,
+                root,
+                stuck: None,
+                home: None,
+            });
+        let site = Site::open(&project, root.as_deref(), &config);
+        let mut follows = follows;
+        if let (Some(follows), Ok(site)) = (&mut follows, &site) {
+            follows.home = Some(site.canonical.clone());
+        }
         Self {
-            site: Site::open(&project, env, config),
+            site,
+            follows,
+            moved: false,
+            config,
             notice,
             initialised: false,
         }
+    }
+
+    /// Serve the worktree the session was last placed in, when that is not
+    /// the one served. Costs one small read when nothing moved.
+    fn follow_session(&mut self) {
+        let Some(follows) = &mut self.follows else {
+            return;
+        };
+        let place = Whereabouts::open(&follows.root).get(&follows.session);
+        let Some(wanted) = place
+            .map(|place| place.workdir)
+            .or_else(|| follows.home.clone())
+        else {
+            return;
+        };
+        let served = self.site.as_ref().ok().map(|site| &site.canonical);
+        if served == Some(&wanted) {
+            follows.stuck = None;
+            return;
+        }
+        if follows.stuck.as_ref() == Some(&wanted) {
+            return;
+        }
+        match Site::open(&wanted, Some(&follows.root), &self.config) {
+            Ok(site) => {
+                self.site = Ok(site);
+                follows.stuck = None;
+                self.moved = true;
+            }
+            // The server stays where it was.
+            Err(_) => follows.stuck = Some(wanted),
+        }
+    }
+
+    /// The session's place file, when the server follows one: the loop watches
+    /// it, so a move is announced before the agent next calls.
+    #[must_use]
+    pub fn place_file(&self) -> Option<PathBuf> {
+        let follows = self.follows.as_ref()?;
+        Whereabouts::open(&follows.root).file(&follows.session)
+    }
+
+    /// Whether the site moved since the last ask, so the loop re-arms its
+    /// watch on the new store.
+    pub fn take_moved(&mut self) -> bool {
+        std::mem::take(&mut self.moved)
     }
 
     /// The store, when there is one to serve.
@@ -121,7 +206,8 @@ impl Server {
     fn instructions(&self) -> String {
         match &self.site {
             Ok(site) => format!(
-                "{INSTRUCTIONS} Notes here are for the worktree at {}.",
+                "{INSTRUCTIONS} Notes here are for the worktree this session is working in. It \
+                 started at {}, and notes names the worktree on every call.",
                 site.worktree.workdir().display()
             ),
             Err(why) => format!("{INSTRUCTIONS} There are none to serve: {why}."),
@@ -197,9 +283,15 @@ impl Server {
             }
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tools() })),
-            "tools/call" => self.call(params),
+            "tools/call" => {
+                self.follow_session();
+                self.call(params)
+            }
             "resources/list" => Ok(json!({ "resources": [resource()] })),
-            "resources/read" => self.read(params),
+            "resources/read" => {
+                self.follow_session();
+                self.read(params)
+            }
             other => Err((METHOD_NOT_FOUND, format!("method not found: {other}"))),
         }
     }
@@ -266,15 +358,10 @@ impl Server {
 }
 
 impl Site {
-    fn open(
-        project: &Path,
-        env: impl Fn(&str) -> Option<String>,
-        config: Config,
-    ) -> Result<Self, String> {
+    fn open(project: &Path, root: Option<&Path>, config: &Config) -> Result<Self, String> {
         let worktree = Worktree::discover(project)
             .map_err(|e| format!("{} is not inside a git worktree: {e}", project.display()))?;
-        let store = state::store_for(worktree.workdir(), env)
-            .ok_or_else(state::no_home)?
+        let store = Store::open(root.ok_or_else(state::no_home)?, worktree.workdir())
             .map_err(|e| e.to_string())?;
         // The reader's state root, one directory per user, is made here so the
         // first note ever written on this machine can be announced: a watch
@@ -284,10 +371,13 @@ impl Site {
         if let Some(root) = store.dir().parent() {
             let _ = fs::create_dir_all(root);
         }
+        let canonical = fs::canonicalize(worktree.workdir())
+            .unwrap_or_else(|_| worktree.workdir().to_path_buf());
         Ok(Self {
             worktree,
+            canonical,
             store,
-            config,
+            config: config.clone(),
         })
     }
 
@@ -724,6 +814,10 @@ pub const SOCKET_VAR: &str = "CLAUDE_CODE_MESSAGING_SOCKET";
 /// The only way native Windows verifies the poster is the session's own child.
 pub const TOKEN_VAR: &str = "CLAUDE_CODE_MESSAGING_TOKEN";
 
+/// The session's id, which the notes server finds in its environment. Observed
+/// there, not documented.
+pub const SESSION_VAR: &str = "CLAUDE_CODE_SESSION_ID";
+
 /// What a `SessionStart` or `SessionEnd` hook's payload asks the registry for.
 ///
 /// `None` from [`hooked`] is nothing to do and nothing wrong: the payload names
@@ -1059,6 +1153,9 @@ pub fn serve() -> ExitCode {
     }
     let out = Arc::new(Mutex::new(io::stdout()));
     let mut armed = Armed::NotYet;
+    // A move is announced when the session's place changes, so a client that
+    // reads the resource then is served the new store.
+    let mut place: Option<Option<vigia_core::FileWatch>> = None;
     let stdin = io::stdin();
     for line in stdin.lock().lines() {
         let line = match line {
@@ -1084,11 +1181,26 @@ pub fn serve() -> ExitCode {
             // The client went away; there is nobody to answer.
             return ExitCode::SUCCESS;
         }
+        // A move changes what the resource reads, so it is announced as a
+        // store change is.
+        if server.take_moved() {
+            armed = Armed::NotYet;
+            if server.initialised() && emit(&out, LIST_CHANGED).is_err() {
+                return ExitCode::SUCCESS;
+            }
+        }
         // Announcing before the handshake would be a message the client did
         // not ask for, so the watch waits for it, and then for the store to
         // exist.
         if matches!(armed, Armed::NotYet) && server.initialised() {
             armed = arm(&server, &out);
+        }
+        if place.is_none() && server.initialised() {
+            place = Some(server.place_file().and_then(|file| {
+                vigia_core::watch_file(&file, announcer(&out))
+                    .ok()
+                    .flatten()
+            }));
         }
     }
     ExitCode::SUCCESS
@@ -1098,13 +1210,7 @@ fn arm(server: &Server, out: &Arc<Mutex<io::Stdout>>) -> Armed {
     let Some(store) = server.store() else {
         return Armed::Failed;
     };
-    // One slot: an event that arrives while an announcement is pending is that
-    // announcement, so a burst is one line and a client that stops reading
-    // holds one unit, not a queue of them.
-    let (tx, rx) = mpsc::sync_channel::<()>(1);
-    let watch = match store.watch(move || {
-        let _ = tx.try_send(());
-    }) {
+    let watch = match store.watch(announcer(out)) {
         Ok(Some(watch)) => watch,
         Ok(None) => return Armed::NotYet,
         Err(e) => {
@@ -1112,6 +1218,16 @@ fn arm(server: &Server, out: &Arc<Mutex<io::Stdout>>) -> Armed {
             return Armed::Failed;
         }
     };
+    Armed::Watching { _held: watch }
+}
+
+/// A callback that announces `list_changed` from a thread of its own, which
+/// ends when the callback is dropped.
+fn announcer(out: &Arc<Mutex<io::Stdout>>) -> impl Fn() + Send + 'static {
+    // One slot: an event that arrives while an announcement is pending is that
+    // announcement, so a burst is one line and a client that stops reading
+    // holds one unit, not a queue of them.
+    let (tx, rx) = mpsc::sync_channel::<()>(1);
     let out = Arc::clone(out);
     std::thread::spawn(move || {
         while rx.recv().is_ok() {
@@ -1120,7 +1236,9 @@ fn arm(server: &Server, out: &Arc<Mutex<io::Stdout>>) -> Armed {
             }
         }
     });
-    Armed::Watching { _held: watch }
+    move || {
+        let _ = tx.try_send(());
+    }
 }
 
 /// One message, one line, flushed, under the lock the watch thread shares.

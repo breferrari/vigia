@@ -15,8 +15,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use vigia::mcp::{
-    Hooked, PROJECT_VAR, PROTOCOL_VERSIONS, Pending, RESOURCE_URI, SOCKET_VAR, Server, TOKEN_VAR,
-    hook_payload, hooked, pending_line, pending_of, pending_with, register_with,
+    Hooked, PROJECT_VAR, PROTOCOL_VERSIONS, Pending, RESOURCE_URI, SESSION_VAR, SOCKET_VAR, Server,
+    TOKEN_VAR, hook_payload, hooked, pending_line, pending_of, pending_with, register_with,
 };
 use vigia::{VERSION, state_root};
 use vigia_core::{Listing, Note, Registry, Side, Status, Store};
@@ -972,7 +972,22 @@ impl Client {
     /// The same server from a nominated copy of the binary, for a test that
     /// needs the image somewhere it is allowed to move it.
     fn spawn_at(binary: &Path, project: Option<&Path>, root: &Path, cwd: Option<&Path>) -> Self {
+        Self::spawn_for(binary, project, root, cwd, None)
+    }
+
+    /// The same server, run for the session `session` when one is named.
+    fn spawn_for(
+        binary: &Path,
+        project: Option<&Path>,
+        root: &Path,
+        cwd: Option<&Path>,
+        session: Option<&str>,
+    ) -> Self {
         let mut command = Command::new(binary);
+        match session {
+            Some(session) => command.env(SESSION_VAR, session),
+            None => command.env_remove(SESSION_VAR),
+        };
         command
             .arg("mcp")
             .stdin(Stdio::piped())
@@ -2267,11 +2282,7 @@ fn worktree_flag_session() {
 #[test]
 fn prompt_reads_moved() {
     let moves = Moves::new("moves-prompt");
-    let state = state_of(moves.root.path());
-    Store::open(&state, &moves.linked)
-        .expect("store")
-        .put(&note("n1", 1, "one", "look here"))
-        .expect("put");
+    moves.pin(&moves.linked, "n1");
     moves.register("SessionStart", "s1", moves.main.root());
     assert_eq!(
         moves.prompt("s1", moves.main.root()),
@@ -2349,4 +2360,218 @@ fn moved_session_stays() {
         "another repository moved it back"
     );
     assert!(moves.reached(moves.main.root()).is_empty());
+}
+
+impl Moves {
+    /// The notes server a session `session` started in the main checkout runs,
+    /// with the session variable only when `session` names one.
+    fn server(&self, session: Option<&str>) -> Server {
+        let session = session.map(str::to_owned);
+        Server::open(Some(self.main.root()), move |key: &str| match key {
+            SESSION_VAR => session.clone(),
+            _ => self.env()(key),
+        })
+    }
+
+    fn pin(&self, workdir: &Path, id: &str) {
+        Store::open(&state_of(self.root.path()), workdir)
+            .expect("store")
+            .put(&note(id, 1, "one", "look here"))
+            .expect("put");
+    }
+}
+
+fn ids(server: &mut Server) -> Vec<String> {
+    document(server, false)["notes"]
+        .as_array()
+        .expect("a notes array")
+        .iter()
+        .map(|it| it["id"].as_str().expect("an id").to_owned())
+        .collect()
+}
+
+/// The server follows its session into a linked worktree and back.
+#[test]
+fn server_follows_session() {
+    let moves = Moves::new("server-follow");
+    moves.pin(moves.main.root(), "m1");
+    moves.pin(&moves.linked, "l1");
+    moves.register("SessionStart", "s1", moves.main.root());
+    let mut server = moves.server(Some("s1"));
+    assert_eq!(ids(&mut server), ["m1"]);
+    assert!(
+        !server.take_moved(),
+        "a server that never moved said it did"
+    );
+    let _ = moves.prompt("s1", &moves.linked);
+    let read = result(
+        &mut server,
+        "resources/read",
+        json!({ "uri": RESOURCE_URI }),
+    );
+    let text = read["contents"][0]["text"]
+        .as_str()
+        .expect("the resource text");
+    assert!(
+        text.contains("l1"),
+        "the resource did not follow the move: {text}"
+    );
+    assert!(
+        server.take_moved(),
+        "the loop was not told to watch the new store"
+    );
+    assert!(!server.take_moved(), "one move was told twice");
+    assert_eq!(
+        ids(&mut server),
+        ["l1"],
+        "the server did not follow the move"
+    );
+    let worktree = document(&mut server, false)["worktree"]
+        .as_str()
+        .expect("the listing names its worktree")
+        .to_owned();
+    assert_eq!(
+        fs::canonicalize(&worktree).expect("canonical"),
+        fs::canonicalize(&moves.linked).expect("canonical"),
+        "notes names the start worktree after a move"
+    );
+    let _ = moves.prompt("s1", moves.main.root());
+    assert_eq!(
+        ids(&mut server),
+        ["m1"],
+        "the server did not follow it back"
+    );
+}
+
+/// Without the session variable the server serves the project, as before.
+#[test]
+fn server_without_session() {
+    let moves = Moves::new("server-plain");
+    moves.pin(moves.main.root(), "m1");
+    moves.pin(&moves.linked, "l1");
+    moves.register("SessionStart", "s1", moves.main.root());
+    let mut server = moves.server(None);
+    let _ = moves.prompt("s1", &moves.linked);
+    assert_eq!(ids(&mut server), ["m1"], "a server with no session moved");
+}
+
+/// After a move, a note of the worktree the session left is not found, and
+/// that is an answer, not an error.
+#[test]
+fn resolve_after_move() {
+    let moves = Moves::new("server-stale");
+    moves.pin(moves.main.root(), "m1");
+    moves.register("SessionStart", "s1", moves.main.root());
+    let mut server = moves.server(Some("s1"));
+    assert_eq!(ids(&mut server), ["m1"]);
+    let _ = moves.prompt("s1", &moves.linked);
+    let answer = call(&mut server, "resolve", json!({"id": "m1", "note": "done"}));
+    assert_eq!(answer["isError"], false, "{answer}");
+    assert_eq!(answer["structuredContent"]["found"], false, "{answer}");
+    assert_eq!(text_of(&answer), "no such note: m1");
+    let answer = call(&mut server, "reply", json!({"id": "m1", "text": "on it"}));
+    assert_eq!(answer["isError"], false, "{answer}");
+    assert_eq!(answer["structuredContent"]["found"], false, "{answer}");
+}
+
+/// A place whose worktree is gone leaves the server where it was.
+#[test]
+fn server_place_gone() {
+    let moves = Moves::new("server-gone");
+    moves.pin(moves.main.root(), "m1");
+    moves.register("SessionStart", "s1", moves.main.root());
+    let mut server = moves.server(Some("s1"));
+    let _ = moves.prompt("s1", &moves.linked);
+    fs::remove_dir_all(&moves.linked).expect("remove the linked worktree");
+    assert_eq!(
+        ids(&mut server),
+        ["m1"],
+        "the server left for a worktree that is gone"
+    );
+    assert_eq!(ids(&mut server), ["m1"]);
+    assert!(!server.take_moved(), "a failed move was announced");
+}
+
+/// A place that failed to open is tried again once the session has been
+/// somewhere else.
+#[test]
+fn server_retries_place() {
+    let moves = Moves::new("server-retry");
+    moves.pin(&moves.linked, "l1");
+    moves.register("SessionStart", "s1", moves.main.root());
+    let mut server = moves.server(Some("s1"));
+    let _ = moves.prompt("s1", &moves.linked);
+    let aside = moves.linked.with_extension("aside");
+    fs::rename(&moves.linked, &aside).expect("move the worktree aside");
+    assert!(
+        ids(&mut server).is_empty(),
+        "the server left for a worktree that is gone"
+    );
+    let _ = moves.prompt("s1", moves.main.root());
+    assert!(ids(&mut server).is_empty());
+    fs::rename(&aside, &moves.linked).expect("put it back");
+    let _ = moves.prompt("s1", &moves.linked);
+    assert_eq!(
+        ids(&mut server),
+        ["l1"],
+        "the server never tried the worktree again"
+    );
+}
+
+/// A session with no place, as after its end, is served the worktree the
+/// server started on.
+#[test]
+fn server_returns_home() {
+    let moves = Moves::new("server-home");
+    moves.pin(moves.main.root(), "m1");
+    moves.pin(&moves.linked, "l1");
+    moves.register("SessionStart", "s1", moves.main.root());
+    let mut server = moves.server(Some("s1"));
+    let _ = moves.prompt("s1", &moves.linked);
+    assert_eq!(ids(&mut server), ["l1"]);
+    moves.register("SessionEnd", "s1", &moves.linked);
+    assert_eq!(
+        ids(&mut server),
+        ["m1"],
+        "the server stayed where the ended session was"
+    );
+}
+
+/// A move is announced before the agent calls, and the store it moved to is
+/// watched once the client reads it.
+#[test]
+fn server_announces_move() {
+    let moves = Moves::new("server-announce");
+    moves.register("SessionStart", "s1", moves.main.root());
+    let mut client = Client::spawn_for(
+        Path::new(env!("CARGO_BIN_EXE_vigia")),
+        Some(moves.main.root()),
+        moves.root.path(),
+        None,
+        Some("s1"),
+    );
+    client.request(1, "initialize", init_params("2025-06-18"));
+    assert_eq!(client.request(2, "ping", json!({}))["result"], json!({}));
+    let _ = moves.prompt("s1", &moves.linked);
+    assert_eq!(
+        client.notification()["method"],
+        "notifications/resources/list_changed",
+        "the move was not announced"
+    );
+    let read = client.request(3, "resources/read", json!({ "uri": RESOURCE_URI }));
+    assert!(read["result"].is_object(), "{read}");
+    // The move's own announcement, once the loop re-arms on the new store.
+    assert_eq!(
+        client.notification()["method"],
+        "notifications/resources/list_changed"
+    );
+    assert_eq!(client.request(4, "ping", json!({}))["result"], json!({}));
+    moves.pin(&moves.linked, "l1");
+    assert_eq!(
+        client.notification()["method"],
+        "notifications/resources/list_changed",
+        "a note in the new store was not announced"
+    );
+    let (status, stderr, _) = client.finish();
+    assert!(status.success(), "{status}: {stderr}");
 }
