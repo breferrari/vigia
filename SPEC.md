@@ -378,6 +378,8 @@ A `stat` on its own is not proof. The gap is the one git calls *racily clean*: `
 
 **And it assumes the local clock stamps the modification time.** The margin compares a filesystem timestamp against the clock of this process. On a network filesystem the skew of the server subtracts directly from the margin: a server two seconds behind consumes the whole margin, and the flooring problem returns. Local worktrees are unaffected, and a monitor beside an agent watches local worktrees.
 
+**A walk that fails is taken again without untracked files, and the pane says so.** One untracked name the walk cannot read, such as a name that is not valid UTF-16 on Windows, fails `gix`'s whole status walk, and the pane would list nothing where git lists everything else. So the pane lists the tracked changes and raises one alert, `untracked files not listed:` and `gix`'s reason, cleared by the next walk that succeeds. A walk that fails without untracked files too is the frame's error, as before. Until the watch sees an entry created, removed or renamed, the walk leaves untracked files out at once rather than failing first, so the broken state costs one walk a frame, not two. *Ruled 2026-12-13, session* ([#861](https://github.com/breferrari/vigia/issues/861)). User-facing: on Windows, an untracked file whose name is not valid UTF-16 no longer stops the pane; an alert says untracked files are not listed.
+
 ## 7. Testing
 
 
