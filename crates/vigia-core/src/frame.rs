@@ -44,14 +44,14 @@ pub struct FrameStats {
     pub walks: u64,
 }
 
-/// A working-tree fingerprint that costs no read: size, modification time and,
-/// on Unix, the inode's change time from the same `stat`.
+/// A working-tree fingerprint that costs no read: size, modification time and
+/// change time, from one `stat` on Unix and one handle on Windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Fingerprint {
     len: u64,
     mtime: SystemTime,
-    /// The inode's change time, which a write that restores `mtime` still moves.
-    /// `mtime` where there is none.
+    /// The inode's change time, or NTFS's `ChangeTime`, which a write that
+    /// restores `mtime` still moves. `mtime` where there is none.
     changed: SystemTime,
 }
 
@@ -250,14 +250,40 @@ struct Measured {
     answered: bool,
 }
 
+#[cfg(windows)]
+mod stat;
+
 /// Fingerprint a working-tree file, or `None` when it cannot be.
 pub(crate) fn fingerprint(path: &Path) -> Option<Fingerprint> {
-    print_of(&std::fs::symlink_metadata(path).ok()?)
+    print_at(path, false)
+}
+
+/// Whether `path` fingerprints, for timing the call from a test.
+#[doc(hidden)]
+pub fn fingerprints(path: &Path) -> bool {
+    fingerprint(path).is_some()
 }
 
 /// [`fingerprint`] of what a symlink points at.
 pub(crate) fn followed_print(path: &Path) -> Option<Fingerprint> {
-    print_of(&std::fs::metadata(path).ok()?)
+    print_at(path, true)
+}
+
+/// The fingerprint of `path`, or of what it links to when `follow`.
+fn print_at(path: &Path, follow: bool) -> Option<Fingerprint> {
+    #[cfg(windows)]
+    match stat::fingerprint(path, follow) {
+        Ok(Some(print)) => return Some(print),
+        // `std` would only fail the same open again.
+        Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => return None,
+        _ => {}
+    }
+    let meta = if follow {
+        std::fs::metadata(path)
+    } else {
+        std::fs::symlink_metadata(path)
+    };
+    print_of(&meta.ok()?)
 }
 
 fn print_of(meta: &std::fs::Metadata) -> Option<Fingerprint> {
@@ -273,6 +299,8 @@ fn print_of(meta: &std::fs::Metadata) -> Option<Fingerprint> {
             })
             .unwrap_or(mtime)
     };
+    // Windows reads its change time through a handle, and comes here only when
+    // it cannot open one.
     #[cfg(not(unix))]
     let changed = mtime;
     Some(Fingerprint {
