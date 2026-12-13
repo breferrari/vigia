@@ -42,6 +42,7 @@ A first PR is most likely to break these rules.
 - **Do not hard-wrap prose.** Markdown files, PR bodies and commit message bodies do not wrap at all: one paragraph is one line, because GitHub renders a single newline as a line break.
 - **Titles say what is broken or what to build.** One clause, no "because". The explanation goes in the body. A pull request has three sections, summary, test plan and release note, and GitHub fills the template in for you.
 - **A title can become a release note.** See the next section for how the release notes are built and what you control.
+- **The banner and logo live in [vigia-assets](https://github.com/breferrari/vigia-assets).** The README names each image at a commit of that repository, so a README published with a release keeps its images. To change one, open a pull request there; once it merges, move the commit in the README's image URLs in a pull request here.
 
 ## Release notes
 

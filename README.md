@@ -1,9 +1,9 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/breferrari/vigia/main/assets/banner-light.png">
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/breferrari/vigia/main/assets/banner-dark.png">
-  <img src="https://raw.githubusercontent.com/breferrari/vigia/main/assets/banner-dark.png" alt="vigia: the pane beside your coding agent" width="100%">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/breferrari/vigia-assets/83732d724bc1038d133103066df5585674642309/banner-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/breferrari/vigia-assets/83732d724bc1038d133103066df5585674642309/banner.png">
+  <img src="https://raw.githubusercontent.com/breferrari/vigia-assets/83732d724bc1038d133103066df5585674642309/banner.png" alt="vigia: the pane beside your coding agent" width="100%">
 </picture>
 
 *Portuguese: a watchman, the one who keeps watch. At sea, also a porthole.*
