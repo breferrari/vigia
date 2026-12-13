@@ -70,6 +70,8 @@ pub struct Worktree {
     deleted: Cell<bool>,
     /// LFS files compared with their local object.
     lfs_compares: Cell<u64>,
+    /// Status walks taken.
+    status_walks: Cell<u64>,
     /// Stored blobs read to learn whether they are LFS pointers.
     lfs_blob_reads: Cell<u64>,
     /// Whether the configuration names Git LFS, read with it.
@@ -168,6 +170,7 @@ impl Worktree {
             reloads: Cell::new(0),
             deleted: Cell::new(false),
             lfs_compares: Cell::new(0),
+            status_walks: Cell::new(0),
             lfs_blob_reads: Cell::new(0),
             lfs_verdicts: RefCell::new(HashMap::new()),
             lfs_missing: RefCell::new(Vec::new()),
@@ -468,6 +471,7 @@ impl Worktree {
 
     fn walk(&self, walk: Walk) -> Result<gix::status::index_worktree::Iter> {
         use gix::status::plumbing::index_as_worktree_with_renames::Sorting;
+        self.status_walks.update(|n| n + 1);
         self.status
             .borrow()
             .status(gix::progress::Discard)
@@ -2180,6 +2184,13 @@ impl Worktree {
     /// How many LFS files this worktree has compared with their local object.
     pub fn lfs_compares(&self) -> u64 {
         self.lfs_compares.get()
+    }
+
+    /// How many index-against-worktree status walks this worktree has taken. A
+    /// test seam.
+    #[doc(hidden)]
+    pub fn status_walks(&self) -> u64 {
+        self.status_walks.get()
     }
 
     pub(crate) fn reloads(&self) -> u64 {

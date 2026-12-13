@@ -209,9 +209,11 @@ fn rename_tracking_costs_nothing_when_nothing_was_deleted() {
     );
 }
 
-/// Tracked files in the deletion fixture: enough that comparing the index is
-/// most of a walk, so a walk taken twice shows.
+/// Tracked files in the deletion fixture.
 const TRACKED: usize = 3_000;
+
+/// Ticks counted in a row once the first has seen the deletion.
+const TICKS: usize = 5;
 
 #[test]
 fn a_lasting_deletion_costs_one_walk_a_tick_not_two() {
@@ -223,18 +225,20 @@ fn a_lasting_deletion_costs_one_walk_a_tick_not_two() {
     scratch.remove("src/d0/f0.txt");
     let worktree = scratch.worktree();
 
-    let walk = |track_renames: bool| {
+    let walks = |track_renames: bool| {
         let options = ChangeOptions {
             track_renames,
             ..ChangeOptions::default()
         };
-        worktree
+        let before = worktree.status_walks();
+        let changes = worktree
             .changes_with(options)
             .expect("enumerate")
             .map(|c| c.expect("change"))
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        (changes, worktree.status_walks() - before)
     };
-    let tracked = walk(true);
+    let (tracked, _) = walks(true);
     assert_eq!(
         tracked.len(),
         1,
@@ -242,17 +246,18 @@ fn a_lasting_deletion_costs_one_walk_a_tick_not_two() {
     );
     assert_eq!(tracked[0].kind, ChangeKind::Removed);
 
-    // Interleaved, so a machine that slows down slows both sides.
-    let (mut on, mut off) = (Duration::MAX, Duration::MAX);
-    for _ in 0..7 {
-        on = on.min(time(|| drop(walk(true))));
-        off = off.min(time(|| drop(walk(false))));
+    for tick in 1..=TICKS {
+        assert_eq!(
+            walks(true).1,
+            1,
+            "tick {tick} with a deletion standing and renames tracked walked the tree other than once"
+        );
+        assert_eq!(
+            walks(false).1,
+            1,
+            "tick {tick} with renames not tracked walked the tree other than once"
+        );
     }
-    assert!(
-        on.as_secs_f64() <= off.as_secs_f64() * 1.5,
-        "with a deletion standing in the tree, a tick took {on:?} tracking renames and \
-         {off:?} without, so each tick is walking the tree twice"
-    );
 }
 
 #[test]
