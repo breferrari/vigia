@@ -363,3 +363,149 @@ fn a_failure_that_is_not_one_files_still_ends_the_frame() {
         );
     }
 }
+
+/// Makes each file readable again on drop, so a failed assert leaves a scratch
+/// directory the cleanup can remove.
+#[cfg(unix)]
+struct Unreadable(Vec<std::path::PathBuf>);
+
+#[cfg(unix)]
+impl Drop for Unreadable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        for file in &self.0 {
+            let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644));
+        }
+    }
+}
+
+/// A tracked file that cannot be read lists as changed, as git lists it, and
+/// its diff names the error. Every other change still lists.
+#[cfg(unix)]
+#[test]
+fn unreadable_tracked_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("core-unreadable-tracked");
+    scratch.write("same.txt", "one\n");
+    scratch.write("other.txt", "two\n");
+    scratch.commit_all("initial");
+    // Same size, so only reading it tells whether it changed.
+    scratch.write("same.txt", "uno\n");
+    scratch.write("other.txt", "two, longer\n");
+    scratch.write("untracked.txt", "new\n");
+    let locked = Unreadable(
+        ["same.txt", "untracked.txt"]
+            .iter()
+            .map(|name| scratch.root().join(name))
+            .collect(),
+    );
+    for file in &locked.0 {
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    }
+    // Root reads through any mode, so there is nothing to test.
+    if std::fs::read(&locked.0[0]).is_ok() {
+        eprintln!("skipped: the file is still readable, as it is for root");
+        return;
+    }
+
+    let mut git: Vec<String> = scratch
+        .git(&["status", "--porcelain", "--untracked-files=all"])
+        .lines()
+        .map(|line| line[3..].to_owned())
+        .collect();
+    git.sort_unstable();
+    assert_eq!(
+        git,
+        ["other.txt", "same.txt", "untracked.txt"],
+        "the fixture is wrong: git lists other than all three"
+    );
+
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame
+        .advance()
+        .expect("one unreadable file takes the whole frame down");
+    let mut listed: Vec<String> = frame.files().iter().map(|c| c.path.clone()).collect();
+    listed.sort_unstable();
+    assert_eq!(listed, git, "not what git lists");
+
+    let same = index_of(&frame, "same.txt");
+    assert_eq!(
+        frame.files()[same].kind,
+        vigia_core::ChangeKind::Modified,
+        "an unreadable tracked file lists other than modified"
+    );
+    let (_, diff) = frame.diff(same).expect("a read failure stays on its path");
+    let reason = diff.unreadable.clone().expect("the diff does not say why");
+    assert!(
+        reason.contains("Permission denied"),
+        "the diff names another error: {reason}"
+    );
+}
+
+/// A readable file in a folder whose `.gitattributes` cannot be read is not
+/// listed for a failure that is not its own.
+#[cfg(unix)]
+#[test]
+fn unreadable_attributes() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("core-unreadable-attributes");
+    scratch.write("sub/.gitattributes", "*.txt text\n");
+    scratch.write("sub/a.txt", "one\n");
+    scratch.write("top.txt", "two\n");
+    scratch.commit_all("initial");
+    // The same bytes again: its stat moves, so the walk reads it.
+    scratch.write("sub/a.txt", "one\n");
+    scratch.write("top.txt", "two, longer\n");
+    let locked = Unreadable(vec![scratch.root().join("sub/.gitattributes")]);
+    std::fs::set_permissions(&locked.0[0], std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    if std::fs::read(&locked.0[0]).is_ok() {
+        eprintln!("skipped: the file is still readable, as it is for root");
+        return;
+    }
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    // The walk still fails here, as git's warning has no counterpart yet.
+    let _ = frame.advance();
+    let listed: Vec<String> = frame.files().iter().map(|c| c.path.clone()).collect();
+    assert!(
+        !listed.iter().any(|path| path == "sub/a.txt"),
+        "a readable, unchanged file lists for its folder's attributes: {listed:?}"
+    );
+}
+
+/// A tracked file another process holds open without sharing, as an editor or
+/// an agent's tool can on Windows, lists as changed like an unreadable one.
+#[cfg(windows)]
+#[test]
+fn held_tracked_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let scratch = Scratch::new("core-held-tracked");
+    scratch.write("same.txt", "one\n");
+    scratch.write("other.txt", "two\n");
+    scratch.commit_all("initial");
+    // Same size, so only reading it tells whether it changed.
+    scratch.write("same.txt", "uno\n");
+    scratch.write("other.txt", "two, longer\n");
+    let _held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(scratch.root().join("same.txt"))
+        .expect("hold");
+
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame
+        .advance()
+        .expect("one held file takes the whole frame down");
+    let mut listed: Vec<String> = frame.files().iter().map(|c| c.path.clone()).collect();
+    listed.sort_unstable();
+    assert_eq!(listed, ["other.txt", "same.txt"], "not every change lists");
+    let same = index_of(&frame, "same.txt");
+    let (_, diff) = frame.diff(same).expect("a read failure stays on its path");
+    let reason = diff.unreadable.clone().expect("the diff does not say why");
+    assert!(
+        reason.contains("os error 32"),
+        "the diff names another error: {reason}"
+    );
+}
