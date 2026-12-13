@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use gix::bstr::{BString, ByteSlice};
 use gix::status::index_worktree::{Item, RewriteSource, iter::Summary};
 
-use crate::change::{ChangeKind, FileChange, Origin, Side};
+use crate::change::{ChangeKind, FileChange, Origin, PathKey, Side};
 use crate::error::{Error, Result};
 use crate::filter::Filter;
 use crate::frame::{Fingerprint, Frame, config_moved, followed_print, settled};
@@ -81,7 +81,7 @@ pub struct Worktree {
     lfs: Cell<bool>,
     /// Whether each LFS file's bytes equal its object, by its fingerprint and its
     /// stored blob, kept only once the fingerprint has settled.
-    lfs_verdicts: RefCell<HashMap<String, (LfsKey, bool)>>,
+    lfs_verdicts: RefCell<HashMap<PathKey, (LfsKey, bool)>>,
     /// LFS objects the last diff found missing, which [`Frame`] keeps so the diff
     /// is read again once one arrives.
     lfs_missing: RefCell<Vec<PathBuf>>,
@@ -380,13 +380,13 @@ impl Worktree {
         }
         let walked: Vec<FileChange> = walked.collect::<Result<_>>()?;
         // A pane open for days keeps nothing for a file the walk stopped flagging.
-        let flagged: std::collections::HashSet<&str> =
-            walked.iter().map(|change| change.path.as_str()).collect();
+        let flagged: std::collections::HashSet<&[u8]> =
+            walked.iter().map(FileChange::key).collect();
         let blobs: std::collections::HashSet<gix::ObjectId> =
             walked.iter().filter_map(|change| change.before).collect();
         self.lfs_verdicts
             .borrow_mut()
-            .retain(|path, _| flagged.contains(path.as_str()));
+            .retain(|path, _| flagged.contains(&path[..]));
         self.lfs_pointers
             .borrow_mut()
             .retain(|id, _| blobs.contains(id));
@@ -416,7 +416,7 @@ impl Worktree {
         let Some((oid, size)) = self.stored_pointer(id, &change.path) else {
             return false;
         };
-        let path = self.workdir.join(&change.path);
+        let path = change.disk_path(&self.workdir);
         let started = std::time::SystemTime::now();
         let Some(print) = followed_print(&path) else {
             return false;
@@ -430,7 +430,7 @@ impl Worktree {
         let cached = self
             .lfs_verdicts
             .borrow()
-            .get(&change.path)
+            .get(change.key())
             .filter(|(seen, _)| *seen == key)
             .map(|&(_, same)| same);
         if let Some(same) = cached {
@@ -445,7 +445,7 @@ impl Worktree {
         if settled(print.settles_from(), started) {
             self.lfs_verdicts
                 .borrow_mut()
-                .insert(change.path.clone(), (key, same));
+                .insert(Box::from(change.key()), (key, same));
         } else {
             self.lfs_wait_until(print.settles_from() + crate::frame::SETTLE_MARGIN);
         }
@@ -495,7 +495,7 @@ impl Worktree {
         }
         self.lfs_budget.update(|v| v - size);
         self.lfs_compares.update(|v| v + 1);
-        match same_bytes(&self.workdir.join(&to.path), &object, size) {
+        match same_bytes(&to.disk_path(&self.workdir), &object, size) {
             Some(true) => LfsScore::Scored(score(oid)),
             _ => missed(),
         }
@@ -859,7 +859,7 @@ impl Worktree {
                     Some((at, size, key))
                 }
                 Side::Worktree => {
-                    let meta = std::fs::symlink_metadata(self.workdir.join(&change.path)).ok()?;
+                    let meta = std::fs::symlink_metadata(change.disk_path(&self.workdir)).ok()?;
                     if !meta.is_file() {
                         return None;
                     }
@@ -876,14 +876,14 @@ impl Worktree {
                             Some(pointer) => pointer,
                             None => {
                                 if !spend(rename::READ_COST) {
-                                    let path = self.workdir.join(&change.path);
+                                    let path = change.disk_path(&self.workdir);
                                     defer(stamp, rename::Unsized::Pointer(stamp, path));
                                     return None;
                                 }
                                 self.side_reads.update(|v| v + 1);
                                 // A read that failed is asked again on the next walk, and
                                 // owes no wake: one would walk an idle pane flat out.
-                                let Ok(read) = std::fs::read(self.workdir.join(&change.path))
+                                let Ok(read) = std::fs::read(change.disk_path(&self.workdir))
                                 else {
                                     return None;
                                 };
@@ -1224,9 +1224,11 @@ impl Worktree {
         }
         for (from, to) in renames {
             let source = changes[from].path.clone();
+            let source_raw = changes[from].raw.clone();
             let before = changes[from].before;
             let target = &mut changes[to];
             target.kind = ChangeKind::Renamed { from: source };
+            target.raw_from = source_raw;
             target.before = before;
         }
         // A removal that paired is the rename now, listed under its new path.
@@ -1257,7 +1259,7 @@ impl Worktree {
             before: from.before.map(blob),
             after: match to.after {
                 Some(Side::Blob(id)) => Some(blob(id)),
-                Some(Side::Worktree) => Some(Source::File(self.workdir.join(&to.path))),
+                Some(Side::Worktree) => Some(Source::File(to.disk_path(&self.workdir))),
                 None => None,
             },
         }
@@ -1683,10 +1685,10 @@ impl Worktree {
         // Indexed by path rather than owned by a map: the union wants one pass
         // over each walk, and the pane draws the order the walk found them in,
         // which a `HashMap` gives back differently every process.
-        let mut at: HashMap<String, usize> = from_base
+        let mut at: HashMap<PathKey, usize> = from_base
             .iter()
             .enumerate()
-            .map(|(i, change)| (change.path.clone(), i))
+            .map(|(i, change)| (Box::from(change.key()), i))
             .collect();
         let mut from_base: Vec<Option<FileChange>> = from_base.into_iter().map(Some).collect();
 
@@ -1699,11 +1701,11 @@ impl Worktree {
             // not that case and must not take the fallback, because its source is
             // still there and still owns whatever the branch did to it.
             let vacated = match &change.kind {
-                ChangeKind::Renamed { from } => Some(from.as_str()),
+                ChangeKind::Renamed { .. } => change.source_key(),
                 _ => None,
             };
             let based = at
-                .remove(change.path.as_str())
+                .remove(change.key())
                 .or_else(|| vacated.and_then(|from| at.remove(from)))
                 .and_then(|i| from_base[i].take());
             if let Some(based) = based {
@@ -1831,7 +1833,7 @@ impl Worktree {
                 return None;
             }
             Some(Side::Worktree) => {
-                let path = self.workdir.join(&change.path);
+                let path = change.disk_path(&self.workdir);
                 // A link's bytes are its target, and a fifo blocks whoever opens it.
                 if change.maybe_symlink
                     && !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file())
@@ -1889,7 +1891,7 @@ impl Worktree {
         };
         let after = match change.after {
             Some(Side::Worktree) => {
-                let path = self.workdir.join(&change.path);
+                let path = change.disk_path(&self.workdir);
                 let meta = std::fs::symlink_metadata(&path).ok()?;
                 // A link's bytes are its target, and a fifo blocks whoever opens it.
                 if !meta.is_file() || meta.len() > picture::PDF_LIMIT {
@@ -1929,7 +1931,7 @@ impl Worktree {
         };
         let after = match change.after {
             Some(Side::Worktree) => {
-                let path = self.workdir.join(&change.path);
+                let path = change.disk_path(&self.workdir);
                 let meta = std::fs::symlink_metadata(&path).ok()?;
                 // A link's bytes are its target, and a fifo blocks whoever opens it.
                 if !meta.is_file() {
@@ -2019,7 +2021,7 @@ impl Worktree {
         let after = match change.after {
             Some(Side::Blob(id)) => Some(blob(id)),
             Some(Side::Worktree) => {
-                let path = self.workdir.join(&change.path);
+                let path = change.disk_path(&self.workdir);
                 let pointer = std::fs::metadata(&path)
                     .ok()
                     .filter(|meta| meta.len() < picture::POINTER_MAX as u64)
@@ -2046,7 +2048,7 @@ impl Worktree {
         if let Some(side) = picture.after.as_mut() {
             side.stamp = match change.after {
                 Some(Side::Blob(id)) => picture::blob_stamp(&id),
-                _ => std::fs::metadata(self.workdir.join(&change.path)).map_or_else(
+                _ => std::fs::metadata(change.disk_path(&self.workdir)).map_or_else(
                     |_| picture::unread_stamp(&change.path),
                     |meta| picture::path_stamp(&change.path, &meta),
                 ),
@@ -2156,7 +2158,7 @@ impl Worktree {
         if change.after != Some(Side::Worktree) || change.maybe_symlink {
             return None;
         }
-        let file = std::fs::File::open(self.workdir.join(&change.path)).ok()?;
+        let file = std::fs::File::open(change.disk_path(&self.workdir)).ok()?;
         let mut window = Vec::with_capacity(hunk::BINARY_SNIFF_LEN);
         file.take(hunk::BINARY_SNIFF_LEN as u64)
             .read_to_end(&mut window)
@@ -2335,7 +2337,7 @@ impl Worktree {
     /// Read a working-tree file as git would store it.
     fn read_worktree(&self, change: &FileChange, probes: &mut u64) -> Result<Vec<u8>> {
         let rela_path = change.path.as_str();
-        let full = self.workdir.join(rela_path);
+        let full = change.disk_path(&self.workdir);
 
         // Counted, and that is what gives this branch a failing test.
         if change.maybe_symlink {
@@ -2513,8 +2515,12 @@ impl<'h> Changes<'h> {
     }
 }
 
-fn path_of(raw: &gix::bstr::BStr) -> String {
-    raw.to_str_lossy().into_owned()
+/// A path as the pane shows it, and its bytes when that cannot spell them.
+fn names(raw: &gix::bstr::BStr) -> (String, Option<PathKey>) {
+    match raw.to_str_lossy() {
+        std::borrow::Cow::Borrowed(path) => (path.to_owned(), None),
+        std::borrow::Cow::Owned(path) => (path, Some(Box::<[u8]>::from(raw.as_ref()))),
+    }
 }
 
 /// Whether this item's working-tree side may be a symlink.
@@ -2667,26 +2673,13 @@ fn committed_change(change: &gix::diff::tree_with_rewrites::Change) -> Option<Fi
         return None;
     }
 
-    let (path, kind, before, after) = match change {
-        Change::Addition { location, id, .. } => (
-            path_of(location.as_ref()),
-            ChangeKind::Added,
-            None,
-            Some(Side::Blob(*id)),
-        ),
-        Change::Deletion { location, id, .. } => (
-            path_of(location.as_ref()),
-            ChangeKind::Removed,
-            Some(*id),
-            None,
-        ),
+    let mut raw_from = None;
+    let (kind, before, after) = match change {
+        Change::Addition { id, .. } => (ChangeKind::Added, None, Some(Side::Blob(*id))),
+        Change::Deletion { id, .. } => (ChangeKind::Removed, Some(*id), None),
         Change::Modification {
-            location,
-            previous_id,
-            id,
-            ..
+            previous_id, id, ..
         } => (
-            path_of(location.as_ref()),
             ChangeKind::Modified,
             Some(*previous_id),
             Some(Side::Blob(*id)),
@@ -2697,26 +2690,22 @@ fn committed_change(change: &gix::diff::tree_with_rewrites::Change) -> Option<Fi
         Change::Rewrite {
             source_location,
             source_id,
-            location,
             id,
             copy,
             ..
         } => {
-            let from = path_of(source_location.as_ref());
+            let from;
+            (from, raw_from) = names(source_location.as_ref());
             let kind = if *copy {
                 ChangeKind::Copied { from }
             } else {
                 ChangeKind::Renamed { from }
             };
-            (
-                path_of(location.as_ref()),
-                kind,
-                Some(*source_id),
-                Some(Side::Blob(*id)),
-            )
+            (kind, Some(*source_id), Some(Side::Blob(*id)))
         }
     };
 
+    let (path, raw) = names(change.location());
     Some(FileChange {
         path,
         kind,
@@ -2728,6 +2717,8 @@ fn committed_change(change: &gix::diff::tree_with_rewrites::Change) -> Option<Fi
         maybe_symlink: false,
         regular: change.entry_mode().is_blob(),
         mode_changed: false,
+        raw,
+        raw_from,
     })
 }
 
@@ -2740,39 +2731,26 @@ fn staged_change(change: &gix::diff::index::ChangeRef<'_, '_>) -> Option<FileCha
         return None;
     }
 
-    let (path, kind, before, after, mode) = match change {
-        ChangeRef::Addition {
-            location,
-            id,
-            entry_mode,
-            ..
-        } => (
-            path_of(location.as_ref()),
+    let mut raw_from = None;
+    let (kind, before, after, mode) = match change {
+        ChangeRef::Addition { id, entry_mode, .. } => (
             ChangeKind::Added,
             None,
             Some(Side::Blob(id.as_ref().to_owned())),
             *entry_mode,
         ),
-        ChangeRef::Deletion {
-            location,
-            id,
-            entry_mode,
-            ..
-        } => (
-            path_of(location.as_ref()),
+        ChangeRef::Deletion { id, entry_mode, .. } => (
             ChangeKind::Removed,
             Some(id.as_ref().to_owned()),
             None,
             *entry_mode,
         ),
         ChangeRef::Modification {
-            location,
             previous_id,
             id,
             entry_mode,
             ..
         } => (
-            path_of(location.as_ref()),
             ChangeKind::Modified,
             Some(previous_id.as_ref().to_owned()),
             Some(Side::Blob(id.as_ref().to_owned())),
@@ -2784,20 +2762,19 @@ fn staged_change(change: &gix::diff::index::ChangeRef<'_, '_>) -> Option<FileCha
         ChangeRef::Rewrite {
             source_location,
             source_id,
-            location,
             id,
             copy,
             entry_mode,
             ..
         } => {
-            let from = path_of(source_location.as_ref());
+            let from;
+            (from, raw_from) = names(source_location.as_ref());
             let kind = if *copy {
                 ChangeKind::Copied { from }
             } else {
                 ChangeKind::Renamed { from }
             };
             (
-                path_of(location.as_ref()),
                 kind,
                 Some(source_id.as_ref().to_owned()),
                 Some(Side::Blob(id.as_ref().to_owned())),
@@ -2806,6 +2783,7 @@ fn staged_change(change: &gix::diff::index::ChangeRef<'_, '_>) -> Option<FileCha
         }
     };
 
+    let (path, raw) = names(change.location());
     Some(FileChange {
         path,
         kind,
@@ -2816,6 +2794,8 @@ fn staged_change(change: &gix::diff::index::ChangeRef<'_, '_>) -> Option<FileCha
         maybe_symlink: true,
         regular: plain_file(mode),
         mode_changed: false,
+        raw,
+        raw_from,
     })
 }
 
@@ -2858,7 +2838,8 @@ impl Iterator for Inner {
                 continue;
             };
 
-            let path = path_of(item.rela_path());
+            let (path, raw) = names(item.rela_path());
+            let mut raw_from = None;
 
             let (kind, index_blob) = match (&summary, &item) {
                 (Summary::Added, _) => (ChangeKind::Added, None),
@@ -2881,15 +2862,20 @@ impl Iterator for Inner {
                             source_rela_path,
                             source_entry,
                             ..
-                        } => (path_of(source_rela_path.as_ref()), Some(source_entry.id)),
+                        } => {
+                            let from;
+                            (from, raw_from) = names(source_rela_path.as_ref());
+                            (from, Some(source_entry.id))
+                        }
                         RewriteSource::CopyFromDirectoryEntry {
                             source_dirwalk_entry,
                             source_dirwalk_entry_id,
                             ..
-                        } => (
-                            path_of(source_dirwalk_entry.rela_path.as_ref()),
-                            *source_dirwalk_entry_id,
-                        ),
+                        } => {
+                            let from;
+                            (from, raw_from) = names(source_dirwalk_entry.rela_path.as_ref());
+                            (from, *source_dirwalk_entry_id)
+                        }
                     };
                     let kind = if *copy {
                         ChangeKind::Copied { from }
@@ -2911,6 +2897,8 @@ impl Iterator for Inner {
                 before: index_blob,
                 // The working tree, unless there is nothing there to read.
                 after,
+                raw,
+                raw_from,
                 maybe_symlink: maybe_symlink(&item, &summary),
                 regular: regular(&item, &summary),
                 mode_changed: matches!(

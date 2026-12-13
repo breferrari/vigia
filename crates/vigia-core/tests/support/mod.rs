@@ -614,9 +614,30 @@ pub fn index_of(frame: &Frame, path: &str) -> usize {
 
 /// Advance one frame and fetch every diff in it.
 pub fn materialise(frame: &mut Frame) {
+    fetch_all(frame);
+    files_exist(frame);
+}
+
+/// [`materialise`] without its check, for a frame that is timed.
+pub fn fetch_all(frame: &mut Frame) {
     frame.advance().expect("advance");
     for i in 0..frame.files().len() {
         frame.diff(i).expect("diff");
+    }
+}
+
+/// Every file a frame's diffs read from the working tree is there.
+pub fn files_exist(frame: &Frame) {
+    let workdir = frame.worktree().workdir();
+    for change in frame.files() {
+        if let Some(file) = change.worktree_file(workdir) {
+            assert!(
+                std::fs::symlink_metadata(&file).is_ok(),
+                "{} reads {} from the working tree, which is not there",
+                change.path,
+                file.display()
+            );
+        }
     }
 }
 

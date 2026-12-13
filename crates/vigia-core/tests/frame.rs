@@ -274,6 +274,94 @@ fn restored_mtime_new_length() {
     );
 }
 
+/// Writes `contents` at `a<byte>.rs`, a name that is not UTF-8, or says why it
+/// cannot: APFS refuses such names.
+#[cfg(unix)]
+fn byte_named(scratch: &Scratch, byte: u8, contents: &str) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = scratch
+        .path_of(".")
+        .join(std::ffi::OsStr::from_bytes(&[b'a', byte, b'.', b'r', b's']));
+    match std::fs::write(&path, contents) {
+        Ok(()) => Some(path),
+        Err(error) => {
+            eprintln!("skipped: this filesystem refuses a name that is not UTF-8: {error}");
+            None
+        }
+    }
+}
+
+/// The diff's lines, each prefixed `+`, `-` or ` `.
+#[cfg(unix)]
+fn lines_of(diff: &FileDiff) -> Vec<String> {
+    diff.hunks
+        .iter()
+        .flat_map(|hunk| &hunk.lines)
+        .map(|line| {
+            let mark = match line.kind {
+                vigia_core::LineKind::Added => '+',
+                vigia_core::LineKind::Removed => '-',
+                _ => ' ',
+            };
+            format!("{mark}{}", line.text)
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_name() {
+    let scratch = Scratch::new("frame-non-utf8");
+    let Some(file) = byte_named(&scratch, 0xE9, "one\ntwo\n") else {
+        return;
+    };
+    scratch.commit_all("initial");
+    std::fs::write(&file, "one\nthree\n").expect("edit");
+
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let shown = diffs(&mut frame);
+    assert_eq!(shown.len(), 1, "one file changed");
+    assert_eq!(
+        lines_of(&shown[0]),
+        [" one", "-two", "+three"],
+        "a file whose name is not UTF-8 is not drawn as its edit"
+    );
+    settle(&mut frame);
+    assert_eq!(frame.tracked(), frame.files().len(), "its diff is not kept");
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_twins() {
+    let scratch = Scratch::new("frame-non-utf8-twins");
+    let (Some(first), Some(second)) = (
+        byte_named(&scratch, 0xFE, "one\ntwo\n"),
+        byte_named(&scratch, 0xFF, "one\ntwo\n"),
+    ) else {
+        return;
+    };
+    scratch.commit_all("initial");
+    std::fs::write(&first, "one\nfirst\n").expect("edit");
+    std::fs::write(&second, "one\nsecond\n").expect("edit");
+
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut shown: Vec<Vec<String>> = diffs(&mut frame).iter().map(lines_of).collect();
+    shown.sort();
+    assert_eq!(
+        shown,
+        [[" one", "-two", "+first"], [" one", "-two", "+second"],],
+        "two names that read alike are not each drawn as their own edit"
+    );
+    settle(&mut frame);
+    assert_eq!(
+        frame.tracked(),
+        frame.files().len(),
+        "they share one cached diff"
+    );
+}
+
 #[test]
 fn an_idle_frame_recomputes_nothing() {
     let scratch = Scratch::large_diff("frame-idle", FILES, LINES);
