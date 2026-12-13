@@ -8,9 +8,10 @@ use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::Rect;
+use ratatui::style::Modifier;
 use vigia::{
-    Action, App, Chrome, Glyphs, Hovered, MenuRoute, Pointing, RESET, ROWS, Regions, SETTINGS,
-    Setting, Sheet, Theme, action_for, body_layout, menu_cell, menu_route, regions, render,
+    Action, App, Chrome, Glyphs, Hovered, MenuRoute, Pointing, RESET, Regions, SETTINGS, Setting,
+    Sheet, TABS, Theme, action_for, body_layout, menu::Row, menu_cell, menu_route, regions, render,
     scroll_mark,
 };
 use vigia_core::{Frame, Highlighter, History, Standing};
@@ -24,7 +25,7 @@ const FILES: usize = 3;
 /// The word the menu's own title bar spells, restated rather than imported: a
 /// gate that reads the constant it is checking cannot fail when the constant is
 /// wrong.
-const TITLE: &str = "config menu";
+const TITLE: &str = " config ";
 
 /// The close control's glyph, restated for [`TITLE`]'s reason.
 const CLOSE: char = '✕';
@@ -160,6 +161,32 @@ fn state_of(text: &str, label: &str) -> String {
         .to_owned()
 }
 
+/// The settings the menu draws a row for: every one but remembering, which
+/// `SPEC.md` B22 gives no row.
+fn rowed() -> impl Iterator<Item = Setting> {
+    SETTINGS
+        .into_iter()
+        .filter(|setting| *setting != Setting::Persist)
+}
+
+/// The box's text on every tab under its strip, in tab order, at `at`.
+fn every_tab(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    highlighter: &mut Highlighter,
+    history: &History,
+    at: Rect,
+) -> Vec<String> {
+    (0..TABS.len())
+        .map(|tab| {
+            apply(app, frame, at, Action::MenuTabTo(tab));
+            let (buf, laid) = paint(app, frame, highlighter, history, at);
+            let text = drawn(&buf, &laid).0;
+            text.lines().skip(2).collect::<Vec<_>>().join("\n")
+        })
+        .collect()
+}
+
 /// The box as it was painted, found in the buffer by its own frame, and held
 /// against what `Regions` published.
 ///
@@ -249,38 +276,48 @@ fn every_row_names_its_setting_in_at_most_three_words() {
 }
 
 #[test]
-fn the_menu_draws_every_view_toggle_and_the_word_for_where_it_stands() {
+fn menu_rows() {
     // Driven through the real `App` rather than a hand-built `Chrome`, so the
     // assignment that fills each row from the pane's own state is inside what
     // this gate can see.
     let mut pane = Pane::open("menu-rows");
     pane.with(|app, frame, highlighter, history| {
         apply(app, frame, area(), Action::ToggleMenu);
-        let (buf, laid) = paint(app, frame, highlighter, history, area());
-        let (text, _) = drawn(&buf, &laid);
-        for setting in SETTINGS {
-            assert!(
-                text.contains(setting.label()),
-                "the menu never draws {:?}:\n{text}",
-                setting.label()
-            );
+        for setting in rowed() {
+            let held = TABS
+                .iter()
+                .flat_map(|(_, rows)| rows.iter())
+                .filter(|row| **row == Row::Toggle(setting));
+            assert_eq!(held.count(), 1, "{setting:?} is not on exactly one tab");
+        }
+        let tabs = every_tab(app, frame, highlighter, history, area());
+        for (text, (name, rows)) in tabs.iter().zip(TABS) {
+            for row in rows {
+                assert!(
+                    text.contains(row.label()),
+                    "the {name} tab never draws {:?}:\n{text}",
+                    row.label()
+                );
+            }
         }
 
         // The wire, not the painter: `f` is on at launch and `r` is off, so the
         // two words have to differ on the rows that carry them.
+        let (view, look) = (&tabs[0], &tabs[1]);
         assert_eq!(
-            state_of(&text, Setting::Follow.label()),
+            state_of(view, Setting::Follow.label()),
             "on",
-            "follow is on at launch and its row does not say so:\n{text}"
+            "follow is on at launch and its row does not say so:\n{view}"
         );
         assert_eq!(
-            state_of(&text, Setting::Rail.label()),
+            state_of(look, Setting::Rail.label()),
             "off",
-            "the rail is off at launch and its row does not say so:\n{text}"
+            "the rail is off at launch and its row does not say so:\n{look}"
         );
 
         // And it moves with the pane rather than being drawn once.
         apply(app, frame, area(), Action::ToggleRail);
+        apply(app, frame, area(), Action::MenuTabTo(1));
         let (buf, laid) = paint(app, frame, highlighter, history, area());
         let (text, _) = drawn(&buf, &laid);
         assert_eq!(
@@ -350,61 +387,72 @@ fn the_caret_moves_and_space_flips_the_row_it_is_on() {
             "the caret did not move a row down:\n{text}"
         );
 
-        // The second row is the rail, which is off, and `Space` is what flips it.
-        assert!(!app.settings().rail, "the rail started on");
+        // The second row is staged, which is off, and `Space` is what flips it.
+        assert!(!app.settings().staged, "staged started on");
         apply(app, frame, area(), Action::MenuFlip);
-        assert!(app.settings().rail, "the flip did not reach the rail");
+        assert!(app.settings().staged, "the flip did not reach staged");
 
         // And it clamps rather than wrapping, on the last row a caret may sit on.
-        for _ in 0..ROWS.len() * 2 {
+        for _ in 0..TABS[0].1.len() * 2 {
             apply(app, frame, area(), Action::MenuMove(1));
         }
         let (buf, laid) = paint(app, frame, highlighter, history, area());
         let (text, _) = drawn(&buf, &laid);
         assert_eq!(
             carets(&text),
-            first + ROWS.len() - 1,
+            first + TABS[0].1.len() - 1,
             "the caret wrapped past the last row instead of stopping:\n{text}"
         );
     });
 }
 
 #[test]
-fn space_and_enter_are_the_menus_and_every_letter_still_reaches_the_pane() {
-    // A box on screen, because the four keys below are the menu's only while one
-    // is drawn: `a_menu_with_no_room_to_draw_takes_no_keys_but_still_closes` is
-    // the other side of that.
+fn menu_keys() {
+    // A box on screen, because the keys below are the menu's only while one is
+    // drawn: `a_menu_with_no_room_to_draw_takes_no_keys_but_still_closes` is the
+    // other side of that.
     let over = Some(Sheet {
         left: 0,
         top: 1,
         width: 40,
         height: 13,
         close: (36, 1),
+        ..Sheet::default()
     });
-    assert_eq!(
-        menu_route(&press(KeyCode::Char(' ')), over),
-        MenuRoute::Flip
-    );
-    assert_eq!(menu_route(&press(KeyCode::Enter), over), MenuRoute::Flip);
-    assert_eq!(menu_route(&press(KeyCode::Down), over), MenuRoute::Move(1));
-    assert_eq!(menu_route(&press(KeyCode::Up), over), MenuRoute::Move(-1));
-    assert_eq!(menu_route(&press(KeyCode::Esc), over), MenuRoute::Close);
-
-    // The mode is narrow, and this is the half that says so. `r` still flips the
-    // rail from inside the menu, and `j` still scrolls the diff behind it.
-    for code in [
-        KeyCode::Char('r'),
-        KeyCode::Char('j'),
-        KeyCode::Char('k'),
-        KeyCode::Char('q'),
-        KeyCode::Char('?'),
-        KeyCode::Char('a'),
+    for (code, route) in [
+        (KeyCode::Char(' '), MenuRoute::Flip),
+        (KeyCode::Enter, MenuRoute::Flip),
+        (KeyCode::Down, MenuRoute::Move(1)),
+        (KeyCode::Up, MenuRoute::Move(-1)),
+        (KeyCode::Left, MenuRoute::Change(-1)),
+        (KeyCode::Right, MenuRoute::Change(1)),
+        (KeyCode::Tab, MenuRoute::Tab(1)),
+        (KeyCode::Esc, MenuRoute::Close),
+        (KeyCode::Char('m'), MenuRoute::Close),
+        // `SPEC.md` B22: the quit key still quits.
+        (KeyCode::Char('q'), MenuRoute::Through),
+        // The menu is modal, so a view key does nothing while it is drawn.
+        (KeyCode::Char('r'), MenuRoute::Inert),
+        (KeyCode::Char('j'), MenuRoute::Inert),
+        (KeyCode::Char('?'), MenuRoute::Inert),
+        (KeyCode::Char('a'), MenuRoute::Inert),
     ] {
-        assert_eq!(
-            menu_route(&press(code), over),
-            MenuRoute::Through,
-            "{code:?} was swallowed by the menu's mode"
-        );
+        assert_eq!(menu_route(&press(code), over), route, "{code:?}");
+    }
+    let shift_tab = Event::Key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+    assert_eq!(
+        menu_route(&shift_tab, over),
+        MenuRoute::Tab(-1),
+        "Shift-Tab"
+    );
+    for (letter, route) in [
+        ('c', MenuRoute::Through),
+        ('d', MenuRoute::Through),
+        ('l', MenuRoute::Through),
+        ('u', MenuRoute::Inert),
+    ] {
+        let control = Event::Key(KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL));
+        assert_eq!(menu_route(&control, over), route, "Ctrl-{letter}");
     }
 }
 
@@ -457,9 +505,9 @@ fn a_click_anywhere_on_a_row_flips_that_row() {
         let (_, laid) = paint(app, frame, highlighter, history, area());
         let menu = laid.menu.expect("a menu region");
 
-        // The second drawn row is the rail. The name is the target, not the state
+        // The second drawn row is staged. The name is the target, not the state
         // cell: three columns is a hostile thing to aim at.
-        let row = menu.top + 3;
+        let row = menu.first + 1;
         let on_name = click(menu.left + 6, row);
         assert_eq!(
             menu_route(&on_name, Some(menu)),
@@ -468,11 +516,11 @@ fn a_click_anywhere_on_a_row_flips_that_row() {
         );
 
         apply(app, frame, area(), Action::MenuRow(1));
-        assert!(app.settings().rail, "the click did not reach the rail");
+        assert!(app.settings().staged, "the click did not reach staged");
         // The caret follows the pointer, so arrowing after a click does not jump
         // somewhere stale.
         apply(app, frame, area(), Action::MenuFlip);
-        assert!(!app.settings().rail, "the caret did not follow the click");
+        assert!(!app.settings().staged, "the caret did not follow the click");
     });
 }
 
@@ -485,7 +533,7 @@ fn a_pointer_marks_the_row_it_rests_on_and_leaves_the_caret_where_it_was() {
         let menu = laid.menu.expect("a menu region");
 
         // The third drawn row, which the caret is not on.
-        let row = menu.top + 4;
+        let row = menu.first + 2;
         let over = Regions {
             menu: Some(menu),
             ..Regions::default()
@@ -527,19 +575,16 @@ fn a_pointer_marks_the_row_it_rests_on_and_leaves_the_caret_where_it_was() {
                 Glyphs::default(),
                 &chrome,
             );
-            buf[(menu.left + 6, row)].fg
+            buf[(menu.left + 6, row)]
+                .modifier
+                .contains(Modifier::UNDERLINED)
         };
-        let theme = Theme::default();
-        assert_eq!(
+        // `SPEC.md` B22: a row is underlined only while the pointer is on it.
+        assert!(
             ink(Some(Hovered::MenuRow(row))),
-            theme.path_hover.fg.expect("the hover ink names a colour"),
-            "a pointer resting on a row does not mark it"
+            "a pointer resting on a row does not underline it"
         );
-        assert_ne!(
-            ink(None),
-            theme.path_hover.fg.expect("the hover ink names a colour"),
-            "the row is drawn in the hover ink with no pointer on it, so the              assertion above proves nothing"
-        );
+        assert!(!ink(None), "a row is underlined with no pointer on it");
     });
 }
 
@@ -602,35 +647,34 @@ fn no_toggle_the_menu_draws_moves_the_box_it_is_drawn_in() {
 }
 
 #[test]
-fn a_pane_too_short_scrolls_and_says_how_many_rows_it_is_hiding() {
+fn short_pane_scrolls() {
     let mut pane = Pane::open("menu-short");
     pane.with(|app, frame, highlighter, history| {
-        // Tall enough for a box, too short for nine names.
-        let short = Rect::new(0, 0, WIDE, 12);
+        // Tall enough for a box, too short for a whole tab of rows.
+        let short = Rect::new(0, 0, WIDE, 7);
         apply(app, frame, short, Action::ToggleMenu);
+        let rows = TABS[0].1.len();
         let (buf, laid) = paint(app, frame, highlighter, history, short);
         let (text, _) = drawn(&buf, &laid);
-        let drawn_rows = SETTINGS
-            .iter()
-            .filter(|setting| text.contains(setting.label()))
-            .count();
+        let first = TABS[0].1[0].label();
+        let last = TABS[0].1[rows - 1].label();
         assert!(
-            drawn_rows < SETTINGS.len(),
+            text.contains(first) && !text.contains(last),
             "the pane was not short enough to hide a row:\n{text}"
         );
         assert!(
-            text.contains(&format!("of {}", ROWS.len())),
+            text.contains(&format!("of {rows}")),
             "the menu is hiding rows and its title bar does not say so:\n{text}"
         );
 
         // And the window follows the caret rather than dropping what is under it.
-        for _ in 0..SETTINGS.len() {
+        for _ in 0..rows {
             apply(app, frame, short, Action::MenuMove(1));
         }
         let (buf, laid) = paint(app, frame, highlighter, history, short);
         let (text, _) = drawn(&buf, &laid);
         assert!(
-            text.contains(RESET),
+            text.contains(last),
             "the caret reached the last row and the window did not follow:\n{text}"
         );
         assert!(
@@ -641,7 +685,7 @@ fn a_pane_too_short_scrolls_and_says_how_many_rows_it_is_hiding() {
 }
 
 #[test]
-fn the_menu_draws_inside_the_pane_at_forty_columns() {
+fn forty_columns() {
     let mut pane = Pane::open("menu-narrow");
     pane.with(|app, frame, highlighter, history| {
         let narrow = Rect::new(0, 0, 40, TALL);
@@ -652,18 +696,21 @@ fn the_menu_draws_inside_the_pane_at_forty_columns() {
             at.x + at.width <= narrow.width,
             "the box runs off a forty-column pane"
         );
-        for setting in SETTINGS {
-            assert!(
-                text.contains(setting.label()),
-                "{:?} is cut at forty columns:\n{text}",
-                setting.label()
-            );
-        }
         // I6's floor takes the legend's shorter rung rather than dropping it.
         assert!(
             text.lines().last().is_some_and(|edge| edge.contains("Esc")),
             "the bottom edge names no keys at forty columns:\n{text}"
         );
+        let tabs = every_tab(app, frame, highlighter, history, narrow);
+        for (text, (_, rows)) in tabs.iter().zip(TABS) {
+            for row in rows {
+                assert!(
+                    text.contains(row.label()),
+                    "{:?} is cut at forty columns:\n{text}",
+                    row.label()
+                );
+            }
+        }
     });
 }
 
@@ -914,46 +961,39 @@ fn an_overlay_swallows_the_bars_and_the_gutter_under_it() {
 }
 
 #[test]
-fn the_caret_steps_over_the_rule_and_the_air_around_it() {
-    // The rule and its air are rows a caret may not sit on, so a step is a step over
-    // the rows that answer to one: three keystrokes from `Path links` would otherwise
-    // land on a blank and do nothing twice.
-    let mut pane = Pane::open("menu-steps");
+fn tab_steps() {
+    // Tab and Shift-Tab step the tabs and wrap at both ends, and each tab draws
+    // only its own rows.
+    let mut pane = Pane::open("menu-tabs");
     pane.with(|app, frame, highlighter, history| {
         apply(app, frame, area(), Action::ToggleMenu);
-        let selectable = ROWS.iter().filter(|row| row.selectable()).count();
-        let mut landed: Vec<usize> = Vec::with_capacity(selectable);
-        for _ in 0..ROWS.len() * 2 {
+        let mut seen = Vec::with_capacity(TABS.len() + 1);
+        for _ in 0..=TABS.len() {
             let (buf, laid) = paint(app, frame, highlighter, history, area());
-            let (text, _) = drawn(&buf, &laid);
-            let row = text
-                .lines()
-                .position(|line| line.contains(CARET))
-                .expect("no caret is drawn");
-            if landed.last() != Some(&row) {
-                landed.push(row);
-            }
-            apply(app, frame, area(), Action::MenuMove(1));
+            seen.push(drawn(&buf, &laid).0);
+            apply(app, frame, area(), Action::MenuTab(1));
         }
         assert_eq!(
-            landed.len(),
-            selectable,
-            "the caret visited {} rows where {selectable} answer to it, so it sat on \
-             the rule or on the air around it",
-            landed.len()
+            seen[0],
+            seen[TABS.len()],
+            "Tab past the last tab is not the first"
         );
-
-        // And the rule is drawn, or the gate above is about a box with no furniture
-        // in it. It is the one row whose glyphs are the frame's and whose ends are
-        // not the frame.
-        let (buf, laid) = paint(app, frame, highlighter, history, area());
-        let (text, _) = drawn(&buf, &laid);
         assert!(
-            text.lines().any(|line| {
-                let inside = line.trim_matches(['\u{2502}', ' ']);
-                !inside.is_empty() && inside.chars().all(|c| c == '\u{2500}')
-            }),
-            "the menu draws no rule between the toggles and what is kept:\n{text}"
+            seen[0].contains(Setting::Follow.label()) && !seen[0].contains(Setting::Rail.label()),
+            "the first tab does not draw only its own rows:\n{}",
+            seen[0]
+        );
+        assert!(
+            seen[1].contains(Setting::Rail.label()) && !seen[1].contains(Setting::Follow.label()),
+            "Tab did not move to the second tab:\n{}",
+            seen[1]
+        );
+        apply(app, frame, area(), Action::MenuTabTo(0));
+        apply(app, frame, area(), Action::MenuTab(-1));
+        let (buf, laid) = paint(app, frame, highlighter, history, area());
+        assert!(
+            drawn(&buf, &laid).0.contains(RESET),
+            "Shift-Tab on the first tab is not the last"
         );
     });
 }
@@ -1013,51 +1053,46 @@ fn a_refused_write_turns_remembering_off_rather_than_only_saying_so() {
 }
 
 #[test]
-fn a_press_on_the_rule_or_the_air_around_it_moves_nothing() {
-    // The caret cannot land on them, but a pointer can: they are drawn rows inside
-    // the box, and `row_at` answers by arithmetic on the window. With remembering
-    // on, a press that flipped nothing would still have written the reader's file,
-    // clobbering a hand-edit with a click that showed no sign of happening.
+fn press_off_rows() {
+    // A press inside the box that is on no row moves nothing. With the file
+    // written on every change, a press that flipped nothing would still write the
+    // reader's file, clobbering a hand edit with a click that showed no sign of
+    // happening.
     let mut pane = Pane::open("menu-furniture");
     pane.with(|app, frame, highlighter, history| {
         apply(app, frame, area(), Action::ToggleMenu);
-        let (buf, laid) = paint(app, frame, highlighter, history, area());
+        let (_, laid) = paint(app, frame, highlighter, history, area());
         let menu = laid.menu.expect("a menu region");
-        let (text, at) = drawn(&buf, &laid);
-
-        // The rule's own row, found by what it draws rather than by its index.
-        let rule = text
-            .lines()
-            .position(|line| {
-                let inside = line.trim_matches(['\u{2502}', ' ']);
-                !inside.is_empty() && inside.chars().all(|c| c == '\u{2500}')
-            })
-            .expect("the menu draws no rule");
-        let furniture = [rule - 1, rule, rule + 1];
+        let rows = u16::try_from(TABS[0].1.len()).expect("a short tab");
 
         let before = app.settings();
-        for row in furniture {
-            let screen = at.y + u16::try_from(row).expect("a small row");
-            let offset = screen - menu.top - 2;
-            assert_eq!(
-                menu_route(&click(menu.left + 6, screen), Some(menu)),
-                MenuRoute::Row(offset),
-                "a press on row {row} is not reported as a row at all, so this gate \
-                 is about a cell the pointer cannot reach"
-            );
-            apply(app, frame, area(), Action::MenuRow(offset));
+        let mut pressed = 0;
+        for screen in menu.top + 1..menu.top + menu.height - 1 {
+            if (menu.first..menu.first + rows).contains(&screen) {
+                continue;
+            }
+            match menu_route(&click(menu.left + 6, screen), Some(menu)) {
+                MenuRoute::Row(offset) => {
+                    apply(app, frame, area(), Action::MenuRow(offset));
+                    pressed += 1;
+                }
+                MenuRoute::Inert | MenuRoute::Tab(_) | MenuRoute::TabTo(_) => {}
+                route => panic!("a press on row {screen} inside the box is {route:?}"),
+            }
+            apply(app, frame, area(), Action::MenuTabTo(0));
             assert_eq!(
                 app.settings(),
                 before,
-                "a press on row {row}, which is the rule or the air around it, moved \
-                 a setting"
+                "a press on row {screen}, which is no setting's, moved a setting"
             );
         }
+        assert!(
+            pressed > 0,
+            "no empty slot reported a row, so the loop above never pressed one"
+        );
 
-        // Non-vacuity: the same press on a row that is a toggle does move one, so
-        // the loop above is about the furniture rather than about a dead action.
-        let real = u16::try_from(rule - 3).expect("a small row");
-        apply(app, frame, area(), Action::MenuRow(real - 2));
+        // Non-vacuity: the same press on a row does move one.
+        apply(app, frame, area(), Action::MenuRow(1));
         assert_ne!(
             app.settings(),
             before,
@@ -1099,8 +1134,8 @@ fn the_reset_spells_no_state_and_no_receipt_runs_over_it() {
              over, so the assertion below is about the wrong thing"
         );
 
-        let past_the_end = isize::try_from(ROWS.len()).expect("a short list");
-        apply(app, frame, area(), Action::MenuMove(past_the_end));
+        apply(app, frame, area(), Action::MenuTabTo(TABS.len() - 1));
+        apply(app, frame, area(), Action::MenuMove(1));
         let (buf, laid) = paint(app, frame, highlighter, history, area());
         let (text, _) = drawn(&buf, &laid);
         let row = text

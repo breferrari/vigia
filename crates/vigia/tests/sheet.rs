@@ -986,7 +986,7 @@ fn every_gesture_the_readme_teaches_is_named_on_the_sheet() {
 }
 
 /// One value of every [`Action`] variant, for the two gates that walk them.
-const ALL_ACTIONS: [Action; 39] = [
+const ALL_ACTIONS: [Action; 42] = [
     Action::Quit,
     Action::Escape,
     Action::Scroll(1),
@@ -1021,6 +1021,9 @@ const ALL_ACTIONS: [Action; 39] = [
     Action::MenuMove(1),
     Action::MenuFlip,
     Action::MenuRow(0),
+    Action::MenuTab(1),
+    Action::MenuTabTo(0),
+    Action::MenuChange(1),
     Action::ListTo(0),
     Action::ListRow(0),
     Action::DiffTo(0),
@@ -1097,9 +1100,13 @@ fn reach_of(action: &Action) -> Reach {
         // arrows, `Space` and a press before `action_for` is reached, and the box
         // writes those keys along its own bottom edge, so the sheet teaching them
         // a second time would spend rows B13's ladder is already short of.
-        Action::CloseMenu | Action::MenuMove(_) | Action::MenuFlip | Action::MenuRow(_) => {
-            Reach::Mode("the config menu's own, named on its bottom edge")
-        }
+        Action::CloseMenu
+        | Action::MenuMove(_)
+        | Action::MenuFlip
+        | Action::MenuRow(_)
+        | Action::MenuTab(_)
+        | Action::MenuTabTo(_)
+        | Action::MenuChange(_) => Reach::Mode("the config menu's own, named on its bottom edge"),
         // B18's two settings reach no key of their own, and the menu is the one
         // gesture that flips them.
         Action::ToggleIcons | Action::ToggleLinks | Action::TogglePersist | Action::MenuReset => {
@@ -1254,6 +1261,9 @@ fn mouse_phrases() -> Vec<&'static str> {
             | Action::MenuMove(_)
             | Action::MenuFlip
             | Action::MenuRow(_)
+            | Action::MenuTab(_)
+            | Action::MenuTabTo(_)
+            | Action::MenuChange(_)
             | Action::ClosePositions
             | Action::PositionsMove(_)
             | Action::PositionsPick
@@ -1270,6 +1280,7 @@ fn mouse_phrases() -> Vec<&'static str> {
         Hovered::Track(Grabbed::Diff),
         Hovered::Row(0),
         Hovered::MenuRow(0),
+        Hovered::MenuTab(0),
         Hovered::PositionRow(0),
         Hovered::Position,
         Hovered::Gutter(0),
@@ -1283,6 +1294,7 @@ fn mouse_phrases() -> Vec<&'static str> {
             | Hovered::Track(_)
             | Hovered::Row(_)
             | Hovered::MenuRow(_)
+            | Hovered::MenuTab(_)
             | Hovered::PositionRow(_)
             | Hovered::Position
             | Hovered::Gutter(_)
