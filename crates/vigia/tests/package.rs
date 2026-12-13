@@ -1564,6 +1564,16 @@ fn the_bump_writes_the_changelog_it_publishes() {
          release: {step}"
     );
     assert!(
+        step.contains("git describe --tags --abbrev=0 --match 'v[0-9]*'"),
+        "bump.yml's changelog step finds the previous release by any tag, not \
+         only a version tag: {step}"
+    );
+    assert!(
+        step.contains("if [ \"$previous\" != \"v${CURRENT}\" ]; then"),
+        "bump.yml's changelog step does not stop when the tag it found is not \
+         the version being raised: {step}"
+    );
+    assert!(
         step.contains(
             "git log -1 --format='%B' \"$sha\" | tr -d '\\r' | grep '^Release-note-replaces:'"
         ),
