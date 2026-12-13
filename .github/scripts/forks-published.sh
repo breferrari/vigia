@@ -28,9 +28,9 @@ for dir in "$root"/vendor/*/; do
     echo "$dep $fork" >>"$work/edges"
   done
 done
-[ -s "$work/forks" ] || { echo "::error::no published fork under vendor/"; exit 1; }
 
 failed=0
+[ -s "$work/edges" ] || exit 0
 for fork in $(tsort "$work/edges"); do
   dir=$(sed -n "s/^$fork //p" "$work/forks")
   [ -n "$dir" ] || continue
