@@ -78,9 +78,10 @@ pub use post::Posted;
 pub use quote::{CodeRow, Run};
 pub use ratatui_textarea::{Input, Key};
 pub use render::{
-    Areas, Band, Body, COUNT_CELL, Chrome, HINT_SEPARATOR, Heat, LIST_SETTLED, Mode, NoteCells,
-    NoteCount, PaintStats, SHEET_PURPOSE, WORD_INSET, body_layout, box_cells, count_cell,
-    diff_height, menu_cell, note_cells, notice_area, positions_gap, regions, render, voice_style,
+    Areas, Band, Body, COUNT_CELL, Chrome, HINT_SEPARATOR, Heat, LIST_SETTLED, MENU_SPLICE, Mode,
+    NoteCells, NoteCount, PaintStats, SHEET_PURPOSE, SHEET_SPLICE, WORD_INSET, body_layout,
+    box_cells, count_cell, diff_height, menu_cell, note_cells, notice_area, positions_gap, regions,
+    render, voice_style,
 };
 pub use state::state_root;
 #[cfg(unix)]

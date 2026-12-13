@@ -499,9 +499,17 @@ fn frame_budget_on(
     // box has to be drawn with once the frames are timed.
     let asked: Option<(vigia::Action, &str, Option<&str>)> = match overlay {
         Overlay::Bare => None,
-        Overlay::Sheet(rung) => Some((vigia::Action::ToggleSheet, "gestures", Some(rung))),
-        Overlay::Menu => Some((vigia::Action::ToggleMenu, "config menu", None)),
-        Overlay::Positions => Some((vigia::Action::TogglePositions, "since", None)),
+        Overlay::Sheet(rung) => Some((
+            vigia::Action::ToggleSheet,
+            vigia::SHEET_SPLICE.trim(),
+            Some(rung),
+        )),
+        Overlay::Menu => Some((vigia::Action::ToggleMenu, vigia::MENU_SPLICE.trim(), None)),
+        Overlay::Positions => Some((
+            vigia::Action::TogglePositions,
+            vigia_core::Reading::default().word(),
+            None,
+        )),
     };
     // Retained state, so one toggle covers every frame the loop below times.
     if let Some((action, _, _)) = asked {
@@ -554,6 +562,46 @@ fn frame_budget_on(
             view.top.row
         );
         assert_eq!(view.top.file, 0, "the scroll crossed into another file");
+    }
+
+    // Untimed, so a debug run catches an overlay that no longer draws its word.
+    let overlay_at = asked.map(|_| {
+        let mut drawn = Buffer::empty(pane);
+        shell_frame(
+            &mut frame,
+            &mut app,
+            &mut highlighter,
+            &history,
+            &mut drawn,
+            &Theme::default(),
+            screen,
+        );
+        let laid = vigia::regions(
+            pane,
+            &app.chrome(
+                "fixture",
+                None,
+                vigia::Stood {
+                    standing: &Standing::Current,
+                    now: 0,
+                },
+                Pointing::default(),
+                Default::default(),
+                "",
+            ),
+            &app.view(&mut frame, &mut highlighter, &history, screen)
+                .expect("view"),
+        );
+        let at = laid
+            .sheet
+            .or(laid.menu)
+            .or(laid.positions)
+            .map(|s| Rect::new(s.left, s.top, s.width, s.height))
+            .expect("this gate asked for an overlay and the pane published none");
+        (drawn, at)
+    });
+    if let (Some((_, word, rung)), Some((drawn, at))) = (asked, &overlay_at) {
+        overlay_drawn(drawn, *at, word, rung);
     }
 
     if !absolute_gates_apply("cargo test --release -p vigia --test budgets") {
@@ -652,52 +700,32 @@ fn frame_budget_on(
         || next_frame(&mut frame, &mut app, &mut highlighter, &mut history),
     );
 
-    // And when an overlay was asked for, one has to have been on the frames that
-    // were timed.
-    if let Some((_, word, rung)) = asked {
-        // Inside the overlay's own rect, not over the pane.
-        let laid = vigia::regions(
-            pane,
-            &app.chrome(
-                "fixture",
-                None,
-                vigia::Stood {
-                    standing: &Standing::Current,
-                    now: 0,
-                },
-                Pointing::default(),
-                Default::default(),
-                "",
-            ),
-            &app.view(&mut frame, &mut highlighter, &history, screen)
-                .expect("view"),
-        );
-        let at = laid
-            .sheet
-            .or(laid.menu)
-            .or(laid.positions)
-            .map(|s| Rect::new(s.left, s.top, s.width, s.height))
-            .expect("this gate asked for an overlay and the pane published none");
-        let drawn = (at.top()..at.bottom())
-            .map(|y| {
-                (at.left()..at.right())
-                    .map(|x| buf[(x, y)].symbol())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+    // The timed frames drew the overlay too.
+    if let (Some((_, word, rung)), Some((_, at))) = (asked, overlay_at) {
+        overlay_drawn(&buf, at, word, rung);
+    }
+}
+
+/// Asserts `buf` spells `word` inside the overlay's rect `at`, and `rung` when
+/// one was asked for.
+fn overlay_drawn(buf: &Buffer, at: Rect, word: &str, rung: Option<&str>) {
+    let drawn = (at.top()..at.bottom())
+        .map(|y| {
+            (at.left()..at.right())
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        drawn.contains(word),
+        "this gate asked for {word:?} and the overlay does not draw it"
+    );
+    if let Some(rung) = rung {
         assert!(
-            drawn.contains(word),
-            "this gate asked for {word:?} and timed {SAMPLED_FRAMES} frames without \
-             one on them, so it measured the gate above under another name"
+            drawn.contains(rung),
+            "the overlay is a sheet but not the {rung:?} rung this gate is named for"
         );
-        if let Some(rung) = rung {
-            assert!(
-                drawn.contains(rung),
-                "the timed frames carried a sheet but not the {rung:?} rung this \
-                 gate is named for"
-            );
-        }
     }
 }
 
