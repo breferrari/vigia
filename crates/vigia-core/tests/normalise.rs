@@ -1044,8 +1044,8 @@ fn unresolved_encoding_walk() {
     );
 }
 
-/// A file with an unresolved label that changed neither content nor mode is not listed, and a
-/// mode change alone is.
+/// An unresolved-label file that changed neither content nor mode is not
+/// listed, and a mode change alone is.
 #[cfg(unix)]
 #[test]
 fn unresolved_encoding_mode() {
@@ -1074,8 +1074,8 @@ fn unresolved_encoding_mode() {
     );
 }
 
-/// A file with an unresolved label that becomes a link, a folder, or reached through a link is
-/// listed as the walk lists one: a type change, then a removal twice.
+/// An unresolved-label file that becomes a link, a folder, or reached through
+/// a link lists as the walk lists one: a type change, then a removal twice.
 #[cfg(unix)]
 #[test]
 fn unresolved_encoding_kinds() {
@@ -1241,7 +1241,7 @@ fn unresolved_fifo() {
     }
 }
 
-/// A file with an unresolved label that leaves the index lists as the walk lists it.
+/// An unresolved-label file that leaves the index lists as the walk lists it.
 #[test]
 fn unresolved_untracked_again() {
     let scratch = relabelled("normalise-unresolved-rm");
@@ -1289,7 +1289,8 @@ fn unresolved_few() {
     assert_eq!(listed, [".gitattributes", "f0.txt"], "not what git lists");
 }
 
-/// A file with an unresolved label that comes into conflict lists as the conflict it is.
+/// An unresolved-label file that comes into conflict lists as the conflict it
+/// is.
 #[test]
 fn unresolved_conflict() {
     let scratch = relabelled("normalise-unresolved-conflict");
@@ -1349,4 +1350,33 @@ fn unresolved_renamed_out() {
         ],
         "the rename is not paired"
     );
+}
+
+/// An unresolved-label file rewritten with other line endings changes size
+/// but not its stored content. Its size alone lists it, as `git status` does.
+#[test]
+fn unresolved_size_moved() {
+    let scratch = Scratch::new("normalise-unresolved-size");
+    scratch.write(
+        ".gitattributes",
+        "a.txt text working-tree-encoding=KOI8-R\n",
+    );
+    scratch.write("a.txt", "one\ntwo\n");
+    scratch.commit_all("initial");
+    scratch.write(".gitattributes", "a.txt text working-tree-encoding=koi8\n");
+    scratch.git(&["add", ".gitattributes"]);
+    scratch.git(&["commit", "-q", "-m", "relabel"]);
+    scratch.write("a.txt", "one\r\ntwo\r\n");
+
+    let git: Vec<String> = scratch
+        .git(&["status", "--porcelain", "--untracked-files=all"])
+        .lines()
+        .map(|line| line[3..].to_owned())
+        .collect();
+    assert_eq!(git, ["a.txt"], "the fixture is wrong: git does not list it");
+    let listed: Vec<String> = changes_sorted(&scratch.worktree())
+        .into_iter()
+        .map(|c| c.path)
+        .collect();
+    assert_eq!(listed, git, "not what git lists");
 }

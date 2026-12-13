@@ -1,18 +1,21 @@
 //! The status walk's own thread: it ends when the walk is dropped, it exists
-//! only while a walk runs, and a panic on it reaches the caller as an error.
+//! only while a walk runs, and a panic on it is left to the base hook.
 //! One test, because the count of walk threads is shared by the process.
-//! It runs with an empty HOME: a global Git LFS setup drains the walk before
-//! it is handed over, and the test would then prove nothing.
+//! It runs with no global or system Git config: a Git LFS setup in either,
+//! which Git for Windows installs, drains the walk before it is handed over,
+//! and the test would then prove nothing.
 
 mod support;
 
+use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use support::Scratch;
 use vigia_core::{ChangeOptions, Stage, live_walks, panic_next};
 
 /// About ten times the longest a walk took to see its stop flag at its start,
-/// on 110,000 folders.
+/// on a tree of 110,000 folders, far larger than this fixture.
 const ENDS_WITHIN: Duration = Duration::from_millis(250);
 
 fn ended_within(bound: Duration) -> Option<Duration> {
@@ -29,14 +32,13 @@ fn ended_within(bound: Duration) -> Option<Duration> {
 #[test]
 fn walk_thread() {
     let scratch = Scratch::new("walk-thread");
-    // A global Git LFS setup makes the pane drain the walk before handing it
-    // over, which leaves nothing to abandon.
     let home = scratch.root().join(".home");
     std::fs::create_dir_all(&home).expect("home");
     // SAFETY: the only test in this binary, and no thread has started yet.
     unsafe {
         std::env::set_var("HOME", &home);
         std::env::set_var("XDG_CONFIG_HOME", &home);
+        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
     }
     for n in 0..20_000 {
         scratch.write(&format!("d{}/f{n}.txt", n % 200), format!("{n}\n"));
@@ -56,7 +58,10 @@ fn walk_thread() {
     let whole = worktree.changes_with(streamed()).expect("walk").count();
     let whole_took = start.elapsed();
     assert_eq!(whole, 200, "the fixture lists other than its new files");
-    ended_within(ENDS_WITHIN);
+    assert!(
+        ended_within(ENDS_WITHIN).is_some(),
+        "a finished walk's thread is still running"
+    );
 
     // Dropped at once, while the walk still loads the index.
     let walk = worktree.changes_with(streamed()).expect("walk");
@@ -76,14 +81,28 @@ fn walk_thread() {
         "a finished walk's thread is still running"
     );
 
+    // As the app's base hook, which ends the process on any panic outside a
+    // picture's catch.
+    static UNCAUGHT: AtomicBool = AtomicBool::new(false);
+    std::panic::set_hook(Box::new(|_| {
+        if !vigia_core::catching() {
+            UNCAUGHT.store(true, Ordering::SeqCst);
+        }
+    }));
     panic_next(Stage::Walk);
-    let walked = worktree
-        .changes_with(streamed())
-        .and_then(|changes| changes.collect::<Result<Vec<_>, _>>());
-    let error = walked.expect_err("a panic on the walk's thread reads as a finished walk");
+    let walked = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        worktree
+            .changes_with(streamed())
+            .and_then(|changes| changes.collect::<Result<Vec<_>, _>>())
+    }));
+    drop(std::panic::take_hook());
     assert!(
-        error.to_string().contains("the status walk panicked"),
-        "the error does not say the walk panicked: {error}"
+        UNCAUGHT.load(Ordering::SeqCst),
+        "the walk's panic was caught, where the base hook must end the process"
+    );
+    assert!(
+        walked.is_err(),
+        "a panicked walk reads as finished on the caller's thread"
     );
     assert!(
         ended_within(ENDS_WITHIN).is_some(),

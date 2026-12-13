@@ -2,14 +2,13 @@
 //! walking its status. Each function states what this crate depends on in the
 //! call, so a `gix` upgrade is read against this file.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 
-use gix::bstr::BString;
+use gix::bstr::{BString, ByteSlice};
 use gix::status::plumbing::index_as_worktree::traits::{CompareBlobs, FastEq, ReadData};
 use gix::status::plumbing::index_as_worktree_with_renames::{Entry, VisitEntry};
 
@@ -78,16 +77,19 @@ pub(crate) fn status_walk(
         } else {
             gix::status::UntrackedFiles::None
         })
-        .index_worktree_options_mut(|o| {
-            o.sorting = (walk == Walk::Sorted).then_some(Sorting::ByPathCaseSensitive);
-        })
         // Sorts too, which is what makes `Sorted` the same order.
         .index_worktree_rewrites((walk == Walk::Renames).then(exact_rewrites))
-        .index_worktree_options_mut(|o| options = Some(*o));
+        .index_worktree_options_mut(|o| {
+            if walk == Walk::Sorted {
+                o.sorting = Some(Sorting::ByPathCaseSensitive);
+            }
+            options = Some(*o);
+        });
     let options = options.expect("the closure runs");
     let index = status.index_or_empty().map_err(status_err)?;
+    let repo = status.clone().into_sync();
     let submodule = gix::status::index_worktree::BuiltinSubmoduleStatus::new(
-        status.clone().into_sync(),
+        repo.clone(),
         gix::status::Submodule::default(),
     )
     .map_err(status_err)?;
@@ -102,11 +104,11 @@ pub(crate) fn status_walk(
         })
         .collect();
     let compare = Aliased {
-        repo: status.clone().into_sync(),
+        workdir: status.workdir().map(Path::to_owned).unwrap_or_default(),
+        repo: repo.clone(),
         index: index.clone(),
         filter: None,
     };
-    let repo = status.clone().into_sync();
     Walking::spawn(move |send, stop| {
         crate::armed(crate::Stage::Walk);
         let repo = repo.to_thread_local();
@@ -151,6 +153,7 @@ pub(crate) struct Walking {
     rx: Receiver<Sent>,
     stop: Arc<AtomicBool>,
     read_dir_errors: u32,
+    finished: bool,
 }
 
 impl Walking {
@@ -164,10 +167,10 @@ impl Walking {
         let spawned = std::thread::Builder::new()
             .name("vigia-status".into())
             .spawn(move || {
-                let _live = Live;
+                let _live = LiveGuard;
                 let done = tx.clone();
-                let out = std::panic::catch_unwind(AssertUnwindSafe(|| run(tx, &flag)))
-                    .unwrap_or_else(|panic| Err(Error::Status(panicked(&*panic).into())));
+                // Not caught: a panic here ends the process through the base hook.
+                let out = run(tx, &flag);
                 done.send(Sent::Done(out)).ok();
             });
         if let Err(e) = spawned {
@@ -178,6 +181,7 @@ impl Walking {
             rx,
             stop,
             read_dir_errors: 0,
+            finished: false,
         })
     }
 
@@ -193,13 +197,24 @@ impl Iterator for Walking {
     type Item = Result<Item>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        match self.rx.recv().ok()? {
+        if self.finished {
+            return None;
+        }
+        let Ok(sent) = self.rx.recv() else {
+            // Done is sent last, so its sender dropping first means a panic.
+            panic!("the status walk's thread panicked");
+        };
+        match sent {
             Sent::Item(item) => Some(Ok(item)),
             Sent::Done(Ok(errors)) => {
+                self.finished = true;
                 self.read_dir_errors = errors;
                 None
             }
-            Sent::Done(Err(e)) => Some(Err(e)),
+            Sent::Done(Err(e)) => {
+                self.finished = true;
+                Some(Err(e))
+            }
         }
     }
 }
@@ -211,21 +226,12 @@ impl Drop for Walking {
 }
 
 /// Decrements [`LIVE`] when the walk thread ends, by return or by panic.
-struct Live;
+struct LiveGuard;
 
-impl Drop for Live {
+impl Drop for LiveGuard {
     fn drop(&mut self) {
         LIVE.fetch_sub(1, Ordering::SeqCst);
     }
-}
-
-fn panicked(panic: &(dyn std::any::Any + Send)) -> String {
-    let message = panic
-        .downcast_ref::<&str>()
-        .copied()
-        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
-        .unwrap_or("no message");
-    format!("the status walk panicked: {message}")
 }
 
 /// Hands each change to the receiving side.
@@ -246,15 +252,18 @@ impl<'index> VisitEntry<'index> for Collect {
 /// knows v1.2.3's aliases, and listed as changed when it cannot be.
 struct Aliased {
     repo: gix::ThreadSafeRepository,
+    workdir: PathBuf,
     index: gix::worktree::Index,
-    /// Built on the first unresolved label, once per worker.
-    filter: Option<Filter>,
+    /// Built on the first unresolved label, once per worker, and `None`
+    /// inside when it could not be.
+    filter: Option<Option<Filter>>,
 }
 
 impl Clone for Aliased {
     fn clone(&self) -> Self {
         Self {
             repo: self.repo.clone(),
+            workdir: self.workdir.clone(),
             index: self.index.clone(),
             filter: None,
         }
@@ -275,35 +284,30 @@ impl CompareBlobs for Aliased {
             Err(failed) => failed,
             compared => return compared,
         };
-        let index = self.index.clone();
-        let rela = entry.path(&index);
-        let Some(workdir) = self.repo.work_dir().map(Path::to_owned) else {
-            return Err(failed);
-        };
-        let Some(filter) = self.filter() else {
+        let Aliased {
+            repo,
+            workdir,
+            index,
+            filter,
+        } = self;
+        let rela = entry.path(index);
+        let Some(filter) = filter
+            .get_or_insert_with(|| Filter::new(&repo.to_thread_local()).ok())
+            .as_mut()
+        else {
             return Err(failed);
         };
         if !filter.unresolved_at(rela, entry.mode) {
             return Err(failed);
         }
-        let content = gix::path::from_bstr(rela)
-            .ok()
-            .and_then(|relative| std::fs::read(workdir.join(relative)).ok());
-        let stored: Option<Vec<u8>> =
-            content.and_then(|content| filter.convert_to_git(&rela.to_string(), content).ok());
+        let stored = rela.to_str().ok().and_then(|name| {
+            let content = std::fs::read(workdir.join(name)).ok()?;
+            filter.convert_to_git(name, content).ok()
+        });
         let same = stored.and_then(|stored| {
             gix::objs::compute_hash(entry.id.kind(), gix::object::Kind::Blob, &stored).ok()
         }) == Some(entry.id);
         Ok((!same).then_some(()))
-    }
-}
-
-impl Aliased {
-    fn filter(&mut self) -> Option<&mut Filter> {
-        if self.filter.is_none() {
-            self.filter = Filter::new(&self.repo.to_thread_local()).ok();
-        }
-        self.filter.as_mut()
     }
 }
 
