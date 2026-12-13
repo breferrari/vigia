@@ -80,6 +80,12 @@ pub struct Worktree {
     /// Folders holding tracked files that the last walk left out because they
     /// could not be entered.
     unreadable: RefCell<LeftOut>,
+    /// Folders the last walk could not list, counted by gix and named here.
+    unlisted: RefCell<Unlisted>,
+    /// How many folders the last walk could not list, as gix counts them.
+    read_dir_errors: Cell<u32>,
+    listing_searches: Cell<u64>,
+    listing_cap: Cell<usize>,
     /// LFS files compared with their local object.
     lfs_compares: Cell<u64>,
     /// Stored blobs read to learn whether they are LFS pointers.
@@ -278,6 +284,10 @@ impl Worktree {
             untracked_retry: Cell::new(false),
             renames_lost: Cell::new(false),
             unreadable: RefCell::default(),
+            unlisted: RefCell::default(),
+            read_dir_errors: Cell::new(0),
+            listing_searches: Cell::new(0),
+            listing_cap: Cell::new(LISTING_SEARCH),
             lfs_compares: Cell::new(0),
             lfs_blob_reads: Cell::new(0),
             lfs_verdicts: RefCell::new(HashMap::new()),
@@ -609,6 +619,10 @@ impl Worktree {
             let walked = self.walk_without(walk, !lost, &kept);
             // A walk that fails with files left out may have met a new one.
             if walked.is_ok() || kept.files.is_empty() {
+                drop(kept);
+                if walked.is_ok() {
+                    self.note_unlisted();
+                }
                 return walked;
             }
         }
@@ -657,6 +671,9 @@ impl Worktree {
         } else {
             LeftOut::default()
         };
+        if changes.is_ok() {
+            self.note_unlisted();
+        }
         changes
     }
 
@@ -670,7 +687,7 @@ impl Worktree {
         left_out: &LeftOut,
     ) -> Result<Vec<FileChange>> {
         if left_out.files.is_empty() {
-            return Inner::Streamed(self.walk(walk, untracked, &left_out.folders, &[])?).collect();
+            return self.drain(self.walk(walk, untracked, &left_out.folders, &[])?);
         }
         let index = self
             .repo()
@@ -685,12 +702,116 @@ impl Worktree {
                 })
             })
             .collect();
-        let mut changes: Vec<FileChange> =
-            Inner::Streamed(self.walk(walk, untracked, &left_out.folders, &files)?)
-                .collect::<Result<_>>()?;
+        let mut changes = self.drain(self.walk(walk, untracked, &left_out.folders, &files)?)?;
         changes.extend(self.decided(&index, &files));
         changes.sort_by(|a, b| a.key().cmp(b.key()));
         Ok(changes)
+    }
+
+    /// Every change of a walk, and how many folders it could not list.
+    fn drain(&self, iter: gix::status::index_worktree::Iter) -> Result<Vec<FileChange>> {
+        let mut inner = Inner::Streamed(iter);
+        let changes = inner.by_ref().collect::<Result<Vec<_>>>()?;
+        if let Inner::Streamed(iter) = &mut inner {
+            let errors = iter
+                .outcome_mut()
+                .and_then(|out| out.index_worktree.dirwalk.as_ref())
+                .map_or(0, |dirwalk| dirwalk.read_dir_errors);
+            self.read_dir_errors.set(errors);
+        }
+        Ok(changes)
+    }
+
+    /// Name the folders the last walk could not list. Searched for when the
+    /// count gix gives changed or a folder named can be listed again, and not
+    /// on every moved entry: at the cap the search costs about one walk.
+    fn note_unlisted(&self) {
+        let count = self.read_dir_errors.get();
+        let mut unlisted = self.unlisted.borrow_mut();
+        let listed_again = || {
+            unlisted
+                .folders
+                .iter()
+                .any(|folder| std::fs::read_dir(self.workdir.join(folder)).is_ok())
+        };
+        if count == 0 {
+            *unlisted = Unlisted::default();
+        } else if count != unlisted.count || listed_again() {
+            let skip = self.unreadable.borrow().folders.clone();
+            let folders = self.unlistable(count, &skip);
+            *unlisted = Unlisted {
+                count,
+                more: (count as usize).saturating_sub(folders.len()),
+                folders,
+            };
+        }
+        let folders = unlisted.folders.clone();
+        drop(unlisted);
+        self.unreadable.borrow_mut().name_unlisted(folders);
+    }
+
+    /// The outermost folders the walk would enter that cannot be listed: a
+    /// breadth-first `read_dir` from the root, past ignored folders, nested
+    /// repositories and `skip`, stopping at `count` found or the cap.
+    fn unlistable(&self, count: u32, skip: &[BString]) -> Vec<String> {
+        self.listing_searches.update(|n| n + 1);
+        let repo = self.repo();
+        let Ok(index) = repo.index_or_empty() else {
+            return Vec::new();
+        };
+        let Ok(mut excludes) = repo.excludes(
+            &index,
+            None,
+            gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped,
+        ) else {
+            return Vec::new();
+        };
+        let cap = self.listing_cap.get();
+        let mut found = Vec::new();
+        let mut queue = std::collections::VecDeque::from([BString::default()]);
+        let mut read = 0;
+        while let Some(folder) = queue.pop_front() {
+            if found.len() >= count as usize || read >= cap {
+                break;
+            }
+            read += 1;
+            let Ok(rela) = gix::path::from_byte_slice(&folder) else {
+                continue;
+            };
+            let entries = match std::fs::read_dir(self.workdir.join(rela)) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    found.push(folder.to_str_lossy().into_owned());
+                    continue;
+                }
+                Err(_) => continue,
+            };
+            for entry in entries.flatten() {
+                if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    continue;
+                }
+                let name = gix::path::os_str_into_bstr(&entry.file_name())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_default();
+                if name.is_empty() || (folder.is_empty() && name == ".git") {
+                    continue;
+                }
+                let mut child = folder.clone();
+                if !child.is_empty() {
+                    child.push(b'/');
+                }
+                child.extend_from_slice(&name);
+                let nested = entry.path().join(".git").symlink_metadata().is_ok();
+                let ignored = excludes
+                    .at_entry(child.as_bstr(), Some(gix::index::entry::Mode::DIR))
+                    .is_ok_and(|platform| platform.is_excluded());
+                if !nested && !ignored && !skip.contains(&child) {
+                    queue.push_back(child);
+                }
+            }
+        }
+        found.sort_unstable();
+        found
     }
 
     /// Tracked files whose encoding `gix` cannot resolve and that the walk would
@@ -841,14 +962,21 @@ impl Worktree {
         found
     }
 
-    /// Folders holding tracked files that the last walk left out because they
-    /// could not be entered, as git names them.
+    /// Folders the last walk could not read, as git names them: those holding
+    /// tracked files that could not be entered, and those it could not list.
     #[must_use]
     pub fn unreadable(&self) -> Ref<'_, [String]> {
         Ref::map(self.unreadable.borrow(), |left_out| {
             left_out.names.as_slice()
         })
     }
+    /// How many more folders the last walk could not list than
+    /// [`Worktree::unreadable`] names, when the search stopped short.
+    #[must_use]
+    pub fn unreadable_more(&self) -> usize {
+        self.unlisted.borrow().more
+    }
+
     /// Let the next walk try untracked files again, after an entry moved or had
     /// its metadata changed.
     pub fn retry_untracked(&self) {
@@ -2618,6 +2746,19 @@ impl Worktree {
         self.attribute_passes.get()
     }
 
+    /// How many times a walk's unlisted folders were searched for. A test seam.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn listing_searches(&self) -> u64 {
+        self.listing_searches.get()
+    }
+
+    /// Stop the search for unlisted folders after `cap` folders. A test seam.
+    #[doc(hidden)]
+    pub fn cap_listing_search(&self, cap: usize) {
+        self.listing_cap.set(cap);
+    }
+
     /// How many tracked files the walk leaves out for [`Worktree::decided`]. A
     /// test seam.
     #[doc(hidden)]
@@ -2838,7 +2979,33 @@ impl LeftOut {
     fn is_empty(&self) -> bool {
         self.folders.is_empty() && self.files.is_empty()
     }
+
+    /// The names: the folders left out and the folders the walk could not list.
+    fn name_unlisted(&mut self, unlisted: Vec<String>) {
+        let mut names: Vec<String> = self
+            .folders
+            .iter()
+            .map(|f| f.to_str_lossy().into_owned())
+            .chain(unlisted)
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        self.names = names;
+    }
 }
+
+/// Folders a walk could not list: gix's count, and those the search named.
+#[derive(Debug, Default)]
+struct Unlisted {
+    count: u32,
+    folders: Vec<String>,
+    /// The count past those named.
+    more: usize,
+}
+
+/// Folders [`Worktree::unlistable`] reads before it stops: about what one walk
+/// of a large tree reads.
+const LISTING_SEARCH: usize = 100_000;
 
 /// Folders the index names past which [`Worktree::unenterable`] stops looking.
 const UNENTERABLE_SEARCH: usize = 100_000;

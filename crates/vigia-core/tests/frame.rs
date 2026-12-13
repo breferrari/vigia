@@ -1817,3 +1817,256 @@ fn unenterable_names() {
         "not every folder is named"
     );
 }
+
+/// A folder git cannot list, untracked or holding tracked files, is named, as
+/// git warns of it, and the listing is what git lists.
+#[cfg(unix)]
+#[test]
+fn unlistable_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    for (mode, tracked, edit) in [
+        (0o000, false, false),
+        (0o111, false, false),
+        (0o111, true, false),
+        (0o111, true, true),
+    ] {
+        let case = format!("mode {mode:o}, tracked {tracked}, edit {edit}");
+        let scratch = Scratch::new("frame-unlistable");
+        scratch.write("top.rs", "one\n");
+        if tracked {
+            scratch.write("box/kept.rs", "one\n");
+        }
+        scratch.commit_all("one");
+        scratch.write("top.rs", "one\ntwo\n");
+        scratch.write("box/new.rs", "one\n");
+        if edit {
+            scratch.write("box/kept.rs", "one\ntwo\n");
+        }
+        let dir = scratch.root().join("box");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        if std::fs::read_dir(&dir).is_ok() {
+            eprintln!("unlistable_folder: skipped, a folder with no access is still readable");
+            return;
+        }
+        let worktree = scratch.worktree();
+        let mut frame = worktree.frame();
+        worktree.retry_untracked();
+        frame.advance().expect("advance");
+        let mut git: Vec<String> = scratch
+            .git(&["status", "--porcelain", "-uall"])
+            .lines()
+            .map(|line| line[3..].to_owned())
+            .collect();
+        git.sort_unstable();
+        assert_eq!(listed(&frame), git, "{case}: not what git lists");
+        assert_eq!(
+            *worktree.unreadable(),
+            ["box"],
+            "{case}: the folder is not named"
+        );
+        assert_eq!(worktree.unreadable_more(), 0, "{case}");
+
+        let searches = worktree.listing_searches();
+        frame.advance().expect("advance");
+        assert_eq!(
+            worktree.listing_searches(),
+            searches,
+            "{case}: searched again with nothing moved"
+        );
+        assert_eq!(
+            *worktree.unreadable(),
+            ["box"],
+            "{case}: the name was dropped"
+        );
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        worktree.retry_untracked();
+        frame.advance().expect("advance");
+        assert!(
+            worktree.unreadable().is_empty(),
+            "{case}: the name outlived the lock"
+        );
+        assert!(
+            listed(&frame).contains(&"box/new.rs".to_owned()),
+            "{case}: the file inside is not listed once readable"
+        );
+    }
+}
+
+/// A folder under an ignored one is not named: git does not warn of it.
+#[cfg(unix)]
+#[test]
+fn unlistable_ignored() {
+    let scratch = Scratch::new("frame-unlistable-ignored");
+    scratch.write(".gitignore", "build/\n");
+    scratch.write("top.rs", "one\n");
+    scratch.commit_all("one");
+    scratch.write("build/locked/a.o", "x\n");
+    scratch.write("top.rs", "one\ntwo\n");
+    let Some(_locked) = Locked::new(scratch.root(), &["build/locked".as_ref()]) else {
+        eprintln!("unlistable_ignored: skipped, a folder with no access is still readable");
+        return;
+    };
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert_eq!(listed(&frame), ["top.rs"]);
+    assert!(
+        worktree.unreadable().is_empty(),
+        "a folder git ignores is named"
+    );
+
+    // A folder git does count, deeper than the ignored one, sends the search past it.
+    scratch.write("a/b/zz/new.rs", "one\n");
+    let Some(_also) = Locked::new(scratch.root(), &["a/b/zz".as_ref()]) else {
+        return;
+    };
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert_eq!(
+        *worktree.unreadable(),
+        ["a/b/zz"],
+        "the search named a folder git ignores"
+    );
+}
+
+/// A folder that cannot be entered and one that cannot be listed are both
+/// named, and stay named while nothing moves.
+#[cfg(unix)]
+#[test]
+fn unlistable_beside_unenterable() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("frame-unlistable-beside");
+    scratch.write("secret/kept.rs", "one\n");
+    scratch.write("top.rs", "one\n");
+    scratch.commit_all("one");
+    scratch.write("box/new.rs", "one\n");
+    let Some(_locked) = Locked::new(scratch.root(), &["secret".as_ref()]) else {
+        eprintln!(
+            "unlistable_beside_unenterable: skipped, a folder with no access is still readable"
+        );
+        return;
+    };
+    let dir = scratch.root().join("box");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o111)).expect("chmod");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert_eq!(*worktree.unreadable(), ["box", "secret"]);
+    frame.advance().expect("advance");
+    assert_eq!(
+        *worktree.unreadable(),
+        ["box", "secret"],
+        "a name was dropped with nothing moved"
+    );
+    // The walk counts nothing it cannot list, so the name goes.
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    frame.advance().expect("advance");
+    assert_eq!(
+        *worktree.unreadable(),
+        ["secret"],
+        "a folder now listed is still named"
+    );
+}
+
+/// Names are taken literally, and the search stops at its cap, counting the
+/// rest.
+#[cfg(unix)]
+#[test]
+fn unlistable_names() {
+    let scratch = Scratch::new("frame-unlistable-names");
+    scratch.write("top.rs", "one\n");
+    scratch.commit_all("one");
+    let locked: Vec<&std::ffi::OsStr> = vec!["*".as_ref(), "a[b]".as_ref(), ":x".as_ref()];
+    for dir in locked.iter().copied().chain(["ab".as_ref()]) {
+        scratch.write(
+            &std::path::Path::new(dir).join("f.rs").to_string_lossy(),
+            "one\n",
+        );
+    }
+    let Some(_locked) = Locked::new(scratch.root(), &locked) else {
+        eprintln!("unlistable_names: skipped, a folder with no access is still readable");
+        return;
+    };
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert_eq!(listed(&frame), ["ab/f.rs"]);
+    assert_eq!(
+        *worktree.unreadable(),
+        ["*", ":x", "a[b]"],
+        "a name was read as a pattern"
+    );
+
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    worktree.cap_listing_search(2);
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert_eq!(
+        worktree.unreadable().len() + worktree.unreadable_more(),
+        3,
+        "a folder went unsaid"
+    );
+    assert!(
+        worktree.unreadable_more() > 0,
+        "the cap did not stop the search"
+    );
+    let searches = worktree.listing_searches();
+    frame.advance().expect("advance");
+    assert_eq!(
+        worktree.listing_searches(),
+        searches,
+        "a capped search runs on every tick"
+    );
+}
+
+/// A moved entry with the count unchanged does not search again; a named
+/// folder listed again does.
+#[cfg(unix)]
+#[test]
+fn unlistable_swap() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("frame-unlistable-swap");
+    scratch.write("top.rs", "one\n");
+    scratch.commit_all("one");
+    scratch.write("one/a.rs", "one\n");
+    scratch.write("two/a.rs", "one\n");
+    let mode = |dir: &str, mode| {
+        std::fs::set_permissions(
+            scratch.root().join(dir),
+            std::fs::Permissions::from_mode(mode),
+        )
+        .expect("chmod");
+    };
+    mode("one", 0o111);
+    if std::fs::read_dir(scratch.root().join("one")).is_ok() {
+        eprintln!("unlistable_swap: skipped, a folder with no access is still readable");
+        return;
+    }
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert_eq!(*worktree.unreadable(), ["one"]);
+
+    let searches = worktree.listing_searches();
+    scratch.write("top.rs", "one\ntwo\n");
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert_eq!(
+        worktree.listing_searches(),
+        searches,
+        "a moved entry searched again"
+    );
+
+    mode("one", 0o755);
+    mode("two", 0o111);
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert_eq!(*worktree.unreadable(), ["two"], "the swap was not seen");
+    mode("two", 0o755);
+}
