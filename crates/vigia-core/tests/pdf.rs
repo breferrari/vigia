@@ -319,15 +319,168 @@ fn pdf_nested_limits() {
 }
 
 #[test]
-fn pdf_fallback_capacity() {
+fn pdf_inflate_capacity() {
     // One byte past a limit of 4096, a literal at a time and in one stored
-    // block: the output's capacity never passes the limit.
+    // block: the output's capacity never passes the limit, and no growth
+    // copies from more than half of it.
     for (kind, data) in [
         ("literals", support::deflate_literals(4097)),
         ("stored", support::deflate_stored(4097)),
     ] {
-        let (over, capacity) = hayro_syntax::fallback_capacity(4096, &data);
+        let (over, capacity, moved) = hayro_syntax::inflate_capacity(4096, &data);
         assert!(over, "{kind}: 4097 bytes did not pass a limit of 4096");
         assert!(capacity <= 4096, "{kind}: the output grew to {capacity}");
+        assert!(moved <= 2048, "{kind}: a growth copied from {moved}");
     }
+    // A megabyte of zeros from a few hundred bytes grows many times: under a
+    // limit of 16 to 128 KiB no growth copies from more than half of it, and
+    // under 3000 the capacity stops at 3000.
+    let zeros = zlib_zeros(1 << 20);
+    let raw = &zeros[2..];
+    for limit in [1 << 14, 1 << 15, 1 << 16, 1 << 17] {
+        let (over, capacity, moved) = hayro_syntax::inflate_capacity(limit, raw);
+        assert!(over, "a megabyte did not pass {limit}");
+        assert!(
+            capacity as u64 <= limit,
+            "the output grew to {capacity} under {limit}"
+        );
+        assert!(
+            moved as u64 <= limit / 2,
+            "a growth copied from {moved} under {limit}"
+        );
+    }
+    let (_, capacity, _) = hayro_syntax::inflate_capacity(3000, raw);
+    assert!(capacity <= 3000, "the output grew to {capacity} under 3000");
+    // Exactly the limit is under it.
+    for (kind, data) in [
+        ("literals", support::deflate_literals(4096)),
+        ("stored", support::deflate_stored(4096)),
+    ] {
+        let (over, _, _) = hayro_syntax::inflate_capacity(4096, &data);
+        assert!(!over, "{kind}: 4096 bytes passed a limit of 4096");
+    }
+}
+
+/// A JBIG2 stream of one page of `width` by `height`, and a generic region
+/// too short to read, which the decoder skips.
+fn jbig2_page(width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    // Segment 0, page information (type 48), page 1, 19 bytes.
+    out.extend_from_slice(&[0, 0, 0, 0, 48, 0, 1, 0, 0, 0, 19]);
+    out.extend_from_slice(&width.to_be_bytes());
+    out.extend_from_slice(&height.to_be_bytes());
+    out.extend_from_slice(&[0; 8]);
+    out.extend_from_slice(&[0, 0, 0]);
+    // Segment 1, an immediate generic region (type 38), page 1, 3 bytes.
+    out.extend_from_slice(&[0, 0, 0, 1, 38, 0, 1, 0, 0, 0, 3, 0, 0, 0]);
+    out
+}
+
+/// Decode the stream `pdf` holds whose data starts with `head`, under a limit
+/// of `bytes`: `Err` when the limit was passed, else whether it decoded.
+fn decoded_under(
+    pdf: Vec<u8>,
+    head: &[u8],
+    bytes: u64,
+) -> Result<bool, hayro_syntax::DecodeLimitExceeded> {
+    let pdf = hayro_syntax::Pdf::new(std::sync::Arc::new(pdf)).expect("the PDF loads");
+    hayro_syntax::with_decode_limit(bytes, || {
+        pdf.objects()
+            .into_iter()
+            .filter_map(|object| match object {
+                hayro_syntax::object::Object::Stream(stream) => Some(stream),
+                _ => None,
+            })
+            .find(|stream| stream.raw_data().starts_with(head))
+            .expect("the stream")
+            .decoded()
+            .is_ok()
+    })
+}
+
+/// The start of every stream `jbig2_page` writes.
+const JBIG2: &[u8] = &[0, 0, 0, 0, 48];
+
+#[test]
+fn pdf_jbig2_page_limit() {
+    let holding = |width, height| {
+        pdf_holding(
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 1 /Filter /JBIG2Decode",
+            b"\n",
+            &jbig2_page(width, height),
+        )
+    };
+    assert_eq!(
+        decoded_under(holding(64, 64), JBIG2, 16 << 20),
+        Ok(true),
+        "a small page did not decode"
+    );
+    // Decoded, the page would be 144 MB of samples.
+    let before = support::peak_resident();
+    assert_eq!(
+        decoded_under(holding(12_000, 12_000), JBIG2, 1 << 20),
+        Err(hayro_syntax::DecodeLimitExceeded),
+        "a page of 12,000 by 12,000 passed a limit of 1 MiB"
+    );
+    if let (Some(before), Some(after)) = (before, support::peak_resident()) {
+        assert!(
+            after < before + 64,
+            "memory went from {before} MiB to {after} MiB"
+        );
+    }
+}
+
+#[test]
+fn pdf_ccitt_rows_limit() {
+    // No `/Rows`, so the decoder reads rows until the data ends: a bit a row,
+    // 8,000 rows of 10,000 pixels, 80 MB decoded.
+    let data = vec![0xff; 1_000];
+    let pdf = pdf_holding(
+        "/Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 10000 >>",
+        b"\n",
+        &data,
+    );
+    let before = support::peak_resident();
+    assert_eq!(
+        decoded_under(pdf, &data[..4], 1 << 20),
+        Err(hayro_syntax::DecodeLimitExceeded),
+        "80 MB of rows passed a limit of 1 MiB"
+    );
+    if let (Some(before), Some(after)) = (before, support::peak_resident()) {
+        assert!(
+            after < before + 64,
+            "memory went from {before} MiB to {after} MiB"
+        );
+    }
+}
+
+#[test]
+fn pdf_flate_window_retry() {
+    // Raw deflate whose first code copies from before the start, which the
+    // inflate retries over 32 KiB of zeros, under a limit smaller than that.
+    let (mut out, mut held, mut bits) = (Vec::new(), 0u64, 0u32);
+    let mut push = |value: u64, width: u32| {
+        held |= value << bits;
+        bits += width;
+        while bits >= 8 {
+            out.push(held as u8);
+            held >>= 8;
+            bits -= 8;
+        }
+    };
+    // The last block, fixed codes; length 3 is code 257, 0000001, reversed.
+    push(1, 1);
+    push(1, 2);
+    push(0x40, 7);
+    // Distance 1, code 0 in five bits.
+    push(0, 5);
+    // End of block, and padding.
+    push(0, 7);
+    push(0, 7);
+    let pdf = pdf_holding("/Filter /FlateDecode", b"\n", &out);
+    assert_eq!(
+        decoded_under(pdf, &out, 16 << 10),
+        Ok(true),
+        "three bytes did not decode under a limit of 16 KiB"
+    );
 }
