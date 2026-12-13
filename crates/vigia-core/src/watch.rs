@@ -55,6 +55,9 @@ pub struct Tick {
     pub paths: Vec<String>,
     /// How many paths this burst evicted to stay within [`HISTORY_PATHS`].
     pub dropped: u32,
+    /// Whether an entry was created, removed, renamed or had its metadata changed
+    /// since the last tick.
+    pub entries_moved: bool,
 }
 
 impl Tick {
@@ -110,6 +113,8 @@ struct Accepted {
     relevant: bool,
     /// Where the view should move, if this event said.
     newest: Option<String>,
+    /// It named something in the worktree outside `.git`.
+    in_tree: bool,
 }
 
 /// Counters, so I1 can be asserted rather than believed.
@@ -246,6 +251,9 @@ pub struct Watcher<'repo> {
     /// Set by anything that changes the rules, and cleared once a stack is built
     /// from them.
     stack_stale: bool,
+    /// An entry in the worktree was created, removed, renamed or had its
+    /// metadata changed since the last tick.
+    entries_moved: bool,
     /// When the rules were last refreshed. See [`RULES_EVERY`].
     refreshed_at: Option<Instant>,
     /// Unused. Keeps `Watcher<'repo>` source-compatible.
@@ -389,6 +397,7 @@ impl<'repo> Watcher<'repo> {
             rule_files,
             rule_prints,
             stack_stale: false,
+            entries_moved: false,
             refreshed_at: None,
             _worktree: PhantomData,
             roots,
@@ -592,6 +601,7 @@ impl<'repo> Watcher<'repo> {
                 coalesced_for: started.elapsed(),
                 paths,
                 dropped,
+                entries_moved: std::mem::take(&mut self.entries_moved),
             });
         }
     }
@@ -633,6 +643,14 @@ impl<'repo> Watcher<'repo> {
             self.stats.filtered += 1;
             return Some(Accepted::default());
         }
+        let moved = matches!(
+            event.kind,
+            EventKind::Create(_)
+                | EventKind::Remove(_)
+                | EventKind::Modify(
+                    notify::event::ModifyKind::Name(_) | notify::event::ModifyKind::Metadata(_)
+                )
+        );
 
         // An ignored or hidden `.gitattributes` is not one git reads here.
         if self.store_deferred
@@ -649,6 +667,7 @@ impl<'repo> Watcher<'repo> {
         }
 
         let accepted = accept_paths(&event.paths, |path| self.relative(path));
+        self.entries_moved |= moved && accepted.in_tree;
         if !accepted.relevant {
             self.stats.filtered += 1;
         }
@@ -1042,6 +1061,7 @@ fn accept_paths<'p>(
             continue;
         };
         accepted.relevant = true;
+        accepted.in_tree |= rela != Path::new(".git");
         // Relevant, because a directory made after the watch was armed is seen
         // only through its own event. Never the newest: Windows reports the
         // parent after a save inside it, and no row is a directory.
@@ -1236,6 +1256,50 @@ mod tests {
         assert!(!tmp.relevant, "the store's download directory ticked");
         let itself = watcher.accept(created(git)).expect("not a stop");
         assert!(!itself.relevant, "the git dir's own event ticked");
+    }
+
+    #[test]
+    fn entries_moved() {
+        let (_base, tree) = fresh_repo("entries-moved");
+        let repo = gix::open(&tree).expect("open");
+        let mut watcher = watch_with(&tree, &repo, |backend, path, mode| {
+            backend.watch(path, mode)
+        });
+        let event =
+            |kind| Message::Event(Box::new(notify::Event::new(kind).add_path(tree.join("f"))));
+        let data = EventKind::Modify(notify::event::ModifyKind::Data(
+            notify::event::DataChange::Content,
+        ));
+        watcher.accept(event(data)).expect("not a stop");
+        assert!(!watcher.entries_moved, "a write counts as an entry moving");
+        let moves = [
+            EventKind::Create(notify::event::CreateKind::File),
+            EventKind::Remove(notify::event::RemoveKind::File),
+            EventKind::Modify(notify::event::ModifyKind::Name(
+                notify::event::RenameMode::Both,
+            )),
+            EventKind::Modify(notify::event::ModifyKind::Metadata(
+                notify::event::MetadataKind::Permissions,
+            )),
+        ];
+        for kind in moves {
+            watcher.entries_moved = false;
+            watcher.accept(event(kind)).expect("not a stop");
+            assert!(
+                watcher.entries_moved,
+                "{kind:?} does not count as an entry moving"
+            );
+        }
+        watcher.entries_moved = false;
+        let lock = Message::Event(Box::new(
+            notify::Event::new(EventKind::Create(notify::event::CreateKind::File))
+                .add_path(tree.join(".git").join("index.lock")),
+        ));
+        watcher.accept(lock).expect("not a stop");
+        assert!(
+            !watcher.entries_moved,
+            "git's own lock file counts as an entry moving"
+        );
     }
 
     /// The same burst in the worktree, which already holds: `a`'s event alone

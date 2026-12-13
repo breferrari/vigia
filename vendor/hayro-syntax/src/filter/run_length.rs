@@ -29,7 +29,7 @@ pub(crate) fn decode(data: &[u8]) -> Option<Vec<u8>> {
                 if !crate::limit::room(&mut decoded, length) {
                     return None;
                 }
-                decoded.extend(core::iter::repeat_n(byte, length));
+                decoded.resize(decoded.len() + length, byte);
             }
         }
     }
@@ -48,5 +48,11 @@ mod tests {
             decode(&input).unwrap(),
             vec![10, 11, 12, 13, 14, 3, 3, 3, 3]
         );
+    }
+
+    #[test]
+    fn consecutive_maximum_runs() {
+        let output = decode(&[129, 3, 129, 4, 128]).unwrap();
+        assert_eq!(output, [[3; 128], [4; 128]].concat());
     }
 }

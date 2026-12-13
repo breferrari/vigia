@@ -69,6 +69,10 @@ pub struct Worktree {
     /// Whether the last tracked walk found a deletion, which lasts until it is
     /// committed or restored, so the next walk goes straight to tracking.
     deleted: Cell<bool>,
+    /// Why the last walk lists no untracked file, when it had to leave them out.
+    untracked_lost: RefCell<Option<std::sync::Arc<str>>>,
+    /// Whether the next walk tries untracked files again after leaving them out.
+    untracked_retry: Cell<bool>,
     /// LFS files compared with their local object.
     lfs_compares: Cell<u64>,
     /// Stored blobs read to learn whether they are LFS pointers.
@@ -260,6 +264,8 @@ impl Worktree {
             reloads: Cell::new(0),
             status_walks: Cell::new(0),
             deleted: Cell::new(false),
+            untracked_lost: RefCell::new(None),
+            untracked_retry: Cell::new(false),
             lfs_compares: Cell::new(0),
             lfs_blob_reads: Cell::new(0),
             lfs_verdicts: RefCell::new(HashMap::new()),
@@ -531,18 +537,19 @@ impl Worktree {
     /// without it first, sorted as the tracking walk sorts, and again with it only
     /// when a deletion turned up.
     fn unstaged_walk(&self, track_renames: bool) -> Result<Inner> {
+        // No fallback: a stream cannot be taken again once read from. The pane
+        // always tracks renames, so only library callers come this way.
         if !track_renames {
-            return Ok(Inner::Streamed(self.walk(Walk::Streamed)?));
+            return Ok(Inner::Streamed(self.walk(Walk::Streamed, true)?));
         }
         if !self.deleted.get()
-            && let Ok(plain) = Inner::Streamed(self.walk(Walk::Sorted)?).collect::<Result<Vec<_>>>()
+            && let Ok(plain) = self.drained(Walk::Sorted)
             && !plain.iter().any(|c| c.kind == ChangeKind::Removed)
         {
             return Ok(Inner::Collected(plain.into_iter()));
         }
         // Collected rather than streamed costs nothing: tracking buffers the walk.
-        let tracked: Vec<FileChange> =
-            Inner::Streamed(self.walk(Walk::Renames)?).collect::<Result<_>>()?;
+        let tracked = self.drained(Walk::Renames)?;
         // A rename's source is a deletion the plain walk would report as one.
         self.deleted.set(
             tracked
@@ -552,7 +559,36 @@ impl Worktree {
         Ok(Inner::Collected(tracked.into_iter()))
     }
 
-    fn walk(&self, walk: Walk) -> Result<gix::status::index_worktree::Iter> {
+    /// `walk`, drained. A walk that fails is taken again without untracked files,
+    /// so one bad directory entry costs the untracked list rather than the pane.
+    /// `gix` gives the failure no type of its own, so any failure takes that path.
+    fn drained(&self, walk: Walk) -> Result<Vec<FileChange>> {
+        // Until an entry moves, the name that failed the walk is still there, and
+        // a second walk would only fail again.
+        if self.untracked_lost.borrow().is_some() && !self.untracked_retry.replace(false) {
+            return Inner::Streamed(self.walk(walk, false)?).collect();
+        }
+        // A retry asked before this walk is spent by it.
+        self.untracked_retry.set(false);
+        let (changes, lost) =
+            fall_back(|untracked| Inner::Streamed(self.walk(walk, untracked)?).collect());
+        *self.untracked_lost.borrow_mut() = lost;
+        changes
+    }
+
+    /// Let the next walk try untracked files again, after an entry moved or had
+    /// its metadata changed.
+    pub fn retry_untracked(&self) {
+        self.untracked_retry.set(true);
+    }
+
+    /// Why the last walk listed no untracked file, when it had to leave them out.
+    #[must_use]
+    pub fn untracked_lost(&self) -> Option<std::sync::Arc<str>> {
+        self.untracked_lost.borrow().clone()
+    }
+
+    fn walk(&self, walk: Walk, untracked: bool) -> Result<gix::status::index_worktree::Iter> {
         use gix::status::plumbing::index_as_worktree_with_renames::Sorting;
         self.status_walks.update(|n| n + 1);
         self.status
@@ -561,7 +597,11 @@ impl Worktree {
             .map_err(|e| Error::Status(Box::new(e)))?
             // Collapsed would report a changed directory as one entry. A
             // monitor has to name the file that changed.
-            .untracked_files(gix::status::UntrackedFiles::Files)
+            .untracked_files(if untracked {
+                gix::status::UntrackedFiles::Files
+            } else {
+                gix::status::UntrackedFiles::None
+            })
             .index_worktree_options_mut(|options| {
                 options.sorting = (walk == Walk::Sorted).then_some(Sorting::ByPathCaseSensitive);
             })
@@ -2414,6 +2454,20 @@ pub struct Changes<'h> {
     hidden: usize,
 }
 
+/// `walk(true)`, or `walk(false)` and why when the first fails. A second failure
+/// is the walk's error: the repository itself is broken.
+fn fall_back<T>(
+    mut walk: impl FnMut(bool) -> Result<T>,
+) -> (Result<T>, Option<std::sync::Arc<str>>) {
+    match walk(true) {
+        Ok(found) => (Ok(found), None),
+        Err(failed) => match walk(false) {
+            Ok(found) => (Ok(found), Some(failed.to_string().into())),
+            Err(again) => (Err(again), None),
+        },
+    }
+}
+
 /// Which status walk to take over the working tree.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Walk {
@@ -2952,6 +3006,55 @@ pub fn indexed_extensions(root: &Path, per_extension: usize) -> Vec<Indexed> {
 
 #[cfg(test)]
 mod tests {
+    fn failing(why: &str) -> crate::Error {
+        crate::Error::Status(why.into())
+    }
+
+    #[test]
+    fn fall_back_clean() {
+        let mut asked = Vec::new();
+        let (found, lost) = super::fall_back(|untracked| {
+            asked.push(untracked);
+            Ok(1)
+        });
+        assert_eq!((found.ok(), lost, asked), (Some(1), None, vec![true]));
+    }
+
+    #[test]
+    fn fall_back_untracked() {
+        let mut asked = Vec::new();
+        let (found, lost) = super::fall_back(|untracked| {
+            asked.push(untracked);
+            if untracked {
+                Err(failing("bad name"))
+            } else {
+                Ok(1)
+            }
+        });
+        assert_eq!(
+            found.ok(),
+            Some(1),
+            "the walk without untracked files is not taken"
+        );
+        assert_eq!(asked, [true, false]);
+        assert!(
+            lost.is_some_and(|why| why.contains("bad name")),
+            "the reason is lost"
+        );
+    }
+
+    #[test]
+    fn fall_back_broken() {
+        let (found, lost) = super::fall_back::<u8>(|untracked| {
+            Err(failing(if untracked { "first" } else { "second" }))
+        });
+        assert!(
+            found.is_err_and(|e| e.to_string().contains("second")),
+            "a repository that fails both walks is papered over"
+        );
+        assert_eq!(lost, None);
+    }
+
     use super::{COMPARE_CHUNK, Swapped, Walked, git_separators, same_readers};
 
     #[test]

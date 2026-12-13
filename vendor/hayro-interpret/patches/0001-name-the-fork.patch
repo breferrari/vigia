@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 796bc4f..ee72409 100644
+index 6be4733..eefda1f 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -9,10 +9,11 @@
@@ -12,7 +12,7 @@ index 796bc4f..ee72409 100644
  rust-version = "1.92"
 -name = "hayro-interpret"
 +name = "vigia-hayro-interpret"
- version = "0.8.0"
+ version = "0.10.0"
  authors = ["Laurenz Stampfl <laurenz.stampfl@gmail.com>"]
  build = false
 @@ -21,10 +22,16 @@ autobins = false
@@ -20,7 +20,7 @@ index 796bc4f..ee72409 100644
  autotests = false
  autobenches = false
 -description = "A crate for interpreting PDF files."
-+description = "hayro-interpret 0.8.0 with the patches vigia ships, until upstream releases them. Use hayro-interpret instead."
++description = "hayro-interpret 0.10.0 with the patches vigia ships, until upstream releases them. Use hayro-interpret instead."
 +documentation = "https://docs.rs/vigia-hayro-interpret"
  readme = "README.md"
 +exclude = [
@@ -34,12 +34,23 @@ index 796bc4f..ee72409 100644
  resolver = "2"
  
  [features]
-@@ -59,7 +66,9 @@ version = "0.1.0"
+@@ -55,7 +62,9 @@ version = "0.1.2"
+ default-features = false
+ 
+ [dependencies.hayro-font]
+-version = "0.6.0"
++version = "=0.6.0"
++path = "../hayro-font"
++package = "vigia-hayro-font"
+ default-features = false
+ 
+ [dependencies.hayro-postscript]
+@@ -63,7 +72,9 @@ version = "0.2.0"
  default-features = false
  
  [dependencies.hayro-syntax]
--version = "0.8.0"
-+version = "=0.8.0"
+-version = "0.10.0"
++version = "=0.10.0"
 +path = "../hayro-syntax"
 +package = "vigia-hayro-syntax"
  features = [

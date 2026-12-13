@@ -1514,3 +1514,86 @@ fn svg_switch_disarms_settle() {
         "the SVG switch dropped the spans and kept their deadline"
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn illformed_untracked() {
+    use std::os::windows::ffi::OsStringExt;
+    let scratch = Scratch::new("frame-illformed-untracked");
+    scratch.write("kept.rs", "one\n");
+    scratch.commit_all("one");
+    scratch.write("kept.rs", "one\ntwo\n");
+    let bad = std::ffi::OsString::from_wide(&[0x61, 0xD800, 0x2E, 0x72, 0x73]);
+    std::fs::write(scratch.root().join(&bad), "x\n").expect("create");
+
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    // The bad name's own creation is an entry moving, so the watch asks for a
+    // retry before the walk that first fails.
+    worktree.retry_untracked();
+    let before = worktree.status_walks();
+    frame
+        .advance()
+        .expect("one bad name takes the whole frame down");
+    assert_eq!(
+        frame
+            .files()
+            .iter()
+            .map(|c| c.path.as_str())
+            .collect::<Vec<_>>(),
+        ["kept.rs"],
+        "the tracked edit is not listed alone"
+    );
+    assert!(
+        worktree.untracked_lost().is_some(),
+        "nothing says untracked files were left out"
+    );
+    assert_eq!(
+        worktree.status_walks() - before,
+        2,
+        "the failing frame walks twice"
+    );
+
+    let before = worktree.status_walks();
+    frame.advance().expect("advance");
+    assert_eq!(
+        worktree.status_walks() - before,
+        1,
+        "a frame with no entry moved walks the failing walk again"
+    );
+    assert!(
+        worktree.untracked_lost().is_some(),
+        "the alert's cause is dropped"
+    );
+
+    std::fs::remove_file(scratch.root().join(&bad)).expect("remove");
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert_eq!(
+        worktree.untracked_lost(),
+        None,
+        "a clean walk does not clear it"
+    );
+}
+
+#[test]
+fn broken_index() {
+    let scratch = Scratch::new("frame-broken-index");
+    scratch.write("kept.rs", "one\n");
+    scratch.commit_all("one");
+    scratch.write("kept.rs", "one\ntwo\n");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    std::fs::write(scratch.root().join(".git/index"), b"DIRC not an index")
+        .expect("break the index");
+
+    assert!(
+        frame.advance().is_err(),
+        "a broken index reads as a clean walk"
+    );
+    assert_eq!(
+        worktree.untracked_lost(),
+        None,
+        "a broken index is blamed on untracked files"
+    );
+}
