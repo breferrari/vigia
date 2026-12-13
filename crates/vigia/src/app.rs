@@ -7,7 +7,7 @@ use vigia_core::{Counted, Frame, Highlighter, History, Note, Reading, Result, Sa
 
 use crate::input::{Action, Pointing};
 use crate::memory;
-use crate::menu::{Caret, Menu, ROWS, Row, Settings};
+use crate::menu::{Caret, Menu, PROTOCOLS, Row, Settings, TABS};
 use crate::notes::NoteBox;
 use crate::positions::{self, Places, Positions};
 use crate::render::{Body, Chrome, Mode, NoteCount};
@@ -115,13 +115,34 @@ pub enum Voice {
     Alert,
 }
 
-/// What pressing the row at `at` asks for, or `None` where the caret cannot sit.
-fn flips(at: usize) -> Option<Action> {
-    match ROWS.get(at)? {
+/// What pressing a toggle or the reset asks for. The value rows are the app's own.
+fn flips(row: Row) -> Option<Action> {
+    match row {
         Row::Toggle(setting) => Some(setting.action()),
         Row::Reset => Some(Action::MenuReset),
-        Row::Gap | Row::Rule => None,
+        Row::Protocol | Row::Updates => None,
     }
+}
+
+/// The protocol and update values as the environment sets them.
+fn menu_env() -> (usize, bool, bool, bool) {
+    let pictures = std::env::var("VIGIA_PICTURES")
+        .ok()
+        .map(|v| v.trim().to_lowercase());
+    let protocol = pictures.as_deref().and_then(|v| {
+        PROTOCOLS
+            .iter()
+            .position(|w| *w == v || (v == "halfblocks" && *w == "blocks"))
+    });
+    let update = std::env::var("VIGIA_UPDATE")
+        .ok()
+        .map(|v| v.trim().to_lowercase());
+    (
+        protocol.unwrap_or(0),
+        protocol.is_some(),
+        update.as_deref() != Some("off"),
+        update.is_some(),
+    )
 }
 
 /// The shell's state.
@@ -155,6 +176,10 @@ pub struct App {
     /// Whether a flip is written back into the reader's own file. `SPEC.md` §11.2
     /// B22, and the one setting that is about the file rather than about the pane.
     persist: bool,
+    /// The picture protocol row, in memory only.
+    protocol: usize,
+    /// The update row, in memory only.
+    updates: bool,
     /// Whether the reader has asked for the list beside the diff. What the pane
     /// can give is [`Body::rail`].
     rail: bool,
@@ -281,6 +306,8 @@ impl Default for App {
             // OSC 8 degrades silently, so it costs nothing where unsupported.
             links: true,
             persist: false,
+            protocol: menu_env().0,
+            updates: menu_env().2,
             staged_files: 0,
             sheet: None,
             sheet_pages: 1,
@@ -663,7 +690,7 @@ impl App {
 
     /// Every toggle the config menu draws, as the pane stands.
     #[must_use]
-    pub const fn settings(&self) -> Settings {
+    pub fn settings(&self) -> Settings {
         Settings {
             follow: self.following,
             rail: self.rail,
@@ -675,6 +702,10 @@ impl App {
             icons: self.icons,
             links: self.links,
             persist: self.persist,
+            protocol: self.protocol,
+            protocol_env: menu_env().1,
+            updates: self.updates,
+            updates_env: menu_env().3,
         }
     }
 
@@ -778,9 +809,37 @@ impl App {
 
     /// The row a click `offset` rows down the drawn window landed on.
     fn menu_at(&self, offset: usize) -> Option<usize> {
-        let top = self.menu?.window(self.menu_rows);
-        (offset < self.menu_rows && ROWS.get(top + offset).is_some_and(|row| row.selectable()))
+        let caret = self.menu?;
+        let top = caret.window(self.menu_rows);
+        (offset < self.menu_rows && crate::menu::rows(caret.tab).get(top + offset).is_some())
             .then_some(top + offset)
+    }
+
+    /// Press the row the caret is on.
+    fn press_menu(&mut self, frame: &mut Frame, height: usize) -> Result<bool> {
+        self.change_menu(1, frame, height)
+    }
+
+    /// Change the caret's row: a value steps `by`, a toggle flips either way.
+    fn change_menu(&mut self, by: isize, frame: &mut Frame, height: usize) -> Result<bool> {
+        let Some(caret) = self.menu else {
+            return Ok(true);
+        };
+        let Some(row) = crate::menu::rows(caret.tab).get(caret.at).copied() else {
+            return Ok(true);
+        };
+        match row {
+            Row::Protocol if !menu_env().1 => {
+                self.protocol =
+                    (self.protocol + PROTOCOLS.len()).wrapping_add_signed(by) % PROTOCOLS.len();
+            }
+            Row::Updates if !menu_env().3 => self.updates = !self.updates,
+            _ => {}
+        }
+        match flips(row) {
+            Some(action) => self.apply(action, frame, height),
+            None => Ok(true),
+        }
     }
 
     /// The row the pane is standing on, where the list opens, or `None` where the
@@ -1021,6 +1080,12 @@ impl App {
                 self.icons = icons;
                 self.links = links;
                 self.persist = persist;
+                if !menu_env().1 {
+                    self.protocol = 0;
+                }
+                if !menu_env().3 {
+                    self.updates = true;
+                }
                 // The one that changes what the frame walks, so it goes through the
                 // arm that walks it and can fail.
                 if self.staged != staged {
@@ -1045,9 +1110,27 @@ impl App {
                 // drawn, which is `sheet_pages`' rule one overlay over.
                 self.settle_menu();
             }
-            Action::MenuFlip => {
-                if let Some(action) = self.menu.and_then(|caret| flips(caret.at)) {
-                    return self.apply(action, frame, height);
+            Action::MenuFlip => return self.press_menu(frame, height),
+            Action::MenuChange(by) => {
+                // Reset is an act, not a value: the arrows leave it alone.
+                let reset = self
+                    .menu
+                    .and_then(|caret| crate::menu::rows(caret.tab).get(caret.at).copied())
+                    == Some(Row::Reset);
+                if !reset {
+                    return self.change_menu(by, frame, height);
+                }
+            }
+            Action::MenuTab(by) => {
+                if let Some(caret) = self.menu {
+                    let to =
+                        caret.tab.wrapping_add_signed(by).wrapping_add(TABS.len()) % TABS.len();
+                    self.menu = Some(caret.tabbed(to));
+                }
+            }
+            Action::MenuTabTo(to) => {
+                if let Some(caret) = self.menu {
+                    self.menu = Some(caret.tabbed(to));
                 }
             }
             // One overlay at a time, which is B22's rule, so opening this puts the
@@ -1115,9 +1198,7 @@ impl App {
                     // it, but settling here is what keeps that a fact rather than an
                     // unstated invariant `MenuMove` happens to maintain alone.
                     self.settle_menu();
-                    if let Some(action) = flips(at) {
-                        return self.apply(action, frame, height);
-                    }
+                    return self.press_menu(frame, height);
                 }
             }
             Action::Scroll(rows) => {

@@ -61,7 +61,7 @@ pub use input::{
     drag_action, hover_after, patience, repainted, scroll_mark, selection_after, settled,
 };
 pub use menu::{
-    Caret, Menu, MenuRoute, OFF, ON, RESET, ROWS, SETTINGS, STATE_WIDTH, Setting, Settings,
+    Caret, Menu, MenuRoute, OFF, ON, RESET, SETTINGS, STATE_WIDTH, Setting, Settings, TABS,
     menu_route,
 };
 pub use motion::{
@@ -762,6 +762,18 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                             }
                             MenuRoute::Row(offset) => {
                                 shell.flip_menu(Action::MenuRow(offset), &mut frame, &worktree);
+                                continue;
+                            }
+                            MenuRoute::Tab(by) => {
+                                shell.apply_menu(Action::MenuTab(by), &mut frame, &worktree);
+                                continue;
+                            }
+                            MenuRoute::TabTo(to) => {
+                                shell.apply_menu(Action::MenuTabTo(to), &mut frame, &worktree);
+                                continue;
+                            }
+                            MenuRoute::Change(by) => {
+                                shell.flip_menu(Action::MenuChange(by), &mut frame, &worktree);
                                 continue;
                             }
                             MenuRoute::Close => {
