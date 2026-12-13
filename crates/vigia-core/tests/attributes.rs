@@ -720,3 +720,105 @@ fn dest_diff_keeps_text() {
         "git draws this rename as text and the working tree called it binary"
     );
 }
+
+/// Whether git calls the change to `path` binary, and whether the pane does.
+fn binary_both(scratch: &Scratch, path: &str) -> (bool, bool) {
+    let git = scratch.git_numstat(path) == Numstat::Binary;
+    let worktree = scratch.worktree();
+    let change = changes_sorted(&worktree)
+        .into_iter()
+        .find(|c| c.path == path)
+        .expect("listed");
+    let pane = worktree.diff(&change).expect("diff").binary;
+    assert_eq!(
+        worktree.measure(&change).expect("measure").binary,
+        pane,
+        "the height and the diff disagree on {path}"
+    );
+    (git, pane)
+}
+
+/// A file with a NUL under `attributes`, changed, with `config` set in the
+/// repository's own config.
+fn driver_case(name: &str, attributes: &str, config: &[(&str, &str)], nul: bool) -> Scratch {
+    let scratch = Scratch::new(name);
+    let body = |tail: &str| {
+        let mut bytes = numbered_lines(6).into_bytes();
+        if nul {
+            bytes.extend_from_slice(b"a\x00b\n");
+        }
+        bytes.extend_from_slice(tail.as_bytes());
+        bytes
+    };
+    scratch.write(".gitattributes", attributes);
+    scratch.write("f.dat", body("one\n"));
+    for (key, value) in config {
+        scratch.git(&["config", key, value]);
+    }
+    scratch.commit_all("initial");
+    scratch.write("f.dat", body("two\n"));
+    scratch
+}
+
+/// A driver with no `binary` setting leaves the bytes to decide, as git does.
+#[test]
+fn driver_bytes_decide() {
+    let scratch = driver_case("attr-driver-bytes", "*.dat diff=foo\n", &[], true);
+    let (git, pane) = binary_both(&scratch, "f.dat");
+    assert!(git, "the fixture is wrong: git did not call it binary");
+    assert!(
+        pane,
+        "git calls a NUL file under an unconfigured driver binary"
+    );
+}
+
+/// A driver whose `binary` is true makes text binary.
+#[test]
+fn driver_binary_true() {
+    let scratch = driver_case(
+        "attr-driver-true",
+        "*.dat diff=foo\n",
+        &[("diff.foo.binary", "true")],
+        false,
+    );
+    let (git, pane) = binary_both(&scratch, "f.dat");
+    assert!(git, "the fixture is wrong: git did not call it binary");
+    assert!(pane, "git calls text under `diff.foo.binary = true` binary");
+}
+
+/// A driver whose `binary` is false makes a NUL file text.
+#[test]
+fn driver_binary_false() {
+    let scratch = driver_case(
+        "attr-driver-false",
+        "*.dat diff=foo\n",
+        &[("diff.foo.binary", "false")],
+        true,
+    );
+    let (git, pane) = binary_both(&scratch, "f.dat");
+    assert!(!git, "the fixture is wrong: git called it binary");
+    assert!(
+        !pane,
+        "git calls a NUL file under `diff.foo.binary = false` text"
+    );
+}
+
+/// A driver with a `textconv` is text, as `git diff` draws its converted text;
+/// the pane diffs the raw bytes. Numstat does not convert, so the patch is
+/// what is compared.
+#[test]
+fn driver_textconv_text() {
+    let scratch = driver_case(
+        "attr-driver-textconv",
+        "*.dat diff=foo\n",
+        &[("diff.foo.textconv", "cat")],
+        true,
+    );
+    let patch = scratch.git(&["diff", "--", "f.dat"]);
+    assert!(
+        patch.contains("@@") && !patch.contains("Binary files"),
+        "the fixture is wrong: git did not draw text: {patch}"
+    );
+    let (_, pane) = binary_both(&scratch, "f.dat");
+    assert!(!pane, "git draws a textconv driver's change as text");
+}

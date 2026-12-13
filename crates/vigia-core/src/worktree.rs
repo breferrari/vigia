@@ -2067,15 +2067,43 @@ impl Worktree {
         if cleaned && pointer && !change.maybe_symlink {
             return Ok(Text::BINARY);
         }
-        let after = verdict(diff, &change.path);
+        let after = self.verdict(diff, &change.path);
         let before = match change.kind.source() {
             Some(source) => {
                 let (from, _) = self.with_filter(|filter| filter.diff_attribute(source))?;
-                verdict(from, source)
+                self.verdict(from, source)
             }
             None => after,
         };
         Ok(Text { before, after })
+    }
+
+    /// What one path's `diff` attribute says about its side: as text, never as
+    /// text, or nothing, which leaves it to the bytes.
+    fn verdict(&self, diff: Option<crate::filter::Diff>, path: &str) -> Option<bool> {
+        use crate::filter::Diff;
+        match diff? {
+            Diff::Unset => Some(false),
+            Diff::Set => Some(true),
+            // No textconv runs here, so a PDF's driver would diff its bytes.
+            Diff::Driver(_) if picture::pdf_path(path) => None,
+            Diff::Driver(name) => self.driver_text(&name),
+        }
+    }
+
+    /// What git makes of a side under the diff driver `name`: its `binary`
+    /// setting when it has one, text when it converts the side to text, and
+    /// otherwise the bytes decide, as for a built-in or unconfigured driver.
+    fn driver_text(&self, name: &str) -> Option<bool> {
+        let repo = self.repo();
+        let config = repo.config_snapshot();
+        if let Some(binary) = config.boolean(format!("diff.{name}.binary").as_str()) {
+            return Some(!binary);
+        }
+        // `git diff` draws the converted text; this diffs the raw bytes as text.
+        config
+            .string(format!("diff.{name}.textconv").as_str())
+            .map(|_| true)
     }
 
     /// Run `f` on the filter, building it on first use.
@@ -2860,20 +2888,6 @@ pub fn indexed_extensions(root: &Path, per_extension: usize) -> Vec<Indexed> {
             .then_with(|| left.extension.cmp(&right.extension))
     });
     ranked
-}
-
-/// What one path's `diff` attribute says about its side: as text, never as text,
-/// or nothing.
-fn verdict(diff: Option<crate::filter::Diff>, path: &str) -> Option<bool> {
-    use crate::filter::Diff;
-    match diff {
-        None => None,
-        Some(Diff::Unset) => Some(false),
-        Some(Diff::Set) => Some(true),
-        // No textconv runs here, so a PDF's driver would diff its bytes.
-        Some(Diff::Driver) if picture::pdf_path(path) => None,
-        Some(Diff::Driver) => Some(true),
-    }
 }
 
 #[cfg(test)]
