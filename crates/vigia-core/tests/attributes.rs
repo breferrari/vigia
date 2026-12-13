@@ -843,3 +843,46 @@ fn textconv_over_binary() {
         "git draws a textconv driver's change as text whatever its binary"
     );
 }
+
+/// Git for Windows' system `gitattributes` reaches the pane, as it reaches git.
+/// A NUL file reads as text only through the system rule's driver, so the
+/// pane's verdict shows whether it read the file. The driver's own tool is not
+/// run: `astextplain` refuses a file that is not a document.
+#[cfg(windows)]
+#[test]
+fn system_attributes() {
+    let scratch = Scratch::new("attr-system");
+    let found = ["doc", "docx", "rtf"].into_iter().find_map(|extension| {
+        let path = format!("f.{extension}");
+        let said = scratch.git(&["check-attr", "diff", "--", &path]);
+        let driver = said.trim().rsplit(": ").next()?.to_owned();
+        (!["unspecified", "set", "unset"].contains(&driver.as_str())).then_some((path, driver))
+    });
+    let Some((path, driver)) = found else {
+        eprintln!("system attributes: skipped, git gives no driver to doc, docx or rtf");
+        return;
+    };
+    let key = format!("diff.{driver}.textconv");
+    let textconv = scratch.git_may_fail(&["config", &key]);
+    if textconv.trim().is_empty() {
+        eprintln!("system attributes: skipped, {path} has diff={driver} and no {key}");
+        return;
+    }
+    scratch.write(&path, b"a\x00b\none\n");
+    scratch.commit_all("initial");
+    scratch.write(&path, b"a\x00b\ntwo\n");
+    let worktree = scratch.worktree();
+    let change = changes_sorted(&worktree)
+        .into_iter()
+        .find(|c| c.path == path)
+        .expect("listed");
+    let pane = worktree.diff(&change).expect("diff").binary;
+    eprintln!(
+        "system attributes: {path} has diff={driver}, {key} = {}; pane binary {pane}",
+        textconv.trim()
+    );
+    assert!(
+        !pane,
+        "git's system rule gives {path} diff={driver} with a textconv, so git draws it as text; the pane did not read the rule"
+    );
+}
