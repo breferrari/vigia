@@ -4,6 +4,7 @@ members = ["crates/vigia-core", "crates/vigia", "xtask"]
 # Forks, not members: each `vendor/*/PATCHES.md` says what changed.
 exclude = [
     "vendor/hayro",
+    "vendor/hayro-font",
     "vendor/hayro-interpret",
     "vendor/hayro-syntax",
     "vendor/syntect",
@@ -84,8 +85,8 @@ resvg = { version = "0.48.1", default-features = false, features = ["raster-imag
 # An SVG root's size for the size line, without parsing the document.
 svgtypes = "0.16.1"
 # Forks: see `vendor/hayro-syntax/PATCHES.md`.
-hayro = { package = "vigia-hayro", version = "=0.8.0", path = "vendor/hayro" }
-hayro-syntax = { package = "vigia-hayro-syntax", version = "=0.8.0", path = "vendor/hayro-syntax" }
+hayro = { package = "vigia-hayro", version = "=0.10.0", path = "vendor/hayro" }
+hayro-syntax = { package = "vigia-hayro-syntax", version = "=0.10.0", path = "vendor/hayro-syntax" }
 # The requirement `usvg` declares, so the two resolve to one copy.
 skrifa = { version = "0.44", default-features = false, features = ["std"] }
 # Effects over the drawn buffer, for §5.3's *a change may be drawn arriving*.

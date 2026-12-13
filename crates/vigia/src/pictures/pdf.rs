@@ -45,7 +45,7 @@ fn open_pdf(source: &Option<Source>) -> Option<Option<hayro::hayro_syntax::Pdf>>
 enum Met<'a, 'b> {
     Name(&'b [u8]),
     /// An object met before, by its number.
-    Again(i32, i32),
+    Again(u32, i32),
     Leaf(&'b hayro::hayro_syntax::object::Object<'a>),
     Stream(&'b hayro::hayro_syntax::object::Stream<'a>),
 }
@@ -57,7 +57,7 @@ enum Met<'a, 'b> {
 fn walk<'a>(
     value: hayro::hayro_syntax::object::MaybeRef<hayro::hayro_syntax::object::Object<'a>>,
     xref: &'a hayro::hayro_syntax::xref::XRef,
-    seen: &mut HashSet<(i32, i32)>,
+    seen: &mut HashSet<(u32, i32)>,
     cap: usize,
     meet: &mut dyn FnMut(Met<'a, '_>) -> Option<()>,
 ) -> Option<()> {
@@ -187,7 +187,7 @@ fn image_size(stream: &hayro::hayro_syntax::object::Stream<'_>) -> Option<(u32, 
 /// object an earlier page reached, in `seen`, counts by its number alone.
 fn page_print(
     page: &hayro::hayro_syntax::page::Page<'_>,
-    seen: &mut HashSet<(i32, i32)>,
+    seen: &mut HashSet<(u32, i32)>,
 ) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
