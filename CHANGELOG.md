@@ -4,6 +4,39 @@ Every released version of `vigia`, newest first. The date is the day the release
 
 Each version lists the pull requests labelled `release`, one line each: what the pane shows or does, a key or gesture, a theme, installation, or the MCP tools. Internal work such as CI, tests and documentation is not listed.
 
+## [1.3.0] - 2026-12-13
+
+vigia 1.3.0 adds how pictures are drawn and the update check to the `m` menu, and keeps the menu and the config file in step. The menu groups its settings under five tabs and saves each change as you make it, and an edit you save to the file yourself is applied at once.
+
+The pane also agrees with git in more places, and stays up where it used to go blank. A moved and edited file pairs with the file git would choose, a file that git shows as binary under a diff attribute shows as binary, and a file whose name is not valid UTF-8 shows its own diff. A folder that cannot be entered no longer empties the pane, and a file rewritten with its modification time kept is diffed again.
+
+Building vigia from source now needs Rust 1.100 or newer.
+
+- The config menu groups its settings under five tabs, and arrows step a setting's value.
+- The config menu saves every change to the config file at once, and the picture protocol and update check rows are kept there too.
+- An edit you save to the config file while vigia is open is applied at once, the `hide` pattern included.
+- An alert shown while another message is on the footer is no longer lost, and a key press is still answered at once.
+- A moved and edited file now pairs with the file git would choose, in the live view and in a single commit.
+- A folder that cannot be entered no longer empties the pane; everything outside it still shows, and an alert names the folder.
+- On Windows, a file rewritten with its modification time put back is diffed again.
+- On Windows, an untracked file whose name is not valid UTF-16 no longer crashes the pane; its tracked changes still show, and an alert says untracked files are not listed.
+- Changed PDF pages draw with hayro 0.10's rendering fixes.
+- A changed file whose name is not valid UTF-8 now shows its own diff instead of every line removed.
+- On Linux and macOS, a file rewritten by a tool that keeps its modification time (cp -p, rsync -t, touch -r) now shows its new diff instead of the old one.
+- A file under a diff driver that sets no binary option, such as diff=python or a name with no config, now shows as binary when its bytes are, as git shows it.
+- A binary file moved onto a path whose .gitattributes sets diff now shows as binary, as git shows it, and a file whose old path sets diff no longer turns binary when it moves.
+- The staged count beside an empty pane no longer shows a folder of moved, edited images as twice its size.
+- A path re-added with `git add -N` shows as a staged deletion, as git shows it.
+- A file that only a symlinked .gitignore ignores is listed, since git does not follow that link.
+- After an agent deletes or moves many files at once, the pane settles in a couple of redraws instead of one per few dozen files.
+- An idle pane no longer redraws every two seconds after more than 32 files are deleted whose old contents the repository cannot read.
+- Highlights COBOL, CUE, Caddyfile and JCL, and colours async and await in Rust as keywords.
+- When an agent moves or regenerates many files at once, the pane no longer redraws slowly for a minute or more afterwards.
+- A file renamed from a path marked -diff in .gitattributes now shows as binary, as git shows it.
+- On macOS and Linux, a paste into the pane no longer runs as commands, and a paste into a note goes in whole, line breaks included.
+- Building vigia from source now needs Rust 1.100 or newer.
+- Updates the JSON library behind the agent connection and the update check past three reported security issues (RUSTSEC-2026-0649, -0650, -0659).
+
 ## [1.2.3] - 2026-10-26
 
 - An agent asks you in its own session, and only when a note is unclear. It no longer asks under the note, where you cannot answer.
