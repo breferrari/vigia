@@ -121,8 +121,6 @@ pub struct Worktree {
     count_unweighed: Cell<bool>,
     /// How many times the size cache was emptied to make room.
     size_clears: Cell<u64>,
-    /// The walk state a count swaps out, so it neither leaks into the frame's
-    /// nor takes from it.
     walked: Walked,
 }
 
@@ -184,6 +182,29 @@ impl Walked {
         pairs_unlisted.swap(&other.pairs_unlisted);
         room_wanted.swap(&other.room_wanted);
         counting.swap(&other.counting);
+    }
+
+    /// Start a frame's walks on `budget`, keeping the collections' room.
+    /// Destructured whole for `swap`'s reason; whether a count is walking is
+    /// not the frame's to reset.
+    fn renew(&self, budget: u64) {
+        let Self {
+            pair_budget,
+            unscored,
+            rest,
+            walk_sides,
+            sides_left,
+            pairs_unlisted,
+            room_wanted,
+            counting: _,
+        } = self;
+        pair_budget.set(budget);
+        unscored.borrow_mut().clear();
+        rest.replace(Some(rename::Rest::default()));
+        walk_sides.borrow_mut().clear();
+        sides_left.set(false);
+        room_wanted.set(false);
+        pairs_unlisted.set(false);
     }
 
     /// Whether this walk left a side or a pair another would weigh.
@@ -588,7 +609,7 @@ impl Worktree {
             self.pairs_scored.get(),
             self.size_clears.get(),
         );
-        // The count's rest starts empty and is dropped, so nothing it hands on is weighed.
+        // Its rest is dropped, so nothing the count hands on is weighed.
         let count = Swapped::new(&self.walked, Walked::new(budget, true));
         let counted = self.count_walk(origin, hide);
         let weighed = self.side_reads.get() > before.0 || self.pairs_scored.get() > before.1;
@@ -1250,15 +1271,7 @@ impl Worktree {
             true
         });
         drop(scores);
-        self.walked
-            .pair_budget
-            .set(self.walk_budget(rename::FRAME_BUDGET));
-        self.walked.unscored.borrow_mut().clear();
-        self.walked.rest.replace(Some(rename::Rest::default()));
-        self.walked.walk_sides.borrow_mut().clear();
-        self.walked.sides_left.set(false);
-        self.walked.room_wanted.set(false);
-        self.walked.pairs_unlisted.set(false);
+        self.walked.renew(self.walk_budget(rename::FRAME_BUDGET));
     }
 
     /// Whether this frame's walks left a side unweighed for want of budget.
