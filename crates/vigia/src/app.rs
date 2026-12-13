@@ -424,6 +424,12 @@ impl App {
         self.flash = Some((message.into(), until, voice));
     }
 
+    /// The message flashed over the footer, without a standing warning in its
+    /// place.
+    pub fn flashed(&self) -> Option<&str> {
+        self.flash.as_ref().map(|(message, _, _)| message.as_str())
+    }
+
     /// When the message on the footer stops being owed the line, if there is one.
     pub fn flash_until(&self) -> Option<Instant> {
         self.flash.as_ref().map(|(_, until, _)| *until)

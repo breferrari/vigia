@@ -99,7 +99,7 @@ pub const FRAMES: &[Frame] = &[
         size: "80x24",
         rows: &[(0, 24)],
         file: "frame-menu.svg",
-        label: "The vigia pane with the config menu open over it: every on and off setting with where it stands, a row to save the settings and a row to reset them.",
+        label: "The vigia pane with the config menu open over it: every setting with where it stands, under the tabs View, Look, Pictures, Notes and App.",
         labels: &[],
     },
     Frame {

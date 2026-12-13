@@ -204,9 +204,9 @@ removed         = #f85149
 
 It is read every time the pane starts. [**Theme**](https://github.com/breferrari/vigia/blob/main/docs/THEME.md) lists every colour you can set.
 
-**Settings** (staged changes, wrapping, the note rows, what the pane opens as) live in `~/.config/vigia/config`. Press `m` in the pane to switch them, and every change you make there is saved to that file. An edit you save to the file yourself is applied at once.
+**Settings** (staged changes, wrapping, the note rows, how pictures are drawn, the update check, what the pane opens as) live in `~/.config/vigia/config`. Press `m` in the pane to switch them, and every change you make there is saved to that file. An edit you save to the file yourself is applied at once.
 
-For a single run, `VIGIA_THEME` and `NO_COLOR` still work, and so do `VIGIA_PICTURES` for how pictures are drawn and `VIGIA_UPDATE=off` for the update check. [**Configuration**](https://github.com/breferrari/vigia/blob/main/docs/CONFIG.md) covers them.
+For a single run, `VIGIA_THEME` and `NO_COLOR` still work, and so do `VIGIA_PICTURES` for how pictures are drawn and `VIGIA_UPDATE=off` for the update check. `pictures` and `update` set the same things in the config file. [**Configuration**](https://github.com/breferrari/vigia/blob/main/docs/CONFIG.md) covers them.
 
 ---
 
@@ -233,7 +233,7 @@ These pages track `main`. For a released version, browse its tag.
 
 **Does it need an agent?** No. It is a live diff on its own. An agent is only needed to receive your notes.
 
-**Does it go online?** Once per start, to ask crates.io whether a newer release exists. `VIGIA_UPDATE=off` turns that off. Nothing else leaves the machine.
+**Does it go online?** Once per start, to ask crates.io whether a newer release exists, and once more if you turn Update check on in the `m` menu. `update = off` in the config file or `VIGIA_UPDATE=off` turns it off. Nothing else leaves the machine.
 
 **Does it need git-lfs?** No. The pane never starts `git-lfs`, and it reads an LFS image from the local LFS store.
 
