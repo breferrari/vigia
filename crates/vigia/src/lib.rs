@@ -459,6 +459,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         config_path,
         file: config::Watched::new(config.clone()),
         config_watch: None,
+        config_armed: false,
         config_stale: false,
         hider: None,
         update_asked: false,
@@ -956,7 +957,11 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                 Wake::Notes => shell.notes_stale = true,
                 // Marked for the same reason: an editor's save can be several events.
                 Wake::Config => shell.config_stale = true,
-                Wake::Watching(hider) => shell.hider = Some(hider),
+                // A reload read before the watch was armed changed the pattern too.
+                Wake::Watching(hider) => {
+                    hider.hide(shell.hide.clone());
+                    shell.hider = Some(hider);
+                }
                 Wake::Posted(posted) => {
                     shell.say(post::word(posted).to_owned(), Voice::Said, began)
                 }
@@ -1190,6 +1195,9 @@ struct Shell {
     file: config::Watched,
     /// The watch on the file, armed once its folder exists.
     config_watch: Option<vigia_core::FileWatch>,
+    /// Whether arming the watch was tried on a folder that exists, so a failure is
+    /// not tried again on every save.
+    config_armed: bool,
     /// A wake said the file changed, so the next paint reads it first.
     config_stale: bool,
     /// What tells the tree's watch the `hide` pattern changed, once it is armed.
@@ -1899,13 +1907,7 @@ impl Shell {
         if !wanted.is_empty() {
             self.save(&wanted, append);
         }
-        if after.protocol != before.protocol {
-            let protocol = self.use_protocol(frame);
-            self.pictures.repick(protocol);
-        }
-        if after.updates && !before.updates {
-            self.ask_update();
-        }
+        self.settings_moved(before, frame);
         // A pointer can land on the rule and the air around it, and a receipt over a
         // cell that did not change is a receipt for nothing.
         if after == before {
@@ -1935,8 +1937,21 @@ impl Shell {
             self.app.warn(alert);
         }
         // The first write made the folder, so there is something to watch.
-        if landed && self.config_watch.is_none() {
+        if landed && !self.config_armed {
             self.watch_config(Instant::now());
+        }
+    }
+
+    /// What follows a change of settings beyond the pane's own state: the picture
+    /// protocol, and the update check.
+    fn settings_moved(&mut self, before: crate::menu::Settings, frame: &mut vigia_core::Frame) {
+        let after = self.app.settings();
+        if after.protocol != before.protocol {
+            let protocol = self.use_protocol(frame);
+            self.pictures.repick(protocol);
+        }
+        if after.updates && !before.updates {
+            self.ask_update();
         }
     }
 
@@ -1949,12 +1964,18 @@ impl Shell {
         match vigia_core::watch_file(path, move || {
             let _ = tx.send(Wake::Config);
         }) {
-            Ok(watch) => self.config_watch = watch,
-            Err(e) => self.say(
-                format!("not watching the config file: {e}"),
-                Voice::Alert,
-                now,
-            ),
+            Ok(watch) => {
+                self.config_armed = watch.is_some();
+                self.config_watch = watch;
+            }
+            Err(e) => {
+                self.config_armed = true;
+                self.say(
+                    format!("not watching the config file: {e}"),
+                    Voice::Alert,
+                    now,
+                );
+            }
         }
     }
 
@@ -1978,30 +1999,28 @@ impl Shell {
     /// Take `to`'s value for each of `keys`, as the file now says it.
     fn adopt_file(&mut self, to: &Config, keys: &[&str], frame: &mut vigia_core::Frame) {
         let before = self.app.settings();
-        if let Err(e) = self.app.adopt(to, keys, frame, 0) {
-            self.app.warn(e.to_string());
-        }
-        let after = self.app.settings();
-        if after.protocol != before.protocol {
-            let protocol = self.use_protocol(frame);
-            self.pictures.repick(protocol);
-        }
-        if after.updates && !before.updates {
-            self.ask_update();
-        }
-        if keys.contains(&"hide") {
+        // Before the rest, so a `staged` change below walks with the new pattern.
+        let hidden = keys.contains(&"hide");
+        if hidden {
             self.hide.clone_from(&to.hide);
             frame.hide(to.hide.clone());
             if let Some(hider) = &self.hider {
                 hider.hide(to.hide.clone());
             }
-            // What the walk keeps changed, and no event says so.
-            if let Err(e) = frame.advance() {
-                self.walk_failed(frame, &e);
-            }
             self.places_stale = true;
             self.elsewhere_stale = true;
         }
+        if let Err(e) = self.app.adopt(to, |key| keys.contains(&key), frame, 0) {
+            self.app.warn(e.to_string());
+        }
+        // What the walk keeps changed, and no event says so.
+        if hidden
+            && self.app.settings().staged == before.staged
+            && let Err(e) = frame.advance()
+        {
+            self.walk_failed(frame, &e);
+        }
+        self.settings_moved(before, frame);
     }
 
     /// The protocol the menu's row names, with the pane told whether it draws

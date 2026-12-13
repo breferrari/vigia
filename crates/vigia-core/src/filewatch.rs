@@ -31,7 +31,9 @@ pub fn watch_file(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Op
     {
         files.push(target);
     }
-    let mut folders: Vec<(PathBuf, RecursiveMode)> = Vec::new();
+    let mut folders: Vec<PathBuf> = Vec::new();
+    // By where each folder resolves to, so one reached by two spellings is one watch.
+    let mut resolved: Vec<PathBuf> = Vec::new();
     let mut spellings = Vec::new();
     for file in &files {
         let (Some(folder), Some(name)) = (file.parent(), file.file_name()) else {
@@ -51,8 +53,12 @@ pub fn watch_file(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Op
                 spellings.push(spelled);
             }
         }
-        if !folders.iter().any(|(held, _)| held == folder) {
-            folders.push((folder.to_path_buf(), RecursiveMode::NonRecursive));
+        let real = folder
+            .canonicalize()
+            .unwrap_or_else(|_| folder.to_path_buf());
+        if !resolved.contains(&real) {
+            resolved.push(real);
+            folders.push(folder.to_path_buf());
         }
     }
     if folders.is_empty() {
@@ -60,16 +66,18 @@ pub fn watch_file(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Op
     }
     let backend = arm(
         &folders,
+        RecursiveMode::NonRecursive,
         move |seen| spellings.iter().any(|file| file == seen),
         changed,
     )?;
     Ok(Some(FileWatch { _backend: backend }))
 }
 
-/// Watch each of `targets`, and call `changed` for an event naming a path that
-/// `wanted` takes. A read is not an event.
+/// Watch each of `targets` in `mode`, and call `changed` for an event naming a
+/// path that `wanted` takes. A read is not an event.
 pub(crate) fn arm(
-    targets: &[(PathBuf, RecursiveMode)],
+    targets: &[PathBuf],
+    mode: RecursiveMode,
     wanted: impl Fn(&Path) -> bool + Send + 'static,
     changed: impl Fn() + Send + 'static,
 ) -> Result<notify::RecommendedWatcher> {
@@ -85,9 +93,9 @@ pub(crate) fn arm(
         }
     })
     .map_err(|e| Error::Watch(Box::new(e)))?;
-    for (target, mode) in targets {
+    for target in targets {
         backend
-            .watch(target, *mode)
+            .watch(target, mode)
             .map_err(|e| Error::Watch(Box::new(e)))?;
     }
     Ok(backend)

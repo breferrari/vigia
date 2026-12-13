@@ -325,55 +325,59 @@ pub fn parse(source: &str) -> Result<Config, ConfigError> {
             return Err(ConfigError::MissingValue { line });
         }
 
-        if VALUES.contains(&key) {
-            let choice = |choices: &'static [&'static str]| {
-                choices
-                    .iter()
-                    .position(|word| *word == value)
-                    .ok_or_else(|| ConfigError::UnknownChoice {
-                        line,
-                        key: key.to_owned(),
-                        value: value.to_owned(),
-                        choices,
-                    })
-            };
-            match key {
-                "pictures" => config.pictures = choice(&PICTURES)?,
-                "update" => config.update = choice(&UPDATE)? == 0,
-                _ => {
-                    config.hide =
-                        Some(Hidden::new(value).map_err(|why| ConfigError::BadPattern {
-                            line,
-                            why: why.to_string(),
-                        })?);
-                }
-            }
-            seen.push((key.to_owned(), line));
-            continue;
-        }
-
-        let on = match value {
-            "on" => true,
-            "off" => false,
-            other => {
-                return Err(ConfigError::UnknownValue {
-                    line,
-                    key: key.to_owned(),
-                    value: other.to_owned(),
-                });
-            }
-        };
-
-        if !config.set(key, on) {
-            return Err(ConfigError::UnknownKey {
-                line,
-                key: key.to_owned(),
-            });
-        }
+        assign(&mut config, key, value, line)?;
         seen.push((key.to_owned(), line));
     }
 
     Ok(config)
+}
+
+/// Set `key` to `value`, as the file on `line` spells them.
+fn assign(config: &mut Config, key: &str, value: &str, line: usize) -> Result<(), ConfigError> {
+    if VALUES.contains(&key) {
+        let choice = |choices: &'static [&'static str]| {
+            choices
+                .iter()
+                .position(|word| *word == value)
+                .ok_or_else(|| ConfigError::UnknownChoice {
+                    line,
+                    key: key.to_owned(),
+                    value: value.to_owned(),
+                    choices,
+                })
+        };
+        match key {
+            "pictures" => config.pictures = choice(&PICTURES)?,
+            "update" => config.update = choice(&UPDATE)? == 0,
+            _ => {
+                config.hide = Some(Hidden::new(value).map_err(|why| ConfigError::BadPattern {
+                    line,
+                    why: why.to_string(),
+                })?);
+            }
+        }
+        return Ok(());
+    }
+
+    let on = match value {
+        "on" => true,
+        "off" => false,
+        other => {
+            return Err(ConfigError::UnknownValue {
+                line,
+                key: key.to_owned(),
+                value: other.to_owned(),
+            });
+        }
+    };
+
+    if !config.set(key, on) {
+        return Err(ConfigError::UnknownKey {
+            line,
+            key: key.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// The reader's file with each of `wanted`'s keys set to its word.
@@ -667,7 +671,8 @@ impl Watched {
     ) -> Option<String> {
         if result.is_ok() {
             for (key, word) in wanted {
-                set_word(&mut self.seen, key, word);
+                // A word the pane wrote is one the parser takes.
+                let _ = assign(&mut self.seen, key, word, 0);
             }
         }
         alert(&mut self.said, result)
@@ -677,24 +682,18 @@ impl Watched {
     /// will not read is read again after [`REREAD`] before it is said.
     pub fn read(&mut self, path: &Path, now: std::time::Instant) -> Reread {
         let due = self.reread.is_some_and(|at| at <= now);
-        let read = match std::fs::read_to_string(path) {
-            Err(why) if why.kind() == std::io::ErrorKind::NotFound => {
-                self.reread = None;
-                return Reread::Quiet;
-            }
-            Err(why) => Err(ConfigError::Unreadable {
-                path: path.to_owned(),
-                why: why.to_string(),
-            }),
-            Ok(source) => parse(&source),
-        };
-        let to = match read {
+        if matches!(path.try_exists(), Ok(false)) {
+            self.reread = None;
+            return Reread::Quiet;
+        }
+        let to = match load(path) {
             Ok(to) => to,
             Err(why) if due => {
                 self.reread = None;
-                return match first(&mut self.said, &why) {
-                    true => Reread::Alert(format!("not reloaded: {why}")),
-                    false => Reread::Quiet,
+                return if first(&mut self.said, &why) {
+                    Reread::Alert(format!("not reloaded: {why}"))
+                } else {
+                    Reread::Quiet
                 };
             }
             Err(_) => {
@@ -716,21 +715,6 @@ impl Watched {
             Reread::Quiet
         } else {
             Reread::Adopt { to, keys }
-        }
-    }
-}
-
-/// Set `key` to `word`, both as the file spells them.
-fn set_word(config: &mut Config, key: &str, word: &str) {
-    match key {
-        "pictures" => {
-            if let Some(at) = PICTURES.iter().position(|named| *named == word) {
-                config.pictures = at;
-            }
-        }
-        "update" => config.update = word == UPDATE[0],
-        _ => {
-            config.set(key, word == "on");
         }
     }
 }

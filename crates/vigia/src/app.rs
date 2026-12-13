@@ -804,7 +804,7 @@ impl App {
         }
     }
 
-    /// Take `to`'s value for each of `keys`, except a key the environment holds and
+    /// Take `to`'s value for each key `named` takes, except a key the environment holds and
     /// `hide`, which the shell owns. `staged` goes through the toggle that walks it,
     /// so a walk that fails leaves it as it was.
     ///
@@ -814,11 +814,10 @@ impl App {
     pub fn adopt(
         &mut self,
         to: &crate::Config,
-        keys: &[&str],
+        named: impl Fn(&str) -> bool,
         frame: &mut vigia_core::Frame,
         height: usize,
     ) -> vigia_core::Result<bool> {
-        let named = |key: &str| keys.contains(&key);
         // Destructured with no `..`, so a new setting stops this compiling rather than
         // being silently left where it was.
         let crate::Config {
@@ -1134,12 +1133,7 @@ impl App {
             // variable holds.
             Action::MenuReset => {
                 self.reset = true;
-                let every: Vec<&str> = crate::config::KEYS
-                    .iter()
-                    .chain(&crate::config::VALUES)
-                    .copied()
-                    .collect();
-                return self.adopt(&crate::Config::default(), &every, frame, height);
+                return self.adopt(&crate::Config::default(), |_| true, frame, height);
             }
             // One overlay at a time, so opening either puts the other away. B22.
             Action::ToggleMenu => {

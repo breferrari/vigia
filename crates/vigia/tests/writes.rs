@@ -852,7 +852,8 @@ fn reload_keeps_presses() {
     let now = std::time::Instant::now();
     let mut reload = |app: &mut App, frame: &mut Frame| {
         if let config::Reread::Adopt { to, keys } = file.read(&path, now) {
-            app.adopt(&to, &keys, frame, 0).expect("adopt");
+            app.adopt(&to, |key| keys.contains(&key), frame, 0)
+                .expect("adopt");
         }
     };
 
@@ -901,7 +902,8 @@ fn reload_walks_staged() {
     let config::Reread::Adopt { to, keys } = file.read(&path, std::time::Instant::now()) else {
         panic!("the edit was not read");
     };
-    app.adopt(&to, &keys, &mut frame, 0).expect("adopt");
+    app.adopt(&to, |key| keys.contains(&key), &mut frame, 0)
+        .expect("adopt");
     assert_eq!(app.settings().staged, !staged, "the edit was not taken");
     let _ = &mut frame_scratch;
 }

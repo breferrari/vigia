@@ -639,7 +639,8 @@ impl Store {
             }
         }
         let backend = arm(
-            &[(target, mode)],
+            &[target],
+            mode,
             move |path| dirs.iter().any(|dir| concerns(dir, path)),
             changed,
         )?;
