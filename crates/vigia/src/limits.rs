@@ -13,14 +13,12 @@ std::cfg_select! {
             let Some(most) = files_per_process() else {
                 return;
             };
-            let mut limit = std::mem::MaybeUninit::<libc::rlimit>::uninit();
+            let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
             // SAFETY: `getrlimit` fills the `rlimit` it is given, and the pointer is
             // to a live local of that type.
-            if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) } != 0 {
+            if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } != 0 {
                 return;
             }
-            // SAFETY: `getrlimit` returned 0, so it wrote the whole struct.
-            let mut limit = unsafe { limit.assume_init() };
             // macOS refuses a soft limit above `kern.maxfilesperproc`, even under an
             // unlimited hard one.
             let wanted = limit.rlim_max.min(most);

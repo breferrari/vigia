@@ -19,12 +19,13 @@ fn open_files_raised() {
 }
 
 fn soft_and_hard() -> (libc::rlim_t, libc::rlim_t) {
-    let mut limit = std::mem::MaybeUninit::<libc::rlimit>::uninit();
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
     // SAFETY: `getrlimit` fills the `rlimit` it is given, a live local.
-    let failed = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) };
+    let failed = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
     assert_eq!(failed, 0, "getrlimit failed");
-    // SAFETY: `getrlimit` returned 0, so it wrote the whole struct.
-    let limit = unsafe { limit.assume_init() };
     (limit.rlim_cur, limit.rlim_max)
 }
 
