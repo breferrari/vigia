@@ -1,3 +1,4 @@
+// Changed for vigia-hayro-syntax, which checks an image against the decode limit in `crate::limit` before decoding it, and gives the decoder no more than that limit leaves. See PATCHES.md.
 use crate::object::Dict;
 use crate::object::Stream;
 use crate::object::dict::keys::JBIG2_GLOBALS;
@@ -14,12 +15,23 @@ pub(crate) fn decode(
         .get::<Stream<'_>>(JBIG2_GLOBALS)
         .and_then(|g| g.decoded_data().ok());
 
-    let settings = hayro_jbig2::DecodeSettings::default();
+    let mut settings = hayro_jbig2::DecodeSettings::default();
+    // Symbol dictionaries and regions decode into bitmaps the page check
+    // below does not see, under the decoder's own budget.
+    if let Some(left) = crate::limit::left() {
+        let left = usize::try_from(left).unwrap_or(usize::MAX);
+        settings.memory_limit = Some(settings.memory_limit.map_or(left, |own| own.min(left)));
+    }
     let globals = globals
         .map(|globals| hayro_jbig2::Globals::new(&globals, &settings))
         .transpose()
         .ok()?;
     let page = hayro_jbig2::Page::new_embedded(data, globals.as_ref(), &settings).ok()?;
+    // A byte a pixel at most, within the decode limit. The page's size comes
+    // from its segment headers, before any region is decoded.
+    if !crate::limit::admits(u64::from(page.width()) * u64::from(page.height())) {
+        return None;
+    }
     let bitmap = page.decode().ok()?;
 
     // Expand to 8 bpc unless indexed, for easier RGBA8 conversion.

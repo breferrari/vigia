@@ -1,3 +1,4 @@
+// Changed for vigia-hayro-syntax, which checks an image against the decode limit in `crate::limit` before decoding it. See PATCHES.md.
 use crate::bit_reader::BitWriter;
 use crate::filter::FilterResult;
 use crate::object::stream::{ImageColorSpace, ImageData, ImageDecodeParams};
@@ -35,6 +36,15 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams) -> Option<FilterRe
 
     let width = image.width();
     let height = image.height();
+    // Its samples, at no more than eight bytes each while they decode,
+    // within the decode limit.
+    let channels = u64::from(image.color_space().num_channels()) + u64::from(image.has_alpha());
+    let bytes = u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|pixels| pixels.checked_mul(channels * 8));
+    if !bytes.is_some_and(crate::limit::admits) {
+        return None;
+    }
     let bpc = if params.is_indexed {
         image.original_bit_depth()
     } else {
