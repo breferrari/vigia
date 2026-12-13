@@ -942,3 +942,65 @@ fn staged_count_alone() {
         "a count with nothing left owes another"
     );
 }
+
+/// A staged move too large for the count's budget to weigh: the count stops
+/// owing a walk once one more would weigh nothing.
+#[test]
+fn staged_count_unaffordable() {
+    let scratch = Scratch::new("rename-staged-count-unaffordable");
+    let old = noise(7, 300_000);
+    scratch.write("old/big.bin", &old);
+    scratch.commit_all("initial");
+    std::fs::remove_file(scratch.path_of("old/big.bin")).expect("remove");
+    scratch.write("new/big.bin", tail_changed(&old, 0.1));
+    scratch.git(&["add", "-A"]);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut pictures = pictures();
+    frame.hand_sides(true);
+    frame.advance().expect("advance");
+    settle(&mut frame, &mut pictures, Duration::from_secs(120));
+    let mut counts = 0;
+    while counts < 5 {
+        worktree
+            .count_framed(vigia_core::Origin::Staged, None)
+            .expect("count");
+        counts += 1;
+        if !worktree.count_unweighed() {
+            break;
+        }
+    }
+    assert!(
+        !worktree.count_unweighed(),
+        "a count still owed another after {counts} counts that weighed nothing new"
+    );
+}
+
+/// More staged sides than the size caches hold: the count stops owing a walk
+/// rather than weighing the same sides again.
+#[test]
+fn staged_count_past_caches() {
+    let scratch = Scratch::new("rename-staged-count-past-caches");
+    scratch.write("gone.bin", &noise(1, 2_000));
+    scratch.commit_all("initial");
+    std::fs::remove_file(scratch.path_of("gone.bin")).expect("remove");
+    for n in 0..4_100 {
+        scratch.write(&format!("added/{n:04}.bin"), &noise(10 + n, 2_000));
+    }
+    scratch.git(&["add", "-A"]);
+    let worktree = scratch.worktree();
+    let mut counts = 0;
+    while counts < 300 {
+        worktree
+            .count_framed(vigia_core::Origin::Staged, None)
+            .expect("count");
+        counts += 1;
+        if !worktree.count_unweighed() {
+            break;
+        }
+    }
+    assert!(
+        !worktree.count_unweighed(),
+        "a count still owed another after {counts} counts"
+    );
+}
