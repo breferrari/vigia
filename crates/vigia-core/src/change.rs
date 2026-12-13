@@ -123,6 +123,7 @@ impl FileChange {
     }
 
     /// The working-tree file this change's diff reads, under `workdir`.
+    #[doc(hidden)]
     pub fn worktree_file(&self, workdir: &std::path::Path) -> Option<std::path::PathBuf> {
         self.reads_worktree().then(|| self.disk_path(workdir))
     }

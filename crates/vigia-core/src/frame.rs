@@ -757,6 +757,7 @@ impl<'w> Frame<'w> {
     }
 
     /// The worktree this frame walks.
+    #[doc(hidden)]
     pub fn worktree(&self) -> &'w Worktree {
         self.worktree
     }
