@@ -787,21 +787,30 @@ fn hook_cwd(hook: &Value) -> Option<&str> {
     hook.get("cwd").and_then(Value::as_str)
 }
 
-/// The worktree a hook registers its session in: the one the session is in
-/// now, when that is a worktree of the project's own repository, else the
-/// project's. A session that reads another repository, or a folder outside any,
-/// stays where its own work is. `CLAUDE_PROJECT_DIR` stays where the session
-/// started, through a `cd` and a worktree entry alike, so it cannot decide
-/// alone.
-fn hook_worktree(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> Option<Worktree> {
+/// The worktree a hook registers its session in: the one its cwd is in, when
+/// that is of the project's own repository; else where it was placed; else the
+/// project's. `CLAUDE_PROJECT_DIR` stays where the session started, so it
+/// cannot decide alone.
+fn hook_worktree(
+    hook: &Value,
+    env: &impl Fn(&str) -> Option<String>,
+    root: &Path,
+) -> Option<PathBuf> {
     let project = project_dir(env).and_then(|dir| Worktree::discover(dir).ok());
     let here = hook_cwd(hook).and_then(|dir| Worktree::discover(dir).ok());
-    match (project, here) {
-        (Some(project), Some(here)) if same_repository(&project, &here) => Some(here),
-        (Some(project), _) => Some(project),
-        (None, Some(here)) => Some(here),
-        (None, None) => Worktree::discover(".").ok(),
-    }
+    let placed = || {
+        let session = hook.get("session_id").and_then(Value::as_str)?;
+        Some(Whereabouts::open(root).get(session)?.workdir)
+    };
+    let worktree = match (project, here) {
+        (Some(project), Some(here)) if same_repository(&project, &here) => here,
+        (None, Some(here)) => here,
+        (project, _) => match placed() {
+            Some(workdir) => return Some(workdir),
+            None => project.or_else(|| Worktree::discover(".").ok())?,
+        },
+    };
+    Some(worktree.workdir().to_path_buf())
 }
 
 /// Whether two worktrees are of one repository, by their shared git dir.
@@ -845,8 +854,12 @@ fn forget(
         placed.remove(session)?;
     }
     let project = project_dir(env).and_then(|dir| Worktree::discover(dir).ok());
-    for worktree in [hook_worktree(hook, env), project].into_iter().flatten() {
-        Registry::open(root, worktree.workdir())?.remove(session)?;
+    let project = project.map(|it| it.workdir().to_path_buf());
+    for workdir in [hook_worktree(hook, env, root), project]
+        .into_iter()
+        .flatten()
+    {
+        Registry::open(root, &workdir)?.remove(session)?;
     }
     Whereabouts::open(root).clear(session)
 }
@@ -865,11 +878,11 @@ fn follow(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf
     // The registration moves as it was written: the socket variables are
     // documented only for the hooks before SessionStart.
     if let Some(registration) = Registry::of_session(&root, session)?.get(session)
-        && let Some(worktree) = hook_worktree(hook, env)
+        && let Some(workdir) = hook_worktree(hook, env, &root)
         // A failed move retries on the next prompt.
-        && place(&root, &registration, worktree.workdir(), cwd).is_ok()
+        && place(&root, &registration, &workdir, cwd).is_ok()
     {
-        return Some(worktree.workdir().to_path_buf());
+        return Some(workdir);
     }
     Some(placed.workdir)
 }
@@ -909,13 +922,13 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
     };
     let done = match &wanted {
         Hooked::Put(registration) => {
-            let Some(worktree) = hook_worktree(&hook, &env) else {
+            let Some(workdir) = hook_worktree(&hook, &env, &root) else {
                 return ExitCode::SUCCESS;
             };
             place(
                 &root,
                 registration,
-                worktree.workdir(),
+                &workdir,
                 hook_cwd(&hook).unwrap_or_default(),
             )
         }

@@ -248,6 +248,10 @@ impl Whereabouts {
             return None;
         }
         let key = cursor.line().ok()?.strip_prefix("key: ")?.to_owned();
+        // Joined into a path the registry removes from.
+        if key.len() != 40 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
         let workdir = PathBuf::from(cursor.block("workdir").ok()?);
         let cwd = cursor.block("cwd").ok()?;
         cursor.at_end().then_some(Place { workdir, cwd, key })

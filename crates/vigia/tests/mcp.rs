@@ -2327,3 +2327,26 @@ fn end_clears_older() {
         "the older registration survived the end"
     );
 }
+
+/// A session in a linked worktree that reads another repository, or a folder
+/// outside any, stays in the linked worktree.
+#[test]
+fn moved_session_stays() {
+    let moves = Moves::new("moves-away");
+    let outside = TempDir::new("moves-away-outside");
+    moves.register("SessionStart", "s1", moves.main.root());
+    let _ = moves.prompt("s1", &moves.linked);
+    let _ = moves.prompt("s1", outside.path());
+    assert_eq!(
+        moves.reached(&moves.linked),
+        ["s1"],
+        "a folder outside moved it back"
+    );
+    moves.register("CwdChanged", "s1", moves.other.root());
+    assert_eq!(
+        moves.reached(&moves.linked),
+        ["s1"],
+        "another repository moved it back"
+    );
+    assert!(moves.reached(moves.main.root()).is_empty());
+}

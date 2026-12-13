@@ -262,3 +262,27 @@ fn a_listing_never_sees_half_a_registration_being_written() {
     writer.join().expect("the writer");
     assert!(seen > 0, "the listing never caught the writer at work");
 }
+
+/// A place whose key is not one `key` writes names no worktree: it is joined
+/// into a path the registry removes from.
+#[test]
+fn place_key_checked() {
+    let root = TempDir::new("place-key");
+    let dir = root.path().join("sessions").join("where");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let whereabouts = vigia_core::Whereabouts::open(root.path());
+    for key in ["../../x", "", "ABCDEFabcdef0123456789abcdef01234567890"] {
+        let text = format!("vigia where 1\nkey: {key}\nworkdir 1\n/\ncwd 1\n/\n");
+        std::fs::write(dir.join("s1"), text).expect("write");
+        assert_eq!(whereabouts.get("s1"), None, "key {key:?} was read");
+    }
+    let good = format!(
+        "vigia where 1\nkey: {}\nworkdir 1\n/\ncwd 1\n/\n",
+        "a".repeat(40)
+    );
+    std::fs::write(dir.join("s1"), good).expect("write");
+    assert!(
+        whereabouts.get("s1").is_some(),
+        "a well-formed place was not read"
+    );
+}
