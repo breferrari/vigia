@@ -1450,6 +1450,9 @@ fn illformed_untracked() {
 
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
+    // The bad name's own creation is an entry moving, so the watch asks for a
+    // retry before the walk that first fails.
+    worktree.retry_untracked();
     let before = worktree.status_walks();
     frame
         .advance()
