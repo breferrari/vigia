@@ -44,11 +44,15 @@ pub struct FrameStats {
     pub walks: u64,
 }
 
-/// A working-tree fingerprint that costs no read: size and modification time.
+/// A working-tree fingerprint that costs no read: size, modification time and,
+/// on Unix, the inode's change time from the same `stat`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Fingerprint {
     len: u64,
     mtime: SystemTime,
+    /// The inode's change time, which a write that restores `mtime` still moves.
+    /// `mtime` where there is none.
+    changed: SystemTime,
 }
 
 impl Fingerprint {
@@ -57,9 +61,10 @@ impl Fingerprint {
         self.len
     }
 
-    /// The file's modification time.
-    pub(crate) fn mtime(self) -> SystemTime {
-        self.mtime
+    /// The later of the modification and change times: the moment the bytes
+    /// were last vouched for.
+    pub(crate) fn stamp(self) -> SystemTime {
+        self.mtime.max(self.changed)
     }
 }
 
@@ -73,7 +78,7 @@ pub(crate) fn config_moved(now: Option<Fingerprint>, loaded: Option<Fingerprint>
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Observed {
     print: Fingerprint,
-    /// True when the granule `print.mtime` was stamped in had already closed before the
+    /// True when the granule `print.stamp()` falls in had already closed before the
     /// read began. That, and not merely a modification time in the past, is what makes
     /// an unchanged fingerprint proof of unchanged bytes.
     settled: bool,
@@ -83,14 +88,14 @@ struct Observed {
 /// bytes that were read.
 pub(crate) const SETTLE_MARGIN: Duration = Duration::from_secs(2);
 
-/// Whether a modification time observed by a read starting at `read_started`
+/// Whether a file's `stamp`, observed by a read starting at `read_started`,
 /// identifies the bytes that read returned.
-pub(crate) fn settled(mtime: SystemTime, read_started: SystemTime) -> bool {
-    // Subtraction rather than addition on purpose: adding the margin to `mtime`
-    // needs an overflow arm no filesystem can reach, where a future modification
-    // time is an `Err` and reachable.
+pub(crate) fn settled(stamp: SystemTime, read_started: SystemTime) -> bool {
+    // Subtraction rather than addition on purpose: adding the margin to `stamp`
+    // needs an overflow arm no filesystem can reach, where a future stamp
+    // is an `Err` and reachable.
     read_started
-        .duration_since(mtime)
+        .duration_since(stamp)
         .is_ok_and(|gap| gap >= SETTLE_MARGIN)
 }
 
@@ -256,9 +261,24 @@ pub(crate) fn followed_print(path: &Path) -> Option<Fingerprint> {
 }
 
 fn print_of(meta: &std::fs::Metadata) -> Option<Fingerprint> {
+    let mtime = meta.modified().ok()?;
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        u64::try_from(meta.ctime())
+            .ok()
+            .zip(u32::try_from(meta.ctime_nsec()).ok())
+            .and_then(|(secs, nanos)| {
+                SystemTime::UNIX_EPOCH.checked_add(Duration::new(secs, nanos))
+            })
+            .unwrap_or(mtime)
+    };
+    #[cfg(not(unix))]
+    let changed = mtime;
     Some(Fingerprint {
         len: meta.len(),
-        mtime: meta.modified().ok()?,
+        mtime,
+        changed,
     })
 }
 
@@ -345,13 +365,13 @@ fn verdict(
     }
     // A modification time ahead of the clock never settles, so waiting on it would
     // freeze the height for as long as the skew lasts; it is read, as a diff is.
-    if now.duration_since(fresh.mtime).is_err() {
+    if now.duration_since(fresh.stamp()).is_err() {
         return Verdict::Remeasure;
     }
-    if settled(fresh.mtime, now) {
+    if settled(fresh.stamp(), now) {
         Verdict::Remeasure
     } else {
-        Verdict::Wait(fresh.mtime.checked_add(SETTLE_MARGIN).unwrap_or(now))
+        Verdict::Wait(fresh.stamp().checked_add(SETTLE_MARGIN).unwrap_or(now))
     }
 }
 
@@ -539,7 +559,7 @@ impl<'w> Frame<'w> {
             .values()
             .copied()
             .flatten()
-            .all(|print| settled(print.mtime, taken_at));
+            .all(|print| settled(print.stamp(), taken_at));
         let reloads = self.worktree.reloads();
         let sources_moved = info_attributes != self.info_attributes || reloads != self.reloads;
         self.info_attributes = info_attributes;
@@ -932,7 +952,7 @@ impl<'w> Frame<'w> {
                     self.stats.probes += 1;
                     fingerprint(&path).map(|print| Observed {
                         print,
-                        settled: settled(print.mtime, read_started),
+                        settled: settled(print.stamp(), read_started),
                     })
                 } else {
                     None
@@ -1068,7 +1088,7 @@ impl<'w> Frame<'w> {
             self.stats.probes += 1;
             fingerprint(&path).map(|print| Observed {
                 print,
-                settled: settled(print.mtime, read_started),
+                settled: settled(print.stamp(), read_started),
             })
         } else {
             None
@@ -1159,7 +1179,11 @@ mod tests {
     }
 
     fn print(len: u64, mtime: SystemTime) -> Fingerprint {
-        Fingerprint { len, mtime }
+        Fingerprint {
+            len,
+            mtime,
+            changed: mtime,
+        }
     }
 
     fn epoch(secs: u64) -> SystemTime {
@@ -1448,6 +1472,22 @@ mod tests {
         // Written one second ago, so the margin closes one second from now.
         assert_eq!(
             verdict(&entry, &now, epoch(100), || Some(print(41, epoch(99)))),
+            Verdict::Wait(epoch(101))
+        );
+    }
+
+    #[test]
+    fn restored_mtime_waits() {
+        let entry = taken(ChangeKind::Modified, blob(1), trusted(40, epoch(10)));
+        let now = change(ChangeKind::Modified, blob(1));
+        // Written one second ago with its old mtime put back: the change time
+        // is the stamp, so the margin closes one second from now.
+        let restored = Fingerprint {
+            changed: epoch(99),
+            ..print(40, epoch(10))
+        };
+        assert_eq!(
+            verdict(&entry, &now, epoch(100), || Some(restored)),
             Verdict::Wait(epoch(101))
         );
     }

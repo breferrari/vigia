@@ -436,12 +436,12 @@ impl Worktree {
         // A print still inside the settle margin can hide a same-length rewrite,
         // so its verdict holds for this walk, and the walk after it settles asks
         // again.
-        if settled(print.mtime(), started) {
+        if settled(print.stamp(), started) {
             self.lfs_verdicts
                 .borrow_mut()
                 .insert(change.path.clone(), (key, same));
         } else {
-            self.lfs_wait_until(print.mtime() + crate::frame::SETTLE_MARGIN);
+            self.lfs_wait_until(print.stamp() + crate::frame::SETTLE_MARGIN);
         }
         same
     }
