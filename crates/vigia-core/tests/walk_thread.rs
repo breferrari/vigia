@@ -1,6 +1,8 @@
 //! The status walk's own thread: it ends when the walk is dropped, it exists
 //! only while a walk runs, and a panic on it reaches the caller as an error.
 //! One test, because the count of walk threads is shared by the process.
+//! It runs with an empty HOME: a global Git LFS setup drains the walk before
+//! it is handed over, and the test would then prove nothing.
 
 mod support;
 
@@ -28,10 +30,10 @@ fn ended_within(bound: Duration) -> Option<Duration> {
 fn walk_thread() {
     let scratch = Scratch::new("walk-thread");
     // A global Git LFS setup makes the pane drain the walk before handing it
-    // over, which leaves nothing to abandon. The only test in this binary, so
-    // no other thread reads the environment.
+    // over, which leaves nothing to abandon.
     let home = scratch.root().join(".home");
     std::fs::create_dir_all(&home).expect("home");
+    // SAFETY: the only test in this binary, and no thread has started yet.
     unsafe {
         std::env::set_var("HOME", &home);
         std::env::set_var("XDG_CONFIG_HOME", &home);
