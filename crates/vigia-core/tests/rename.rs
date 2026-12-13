@@ -672,8 +672,7 @@ fn text_rename_crlf_diff_unset() {
 fn git_unstaged(scratch: &Scratch) -> Vec<(String, String)> {
     let dir = scratch.path_of("");
     let tree = scratch.git(&["write-tree"]);
-    let index = scratch.path_of(".git/scratch-index");
-    std::fs::copy(scratch.path_of(".git/index"), &index).expect("copy the index");
+    let index = scratch.index_copy();
     let git = |args: &[&str]| {
         let out = std::process::Command::new("git")
             .args(args)
