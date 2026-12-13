@@ -615,7 +615,6 @@ pub fn scroll_mark(action: Action, regions: Regions) -> Option<(Grabbed, isize)>
         | Action::ToggleReading
         | Action::ToggleIcons
         | Action::ToggleLinks
-        | Action::TogglePersist
         | Action::MenuReset
         | Action::ToggleSheet
         | Action::CloseSheet
@@ -811,8 +810,6 @@ pub enum Action {
     ToggleIcons,
     /// Wrap every listed path in an OSC 8 hyperlink, or stop. No key either.
     ToggleLinks,
-    /// Write what the reader flips back into their config file, or stop. B22.
-    TogglePersist,
     /// Put every toggle back where the shipped pane has it.
     MenuReset,
     /// Draw the gestures sheet, advance it a page, or stop drawing it.
@@ -892,7 +889,6 @@ impl Action {
             | Self::ToggleReading
             | Self::ToggleIcons
             | Self::ToggleLinks
-            | Self::TogglePersist
             | Self::MenuReset
             | Self::ToggleSheet
             | Self::CloseSheet
@@ -959,7 +955,6 @@ impl Action {
             // Neither reaches a key, so neither can be a reader moving anything.
             | Self::ToggleIcons
             | Self::ToggleLinks
-            | Self::TogglePersist
             | Self::MenuReset
             // And the sheet moves nothing at all: it composites over rows that
             // are already drawn, so it does not even resize a region. B12.
@@ -1019,7 +1014,6 @@ impl Action {
             | Self::ToggleReading
             | Self::ToggleIcons
             | Self::ToggleLinks
-            | Self::TogglePersist
             | Self::MenuReset
             | Self::ToggleSheet
             | Self::CloseSheet

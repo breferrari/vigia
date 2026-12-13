@@ -125,14 +125,11 @@ fn flips(row: Row) -> Option<Action> {
 }
 
 /// The protocol and update values as the environment sets them.
-fn menu_env() -> (usize, bool, bool, bool) {
-    let lookup = |key: &str| std::env::var(key).ok();
+fn menu_env(lookup: impl Fn(&str) -> Option<String>) -> (usize, bool, bool, bool) {
     let pictures = crate::colour::override_of(&lookup, "VIGIA_PICTURES").map(|(_, v)| v);
-    let protocol = pictures.as_deref().and_then(|v| {
-        PROTOCOLS
-            .iter()
-            .position(|w| *w == v || (v == "halfblocks" && *w == "blocks"))
-    });
+    let protocol = pictures
+        .as_deref()
+        .and_then(|v| crate::config::PICTURES.iter().position(|w| *w == v));
     let update = crate::colour::override_of(&lookup, "VIGIA_UPDATE").map(|(_, v)| v);
     (
         protocol.unwrap_or(0),
@@ -170,15 +167,14 @@ pub struct App {
     icons: bool,
     /// Whether listed paths are OSC 8 hyperlinks. Config only; on by default.
     links: bool,
-    /// Whether a flip is written back into the reader's own file. `SPEC.md` §11.2
-    /// B22, and the one setting that is about the file rather than about the pane.
-    persist: bool,
-    /// The picture protocol row, in memory only.
+    /// The picture protocol row, as an index into [`PROTOCOLS`].
     protocol: usize,
-    /// The update row, in memory only.
+    /// The update row.
     updates: bool,
     /// Whether `VIGIA_PICTURES` and `VIGIA_UPDATE` hold those two rows, read once.
     held: (bool, bool),
+    /// Whether `Reset to defaults` ran since the shell last asked.
+    reset: bool,
     /// Whether the reader has asked for the list beside the diff. What the pane
     /// can give is [`Body::rail`].
     rail: bool,
@@ -276,7 +272,7 @@ pub struct App {
 impl Default for App {
     /// Hand-written because [`Samples`] takes its capacity at construction.
     fn default() -> Self {
-        let env = menu_env();
+        let env = menu_env(|key| std::env::var(key).ok());
         Self {
             pictures: false,
             picture_cell: crate::pictures::BEFORE_CELL,
@@ -305,10 +301,10 @@ impl Default for App {
             icons: false,
             // OSC 8 degrades silently, so it costs nothing where unsupported.
             links: true,
-            persist: false,
             protocol: env.0,
             updates: env.2,
             held: (env.1, env.3),
+            reset: false,
             staged_files: 0,
             sheet: None,
             sheet_pages: 1,
@@ -343,7 +339,19 @@ impl App {
 
     /// [`App::new`] with the view toggles a reader's config file asked for.
     pub fn configured(config: &crate::Config) -> Self {
+        Self::configured_in(config, |key| std::env::var(key).ok())
+    }
+
+    /// [`App::configured`] with the environment read through `lookup`.
+    #[doc(hidden)]
+    pub fn configured_in(config: &crate::Config, lookup: impl Fn(&str) -> Option<String>) -> Self {
+        let env = menu_env(lookup);
+        let shipped = Self::new();
         Self {
+            // The environment holds a row over the file.
+            protocol: if env.1 { env.0 } else { config.pictures },
+            updates: if env.3 { env.2 } else { config.update },
+            held: (env.1, env.3),
             rail: config.rail,
             single: config.single,
             overview: config.overview,
@@ -357,8 +365,7 @@ impl App {
             following: config.follow,
             icons: config.icons,
             links: config.links,
-            persist: config.persist,
-            ..Self::new()
+            ..shipped
         }
     }
 
@@ -702,7 +709,6 @@ impl App {
             notes: self.notes_shown,
             icons: self.icons,
             links: self.links,
-            persist: self.persist,
             protocol: self.protocol,
             protocol_env: self.held.0,
             updates: self.updates,
@@ -792,14 +798,37 @@ impl App {
             notes: it.notes,
             icons: it.icons,
             links: it.links,
-            persist: it.persist,
+            pictures: it.protocol,
+            update: it.updates,
             hide: None,
         }
     }
 
-    /// Put remembering where a refused write leaves it.
-    pub const fn apply_persist(&mut self, on: bool) {
-        self.persist = on;
+    /// What the menu changed since `was`, as the file's keys with their words, and
+    /// whether a key the file lacks is added. `Reset to defaults` writes each key
+    /// the environment does not hold as the pane now has it, which is the shipped
+    /// value unless a walk refused it, and adds none, since an absent key is already
+    /// the shipped value.
+    pub fn menu_writes(
+        &mut self,
+        was: &crate::Config,
+    ) -> (Vec<(&'static str, &'static str)>, bool) {
+        if !std::mem::replace(&mut self.reset, false) {
+            return (crate::config::changed(was, &self.config()), true);
+        }
+        let now = self.config();
+        let held = self.held;
+        let keys = crate::config::KEYS
+            .iter()
+            .chain(&crate::config::VALUES)
+            .filter(|key| match **key {
+                "pictures" => !held.0,
+                "update" => !held.1,
+                _ => true,
+            })
+            .filter_map(|key| Some((*key, crate::config::word_for(key, &now)?)))
+            .collect();
+        (keys, false)
     }
 
     /// Whether the config menu is drawn.
@@ -1044,13 +1073,11 @@ impl App {
             // is what B22 gives B18's two config-only settings.
             Action::ToggleIcons => self.icons = !self.icons,
             Action::ToggleLinks => self.links = !self.links,
-            Action::TogglePersist => self.persist = !self.persist,
-            // Every toggle back to the shipped pane, remembering included: a reset
-            // that kept remembering on would write the defaults over the reader's
-            // file, which is the one thing this row must not do without being asked
-            // a second time.
+            // Every row back to the shipped pane, apart from one an environment
+            // variable holds.
             Action::MenuReset => {
-                // Destructured with no `..`, so an eleventh setting stops this
+                self.reset = true;
+                // Destructured with no `..`, so a new setting stops this
                 // compiling rather than being silently left where the reader put it:
                 // a reset that misses a row is a reset nothing on screen can show.
                 let crate::Config {
@@ -1063,7 +1090,8 @@ impl App {
                     notes,
                     icons,
                     links,
-                    persist,
+                    pictures,
+                    update,
                     // No gesture reaches it, so no reset does either.
                     hide: _,
                 } = crate::Config::default();
@@ -1075,12 +1103,11 @@ impl App {
                 self.notes_shown = notes;
                 self.icons = icons;
                 self.links = links;
-                self.persist = persist;
                 if !self.held.0 {
-                    self.protocol = 0;
+                    self.protocol = pictures;
                 }
                 if !self.held.1 {
-                    self.updates = true;
+                    self.updates = update;
                 }
                 // The one that changes what the frame walks, so it goes through the
                 // arm that walks it and can fail.

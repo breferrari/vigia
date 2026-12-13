@@ -420,8 +420,9 @@ impl std::fmt::Display for PicturesError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{PICTURES_VAR}: {:?} is not one of auto, kitty, sixel, iterm2, halfblocks",
-            self.value
+            "{PICTURES_VAR}: {:?} is not one of {}",
+            self.value,
+            crate::config::PICTURES.join(", ")
         )
     }
 }
@@ -442,14 +443,16 @@ pub struct Answer {
     pub heard: bool,
 }
 
-/// Which protocol draws the pictures: the override, then the answer, then the
-/// table of terminals, then half-blocks.
-pub fn protocol_of(
-    forced: Option<ProtocolType>,
-    answer: Answer,
-    lookup: &impl Fn(&str) -> Option<String>,
-) -> ProtocolType {
-    forced.unwrap_or_else(|| detected(answer, lookup))
+/// The protocol a word of [`crate::config::PICTURES`] names, or `None` for `auto`.
+#[must_use]
+pub const fn named(at: usize) -> Option<ProtocolType> {
+    match at {
+        1 => Some(ProtocolType::Kitty),
+        2 => Some(ProtocolType::Sixel),
+        3 => Some(ProtocolType::Iterm2),
+        4 => Some(ProtocolType::Halfblocks),
+        _ => None,
+    }
 }
 
 /// The protocol [`PICTURES_VAR`] names, or `None` for `auto` or unset.
@@ -459,14 +462,11 @@ pub fn forced(
     let Some((raw, value)) = crate::colour::override_of(lookup, PICTURES_VAR) else {
         return Ok(None);
     };
-    match value.as_str() {
-        "kitty" => Ok(Some(ProtocolType::Kitty)),
-        "sixel" => Ok(Some(ProtocolType::Sixel)),
-        "iterm2" => Ok(Some(ProtocolType::Iterm2)),
-        "halfblocks" => Ok(Some(ProtocolType::Halfblocks)),
-        "auto" => Ok(None),
-        _ => Err(PicturesError { value: raw }),
-    }
+    crate::config::PICTURES
+        .iter()
+        .position(|word| *word == value)
+        .map(named)
+        .ok_or(PicturesError { value: raw })
 }
 
 /// The protocol the answer and the table give, without the override.
@@ -559,6 +559,9 @@ struct Job {
 /// A cell's width and height in pixels.
 pub type Cell = (u16, u16);
 
+/// What the worker built for a key, at which cell, and with which picker.
+type Finished = (Arc<Key>, Option<Cell>, u64, Option<Built>);
+
 /// A window's size in cells and in pixels, as `crossterm::terminal::window_size`
 /// reports it.
 pub type Window = ratatui::crossterm::terminal::WindowSize;
@@ -633,7 +636,7 @@ pub struct Pictures {
     order: Vec<Arc<Key>>,
     jobs: mpsc::Sender<Job>,
     /// Each finished job, with `None` for one skipped.
-    done: mpsc::Receiver<(Arc<Key>, Option<Cell>, Option<Built>)>,
+    done: mpsc::Receiver<Finished>,
     /// Kitty images whose picture is gone, waiting to be deleted.
     retired: Vec<u32>,
     /// When each kept picture was last on screen, in [`Pictures::keep`] calls.
@@ -644,8 +647,12 @@ pub struct Pictures {
     walked: u64,
     /// Whether a delete has to pass through tmux.
     tmux: bool,
-    /// Where the picker goes, until it has been given.
-    picker: Option<mpsc::Sender<Picker>>,
+    /// Where the picker goes.
+    picker: mpsc::Sender<(Picker, u64)>,
+    /// How many pickers have been given, which tags what each one built.
+    picked: u64,
+    /// The picker as last given, for a protocol changed later to start from.
+    given: Option<Picker>,
     /// The cell size pictures are built at now.
     cell: Option<Cell>,
     /// The cell the query found; `None` for half-blocks, whose grid is no cell's.
@@ -861,7 +868,7 @@ impl Pictures {
             });
         let (jobs, inbox) = mpsc::channel::<Job>();
         let (outbox, done) = mpsc::channel();
-        let (picked, picker) = mpsc::channel::<Picker>();
+        let (picked, picker) = mpsc::channel::<(Picker, u64)>();
         let shown = Arc::new(Mutex::new(HashSet::new()));
         let still = Arc::clone(&shown);
         let decoded = Arc::new(AtomicU64::new(0));
@@ -871,17 +878,22 @@ impl Pictures {
         let _ = std::thread::Builder::new()
             .name(WORKER.to_owned())
             .spawn(move || {
-                let Ok(base) = picker.recv() else {
+                let Ok((mut base, mut generation)) = picker.recv() else {
                     return;
                 };
-                let queried = (base.font_size().width, base.font_size().height);
-                // Read here: a picker resized for a zoom has lost what the query found.
-                let compress = trusted
-                    && base
-                        .capabilities()
-                        .contains(&ratatui_image::picker::Capability::KittyCompression);
                 let mut resized: Option<(Cell, Picker)> = None;
                 for job in inbox {
+                    // A protocol changed in the menu, taken before the next build.
+                    while let Ok((newer, given)) = picker.try_recv() {
+                        (base, generation) = (newer, given);
+                        resized = None;
+                    }
+                    let queried = (base.font_size().width, base.font_size().height);
+                    // Read here: a picker resized for a zoom has lost what the query found.
+                    let compress = trusted
+                        && base
+                            .capabilities()
+                            .contains(&ratatui_image::picker::Capability::KittyCompression);
                     let picker = match job.cell {
                         Some(cell) if cell != queried => {
                             if resized.as_ref().is_none_or(|(at, _)| *at != cell) {
@@ -907,7 +919,7 @@ impl Pictures {
                     // what it cost.
                     counted.fetch_add(DECODED.take(), Ordering::Relaxed);
                     vigia_core::armed(Stage::Worker);
-                    if outbox.send((job.key, job.cell, built)).is_err() {
+                    if outbox.send((job.key, job.cell, generation, built)).is_err() {
                         break;
                     }
                     if let Ok(wake) = wake.lock() {
@@ -927,7 +939,9 @@ impl Pictures {
             tick: 0,
             walked: 0,
             tmux: false,
-            picker: Some(picked),
+            picker: picked,
+            given: None,
+            picked: 0,
             cell: None,
             queried: None,
             density: 1,
@@ -1106,21 +1120,41 @@ impl Pictures {
 
     /// Say how pictures are encoded, which starts the held jobs. Once only.
     pub fn pick(&mut self, picker: Picker) {
-        if let Some(picked) = self.picker.take() {
+        if self.given.is_none() {
             self.tmux = picker.tmux_detected();
             let cell = (picker.font_size().width, picker.font_size().height);
             self.cell = Some(cell);
-            let protocol = picker.protocol_type() != ProtocolType::Halfblocks;
-            self.queried = protocol.then_some(cell);
             // Jobs queued before the cell was known are for a layout that is
             // not drawn: dropped as off screen, and the next frame asks again.
-            if self.device_cell() != BEFORE_CELL
-                && let Ok(mut shown) = self.shown.lock()
-            {
-                shown.clear();
-            }
-            let _ = picked.send(picker);
+            let stale = self.device_cell() != BEFORE_CELL;
+            self.give(picker, stale);
         }
+    }
+
+    /// Hand `picker` to the worker, dropping every job queued while `stale`.
+    fn give(&mut self, picker: Picker, stale: bool) {
+        let cell = (picker.font_size().width, picker.font_size().height);
+        self.queried = (picker.protocol_type() != ProtocolType::Halfblocks).then_some(cell);
+        if stale && let Ok(mut shown) = self.shown.lock() {
+            shown.clear();
+        }
+        self.given = Some(picker.clone());
+        self.picked += 1;
+        let _ = self.picker.send((picker, self.picked));
+    }
+
+    /// Draw every picture again with `protocol`, from the picker [`Self::pick`]
+    /// was given. Nothing before that.
+    pub fn repick(&mut self, protocol: ProtocolType) {
+        let Some(mut picker) = self.given.clone() else {
+            return;
+        };
+        if picker.protocol_type() == protocol {
+            return;
+        }
+        picker.set_protocol_type(protocol);
+        self.retire_all();
+        self.give(picker, true);
     }
 
     /// Whether a window size can move the cell: not for half-blocks.
@@ -1315,11 +1349,12 @@ impl Pictures {
 
     /// Take in what the worker finished since the last call.
     fn collect(&mut self) {
-        while let Ok((key, cell, built)) = self.done.try_recv() {
+        while let Ok((key, cell, picked, built)) = self.done.try_recv() {
             self.pending.remove(&key);
-            // Built at a cell the window has since left: asked for again.
+            // Built at a cell the window has since left, or with a protocol since
+            // changed: asked for again.
             let at = cell.or(self.queried.map(|queried| self.scaled(queried)));
-            if at.is_some() && at != self.built_cell() {
+            if picked != self.picked || (at.is_some() && at != self.built_cell()) {
                 self.retired
                     .extend(built.iter().flat_map(|built| built.kitty.iter()));
                 continue;
@@ -2250,6 +2285,54 @@ fn build(job: &Job, inks: Inks, picker: &Picker, compress: bool) -> Built {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repick_drops_stale() {
+        // A picture built with the protocol in use before a change is not drawn.
+        let inks = Inks {
+            canvas: (0, 0, 0),
+            changed: (255, 0, 0),
+        };
+        let mut pictures = Pictures::new(inks, Picker::halfblocks(), Box::new(|| {}));
+        let (finished, done) = mpsc::channel();
+        pictures.done = done;
+        let key = Arc::new(Key {
+            path: "a.png".to_owned(),
+            before: Some(1),
+            after: Some(2),
+            shape: Shape {
+                kind: Kind::Three,
+                rows: 1,
+                slots: Vec::new(),
+            },
+        });
+        finished
+            .send((Arc::clone(&key), None, pictures.picked, Some(undecoded())))
+            .expect("send");
+        pictures.repick(ProtocolType::Kitty);
+        pictures.collect();
+        assert!(
+            pictures.get(&key).is_none(),
+            "a picture built before the change was kept"
+        );
+    }
+
+    #[test]
+    fn repick_protocol() {
+        let inks = Inks {
+            canvas: (0, 0, 0),
+            changed: (255, 0, 0),
+        };
+        let mut pictures = Pictures::new(inks, Picker::halfblocks(), Box::new(|| {}));
+        assert!(!pictures.follows_cell(), "half-blocks follow a cell");
+        pictures.repick(ProtocolType::Kitty);
+        assert!(
+            pictures.follows_cell(),
+            "a protocol changed in the menu was not taken"
+        );
+        pictures.repick(ProtocolType::Halfblocks);
+        assert!(!pictures.follows_cell(), "the change back was not taken");
+    }
 
     #[test]
     fn kitty_sent_compressed() {
@@ -3211,7 +3294,7 @@ mod tests {
         answer: Answer,
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Result<ProtocolType, PicturesError> {
-        Ok(protocol_of(forced(&lookup)?, answer, &lookup))
+        Ok(forced(&lookup)?.unwrap_or_else(|| detected(answer, &lookup)))
     }
 
     const KNOWN: Answer = Answer {

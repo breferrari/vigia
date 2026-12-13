@@ -224,10 +224,6 @@ pub fn place_of(action: &Action) -> Place {
             key: "links",
             gesture: "m",
         },
-        Action::TogglePersist => Place::Key {
-            key: "persist",
-            gesture: "m",
-        },
         Action::MenuReset => Place::Neither(
             "putting every toggle back is an act rather than a state, so there is no pane a launch could start inside one of",
         ),

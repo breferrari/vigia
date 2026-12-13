@@ -161,14 +161,6 @@ fn state_of(text: &str, label: &str) -> String {
         .to_owned()
 }
 
-/// The settings the menu draws a row for: every one but remembering, which
-/// has no row.
-fn rowed() -> impl Iterator<Item = Setting> {
-    SETTINGS
-        .into_iter()
-        .filter(|setting| *setting != Setting::Persist)
-}
-
 /// The box's text on every tab under its strip, in tab order, at `at`.
 fn every_tab(
     app: &mut App,
@@ -283,7 +275,7 @@ fn menu_rows() {
     let mut pane = Pane::open("menu-rows");
     pane.with(|app, frame, highlighter, history| {
         apply(app, frame, area(), Action::ToggleMenu);
-        for setting in rowed() {
+        for setting in SETTINGS.into_iter() {
             let held = TABS
                 .iter()
                 .flat_map(|(_, rows)| rows.iter())
@@ -1020,35 +1012,6 @@ fn reset_to_defaults_puts_every_row_back_including_remembering() {
             app.settings(),
             shipped,
             "the reset did not put the pane back where it shipped"
-        );
-    });
-}
-
-#[test]
-fn a_refused_write_turns_remembering_off_rather_than_only_saying_so() {
-    // B22's ruling: one alert is not enough, because a reader who looked away is
-    // left with a row reading `on` over a file nothing is reaching. No test can build
-    // the shell that joins them, so this is the two halves it joins:
-    // the write refuses and names the file, and the state moves.
-    let home = support::Scratch::new("menu-refused-write");
-    let blocked = home.root().join("config");
-    std::fs::create_dir_all(&blocked).expect("a directory where the file should be");
-
-    let mut pane = Pane::open("menu-refused");
-    pane.with(|app, frame, _highlighter, _history| {
-        apply(app, frame, area(), Action::ToggleMenu);
-        apply(app, frame, area(), Action::TogglePersist);
-        assert!(app.settings().persist, "remembering did not turn on");
-
-        let refused = vigia::config::save(&blocked, &app.config()).expect_err("a blocked save");
-        assert!(
-            refused.to_string().contains("config"),
-            "the refusal does not name the file: {refused}"
-        );
-        app.apply_persist(false);
-        assert!(
-            !app.settings().persist,
-            "the write was refused and the row still reads on"
         );
     });
 }

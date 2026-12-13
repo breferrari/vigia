@@ -33,9 +33,10 @@ pub struct Config {
     pub icons: bool,
     /// Wrap every listed path in an OSC 8 hyperlink to its file. Config only.
     pub links: bool,
-    /// Write what the reader flips back into this file. The config menu's own row,
-    /// and the only key here that is about the file rather than about the pane.
-    pub persist: bool,
+    /// The picture protocol, as an index into [`PICTURES`]. `0` is `auto`.
+    pub pictures: usize,
+    /// Whether the pane asks the registry for a newer version.
+    pub update: bool,
     /// Paths to keep out of the pane entirely. No gesture: a pattern is a
     /// decision about a repository rather than about a moment.
     pub hide: Option<Hidden>,
@@ -54,15 +55,16 @@ impl Default for Config {
             notes: true,
             icons: false,
             links: true,
-            persist: false,
+            pictures: 0,
+            update: true,
             hide: None,
         }
     }
 }
 
 /// Every toggle this file accepts, in the order the gestures sheet lists them.
-pub const KEYS: [&str; 10] = [
-    "follow", "rail", "single", "overview", "staged", "wrap", "notes", "icons", "links", "persist",
+pub const KEYS: [&str; 9] = [
+    "follow", "rail", "single", "overview", "staged", "wrap", "notes", "icons", "links",
 ];
 
 /// Every setting that takes a value rather than `on` or `off`.
@@ -70,7 +72,16 @@ pub const KEYS: [&str; 10] = [
 /// Apart from [`KEYS`] because a toggle is a pane some key could reach and a
 /// valued setting is reachable by no gesture, so a keymap sweep accounts for the
 /// first list and never the second.
-pub const VALUES: [&str; 1] = ["hide"];
+pub const VALUES: [&str; 3] = ["hide", "pictures", "update"];
+
+/// The words `pictures` takes, which are `VIGIA_PICTURES`'s.
+pub const PICTURES: [&str; 5] = ["auto", "kitty", "sixel", "iterm2", "halfblocks"];
+
+/// The words `update` takes, which are `VIGIA_UPDATE`'s.
+pub const UPDATE: [&str; 2] = ["auto", "off"];
+
+/// A key that is skipped wherever it is set.
+const RETIRED: &str = "persist";
 
 impl Config {
     /// Set `key`, which [`parse`] has already checked is one of [`KEYS`].
@@ -85,7 +96,6 @@ impl Config {
             "notes" => self.notes = on,
             "icons" => self.icons = on,
             "links" => self.links = on,
-            "persist" => self.persist = on,
             _ => return false,
         }
         true
@@ -95,8 +105,8 @@ impl Config {
 /// What is wrong with a config file, and which line it is on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigError {
-    /// The file could not be written, which is only ever reached on the reader's
-    /// own gesture with `persist` on.
+    /// The file could not be written, which is only ever reached on a change made
+    /// in the menu.
     Unwritable {
         /// Where the write was aimed.
         path: PathBuf,
@@ -124,6 +134,17 @@ pub enum ConfigError {
         /// The engine's own words, with no sentence around them: the message
         /// below is the sentence.
         why: String,
+    },
+    /// A valued key given a word it does not take.
+    UnknownChoice {
+        /// 1-based.
+        line: usize,
+        /// The key.
+        key: String,
+        /// What they wrote.
+        value: String,
+        /// The words it takes.
+        choices: &'static [&'static str],
     },
     /// A value that is neither `on` nor `off`.
     UnknownValue {
@@ -177,6 +198,16 @@ impl fmt::Display for ConfigError {
             Self::BadPattern { line, why } => {
                 write!(f, "line {line}: hide is not a pattern: {why}")
             }
+            Self::UnknownChoice {
+                line,
+                key,
+                value,
+                choices,
+            } => write!(
+                f,
+                "line {line}: {key} is {value:?}, which is not one of {}",
+                choices.join(", ")
+            ),
             Self::UnknownValue { line, key, value } => write!(
                 f,
                 "line {line}: {key} is {value:?}, which is neither `on` nor `off`"
@@ -265,6 +296,9 @@ pub fn parse(source: &str) -> Result<Config, ConfigError> {
             });
         };
         let key = key.trim();
+        if key == RETIRED {
+            continue;
+        }
 
         // The key is judged before its value, which is the theme parser's order and was
         // not this one's.
@@ -292,11 +326,28 @@ pub fn parse(source: &str) -> Result<Config, ConfigError> {
         }
 
         if VALUES.contains(&key) {
-            // One valued key, so the match is on the key rather than on a table.
-            config.hide = Some(Hidden::new(value).map_err(|why| ConfigError::BadPattern {
-                line,
-                why: why.to_string(),
-            })?);
+            let choice = |choices: &'static [&'static str]| {
+                choices
+                    .iter()
+                    .position(|word| *word == value)
+                    .ok_or_else(|| ConfigError::UnknownChoice {
+                        line,
+                        key: key.to_owned(),
+                        value: value.to_owned(),
+                        choices,
+                    })
+            };
+            match key {
+                "pictures" => config.pictures = choice(&PICTURES)?,
+                "update" => config.update = choice(&UPDATE)? == 0,
+                _ => {
+                    config.hide =
+                        Some(Hidden::new(value).map_err(|why| ConfigError::BadPattern {
+                            line,
+                            why: why.to_string(),
+                        })?);
+                }
+            }
             seen.push((key.to_owned(), line));
             continue;
         }
@@ -325,15 +376,16 @@ pub fn parse(source: &str) -> Result<Config, ConfigError> {
     Ok(config)
 }
 
-/// The reader's file with the lines this pane owns brought up to date.
+/// The reader's file with each of `wanted`'s keys set to its word.
 ///
 /// **Only the value is replaced, never the line.** A line carries the reader's
 /// alignment before its `=`, their comment after the value and their own ending,
-/// and rebuilding it would reformat the file on every flip while their editor put
-/// it back on every save. Comments, blank lines, key order and `hide` survive, and
-/// a key the file lacks is appended, so a hand-written file only grows at the end.
+/// and rebuilding it would reformat the file on every change while their editor put
+/// it back on every save. Every other line survives byte for byte. A wanted key the
+/// file lacks is appended when `append` is set, so a hand-written file only grows at
+/// the end. `source` has to parse, which rules out a key set twice.
 #[must_use]
-pub fn rewrite(source: &str, config: &Config) -> String {
+pub fn rewrite(source: &str, wanted: &[(&str, &str)], append: bool) -> String {
     // Off the front and back on, for the reason `parse` strips it: U+FEFF is `Cf`
     // rather than `White_Space`, so it survives every trim and lands inside the first
     // key, which would then be unrecognised and appended a second time.
@@ -344,11 +396,11 @@ pub fn rewrite(source: &str, config: &Config) -> String {
         source
     };
 
-    let mut out = String::with_capacity(source.len() + KEYS.len() * 16);
+    let mut out = String::with_capacity(source.len() + wanted.len() * 16);
     if mark {
         out.push('\u{FEFF}');
     }
-    let mut written: Vec<&str> = Vec::with_capacity(KEYS.len());
+    let mut written: Vec<&str> = Vec::with_capacity(wanted.len());
     // The first line's ending, so a file written on Windows stays one and an
     // appended key takes what the rest of it has. The first rather than the last
     // because a file carrying both is already inconsistent, and the first is the
@@ -361,18 +413,23 @@ pub fn rewrite(source: &str, config: &Config) -> String {
         if !tail.is_empty() && ending.is_none() {
             ending = Some(tail);
         }
-        match owned_key(raw, &written)
-            .and_then(|(key, at)| KEYS.iter().find(|name| **name == key).map(|key| (*key, at)))
-        {
-            Some((key, at)) => {
+        match key_at(raw).and_then(|(key, at)| {
+            wanted
+                .iter()
+                .find(|(name, _)| *name == key && !written.contains(name))
+                .map(|(name, word)| (*name, *word, at))
+        }) {
+            Some((key, word, at)) => {
                 written.push(key);
+                let after = &raw[at + 1..];
                 out.push_str(&raw[..=at]);
-                out.push(' ');
-                out.push_str(word_for(key, config));
+                out.push_str(&after[..after.len() - after.trim_start().len()]);
+                out.push_str(word);
                 // What the reader wrote after their value, which is a comment or
-                // nothing.
-                if let Some(said) = comment_in(&raw[at + 1..]) {
-                    out.push(' ');
+                // nothing, with the spacing they put before it.
+                if let Some(said) = comment_in(after) {
+                    let before = &after[..after.len() - said.len()];
+                    out.push_str(&before[before.trim_end().len()..]);
                     out.push_str(said.trim_end());
                 }
             }
@@ -381,10 +438,10 @@ pub fn rewrite(source: &str, config: &Config) -> String {
         out.push_str(tail);
     }
 
-    let missing: Vec<String> = KEYS
+    let missing: Vec<String> = wanted
         .iter()
-        .filter(|key| !written.contains(key))
-        .map(|key| format!("{key} = {}", word_for(key, config)))
+        .filter(|(key, _)| append && !written.contains(key))
+        .map(|(key, word)| format!("{key} = {word}"))
         .collect();
     if !missing.is_empty() {
         let ending = ending.unwrap_or("\n");
@@ -401,16 +458,15 @@ pub fn rewrite(source: &str, config: &Config) -> String {
     }
     out
 }
-/// The key one line sets and the offset of its `=`, where it sets one this pane
-/// owns and has not written yet.
-fn owned_key<'a>(raw: &'a str, written: &[&str]) -> Option<(&'a str, usize)> {
+
+/// The key one line sets and the offset of its `=`.
+fn key_at(raw: &str) -> Option<(&str, usize)> {
     let text = raw.trim_start();
     if text.is_empty() || text.starts_with('#') {
         return None;
     }
     let at = raw.find('=')?;
-    let key = raw[..at].trim();
-    (KEYS.contains(&key) && !written.contains(&key)).then_some((key, at))
+    Some((raw[..at].trim(), at))
 }
 
 /// The comment a value carries, from its `#` to the line's end.
@@ -425,8 +481,10 @@ fn comment_in(after: &str) -> Option<&str> {
     None
 }
 
-/// What a key's value spells, given where it stands.
-fn word_for(key: &str, config: &Config) -> &'static str {
+/// What `key` spells in the file, given `config`. `None` for a key the menu does
+/// not write, which is `hide`.
+#[must_use]
+pub fn word_for(key: &str, config: &Config) -> Option<&'static str> {
     let on = match key {
         "follow" => config.follow,
         "rail" => config.rail,
@@ -437,12 +495,23 @@ fn word_for(key: &str, config: &Config) -> &'static str {
         "notes" => config.notes,
         "icons" => config.icons,
         "links" => config.links,
-        "persist" => config.persist,
-        // Unreachable through `owned_key`, which filters on `KEYS`; a valued
-        // setting reaches no gesture and so is never rewritten.
-        _ => return "off",
+        "pictures" => return PICTURES.get(config.pictures).copied(),
+        "update" => return Some(UPDATE[usize::from(!config.update)]),
+        _ => return None,
     };
-    if on { "on" } else { "off" }
+    Some(if on { "on" } else { "off" })
+}
+
+/// The keys whose words differ between `before` and `after`, with `after`'s word.
+#[must_use]
+pub fn changed(before: &Config, after: &Config) -> Vec<(&'static str, &'static str)> {
+    KEYS.iter()
+        .chain(&VALUES)
+        .filter_map(|key| {
+            let word = word_for(key, after)?;
+            (word_for(key, before) != Some(word)).then_some((*key, word))
+        })
+        .collect()
 }
 
 /// Where a write to `path` has to land: what a link points at, never the link.
@@ -461,7 +530,10 @@ fn landing(path: &Path) -> PathBuf {
     }
 }
 
-/// Write `config` back into the reader's own file.
+/// Set `wanted`'s keys in the reader's own file, read fresh, so an edit made
+/// outside the pane since it launched survives. `append` adds a key the file lacks;
+/// without it a key the file lacks stays absent, and a file left as it was is not
+/// written at all. A file or folder that is missing is made.
 ///
 /// Temp-and-rename, the note store's shape and for its reason: a reader who quits
 /// mid-write has a whole file either way, and the id in the temp keeps two panes apart.
@@ -469,35 +541,70 @@ fn landing(path: &Path) -> PathBuf {
 /// **A file that no longer parses is refused rather than rewritten**, because it
 /// means a reader is editing it by hand or it already holds what the next launch
 /// will refuse, and writing over either decides for them what their file says.
-/// What is left is two panes writing in turn, where the last flip wins: closing
+/// What is left is two panes writing in turn, where the last change wins: closing
 /// that needs a lock, and a lock is a file nobody asked this program to write.
 ///
 /// # Errors
 ///
 /// The directory cannot be made, the file cannot be read or no longer parses, or
 /// the write cannot land.
-pub fn save(path: &Path, config: &Config) -> Result<(), ConfigError> {
+pub fn write_keys(path: &Path, wanted: &[(&str, &str)], append: bool) -> Result<(), ConfigError> {
     let refuse = |why: std::io::Error| ConfigError::Unwritable {
         path: path.to_owned(),
         why: why.to_string(),
     };
-    let target = landing(path);
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(refuse)?;
-    }
     let source = match std::fs::read_to_string(path) {
         Ok(source) => source,
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(why) => return Err(refuse(why)),
     };
     parse(&source)?;
+    let out = rewrite(&source, wanted, append);
+    if out == source {
+        return Ok(());
+    }
+    let target = landing(path);
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(refuse)?;
+    }
     let temp = target.with_extension(format!("writing-{}", std::process::id()));
     let wipe = |why: std::io::Error| {
         let _ = std::fs::remove_file(&temp);
         refuse(why)
     };
-    std::fs::write(&temp, rewrite(&source, config)).map_err(wipe)?;
+    std::fs::write(&temp, out).map_err(wipe)?;
     std::fs::rename(&temp, &target).map_err(wipe)
+}
+
+/// Why a write was refused, as far as saying so again goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// The file or its folder could not be made or written.
+    Unwritable,
+    /// The file no longer parses, so it is left as the reader has it.
+    Invalid,
+}
+
+/// The alert a write's `result` raises, given the refusals already `said`. A
+/// refusal for a cause already said is quiet, and a write that lands clears them.
+pub fn alert(said: &mut Vec<Refusal>, result: Result<(), ConfigError>) -> Option<String> {
+    let why = match result {
+        Ok(()) => {
+            said.clear();
+            return None;
+        }
+        Err(why) => why,
+    };
+    let cause = if matches!(why, ConfigError::Unwritable { .. }) {
+        Refusal::Unwritable
+    } else {
+        Refusal::Invalid
+    };
+    if said.contains(&cause) {
+        return None;
+    }
+    said.push(cause);
+    Some(format!("not saved: {why}"))
 }
 
 /// Read and parse a config file.

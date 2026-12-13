@@ -61,8 +61,7 @@ pub use input::{
     drag_action, hover_after, patience, repainted, scroll_mark, selection_after, settled,
 };
 pub use menu::{
-    Caret, Menu, MenuRoute, OFF, ON, RESET, SETTINGS, STATE_WIDTH, Setting, Settings, TABS,
-    menu_route,
+    Caret, Menu, MenuRoute, OFF, ON, RESET, SETTINGS, Setting, Settings, TABS, menu_route,
 };
 pub use motion::{
     ALERT_ARRIVING, ARRIVED_LINGER, ARRIVING_FRAME, BOX_ARRIVING, LEAVING, NOTICE_ARRIVING,
@@ -119,6 +118,12 @@ pub type Failure = Box<dyn std::error::Error>;
 /// own because a [`vigia_core::Frame`] borrows the worktree, and kept rather than
 /// rebuilt so its re-diff is incremental through I2a's machinery. §3's I4 carries it.
 type Aside<'w> = Option<(vigia_core::Standing, vigia_core::Frame<'w>)>;
+
+/// The protocol the menu's row `at` draws with, `auto` found from `answer`.
+fn protocol_at(at: usize, answer: pictures::Answer) -> ratatui_image::picker::ProtocolType {
+    pictures::named(at)
+        .unwrap_or_else(|| pictures::detected(answer, &|key: &str| std::env::var(key).ok()))
+}
 
 /// Why the shell woke up.
 enum Wake {
@@ -403,8 +408,9 @@ pub fn run(path: &Path) -> Result<(), Failure> {
     // launch already knows. `SPEC.md` §11.2 B22.
     let config_path = theme::home_file(config::CONFIG_FILE, &|key| std::env::var(key).ok());
 
-    // Read here for that same reason, and acted on after the first paint.
-    let update = update::wanted(|key| std::env::var(key).ok())?;
+    // Read here for that same reason, so a value it refuses is reported on a
+    // terminal the reader can still read. The row says whether to ask.
+    update::wanted(|key| std::env::var(key).ok())?;
 
     // Where the reader's notes live, resolved once with the rest of the
     // environment. `None` with no home to keep them under, which the first click
@@ -447,6 +453,11 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         app: App::configured(&config),
         hide: config.hide.clone(),
         config_path,
+        unsaved: Vec::new(),
+        update_asked: false,
+        answer: pictures::Answer::default(),
+        truecolour: false,
+        wakes: tx.clone(),
         // Its 318µs of grammar *loading* lands before first paint, which is
         // where it belongs: I7 gives startup 50ms, so this is well under one
         // percent of it and deferring it would only move it onto the first frame
@@ -498,6 +509,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
 
     // Half-blocks until the picture query has answered, after the first paint.
     let truecolour = depth == Depth::Truecolor;
+    shell.truecolour = truecolour;
     shell.app.draw_pictures(truecolour);
     frame.draw_svg(truecolour);
 
@@ -548,12 +560,8 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         && (cfg!(windows) || !reply.is_empty())
         && shell.session.writer().drain(QUERY_DRAIN);
     let (mut picker, answer) = terminal::picker(ask);
-    picker.set_protocol_type(pictures::protocol_of(forced, answer, &|key: &str| {
-        std::env::var(key).ok()
-    }));
-    let drawn = pictures::drawn(truecolour, picker.protocol_type());
-    shell.app.draw_pictures(drawn);
-    frame.draw_svg(drawn);
+    shell.answer = answer;
+    picker.set_protocol_type(shell.use_protocol(&mut frame));
     shell.pictures.cell_reported(answer.heard, answer.cell);
     shell.pictures.pick(picker);
     shell.app.picture_cell(shell.pictures.device_cell());
@@ -581,14 +589,8 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         .highlighter
         .warm_repository(worktree.workdir().to_path_buf(), Some(warmed(&tx)));
 
-    if update {
-        let tx = tx.clone();
-        update::watch(
-            || update::check(VERSION),
-            move |version| {
-                let _ = tx.send(Wake::Update(version));
-            },
-        );
+    if shell.app.settings().updates {
+        shell.ask_update();
     }
 
     // Demands the opening two frames raised, dispatched before the loop blocks.
@@ -929,6 +931,8 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                         "the terminal stopped taking output, so nothing could be drawn".into(),
                     );
                 }
+                // A check turned off in the menu since it was sent says nothing.
+                Wake::Update(_) if !shell.app.settings().updates => {}
                 Wake::Update(version) => {
                     shell.say(
                         format!("vigia {version} is available"),
@@ -1167,6 +1171,16 @@ struct Shell {
     /// The reader's own config file, where one can be found. `None` with no home,
     /// which is what a refused write says rather than the launch.
     config_path: Option<PathBuf>,
+    /// Why changes in the menu were not saved, each said once. A save clears them.
+    unsaved: Vec<config::Refusal>,
+    /// Whether the registry has been asked for a newer version since launch.
+    update_asked: bool,
+    /// What the terminal answered, for a protocol changed in the menu to be found from.
+    answer: pictures::Answer,
+    /// Whether the terminal draws 24-bit colour.
+    truecolour: bool,
+    /// Where a wake is sent from outside the loop.
+    wakes: mpsc::Sender<Wake>,
     /// The last view collected successfully.
     screen: View,
     /// Where the last painted screen's regions and scrollbars were.
@@ -1484,7 +1498,6 @@ impl Shell {
             self.deselect();
             self.noting = None;
         }
-        let before = self.app.settings();
         let opened = self.app.positions_open();
         let stood = frame.standing().clone();
         let carried = self.app.apply(action, frame, height)?;
@@ -1492,14 +1505,6 @@ impl Shell {
         // Owed where the list opened or the pane moved and on no other keystroke: the
         // facts are a walk, and a caret crossing a row re-measures nothing.
         self.places_stale |= opened != self.app.positions_open() || &stood != frame.standing();
-        // Every flip is written back at once, whichever gesture made it: `r` from the
-        // map and the rail's row in the menu are one change to one setting. The press
-        // that turns remembering off is written too, or the file keeps `persist = on`
-        // and the next launch brings back the state the reader just left.
-        let after = self.app.settings();
-        if after != before && (before.persist || after.persist) {
-            self.remember();
-        }
         Ok(carried)
     }
 
@@ -1865,10 +1870,23 @@ impl Shell {
     /// over the row the reader aimed at even when flipping it moves the caret.
     fn flip_menu(&mut self, action: Action, frame: &mut vigia_core::Frame, worktree: &Worktree) {
         let before = self.app.settings();
+        let was = self.app.config();
         self.apply_menu(action, frame, worktree);
+        let after = self.app.settings();
+        let (wanted, append) = self.app.menu_writes(&was);
+        if !wanted.is_empty() {
+            self.save(&wanted, append);
+        }
+        if after.protocol != before.protocol {
+            let protocol = self.use_protocol(frame);
+            self.pictures.repick(protocol);
+        }
+        if after.updates && !before.updates {
+            self.ask_update();
+        }
         // A pointer can land on the rule and the air around it, and a receipt over a
         // cell that did not change is a receipt for nothing.
-        if self.app.settings() == before {
+        if after == before {
             return;
         }
         self.menu_effect = Some(Timed::armed(
@@ -1877,28 +1895,48 @@ impl Shell {
         ));
     }
 
-    /// Write what the reader flipped into their own file, on the flip rather than
-    /// on exit, which `SPEC.md` §11.2 B22 rules and I8 is the reason for: the
-    /// process can be ended in ways it runs no code for.
+    /// Write `wanted` into the reader's own file, on the change rather than on exit:
+    /// the process can be ended in ways it runs no code for.
     ///
-    /// A refusal turns remembering **off** as well as saying so. A row reading `on`
-    /// over nothing being written is the invisible state the menu exists to remove,
-    /// and one alert a reader may have looked away from is not enough to remove it.
-    fn remember(&mut self) {
-        let Some(path) = self.config_path.clone() else {
-            self.app
-                .warn("no home directory, so there is nowhere to remember");
-            self.app.apply_persist(false);
-            return;
+    /// A refusal keeps the change for the session and says so once for each cause in
+    /// a row, as [`config::alert`] decides.
+    fn save(&mut self, wanted: &[(&str, &str)], append: bool) {
+        let result = match &self.config_path {
+            Some(path) => config::write_keys(path, wanted, append),
+            None => Err(config::ConfigError::Unwritable {
+                path: PathBuf::from(config::CONFIG_FILE),
+                why: "no home directory".to_owned(),
+            }),
         };
-        let wanted = Config {
-            hide: self.hide.clone(),
-            ..self.app.config()
-        };
-        if let Err(e) = config::save(&path, &wanted) {
-            self.app.warn(e.to_string());
-            self.app.apply_persist(false);
+        if let Some(alert) = config::alert(&mut self.unsaved, result) {
+            self.app.warn(alert);
         }
+    }
+
+    /// The protocol the menu's row names, with the pane told whether it draws
+    /// pictures and SVG with it.
+    fn use_protocol(
+        &mut self,
+        frame: &mut vigia_core::Frame,
+    ) -> ratatui_image::picker::ProtocolType {
+        let protocol = protocol_at(self.app.settings().protocol, self.answer);
+        let drawn = pictures::drawn(self.truecolour, protocol);
+        self.app.draw_pictures(drawn);
+        frame.draw_svg(drawn);
+        protocol
+    }
+
+    /// Ask the registry for a newer version, once a session.
+    fn ask_update(&mut self) {
+        let tx = self.wakes.clone();
+        update::once(&mut self.update_asked, || {
+            update::watch(
+                || update::check(VERSION),
+                move |version| {
+                    let _ = tx.send(Wake::Update(version));
+                },
+            );
+        });
     }
 
     fn cancel_box(&mut self, now: Instant) {
@@ -3645,59 +3683,36 @@ mod tests {
              stale is read one frame late"
         );
 
-        // Every flip writes the reader's file, whichever gesture made it. `Shell` is
-        // private and no test can build one, so this is the join read rather than
-        // driven: `SPEC.md` §11.1 writes back every flip while remembering is on, and
-        // a write hung off the menu's own route would leave every gate over the
-        // writer and over the state green while `r` and `f` reached no disk.
+        // The menu writes the file and a key does not. `Shell` is private and no test
+        // can build one, so this is the join read rather than driven. A write in
+        // `Shell::apply` would reach every key, and one missing from `flip_menu` would
+        // leave every gate over the writer green with nothing saved.
         let applies = code
             .find("fn apply(\n        &mut self,\n        action: Action,")
             .expect("`Shell::apply` is gone");
         let body = &code[applies..];
-        let body = &body[..body
-            .find(
-                "
-    }
-",
-            )
-            .expect("`Shell::apply` never closes")];
+        let body = &body[..body.find("\n    }\n").expect("`Shell::apply` never closes")];
         assert!(
-            body.contains("self.remember()"),
-            "the one place every action lands no longer writes the reader's file, so remembering is a row that says `on` and reaches nothing: {body}"
+            !body.contains("self.save("),
+            "a key press writes the reader's file: {body}"
         );
-        // Nothing is written for a press that moved nothing, and the press that turns
-        // remembering off is written: a file still reading `persist = on` brings back
-        // the state the reader just left.
-        assert!(
-            body.contains("if after != before && (before.persist || after.persist) {"),
-            "the write is read off the state the press left alone, so a press that moved nothing writes and the press that turns remembering off does not: {body}"
-        );
-        // And after the action rather than before it: a write ahead of the flip would
-        // keep the state the reader just left.
-        let (applied, wrote) = (
-            body.find("self.app.apply(action, frame, height)?")
-                .expect("`Shell::apply` no longer applies"),
-            body.find("self.remember()").expect("checked above"),
-        );
-        assert!(
-            applied < wrote,
-            "the write runs before the flip, so the file keeps the state the reader just left: {body}"
-        );
-        // The menu arms its receipt for a press that moved something and no other: the
-        // rule and the air around it are rows a pointer can land on.
         let flip = code
             .find("fn flip_menu(&mut self, action: Action")
             .expect("`Shell::flip_menu` is gone");
         let body = &code[flip..];
-        let body = &body[..body
-            .find(
-                "
-    }
-",
-            )
-            .expect("`flip_menu` never closes")];
+        let body = &body[..body.find("\n    }\n").expect("`flip_menu` never closes")];
+        // After the change rather than before it, or the file keeps what the reader left.
+        let (applied, wrote) = (
+            body.find("self.apply_menu(action, frame, worktree);")
+                .expect("`flip_menu` no longer applies"),
+            body.find("self.save(&wanted, append);")
+                .expect("a change in the menu no longer writes the file"),
+        );
+        assert!(applied < wrote, "the write runs before the change: {body}");
+        // The menu arms its receipt for a press that moved something and no other: the
+        // rule and the air around it are rows a pointer can land on.
         assert!(
-            body.contains("if self.app.settings() == before {"),
+            body.contains("if after == before {"),
             "the menu arms a receipt over a cell no press changed: {body}"
         );
 
