@@ -475,7 +475,7 @@ fn check(scratch: &Scratch, ops: &[Op]) {
         .expect("a tree id")
         .trim()
         .to_owned();
-    let index = scratch.index_copy("oracle-index");
+    let index = scratch.index_copy();
     git(dir, Some(&index), &["add", "-A"]);
     let unstaged = Unstaged { index, tree };
 

@@ -1174,15 +1174,13 @@ impl Scratch {
         self.git(&["read-tree", "HEAD"]);
     }
 
-    /// A copy of the index at `.git/<name>`, for asking git about the worktree
-    /// without touching the real one.
-    pub fn index_copy(&self, name: &str) -> PathBuf {
+    /// A copy of the index, for asking git about the worktree without touching
+    /// the real one.
+    pub fn index_copy(&self) -> PathBuf {
         let real = self.path.join(".git/index");
-        let copy = self.path.join(".git").join(name);
+        let copy = self.path.join(".git/index-copy");
         std::fs::copy(&real, &copy).expect("copy the index");
-        // git re-reads an entry stamped in the index's own second. A copy
-        // stamped a second later would trust that entry's stat and miss a
-        // same-size edit the real index still catches.
+        // git re-checks entries stamped no earlier than the index: keep its mtime.
         let stamp = std::fs::metadata(&real)
             .and_then(|m| m.modified())
             .expect("the index's mtime");
