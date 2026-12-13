@@ -403,8 +403,7 @@ fn key_route(key: &KeyEvent, drawn: bool) -> MenuRoute {
         KeyCode::BackTab if drawn => return MenuRoute::Tab(-1),
         _ => {}
     }
-    // The menu is modal. The quit keys still quit, as I8 lists them, and
-    // `Ctrl-L` still redraws; every other key the menu does not own does
+    // The menu is modal. The quit keys still quit and `Ctrl-L` still redraws; every other key the menu does not own does
     // nothing while the box is drawn.
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         return if matches!(key.code, KeyCode::Char('c' | 'd' | 'l')) || !drawn {

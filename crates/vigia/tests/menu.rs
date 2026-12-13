@@ -162,7 +162,7 @@ fn state_of(text: &str, label: &str) -> String {
 }
 
 /// The settings the menu draws a row for: every one but remembering, which
-/// `SPEC.md` B22 gives no row.
+/// has no row.
 fn rowed() -> impl Iterator<Item = Setting> {
     SETTINGS
         .into_iter()
@@ -429,7 +429,7 @@ fn menu_keys() {
         (KeyCode::Tab, MenuRoute::Tab(1)),
         (KeyCode::Esc, MenuRoute::Close),
         (KeyCode::Char('m'), MenuRoute::Close),
-        // `SPEC.md` B22: the quit key still quits.
+        // The quit key still quits.
         (KeyCode::Char('q'), MenuRoute::Through),
         // The menu is modal, so a view key does nothing while it is drawn.
         (KeyCode::Char('r'), MenuRoute::Inert),
@@ -579,7 +579,7 @@ fn a_pointer_marks_the_row_it_rests_on_and_leaves_the_caret_where_it_was() {
                 .modifier
                 .contains(Modifier::UNDERLINED)
         };
-        // `SPEC.md` B22: a row is underlined only while the pointer is on it.
+        // A row is underlined only while the pointer is on it.
         assert!(
             ink(Some(Hovered::MenuRow(row))),
             "a pointer resting on a row does not underline it"

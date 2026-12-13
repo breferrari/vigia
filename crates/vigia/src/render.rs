@@ -2224,7 +2224,7 @@ pub fn regions(area: Rect, chrome: &Chrome, view: &View) -> Regions {
             .map(|plan| plan.target()),
         // From the plan the painter draws, for the line above's reason.
         menu: chrome.menu.and_then(|menu| {
-            menu_drawn(area, footer.height(), margins_of(area.width), menu)
+            menu_plan(area, footer.height(), margins_of(area.width), menu)
                 .map(|plan| plan.target(menu.caret.tab))
         }),
         positions: chrome.positions.as_ref().and_then(|list| {
@@ -2369,7 +2369,7 @@ pub fn render(
         .and_then(|page| sheet_plan(area, footer.height(), margins, page));
     let drawn_menu = chrome
         .menu
-        .and_then(|menu| menu_drawn(area, footer.height(), margins, menu).map(|plan| (plan, menu)));
+        .and_then(|menu| menu_plan(area, footer.height(), margins, menu).map(|plan| (plan, menu)));
     let drawn_list = chrome.positions.as_ref().and_then(|list| {
         positions_drawn(area, footer.height(), margins, list, chrome.reading)
             .map(|plan| (plan, list))
@@ -3183,7 +3183,7 @@ fn menu_plan(area: Rect, footer_rows: u16, margins: (u16, u16), menu: Menu) -> O
         MENU_FIXED + slots + if air { 2 } else { 0 } + if describe { MENU_DESCRIBE } else { 0 }
     };
     let floor = TALLEST.min(wanted_slots);
-    let (slots, air, describe) = if cost(wanted_slots, true, true) <= body {
+    let (rows, air, describe) = if cost(wanted_slots, true, true) <= body {
         (wanted_slots, true, true)
     } else if cost(wanted_slots, true, false) <= body {
         (wanted_slots, true, false)
@@ -3194,7 +3194,6 @@ fn menu_plan(area: Rect, footer_rows: u16, margins: (u16, u16), menu: Menu) -> O
     } else {
         return None;
     };
-    let rows = slots;
     let of = menu::rows(menu.caret.tab).len();
     let top = menu.caret.window(rows);
     let counter = (rows < of).then(|| overlay_counter(top, rows, of));
@@ -3428,21 +3427,15 @@ pub fn menu_cell(area: Rect, chrome: &Chrome, files: usize) -> Option<Rect> {
     let row = menu::rows(menu.caret.tab).get(menu.caret.at)?;
     row.value(menu.settings)?;
     let footer = Footer::plan(area, chrome, files).height();
-    let plan = menu_drawn(area, footer, margins_of(area.width), menu)?;
+    let plan = menu_plan(area, footer, margins_of(area.width), menu)?;
     let window = menu.caret.window(plan.rows);
     Some(plan.value_cell(menu.caret.at.checked_sub(window)?))
-}
-
-/// The plan for one open menu on this pane, or `None` where it draws none. **Every
-/// caller comes through here**, so the drawn box and the pointer's targets agree.
-fn menu_drawn(area: Rect, footer_rows: u16, margins: (u16, u16), menu: Menu) -> Option<MenuPlan> {
-    menu_plan(area, footer_rows, margins, menu)
 }
 
 /// How many rows the config menu's window has on this pane, and zero where it
 /// draws none.
 fn menu_rows_of(area: Rect, footer_rows: u16, margins: (u16, u16), menu: Menu) -> usize {
-    menu_drawn(area, footer_rows, margins, menu).map_or(0, |plan| plan.rows)
+    menu_plan(area, footer_rows, margins, menu).map_or(0, |plan| plan.rows)
 }
 
 /// `1-6 of 9`, in the gestures sheet's own words: a box that cannot draw everything it
