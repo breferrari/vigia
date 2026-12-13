@@ -37,7 +37,7 @@ pub fn catching() -> bool {
 /// Where a test has asked the next picture to panic, or nothing.
 static ARMED: AtomicU8 = AtomicU8::new(0);
 
-/// Which part of reading a picture [`panic_next`] makes panic.
+/// Where [`panic_next`] makes the next panic happen.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -51,6 +51,8 @@ pub enum Stage {
     Worker = 4,
     /// The thread that scores renames, outside any catch.
     Pairs = 5,
+    /// The status walk's thread.
+    Walk = 6,
 }
 
 /// Make the next picture panic at `stage`, as a malformed file would. A test

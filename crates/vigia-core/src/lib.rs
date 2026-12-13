@@ -53,6 +53,8 @@ pub use emphasis::{Emphasis, mark};
 pub use error::{Error, Result};
 pub use filewatch::{FileWatch, watch_file};
 pub use frame::{Churn, Frame, FrameStats, fingerprints};
+#[doc(hidden)]
+pub use git::live_walks;
 pub use hidden::{Hidden, NotAPattern};
 pub use highlight::{
     CHECKPOINT_STRIDE, Class, HighlightStats, Highlighter, Pass, RETAINED_HUNKS, Span, Uncompiled,
