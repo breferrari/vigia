@@ -109,6 +109,12 @@ jobs:
         env:
           DEFAULT: ${{ github.event.repository.default_branch }}
 
+      # A fork `cargo publish --workspace` cannot publish must be on crates.io
+      # before anything is built, since the archives, the release and the
+      # formula ship before the publish fails. Every step above only reads.
+      - name: the forks are on crates.io
+        run: sh .github/scripts/forks-published.sh
+
       # **All three tokens, checked here, before the version moves.**
       #
       # v0.1.0 is why this step exists. `HOMEBREW_TAP_TOKEN` could read the tap

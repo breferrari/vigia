@@ -627,6 +627,7 @@ pub struct Watched {
     seen: Config,
     said: Vec<Refusal>,
     reread: Option<std::time::Instant>,
+    unwatched: Option<String>,
 }
 
 /// What one read of the file asks the pane to do.
@@ -653,6 +654,24 @@ impl Watched {
             seen,
             said: Vec::new(),
             reread: None,
+            unwatched: None,
+        }
+    }
+
+    /// The alert an attempt to watch the file raises: a cause already said is
+    /// quiet, and a watch that arms clears it.
+    pub fn armed(&mut self, result: Result<(), String>) -> Option<String> {
+        match result {
+            Ok(()) => {
+                self.unwatched = None;
+                None
+            }
+            Err(why) if self.unwatched.as_ref() == Some(&why) => None,
+            Err(why) => {
+                let alert = format!("not watching the config file: {why}");
+                self.unwatched = Some(why);
+                Some(alert)
+            }
         }
     }
 
