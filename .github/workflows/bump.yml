@@ -397,9 +397,15 @@ jobs:
       - name: write the changelog section
         run: |
           set -euo pipefail
-          previous=$(git describe --tags --abbrev=0 2>/dev/null || true)
+          # Fork tags such as vigia-hayro-0.10.0 share this history and can
+          # be nearer than the last release.
+          previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)
           if [ -z "$previous" ]; then
             echo "::error::no tag to write the notes from; a shallow checkout is the usual cause"
+            exit 1
+          fi
+          if [ "$previous" != "v${CURRENT}" ]; then
+            echo "::error::the notes would start at ${previous}, but the version being raised is ${CURRENT}"
             exit 1
           fi
           for sha in $(git log --first-parent --format='%H' "${previous}..HEAD"); do
@@ -446,6 +452,7 @@ jobs:
           done | sh .github/scripts/changelog-entry.sh \
                 "$NEXT" "$(date -u +%F)"
         env:
+          CURRENT: ${{ steps.version.outputs.current }}
           NEXT: ${{ steps.version.outputs.next }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
