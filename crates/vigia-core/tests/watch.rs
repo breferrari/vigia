@@ -1595,12 +1595,80 @@ fn file_watch_link() {
 
 #[test]
 fn file_watch_no_folder() {
-    // A folder that is not there yet has nothing to watch, and none is made for it.
+    // With neither the folder nor the one above it there, nothing is watched, and
+    // neither is made for it.
     let scratch = Scratch::new("file-watch-none");
-    let folder = scratch.root().join("never-made");
-    let armed = vigia_core::watch_file(&folder.join("config"), || {}).expect("not an error");
+    let above = scratch.root().join("never");
+    let armed = vigia_core::watch_file(&above.join("made/config"), || {}).expect("not an error");
     assert!(armed.is_none(), "there is no folder to arm on");
-    assert!(!folder.exists(), "and none was made");
+    assert!(!above.exists(), "and none was made");
+}
+
+/// Arm on `path`, sending each wake to a fresh channel, with nothing queued.
+fn file_armed(path: &std::path::Path) -> (vigia_core::FileWatch, mpsc::Receiver<()>) {
+    let (tx, rx) = mpsc::channel();
+    let watch = vigia_core::watch_file(path, move || {
+        let _ = tx.send(());
+    })
+    .expect("arm")
+    .expect("a folder to arm on");
+    // FSEvents can deliver a write made just before the watch armed.
+    while rx.recv_timeout(IDLE).is_ok() {}
+    (watch, rx)
+}
+
+#[test]
+fn file_watch_folder_made() {
+    // A folder made after the watch is seen from the folder above it, and the
+    // watch armed again on it sees the file saved there.
+    let scratch = Scratch::new("file-watch-made");
+    let folder = scratch.root().join("home");
+    let path = folder.join("config");
+    let (watch, rx) = file_armed(&path);
+    assert!(watch.waiting(), "armed on the folder above");
+
+    std::fs::create_dir(scratch.root().join("other")).expect("a neighbour");
+    assert!(
+        rx.recv_timeout(IDLE).is_err(),
+        "a neighbour folder was reported"
+    );
+    std::fs::create_dir(&folder).expect("make the folder");
+    woke(&rx, "the folder being made");
+
+    drop(watch);
+    let (watch, rx) = file_armed(&path);
+    assert!(!watch.waiting(), "armed on the folder itself");
+    std::fs::write(&path, "rail = off\n").expect("save");
+    woke(&rx, "a save in the folder made after launch");
+}
+
+#[test]
+fn file_watch_folder_gone() {
+    // A folder removed under the watch is reported, and one made again is seen.
+    let scratch = Scratch::new("file-watch-gone");
+    let folder = scratch.root().join("home");
+    std::fs::create_dir(&folder).expect("make the folder");
+    let path = folder.join("config");
+    std::fs::write(&path, "rail = on\n").expect("seed");
+    let (watch, rx) = file_armed(&path);
+    assert!(!watch.waiting(), "armed on the folder itself");
+
+    std::fs::remove_dir_all(&folder).expect("remove the folder");
+    woke(&rx, "the folder's removal");
+    drop(watch);
+    let (watch, rx) = file_armed(&path);
+    assert!(watch.waiting(), "armed on the folder above once it is gone");
+
+    std::fs::create_dir(&folder).expect("make it again");
+    woke(&rx, "the folder made again");
+    drop(watch);
+    let (_watch, rx) = file_armed(&path);
+    std::fs::write(&path, "rail = off\n").expect("save");
+    woke(&rx, "a save in the folder made again");
+    std::fs::remove_file(&path).expect("remove the file");
+    woke(&rx, "the file's removal");
+    std::fs::remove_dir(&folder).expect("remove the empty folder");
+    woke(&rx, "an empty folder's removal");
 }
 
 /// A `hide` pattern changed through a [`vigia_core::Hider`] takes effect on the

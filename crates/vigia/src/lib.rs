@@ -1942,7 +1942,7 @@ impl Shell {
             self.app.warn(alert);
         }
         // The first write made the folder, so there is something to watch.
-        if landed && !self.config_armed {
+        if landed && (!self.config_armed || self.config_moved()) {
             self.watch_config(Instant::now());
         }
     }
@@ -1960,7 +1960,20 @@ impl Shell {
         }
     }
 
-    /// Watch the reader's config file, when its folder exists.
+    /// Whether the config watch waits for the file's folder to be made, or is on a
+    /// folder that is gone, so it has to be armed again.
+    fn config_moved(&self) -> bool {
+        let Some(watch) = &self.config_watch else {
+            return false;
+        };
+        let folder = self
+            .config_path
+            .as_deref()
+            .and_then(std::path::Path::parent);
+        watch.waiting() || folder.is_some_and(|folder| !folder.is_dir())
+    }
+
+    /// Watch the reader's config file, from its folder or the one above it.
     fn watch_config(&mut self, now: Instant) {
         let Some(path) = &self.config_path else {
             return;
@@ -1989,6 +2002,9 @@ impl Shell {
     /// Read the config file back if a wake said it changed or a read caught it
     /// mid-save, and take what the reader changed in it.
     fn settle_config(&mut self, frame: &mut vigia_core::Frame, now: Instant) {
+        if self.config_stale && self.config_moved() {
+            self.watch_config(now);
+        }
         let due = self.file.due().is_some_and(|at| at <= now);
         if !std::mem::take(&mut self.config_stale) && !due {
             return;
