@@ -1570,7 +1570,7 @@ fn watch_alert_once() {
     );
     assert_eq!(file.armed(Ok(())), None);
     assert!(
-        file.armed(limit()).is_some(),
+        file.armed(Err("gone".to_owned())).is_some(),
         "a cause after a watch that armed was not said"
     );
 }
