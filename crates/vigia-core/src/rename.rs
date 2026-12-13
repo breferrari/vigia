@@ -128,7 +128,10 @@ impl Rest {
     /// Read what the walk could not afford to. A side that cannot be read is
     /// left out, and asked again by a later walk.
     pub fn size_sides(&self) -> SideSizes {
-        let repo = self.git_dir.as_ref().and_then(|dir| gix::open(dir).ok());
+        let repo = self
+            .git_dir
+            .as_ref()
+            .and_then(|dir| crate::git::open(dir).ok());
         let blobs = repo.map_or_else(Vec::new, |repo| {
             self.blobs
                 .iter()

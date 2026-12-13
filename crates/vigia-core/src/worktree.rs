@@ -9,6 +9,7 @@ use crate::change::{ChangeKind, FileChange, Origin, PathKey, Side};
 use crate::error::{Error, Result};
 use crate::filter::Filter;
 use crate::frame::{Fingerprint, Frame, config_moved, followed_print, settled};
+use crate::git;
 use crate::hidden::Hidden;
 use crate::hunk::{self, FileDiff, Text};
 use crate::picture::{self, Format, ImageSide, Picture, Source, Sources};
@@ -259,7 +260,7 @@ impl Worktree {
     /// worktree to compare against, or its configuration cannot be read without its
     /// filter drivers.
     pub fn discover(path: impl AsRef<Path>) -> Result<Self> {
-        let repo = gix::discover(path).map_err(|e| Error::Discover(Box::new(e)))?;
+        let repo = git::discover(path).map_err(|e| Error::Discover(Box::new(e)))?;
         let workdir = repo.workdir().ok_or(Error::Bare)?.to_path_buf();
         let common = repo.common_dir();
         let common_dir = common.to_path_buf();
@@ -269,7 +270,7 @@ impl Worktree {
         ];
         let lfs = lfs_configured(&repo);
         Ok(Self {
-            status: RefCell::new(without_drivers(&repo)?),
+            status: RefCell::new(git::without_drivers(&repo)?),
             live: RefCell::new(repo),
             workdir,
             common_dir,
@@ -713,11 +714,7 @@ impl Worktree {
         let mut inner = Inner::Streamed(iter);
         let changes = inner.by_ref().collect::<Result<Vec<_>>>()?;
         if let Inner::Streamed(iter) = &mut inner {
-            let errors = iter
-                .outcome_mut()
-                .and_then(|out| out.index_worktree.dirwalk.as_ref())
-                .map_or(0, |dirwalk| dirwalk.read_dir_errors);
-            self.read_dir_errors.set(errors);
+            self.read_dir_errors.set(git::read_dir_errors(iter));
         }
         Ok(changes)
     }
@@ -1039,32 +1036,8 @@ impl Worktree {
         folders: &[BString],
         files: &[&BString],
     ) -> Result<gix::status::index_worktree::Iter> {
-        use gix::status::plumbing::index_as_worktree_with_renames::Sorting;
         self.status_walks.update(|n| n + 1);
-        self.status
-            .borrow()
-            .status(gix::progress::Discard)
-            .map_err(|e| Error::Status(Box::new(e)))?
-            // Collapsed would report a changed directory as one entry. A
-            // monitor has to name the file that changed.
-            .untracked_files(if untracked {
-                gix::status::UntrackedFiles::Files
-            } else {
-                gix::status::UntrackedFiles::None
-            })
-            .index_worktree_options_mut(|options| {
-                options.sorting = (walk == Walk::Sorted).then_some(Sorting::ByPathCaseSensitive);
-            })
-            // Sorts too, which is what makes `Sorted` the same order.
-            .index_worktree_rewrites((walk == Walk::Renames).then(exact_rewrites))
-            // From the root, not the folder the pane started in, and literal, so a
-            // folder named `*` or `a[b]` is only itself.
-            .into_index_worktree_iter(folders.iter().chain(files.iter().copied()).map(|path| {
-                let mut spec = BString::from(":(top,exclude,literal)");
-                spec.extend_from_slice(path);
-                spec
-            }))
-            .map_err(|e| Error::Status(Box::new(e)))
+        git::status_walk(&self.status.borrow(), walk, untracked, folders, files)
     }
 
     /// How many changes one comparison holds, without keeping any of them.
@@ -1162,7 +1135,7 @@ impl Worktree {
             .map_err(|e| Error::Status(Box::new(e)))?;
 
         let renames = if options.track_renames {
-            gix::status::tree_index::TrackRenames::Given(exact_rewrites())
+            gix::status::tree_index::TrackRenames::Given(git::exact_rewrites())
         } else {
             gix::status::tree_index::TrackRenames::Disabled
         };
@@ -1174,7 +1147,7 @@ impl Worktree {
         }
 
         let mut changes = Vec::new();
-        repo.tree_index_status(&tree, &index, None, renames, |change, _, _| {
+        git::tree_index_status(&repo, &tree, &index, renames, |change, _, _| {
             if let Some(change) = staged_change(&change) {
                 changes.push(change);
             }
@@ -2078,7 +2051,7 @@ impl Worktree {
             })
             .transpose()?;
 
-        let rewrites = options.track_renames.then(exact_rewrites);
+        let rewrites = options.track_renames.then(git::exact_rewrites);
         let changes: Vec<FileChange> = repo
             .diff_tree_to_tree(
                 before.as_ref(),
@@ -2737,7 +2710,7 @@ impl Worktree {
         if repo.reload().is_ok() {
             // A copy that cannot be stripped keeps the last one, which has no
             // drivers either.
-            if let Ok(bare) = without_drivers(&repo) {
+            if let Ok(bare) = git::without_drivers(&repo) {
                 *status = bare;
             }
             self.lfs.set(lfs_configured(&repo));
@@ -3071,7 +3044,7 @@ fn denied(failed: &Error) -> bool {
 
 /// Which status walk to take over the working tree.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Walk {
+pub(crate) enum Walk {
     /// As the threads finish, so the first change arrives first.
     Streamed,
     /// Buffered and in path order, without rename tracking.
@@ -3546,7 +3519,7 @@ pub fn indexed_extensions(root: &Path, per_extension: usize) -> Vec<Indexed> {
     if per_extension == 0 {
         return Vec::new();
     }
-    let Ok(repo) = gix::discover(root) else {
+    let Ok(repo) = git::discover(root) else {
         return Vec::new();
     };
     let Ok(index) = repo.index_or_empty() else {
@@ -3958,15 +3931,6 @@ enum LfsScore {
     Unfetched(u64, PathBuf),
 }
 
-/// `gix`'s rename tracking for identical content only, so that git's rule, in
-/// [`rename`], scores every other pair.
-fn exact_rewrites() -> gix::diff::Rewrites {
-    gix::diff::Rewrites {
-        percentage: None,
-        ..gix::diff::Rewrites::default()
-    }
-}
-
 /// An oid no LFS object has, being no hex, for a pointer whose object is not
 /// the one compared.
 const NO_OID: &str = "----------------------------------------------------------------";
@@ -4012,26 +3976,6 @@ pub fn listing_walks(files: usize, kept: usize) -> (u64, u64) {
     // scores are full. The last finds the record full.
     let pairs = kept.div_ceil(rename::LISTED_MAX) as u64 + 1;
     (sides, pairs)
-}
-
-/// `repo` with every `filter` section removed from its configuration.
-fn without_drivers(repo: &gix::Repository) -> Result<gix::Repository> {
-    let mut bare = repo.clone();
-    let mut config = bare.config_snapshot_mut();
-    let names: Vec<BString> = config
-        .sections_by_name("filter")
-        .into_iter()
-        .flatten()
-        .filter_map(|section| section.header().subsection_name().map(ToOwned::to_owned))
-        .collect();
-    for name in names {
-        while config
-            .remove_section("filter", Some(name.as_ref()))
-            .is_some()
-        {}
-    }
-    config.commit().map_err(Error::filter_setup)?;
-    Ok(bare)
 }
 
 /// Whether the configuration names Git LFS as a filter.

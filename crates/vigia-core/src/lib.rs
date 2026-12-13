@@ -33,6 +33,7 @@ mod error;
 mod filewatch;
 mod filter;
 mod frame;
+mod git;
 mod hidden;
 mod highlight;
 mod history;
