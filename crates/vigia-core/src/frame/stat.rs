@@ -33,8 +33,11 @@ pub(super) fn fingerprint(path: &Path, follow: bool) -> std::io::Result<Option<F
 }
 
 fn read(file: &File) -> Option<Fingerprint> {
-    let basic: FILE_BASIC_INFO = info(file, FileBasicInfo)?;
-    let standard: FILE_STANDARD_INFO = info(file, FileStandardInfo)?;
+    // SAFETY: `FileBasicInfo` writes a `FILE_BASIC_INFO`, all integers.
+    let basic: FILE_BASIC_INFO = unsafe { info(file, FileBasicInfo) }?;
+    // SAFETY: `FileStandardInfo` writes a `FILE_STANDARD_INFO`, integers and two
+    // `bool`s the kernel writes as 0 or 1.
+    let standard: FILE_STANDARD_INFO = unsafe { info(file, FileStandardInfo) }?;
     let mtime = time(basic.LastWriteTime)?;
     Some(Fingerprint {
         len: u64::try_from(standard.EndOfFile).ok()?,
@@ -45,9 +48,11 @@ fn read(file: &File) -> Option<Fingerprint> {
 
 /// One `GetFileInformationByHandleEx` read of `class` into a `T`.
 ///
-/// Callers pass the `T` that `class` documents: `FILE_BASIC_INFO` for
-/// `FileBasicInfo`, `FILE_STANDARD_INFO` for `FileStandardInfo`.
-fn info<T: Copy>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> Option<T> {
+/// # Safety
+///
+/// `T` is the struct `class` documents as its output, and every bit pattern the
+/// call can write into it is a valid `T`.
+unsafe fn info<T: Copy>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> Option<T> {
     let mut out = std::mem::MaybeUninit::<T>::zeroed();
     let size = u32::try_from(size_of::<T>()).ok()?;
     // SAFETY:
@@ -55,15 +60,15 @@ fn info<T: Copy>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> Option<T> {
     //   when `file` drops, after the call, on every path.
     // - `out` is a local `T`, so the buffer has `T`'s size and alignment, and
     //   `size` is that size.
-    // - `class` is the class whose documented output is a `T`, per the caller.
+    // - `class` is the class whose documented output is a `T`, per this
+    //   function's contract.
     // - `&mut out` is the only reference to the buffer during the call.
     // - A zero return is a failure and nothing in `out` is read.
     let read = unsafe {
         GetFileInformationByHandleEx(file.as_raw_handle(), class, out.as_mut_ptr().cast(), size)
     };
-    // SAFETY: a non-zero return means the call wrote a whole `T`. Both structs
-    // are integers except `FILE_STANDARD_INFO`'s two `bool`s, which the kernel
-    // writes as 0 or 1.
+    // SAFETY: a non-zero return means the call wrote a whole `T`, and the
+    // contract makes whatever it wrote a valid `T`.
     (read != 0).then(|| unsafe { out.assume_init() })
 }
 

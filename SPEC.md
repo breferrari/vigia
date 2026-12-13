@@ -243,7 +243,7 @@ The principles that the individual rulings keep deriving, stated once so that a 
 
 Cargo workspace, two crates:
 
-- **`vigia-core`**: library. Git (`gix`), diff modelling, incremental highlighting (`syntect`), filesystem events (`notify`), the watch and coalesce engine, the frame path. **No terminal I/O, no ratatui.** Every invariant except I6 and I8 is testable here, headlessly. **No `unsafe`, except one helper that reads a file's attributes on Windows** (`frame/stat.rs`), on a handle `std` opens and closes. *Ruled 2026-12-13, reader.* User-facing: none.
+- **`vigia-core`**: library. Git (`gix`), diff modelling, incremental highlighting (`syntect`), filesystem events (`notify`), the watch and coalesce engine, the frame path. **No terminal I/O, no ratatui.** Every invariant except I6 and I8 is testable here, headlessly. **No `unsafe`, except one `unsafe fn` that reads a file's attributes on Windows and its two calls** (`frame/stat.rs`), on a handle `std` opens and closes. *Ruled 2026-12-13, reader.* User-facing: none.
 - **`vigia`**: the `ratatui` + `crossterm` shell: input, layout, theming. Thin by design, so the TUI stays swappable and the engine stays provable. It is a library with a five-line binary on top rather than a binary alone. This is because §7 makes the snapshot suite the proof for I5 and I6, and a test cannot import a `main.rs`.
 
 The split is a dependency decision, not a hedge. The TUI renders whatever the core produces, so the core has to work first or the TUI is built on sand.
