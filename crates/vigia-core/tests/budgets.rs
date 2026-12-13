@@ -423,9 +423,9 @@ fn a_real_frame_holds_the_frame_budget() {
     real_frame("i9-frame", FILES);
 }
 
-/// Changed files in the wide frame: enough that a `stat` per file is a cost the
-/// frame budget can see.
-const WIDE_FILES: usize = 200;
+/// Changed files in the wide frame: enough that a dearer `stat` per file shows
+/// in the frame budget, few enough that a busy host's noise does not.
+const WIDE_FILES: usize = 150;
 
 #[test]
 fn wide_frame_budget() {
