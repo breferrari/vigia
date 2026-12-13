@@ -51,6 +51,7 @@ code=$(printf '%s\n' "$paths" | grep -Ev \
     -e '^LICENSE$' \
     -e '^\.github/ISSUE_TEMPLATE/' \
     -e '^\.github/public-dialect\.txt$' \
+    -e '^\.github/release-summary\.md$' \
     -e '^\.github/release\.yml$' \
     -e '^\.github/FUNDING\.yml$' \
     -e '^\.gitignore$' \
