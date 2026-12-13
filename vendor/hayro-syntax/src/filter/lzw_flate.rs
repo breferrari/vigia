@@ -1,3 +1,4 @@
+// Changed for vigia-hayro-syntax, which grows its output within the decode limit in `crate::limit`. See PATCHES.md.
 pub(crate) mod flate {
     use crate::filter::predictor;
     use crate::object::Dict;
@@ -6,13 +7,53 @@ pub(crate) mod flate {
     pub(crate) fn decode(data: &[u8], params: &Dict<'_>) -> Option<Vec<u8>> {
         let data = zlib_body(data).unwrap_or(data);
         // Broken encoders can refer to data before the start, which should read as zeros.
-        let decoded = inflate(data, false)
-            .or_else(|_| inflate(data, true))
-            .unwrap_or_else(|partial| partial);
+        // A stream past the decode limit is not retried.
+        let decoded = match inflate(data, false) {
+            Inflated::Done(decoded) => decoded,
+            Inflated::Limit(_) => return None,
+            Inflated::Broken(_) => match inflate(data, true) {
+                Inflated::Done(decoded) | Inflated::Broken(decoded) => decoded,
+                Inflated::Limit(_) => return None,
+            },
+        };
         predictor::apply(decoded, params)
     }
 
     const WINDOW_SIZE: usize = 32 * 1024;
+
+    /// How an inflate ended, with what it wrote.
+    enum Inflated {
+        Done(Vec<u8>),
+        Broken(Vec<u8>),
+        /// Stopped at the decode limit.
+        Limit(Vec<u8>),
+    }
+
+    /// Double `out`, filled with zeros, no further than the decode limit
+    /// leaves past its first `skip` bytes, or say the limit is passed.
+    fn grow(out: &mut Vec<u8>, skip: usize, initial: usize) -> bool {
+        let mut more = (out.len() * 2).max(initial) - out.len();
+        if let Some(left) = crate::limit::left() {
+            let left = usize::try_from(left).unwrap_or(usize::MAX);
+            more = more.min(left.saturating_sub(out.len() - skip));
+        }
+        // Nothing left to grow by is a stream past the limit.
+        if !crate::limit::room_past(out, skip, more.max(1)) {
+            return false;
+        }
+        out.resize(out.len() + more, 0);
+        true
+    }
+
+    /// The decode limit's tests: whether inflating raw deflate `data` stopped at
+    /// the limit, and the most capacity its output reached.
+    #[cfg(feature = "std")]
+    pub(crate) fn capacity(data: &[u8]) -> (bool, usize) {
+        match inflate(data, false) {
+            Inflated::Limit(out) => (true, out.capacity()),
+            Inflated::Done(out) | Inflated::Broken(out) => (false, out.capacity()),
+        }
+    }
 
     fn zlib_body(data: &[u8]) -> Option<&[u8]> {
         let [cmf, flg, body @ ..] = data else {
@@ -26,7 +67,7 @@ pub(crate) mod flate {
     }
 
     #[cfg(feature = "unsafe")]
-    fn inflate(mut data: &[u8], zero_window: bool) -> Result<Vec<u8>, Vec<u8>> {
+    fn inflate(mut data: &[u8], zero_window: bool) -> Inflated {
         use zlib_rs::{Inflate, InflateFlush, Status};
 
         static ZEROS: [u8; WINDOW_SIZE] = [0; WINDOW_SIZE];
@@ -41,7 +82,9 @@ pub(crate) mod flate {
         let initial = data.len().clamp(512, WINDOW_SIZE);
 
         loop {
-            out.resize((out.len() * 2).max(initial), 0);
+            if !grow(&mut out, 0, initial) {
+                return Inflated::Limit(out);
+            }
 
             let (total_in, total_out) = (inflate.total_in(), inflate.total_out());
             let result = inflate.decompress(data, &mut out[written..], InflateFlush::Finish);
@@ -54,18 +97,18 @@ pub(crate) mod flate {
                 Ok(Status::Ok | Status::BufError) if consumed != 0 || produced != 0 => {}
                 Ok(_) => {
                     out.truncate(written);
-                    return Ok(out);
+                    return Inflated::Done(out);
                 }
                 Err(_) => {
                     out.truncate(written);
-                    return Err(out);
+                    return Inflated::Broken(out);
                 }
             }
         }
     }
 
     #[cfg(not(feature = "unsafe"))]
-    fn inflate(mut data: &[u8], zero_window: bool) -> Result<Vec<u8>, Vec<u8>> {
+    fn inflate(mut data: &[u8], zero_window: bool) -> Inflated {
         use alloc::boxed::Box;
         use alloc::vec;
         use miniz_oxide::inflate::TINFLStatus;
@@ -79,7 +122,9 @@ pub(crate) mod flate {
         let initial = data.len().clamp(512, WINDOW_SIZE);
 
         loop {
-            out.resize((out.len() * 2).max(initial), 0);
+            if !grow(&mut out, start, initial) {
+                return Inflated::Limit(out);
+            }
 
             let (status, consumed, produced) = decompress(
                 &mut decompressor,
@@ -96,8 +141,10 @@ pub(crate) mod flate {
                 out.drain(..start);
 
                 return match status {
-                    TINFLStatus::Done | TINFLStatus::FailedCannotMakeProgress => Ok(out),
-                    _ => Err(out),
+                    TINFLStatus::Done | TINFLStatus::FailedCannotMakeProgress => {
+                        Inflated::Done(out)
+                    }
+                    _ => Inflated::Broken(out),
                 };
             }
         }
@@ -151,6 +198,16 @@ pub(crate) mod lzw {
                 EOD => return Some(decoded),
                 new => {
                     if new > table.size() {
+                        return None;
+                    }
+
+                    // What this code adds, before the output grows by it.
+                    let grows = match (new < table.size(), prev) {
+                        (true, _) => table.get(new).map_or(0, <[u8]>::len),
+                        (false, Some(prev)) => table.get(prev).map_or(0, |entry| entry.len() + 1),
+                        (false, None) => 0,
+                    };
+                    if !crate::limit::room(&mut decoded, grows) {
                         return None;
                     }
 

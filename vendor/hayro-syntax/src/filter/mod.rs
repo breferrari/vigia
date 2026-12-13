@@ -1,3 +1,4 @@
+// Changed for vigia-hayro-syntax, which makes `lzw_flate` visible in the crate, for the decode limit's tests. See PATCHES.md.
 mod ascii_85;
 pub(crate) mod ascii_hex;
 #[cfg(feature = "images")]
@@ -8,7 +9,7 @@ mod dct;
 mod jbig2;
 #[cfg(feature = "images")]
 mod jpx;
-mod lzw_flate;
+pub(crate) mod lzw_flate;
 mod png;
 mod predictor;
 mod run_length;

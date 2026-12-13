@@ -1,3 +1,4 @@
+// Changed for vigia-hayro-syntax, which exports the decode limit in `limit`. See PATCHES.md.
 /*!
 A low-level library for reading PDF files.
 
@@ -100,6 +101,9 @@ pub mod byte_reader;
 #[doc(hidden)]
 pub mod reader;
 
+mod limit;
 pub use data::PdfData;
 pub use filter::*;
+#[cfg(feature = "std")]
+pub use limit::{DecodeLimitExceeded, inflate_capacity, with_decode_limit};
 pub use pdf::*;

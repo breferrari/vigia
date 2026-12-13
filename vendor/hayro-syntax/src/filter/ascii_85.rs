@@ -1,3 +1,4 @@
+// Changed for vigia-hayro-syntax, which grows its output within the decode limit in `crate::limit`. See PATCHES.md.
 use crate::reader::Reader;
 use crate::trivia::is_white_space_character;
 use alloc::vec::Vec;
@@ -47,12 +48,15 @@ pub(crate) fn decode(data: &[u8]) -> Option<Vec<u8>> {
             .checked_add(digits[3].checked_mul(POW_85[3])?)?
             .checked_add(digits[4])?;
 
+        if !crate::limit::room(decoded, output_len) {
+            return None;
+        }
         decoded.extend_from_slice(&value.to_be_bytes()[..output_len]);
         group.clear();
         Some(())
     };
 
-    let mut decoded = Vec::with_capacity(data.len() * 4 / 5);
+    let mut decoded = Vec::new();
     let mut group = Vec::with_capacity(5);
 
     loop {
@@ -73,6 +77,10 @@ pub(crate) fn decode(data: &[u8]) -> Option<Vec<u8>> {
             }
             b'z' => {
                 flush_group(&mut group, &mut decoded)?;
+                // Four bytes from one, within the decode limit.
+                if !crate::limit::room(&mut decoded, 4) {
+                    return None;
+                }
                 decoded.extend_from_slice(&[0, 0, 0, 0]);
             }
             b'~' => {

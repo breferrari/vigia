@@ -1,3 +1,4 @@
+// Changed for vigia-hayro-syntax, which counts every decoded filter output against the decode limit in `crate::limit`. See PATCHES.md.
 //! Streams.
 
 use crate::crypto::DecryptionTarget;
@@ -205,6 +206,9 @@ impl<'a> Stream<'a> {
                 params,
                 image_params,
             )?;
+            if !crate::limit::spend(new.data.len() as u64) {
+                return Err(DecodeFailure::StreamDecode);
+            }
             current = Some(new);
         }
 
