@@ -83,6 +83,14 @@ The resource is `vigia://notes`, and the server announces every change to the st
 
 `vigia mcp register` records the session's own socket beside the store when it starts and clears it when it ends. `Enter` then posts the note into that session directly, and a session sitting idle starts a turn on it, so the answer can arrive while you are still looking at the line. The footer says **sent** when a socket took the line and **noted** when nothing live did, so the note is waiting in the store. Nothing is written back, so *sent* is the honest word: it says the line went, never that it arrived.
 
+A session is registered in the worktree it works in. When it moves into a linked worktree of the same repository, the next prompt moves its registration there, so a note pinned in that worktree's pane reaches it and a note pinned in the old one does not. A subfolder or another repository does not move it. To move it the moment the session changes directory, rather than at the next prompt, add one more hook beside the three above:
+
+```json
+"CwdChanged": [
+  { "hooks": [{ "type": "command", "command": "vigia mcp register" }] }
+]
+```
+
 `vigia mcp pending` works without a socket. It puts one line in front of your next prompt saying what your notes are waiting on: a read, a resolve, or you, once the agent has answered one with `reply` and left it with you. Nothing at all when nothing is pending.
 
 <details>
@@ -150,5 +158,5 @@ That is the part `vigia` controls: the store write, the post on its own thread a
 The server and `pending` work with any agent. The live push does not.
 
 - **The server is plain MCP over stdio**, so any client can run it. For Codex: `codex mcp add vigia -- vigia mcp`. Claude Code tells the server which project it is in. Other clients do not, so the server serves the worktree it was started in. If your agent starts somewhere else, set the client's `cwd` for the server to the worktree. The server names the worktree in its handshake, so the agent can see which one it has.
-- **`vigia mcp pending` reads nothing from its hook**, so any prompt hook that passes a command's output to the model can run it. Codex's `UserPromptSubmit` hook is one.
+- **`vigia mcp pending` needs nothing from its hook**, so any prompt hook that passes a command's output to the model can run it. Codex's `UserPromptSubmit` hook is one.
 - **`vigia mcp register` is Claude Code's alone.** It records a socket that only Claude Code opens. Under any other agent a note waits in the store until the agent next calls `notes`, and the footer says **noted**.

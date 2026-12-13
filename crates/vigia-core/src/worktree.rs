@@ -54,6 +54,7 @@ pub struct Worktree {
     /// the walk compares a filtered file as its raw bytes and starts no driver.
     status: RefCell<gix::Repository>,
     workdir: PathBuf,
+    common_dir: PathBuf,
     /// The clean filter: built on the first working-tree read after each
     /// [`Frame::advance`], and not before.
     filter: RefCell<Option<Filter>>,
@@ -255,6 +256,7 @@ impl Worktree {
         let repo = gix::discover(path).map_err(|e| Error::Discover(Box::new(e)))?;
         let workdir = repo.workdir().ok_or(Error::Bare)?.to_path_buf();
         let common = repo.common_dir();
+        let common_dir = common.to_path_buf();
         let filter_sources = [
             common.join("config"),
             common.join("info").join("attributes"),
@@ -264,6 +266,7 @@ impl Worktree {
             status: RefCell::new(without_drivers(&repo)?),
             live: RefCell::new(repo),
             workdir,
+            common_dir,
             filter: RefCell::new(None),
             filter_sources,
             loaded_config: Cell::new(None),
@@ -305,6 +308,11 @@ impl Worktree {
     /// Absolute path of the working tree root.
     pub fn workdir(&self) -> &Path {
         &self.workdir
+    }
+
+    /// The repository's common git dir, which every linked worktree of it shares.
+    pub fn common_dir(&self) -> &Path {
+        &self.common_dir
     }
 
     fn repo(&self) -> Ref<'_, gix::Repository> {
