@@ -1605,13 +1605,15 @@ struct Locked(Vec<std::path::PathBuf>);
 
 #[cfg(unix)]
 impl Locked {
+    /// Inner folders first, since an outer one locked first cannot be entered.
     fn new(root: &std::path::Path, names: &[&std::ffi::OsStr]) -> Option<Self> {
         use std::os::unix::fs::PermissionsExt;
-        let dirs: Vec<_> = names.iter().map(|name| root.join(name)).collect();
-        for dir in &dirs {
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        let mut locked = Self(Vec::new());
+        for name in names {
+            let dir = root.join(name);
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+            locked.0.push(dir);
         }
-        let locked = Self(dirs);
         // Root reads through any mode, so there is nothing to test.
         locked
             .0
@@ -1625,10 +1627,18 @@ impl Locked {
 impl Drop for Locked {
     fn drop(&mut self) {
         use std::os::unix::fs::PermissionsExt;
-        for dir in &self.0 {
+        for dir in self.0.iter().rev() {
             let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755));
         }
     }
+}
+
+/// The frame's paths, sorted.
+#[cfg(unix)]
+fn listed(frame: &vigia_core::Frame<'_>) -> Vec<String> {
+    let mut listed: Vec<String> = frame.files().iter().map(|c| c.path.clone()).collect();
+    listed.sort_unstable();
+    listed
 }
 
 #[cfg(unix)]
@@ -1639,6 +1649,7 @@ fn unenterable_folder() {
         "top.rs",
         "secret/kept.rs",
         "secret/staged.rs",
+        "secret/inner/z.rs",
         "deep/a/b/c/inner.rs",
         "deep/a/b/c/x/y.rs",
     ] {
@@ -1650,8 +1661,14 @@ fn unenterable_folder() {
     scratch.write("secret/staged.rs", "one\nthree\n");
     scratch.git(&["add", "secret/staged.rs"]);
     scratch.write("deep/a/b/c/inner.rs", "one\ntwo\n");
-    let Some(_locked) = Locked::new(scratch.root(), &["secret".as_ref(), "deep/a/b/c".as_ref()])
-    else {
+    let Some(locked) = Locked::new(
+        scratch.root(),
+        &[
+            "secret/inner".as_ref(),
+            "secret".as_ref(),
+            "deep/a/b/c".as_ref(),
+        ],
+    ) else {
         eprintln!("unenterable_folder: skipped, a folder with no access is still readable");
         return;
     };
@@ -1665,18 +1682,20 @@ fn unenterable_folder() {
         .advance()
         .expect("one folder that cannot be entered takes the whole frame down");
     let walks = worktree.status_walks() - before;
-    let mut listed: Vec<&str> = frame.files().iter().map(|c| c.path.as_str()).collect();
-    listed.sort_unstable();
-    assert_eq!(listed, ["secret/staged.rs", "top.rs"], "not what git lists");
+    assert_eq!(
+        listed(&frame),
+        ["secret/staged.rs", "top.rs"],
+        "not what git lists"
+    );
     for index in 0..frame.files().len() {
         frame
             .diff(index)
             .expect("a listed file's diff fails the frame");
     }
     assert_eq!(
-        worktree.unreadable(),
+        *worktree.unreadable(),
         ["deep/a/b/c", "secret"],
-        "the folders are not named"
+        "the folders are not each named once, outermost"
     );
     // The failed walk and the one with the folders left out; the staged walk is not counted.
     assert_eq!(walks, 2, "the failing frame walks other than twice");
@@ -1694,17 +1713,15 @@ fn unenterable_folder() {
         "the alert's cause is dropped"
     );
 
-    drop(_locked);
+    drop(locked);
     worktree.retry_untracked();
     frame.advance().expect("advance");
     assert!(
         worktree.unreadable().is_empty(),
         "a clean walk does not clear it"
     );
-    let mut listed: Vec<&str> = frame.files().iter().map(|c| c.path.as_str()).collect();
-    listed.sort_unstable();
     assert_eq!(
-        listed,
+        listed(&frame),
         [
             "deep/a/b/c/inner.rs",
             "secret/kept.rs",
@@ -1746,10 +1763,8 @@ fn unenterable_names() {
     frame
         .advance()
         .expect("a folder that cannot be entered takes the whole frame down");
-    let mut listed: Vec<&str> = frame.files().iter().map(|c| c.path.as_str()).collect();
-    listed.sort_unstable();
     assert_eq!(
-        listed,
+        listed(&frame),
         ["ab/f.rs", "top.rs"],
         "a folder's name was read as a pattern"
     );

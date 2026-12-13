@@ -176,13 +176,13 @@ const STALE: std::time::Duration = std::time::Duration::from_millis(500);
 /// How long the first frame has to reach the terminal before the picture query.
 const QUERY_DRAIN: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// What the terminal writer tells this shell, wired to its wake channel.
 /// The alert for a folder the walk left out because it could not be entered,
 /// worded as git warns of it.
 fn unreadable_alert(folder: &str) -> String {
     format!("'{folder}/' could not be read: permission denied")
 }
 
+/// What the terminal writer tells this shell, wired to its wake channel.
 fn writer_wakes(tx: &Sender<Wake>) -> writer::Wakes {
     let (cells, lost) = (tx.clone(), tx.clone());
     writer::Wakes {
@@ -2431,10 +2431,12 @@ impl Shell {
             }
             self.untracked_said = lost;
         }
-        let unreadable = worktree.unreadable();
-        let said = std::mem::replace(&mut self.unreadable_said, unreadable.clone());
-        for folder in unreadable.iter().filter(|f| !said.contains(f)) {
-            self.say(unreadable_alert(folder), Voice::Alert, now);
+        if *worktree.unreadable() != *self.unreadable_said {
+            let unreadable = worktree.unreadable().to_vec();
+            let said = std::mem::replace(&mut self.unreadable_said, unreadable.clone());
+            for folder in unreadable.iter().filter(|f| !said.contains(f)) {
+                self.say(unreadable_alert(folder), Voice::Alert, now);
+            }
         }
         self.paint(frame, worktree, aside, now)?;
         if self.app.owes_repaint() {
@@ -3394,9 +3396,6 @@ mod tests {
         }
     }
 
-    /// An announcement outlasts a receipt, and the one place a notice is armed
-    /// reads the table rather than the receipt's constant. The minute itself is
-    /// `tests/update.rs`'s to hold.
     #[test]
     fn unreadable_words() {
         assert_eq!(
@@ -3405,6 +3404,9 @@ mod tests {
         );
     }
 
+    /// An announcement outlasts a receipt, and the one place a notice is armed
+    /// reads the table rather than the receipt's constant. The minute itself is
+    /// `tests/update.rs`'s to hold.
     #[test]
     fn an_announcement_outlasts_a_receipt_and_show_reads_the_table() {
         assert!(linger_for(Voice::Arrived) > linger_for(Voice::Said));

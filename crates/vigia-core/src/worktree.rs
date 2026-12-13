@@ -75,7 +75,7 @@ pub struct Worktree {
     untracked_retry: Cell<bool>,
     /// Folders holding tracked files that the last walk left out because they
     /// could not be entered.
-    unreadable: RefCell<Vec<BString>>,
+    unreadable: RefCell<LeftOut>,
     /// LFS files compared with their local object.
     lfs_compares: Cell<u64>,
     /// Stored blobs read to learn whether they are LFS pointers.
@@ -269,7 +269,7 @@ impl Worktree {
             deleted: Cell::new(false),
             untracked_lost: RefCell::new(None),
             untracked_retry: Cell::new(false),
-            unreadable: RefCell::new(Vec::new()),
+            unreadable: RefCell::default(),
             lfs_compares: Cell::new(0),
             lfs_blob_reads: Cell::new(0),
             lfs_verdicts: RefCell::new(HashMap::new()),
@@ -575,11 +575,12 @@ impl Worktree {
         // spent by it.
         let retry = self.untracked_retry.replace(false);
         if !retry
-            && (self.untracked_lost.borrow().is_some() || !self.unreadable.borrow().is_empty())
+            && (self.untracked_lost.borrow().is_some()
+                || !self.unreadable.borrow().folders.is_empty())
         {
             let untracked = self.untracked_lost.borrow().is_none();
             let left_out = self.unreadable.borrow();
-            return Inner::Streamed(self.walk(walk, untracked, &left_out)?).collect();
+            return Inner::Streamed(self.walk(walk, untracked, &left_out.folders)?).collect();
         }
         let mut left_out = Vec::new();
         let (changes, lost) = fall_back(|untracked| {
@@ -595,11 +596,11 @@ impl Worktree {
             }
         });
         *self.untracked_lost.borrow_mut() = lost;
-        *self.unreadable.borrow_mut() = if changes.is_ok() {
+        *self.unreadable.borrow_mut() = LeftOut::new(if changes.is_ok() {
             left_out
         } else {
             Vec::new()
-        };
+        });
         changes
     }
 
@@ -654,14 +655,11 @@ impl Worktree {
     /// Folders holding tracked files that the last walk left out because they
     /// could not be entered, as git names them.
     #[must_use]
-    pub fn unreadable(&self) -> Vec<String> {
-        self.unreadable
-            .borrow()
-            .iter()
-            .map(|folder| folder.to_str_lossy().into_owned())
-            .collect()
+    pub fn unreadable(&self) -> Ref<'_, [String]> {
+        Ref::map(self.unreadable.borrow(), |left_out| {
+            left_out.names.as_slice()
+        })
     }
-
     /// Let the next walk try untracked files again, after an entry moved or had
     /// its metadata changed.
     pub fn retry_untracked(&self) {
@@ -2561,6 +2559,23 @@ fn fall_back<T>(
             Ok(found) => (Ok(found), Some(failed.to_string().into())),
             Err(again) => (Err(again), None),
         },
+    }
+}
+
+/// Folders a walk leaves out, as the pathspec takes them and as they are shown.
+#[derive(Default)]
+struct LeftOut {
+    folders: Vec<BString>,
+    names: Vec<String>,
+}
+
+impl LeftOut {
+    fn new(folders: Vec<BString>) -> Self {
+        let names = folders
+            .iter()
+            .map(|f| f.to_str_lossy().into_owned())
+            .collect();
+        Self { folders, names }
     }
 }
 
