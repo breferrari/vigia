@@ -43,20 +43,23 @@ jobs:
           VIGIA_BUDGET_SLACK: "3"
       # Ignored on pull requests because they take minutes even untimed.
       - name: the long budgets
+        if: ${{ !cancelled() }}
         run: cargo test --release --no-fail-fast --test budgets -- --ignored --exact rename_frame_refactor pictures_settled_large --nocapture
         env:
           VIGIA_BUDGET_SLACK: "3"
       - name: walks per event at the rename limit
+        if: ${{ !cancelled() }}
         run: cargo test --release -p vigia --test rename -- --ignored --exact listing_walks_large --nocapture
         env:
           VIGIA_BUDGET_SLACK: "3"
       - name: first paint
+        if: ${{ !cancelled() }}
         run: cargo test --release --test first_paint -- --nocapture
         env:
           VIGIA_BUDGET_SLACK: "3"
       # A pull request runs 16 oracle cases on Windows; this runs the full count.
       - name: the oracle at its full count
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: cargo test --release -p vigia-core --test oracle
         env:
           PROPTEST_CASES: "64"
@@ -171,7 +174,7 @@ jobs:
             exit 1
           fi
       - name: budgets
-        run: cargo test -p vigia --release --no-fail-fast --target x86_64-unknown-linux-musl --test budgets -- --nocapture
+        run: cargo test -p vigia --release --target x86_64-unknown-linux-musl --test budgets -- --nocapture
         env:
           VIGIA_BUDGET_SLACK: "3"
       - name: first paint

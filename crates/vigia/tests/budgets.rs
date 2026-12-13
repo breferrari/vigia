@@ -565,7 +565,7 @@ fn frame_budget_on(
     }
 
     // Untimed, so a debug run catches an overlay that no longer draws its word.
-    if let Some((_, word, rung)) = asked {
+    let overlay_at = asked.map(|_| {
         let mut drawn = Buffer::empty(pane);
         shell_frame(
             &mut frame,
@@ -576,17 +576,32 @@ fn frame_budget_on(
             &Theme::default(),
             screen,
         );
-        overlay_drawn(
+        let laid = vigia::regions(
             pane,
-            &mut app,
-            &mut frame,
-            &mut highlighter,
-            &history,
-            screen,
-            &drawn,
-            word,
-            rung,
+            &app.chrome(
+                "fixture",
+                None,
+                vigia::Stood {
+                    standing: &Standing::Current,
+                    now: 0,
+                },
+                Pointing::default(),
+                Default::default(),
+                "",
+            ),
+            &app.view(&mut frame, &mut highlighter, &history, screen)
+                .expect("view"),
         );
+        let at = laid
+            .sheet
+            .or(laid.menu)
+            .or(laid.positions)
+            .map(|s| Rect::new(s.left, s.top, s.width, s.height))
+            .expect("this gate asked for an overlay and the pane published none");
+        (drawn, at)
+    });
+    if let (Some((_, word, rung)), Some((drawn, at))) = (asked, &overlay_at) {
+        overlay_drawn(drawn, *at, word, rung);
     }
 
     if !absolute_gates_apply("cargo test --release -p vigia --test budgets") {
@@ -685,57 +700,15 @@ fn frame_budget_on(
         || next_frame(&mut frame, &mut app, &mut highlighter, &mut history),
     );
 
-    // And the timed frames have to have carried it.
-    if let Some((_, word, rung)) = asked {
-        overlay_drawn(
-            pane,
-            &mut app,
-            &mut frame,
-            &mut highlighter,
-            &history,
-            screen,
-            &buf,
-            word,
-            rung,
-        );
+    // The timed frames drew the overlay too.
+    if let (Some((_, word, rung)), Some((_, at))) = (asked, overlay_at) {
+        overlay_drawn(&buf, at, word, rung);
     }
 }
 
-/// Asserts the overlay's own rect in `buf` spells `word`, and `rung` when one
-/// was asked for.
-#[allow(clippy::too_many_arguments)]
-fn overlay_drawn(
-    pane: Rect,
-    app: &mut App,
-    frame: &mut Frame,
-    highlighter: &mut Highlighter,
-    history: &History,
-    screen: Body,
-    buf: &Buffer,
-    word: &str,
-    rung: Option<&str>,
-) {
-    let laid = vigia::regions(
-        pane,
-        &app.chrome(
-            "fixture",
-            None,
-            vigia::Stood {
-                standing: &Standing::Current,
-                now: 0,
-            },
-            Pointing::default(),
-            Default::default(),
-            "",
-        ),
-        &app.view(frame, highlighter, history, screen).expect("view"),
-    );
-    let at = laid
-        .sheet
-        .or(laid.menu)
-        .or(laid.positions)
-        .map(|s| Rect::new(s.left, s.top, s.width, s.height))
-        .expect("this gate asked for an overlay and the pane published none");
+/// Asserts `buf` spells `word` inside the overlay's rect `at`, and `rung` when
+/// one was asked for.
+fn overlay_drawn(buf: &Buffer, at: Rect, word: &str, rung: Option<&str>) {
     let drawn = (at.top()..at.bottom())
         .map(|y| {
             (at.left()..at.right())
@@ -746,14 +719,12 @@ fn overlay_drawn(
         .join("\n");
     assert!(
         drawn.contains(word),
-        "this gate asked for {word:?} and the frame does not draw it, so it \
-         would time the gate above under another name"
+        "this gate asked for {word:?} and the overlay does not draw it"
     );
     if let Some(rung) = rung {
         assert!(
             drawn.contains(rung),
-            "the frame carries a sheet but not the {rung:?} rung this gate is \
-             named for"
+            "the overlay is a sheet but not the {rung:?} rung this gate is named for"
         );
     }
 }
