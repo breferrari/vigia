@@ -1208,7 +1208,7 @@ struct Shell {
     /// A wake said the file changed, so the next paint reads it first.
     config_stale: bool,
     /// Why untracked files were last left out, as last said.
-    untracked_said: Option<String>,
+    untracked_said: Option<std::sync::Arc<str>>,
     /// What tells the tree's watch the `hide` pattern changed, once it is armed.
     hider: Option<vigia_core::Hider>,
     /// Whether the registry has been asked for a newer version since launch.

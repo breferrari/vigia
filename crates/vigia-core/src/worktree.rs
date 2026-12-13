@@ -70,7 +70,7 @@ pub struct Worktree {
     /// committed or restored, so the next walk goes straight to tracking.
     deleted: Cell<bool>,
     /// Why the last walk lists no untracked file, when it had to leave them out.
-    untracked_lost: RefCell<Option<String>>,
+    untracked_lost: RefCell<Option<std::sync::Arc<str>>>,
     /// Whether the next walk tries untracked files again after leaving them out.
     untracked_retry: Cell<bool>,
     /// LFS files compared with their local object.
@@ -537,6 +537,8 @@ impl Worktree {
     /// without it first, sorted as the tracking walk sorts, and again with it only
     /// when a deletion turned up.
     fn unstaged_walk(&self, track_renames: bool) -> Result<Inner> {
+        // No fallback: a stream cannot be taken again once read from. The pane
+        // always tracks renames, so only library callers come this way.
         if !track_renames {
             return Ok(Inner::Streamed(self.walk(Walk::Streamed, true)?));
         }
@@ -580,7 +582,7 @@ impl Worktree {
 
     /// Why the last walk listed no untracked file, when it had to leave them out.
     #[must_use]
-    pub fn untracked_lost(&self) -> Option<String> {
+    pub fn untracked_lost(&self) -> Option<std::sync::Arc<str>> {
         self.untracked_lost.borrow().clone()
     }
 
@@ -2450,11 +2452,13 @@ pub struct Changes<'h> {
 
 /// `walk(true)`, or `walk(false)` and why when the first fails. A second failure
 /// is the walk's error: the repository itself is broken.
-fn fall_back<T>(mut walk: impl FnMut(bool) -> Result<T>) -> (Result<T>, Option<String>) {
+fn fall_back<T>(
+    mut walk: impl FnMut(bool) -> Result<T>,
+) -> (Result<T>, Option<std::sync::Arc<str>>) {
     match walk(true) {
         Ok(found) => (Ok(found), None),
         Err(failed) => match walk(false) {
-            Ok(found) => (Ok(found), Some(failed.to_string())),
+            Ok(found) => (Ok(found), Some(failed.to_string().into())),
             Err(again) => (Err(again), None),
         },
     }
