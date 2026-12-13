@@ -645,8 +645,7 @@ pub fn settled(held: Option<Instant>, now: Instant) -> bool {
     held.is_some_and(|until| now >= until)
 }
 
-/// Every deadline the loop owns. Named: they fold to a minimum, so a value in the
-/// wrong slot is invisible to a test that arms one clock.
+/// Every deadline the loop owns, by name, since their minimum hides one in the wrong slot.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Deadlines {
     /// A held button's next repeat.
@@ -659,6 +658,8 @@ pub struct Deadlines {
     pub ageing: Option<Duration>,
     /// When the last height kept waiting inside the settle margin settles.
     pub settling: Option<Duration>,
+    /// Whether the staged count is owed another walk now.
+    pub recount: bool,
     /// When the motion still running on the pane is done, if one is.
     pub arriving: Option<Instant>,
     /// When the next note that is leaving has its rows dropped.
@@ -679,6 +680,7 @@ pub fn patience(due: Deadlines, now: Instant) -> Option<Duration> {
         due.notice.map(since),
         due.ageing,
         due.settling,
+        due.recount.then_some(Duration::ZERO),
         due.arriving.map(since),
         due.departing.map(since),
         due.closing.map(since),
