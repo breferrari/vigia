@@ -1983,6 +1983,7 @@ impl Shell {
             let _ = tx.send(Wake::Config);
         }) {
             Ok(watch) => {
+                let _ = self.file.armed(Ok(()));
                 self.config_armed = watch.is_some();
                 // A save between the last read and the arm has no event of its own.
                 self.config_stale |= self.config_armed;
@@ -1990,11 +1991,9 @@ impl Shell {
             }
             Err(e) => {
                 self.config_armed = true;
-                self.say(
-                    format!("not watching the config file: {e}"),
-                    Voice::Alert,
-                    now,
-                );
+                if let Some(alert) = self.file.armed(Err(e.to_string())) {
+                    self.say(alert, Voice::Alert, now);
+                }
             }
         }
     }
