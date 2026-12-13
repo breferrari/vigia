@@ -737,6 +737,32 @@ fn pdf_predictor_sixteen_bits() {
 }
 
 #[test]
+fn pdf_predictor_over_limit() {
+    // The same rows just past the limit are refused.
+    bounded(
+        "pdf-predictor-over",
+        &image_page(
+            "/Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 16 /Filter /FlateDecode /DecodeParms << /Predictor 2 /Colors 1 /BitsPerComponent 16 /Columns 1024 >>",
+            &zlib_zeros(257 << 20),
+        ),
+    );
+}
+
+#[test]
+fn pdf_ccitt_height_over_rows() {
+    // A million `/Rows` under a height of eight: the height holds, so eight
+    // rows decode and the page draws.
+    drawn_within(
+        "pdf-ccitt-height",
+        &image_page(
+            "/Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 1000000 /Rows 1000000 >>",
+            &ccitt_white(1024),
+        ),
+        64,
+    );
+}
+
+#[test]
 fn pdf_predictor_row() {
     // A row 128 TiB long, over 64 bytes of data: the pane draws on.
     let drawn = drawn(
