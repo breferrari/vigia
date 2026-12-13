@@ -2085,29 +2085,29 @@ impl Worktree {
         match diff? {
             Diff::Unset => Some(false),
             Diff::Set => Some(true),
-            // No textconv runs here, so a PDF's driver would diff its bytes.
+            // As ruled before drivers were read: a PDF's driver is no attribute,
+            // and an SVG's asks for its text diff, not its pictures.
             Diff::Driver(_) if picture::pdf_path(path) => None,
-            // A driver name asks for an SVG's text diff, not its pictures.
-            Diff::Driver(name) if picture::svg_named(path) => {
-                self.driver_text(&name).or(Some(true))
-            }
+            Diff::Driver(_) if picture::svg_named(path) => Some(true),
             Diff::Driver(name) => self.driver_text(&name),
         }
     }
 
-    /// What git makes of a side under the diff driver `name`: its `binary`
-    /// setting when it has one, text when it converts the side to text, and
-    /// otherwise the bytes decide, as for a built-in or unconfigured driver.
+    /// What git makes of a side under the diff driver `name`, or `None` for the bytes.
     fn driver_text(&self, name: &str) -> Option<bool> {
         let repo = self.repo();
         let config = repo.config_snapshot();
-        if let Some(binary) = config.boolean(format!("diff.{name}.binary").as_str()) {
-            return Some(!binary);
-        }
-        // `git diff` draws the converted text; this diffs the raw bytes as text.
-        config
+        // `git diff` draws the converted text whatever `binary` says; this
+        // diffs the raw bytes as text.
+        if config
             .string(format!("diff.{name}.textconv").as_str())
-            .map(|_| true)
+            .is_some()
+        {
+            return Some(true);
+        }
+        config
+            .boolean(format!("diff.{name}.binary").as_str())
+            .map(|binary| !binary)
     }
 
     /// Run `f` on the filter, building it on first use.

@@ -822,3 +822,24 @@ fn driver_textconv_text() {
     let (_, pane) = binary_both(&scratch, "f.dat");
     assert!(!pane, "git draws a textconv driver's change as text");
 }
+
+/// A `textconv` wins over `binary = true` in git's patch.
+#[test]
+fn textconv_over_binary() {
+    let scratch = driver_case(
+        "attr-driver-textconv-binary",
+        "*.dat diff=foo\n",
+        &[("diff.foo.textconv", "cat"), ("diff.foo.binary", "true")],
+        false,
+    );
+    let patch = scratch.git(&["diff", "--", "f.dat"]);
+    assert!(
+        patch.contains("@@") && !patch.contains("Binary files"),
+        "the fixture is wrong: git did not draw text: {patch}"
+    );
+    let (_, pane) = binary_both(&scratch, "f.dat");
+    assert!(
+        !pane,
+        "git draws a textconv driver's change as text whatever its binary"
+    );
+}
