@@ -1186,3 +1186,17 @@ fn collapsed_arrows_hold() {
         );
     });
 }
+
+#[test]
+fn row_labels() {
+    let labels: Vec<&str> = TABS
+        .iter()
+        .flat_map(|(_, rows)| rows.iter().map(|row| row.label()))
+        .collect();
+    for noun in ["Notes", "Update check"] {
+        assert!(labels.contains(&noun), "no row reads {noun:?}: {labels:?}");
+    }
+    for verb in ["Show notes", "Check for updates"] {
+        assert!(!labels.contains(&verb), "a row still reads {verb:?}");
+    }
+}
