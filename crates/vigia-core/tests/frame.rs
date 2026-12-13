@@ -214,12 +214,12 @@ fn restored_edit(name: &str, same_length: bool) -> [Vec<FileDiff>; 3] {
     let mut frame = worktree.frame();
     settle(&mut frame);
     let before = diffs(&mut frame);
-    let len = |scratch: &Scratch| {
+    let len = || {
         std::fs::metadata(scratch.path_of(FIRST))
             .expect("stat")
             .len()
     };
-    let len_before = len(&scratch);
+    let len_before = len();
     mtime_restored(&scratch, FIRST, || {
         if same_length {
             scratch.scribble_line(FIRST, 3, '@');
@@ -228,7 +228,7 @@ fn restored_edit(name: &str, same_length: bool) -> [Vec<FileDiff>; 3] {
         }
     });
     assert_eq!(
-        len(&scratch) == len_before,
+        len() == len_before,
         same_length,
         "the edit's length is not what this test claims"
     );

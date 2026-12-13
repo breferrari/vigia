@@ -61,9 +61,9 @@ impl Fingerprint {
         self.len
     }
 
-    /// The later of the modification and change times: the moment the bytes
-    /// were last vouched for.
-    pub(crate) fn stamp(self) -> SystemTime {
+    /// The later of the modification and change times. A file settles from
+    /// this moment.
+    pub(crate) fn settles_from(self) -> SystemTime {
         self.mtime.max(self.changed)
     }
 }
@@ -78,7 +78,7 @@ pub(crate) fn config_moved(now: Option<Fingerprint>, loaded: Option<Fingerprint>
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Observed {
     print: Fingerprint,
-    /// True when the granule `print.stamp()` falls in had already closed before the
+    /// True when the granule `print.settles_from()` falls in had already closed before the
     /// read began. That, and not merely a modification time in the past, is what makes
     /// an unchanged fingerprint proof of unchanged bytes.
     settled: bool,
@@ -88,10 +88,10 @@ struct Observed {
 /// bytes that were read.
 pub(crate) const SETTLE_MARGIN: Duration = Duration::from_secs(2);
 
-/// Whether a file's `stamp`, observed by a read starting at `read_started`,
+/// Whether a file stamped at `stamp`, observed by a read starting at `read_started`,
 /// identifies the bytes that read returned.
 pub(crate) fn settled(stamp: SystemTime, read_started: SystemTime) -> bool {
-    // Subtraction rather than addition on purpose: adding the margin to `stamp`
+    // Subtraction rather than addition on purpose: adding the margin to it
     // needs an overflow arm no filesystem can reach, where a future stamp
     // is an `Err` and reachable.
     read_started
@@ -365,13 +365,18 @@ fn verdict(
     }
     // A modification time ahead of the clock never settles, so waiting on it would
     // freeze the height for as long as the skew lasts; it is read, as a diff is.
-    if now.duration_since(fresh.stamp()).is_err() {
+    if now.duration_since(fresh.settles_from()).is_err() {
         return Verdict::Remeasure;
     }
-    if settled(fresh.stamp(), now) {
+    if settled(fresh.settles_from(), now) {
         Verdict::Remeasure
     } else {
-        Verdict::Wait(fresh.stamp().checked_add(SETTLE_MARGIN).unwrap_or(now))
+        Verdict::Wait(
+            fresh
+                .settles_from()
+                .checked_add(SETTLE_MARGIN)
+                .unwrap_or(now),
+        )
     }
 }
 
@@ -559,7 +564,7 @@ impl<'w> Frame<'w> {
             .values()
             .copied()
             .flatten()
-            .all(|print| settled(print.stamp(), taken_at));
+            .all(|print| settled(print.settles_from(), taken_at));
         let reloads = self.worktree.reloads();
         let sources_moved = info_attributes != self.info_attributes || reloads != self.reloads;
         self.info_attributes = info_attributes;
@@ -952,7 +957,7 @@ impl<'w> Frame<'w> {
                     self.stats.probes += 1;
                     fingerprint(&path).map(|print| Observed {
                         print,
-                        settled: settled(print.stamp(), read_started),
+                        settled: settled(print.settles_from(), read_started),
                     })
                 } else {
                     None
@@ -1088,7 +1093,7 @@ impl<'w> Frame<'w> {
             self.stats.probes += 1;
             fingerprint(&path).map(|print| Observed {
                 print,
-                settled: settled(print.stamp(), read_started),
+                settled: settled(print.settles_from(), read_started),
             })
         } else {
             None

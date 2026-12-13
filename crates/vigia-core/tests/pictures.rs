@@ -879,7 +879,7 @@ fn framed(frame: &mut vigia_core::Frame<'_>) -> FileDiff {
 fn lfs_object_arrives() {
     let old = png(24, 40, 1);
     let (scratch, oid) = lfs_repo("picture-lfs-arrives", &old, &png(30, 50, 2));
-    scratch.backdate("a.png");
+    scratch.wait_settled();
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     assert!(
@@ -914,7 +914,7 @@ fn lfs_new_object_arrives() {
     let (scratch, old_oid) = lfs_repo("picture-lfs-new-arrives", &old, pointer.as_bytes());
     let lfs = scratch.root().join(".git").join("lfs");
     store(&lfs, &old_oid, &old);
-    scratch.backdate("a.png");
+    scratch.wait_settled();
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     let after = |diff: FileDiff| diff.picture.and_then(|picture| picture.after);
@@ -940,8 +940,7 @@ fn lfs_wait_reuses() {
     scratch.git(&["add", "b.txt"]);
     scratch.git(&["commit", "-q", "-m", "text"]);
     scratch.write("b.txt", "two\n");
-    scratch.backdate("a.png");
-    scratch.backdate("b.txt");
+    scratch.wait_settled();
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     support::materialise(&mut frame);

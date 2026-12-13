@@ -365,7 +365,7 @@ fn racy_lfs_size_first() {
 fn racy_lfs_compare_cached() {
     let object = b"real image bytes\n".repeat(10);
     let scratch = lfs_content("attr-lfs-cached", &object, &object, true);
-    scratch.backdate("a.png");
+    scratch.wait_settled();
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
@@ -447,7 +447,7 @@ fn lfs_mode_change() {
 fn lfs_attribute_removed() {
     let object = b"real image bytes\n".repeat(10);
     let scratch = lfs_content("attr-lfs-unfiltered", &object, &object, true);
-    scratch.backdate("a.png");
+    scratch.wait_settled();
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
@@ -486,8 +486,8 @@ fn lfs_walk_budget() {
             object,
         );
         scratch.write(rela, object);
-        scratch.backdate(rela);
     }
+    scratch.wait_settled();
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
@@ -513,7 +513,7 @@ fn lfs_walk_budget() {
 fn lfs_verdicts_pruned() {
     let object = b"real image bytes\n".repeat(10);
     let scratch = lfs_content("attr-lfs-pruned", &object, &object, true);
-    scratch.backdate("a.png");
+    scratch.wait_settled();
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
@@ -578,8 +578,8 @@ fn lfs_wakes_stop_when_decided() {
             object,
         );
         scratch.write(rela, object);
-        scratch.backdate(rela);
     }
+    scratch.wait_settled();
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
