@@ -413,3 +413,36 @@ fn what_a_pattern_costs_the_walk() {
         on[ROUNDS / 2]
     );
 }
+
+/// A `.gitignore` that is a symlink ignores nothing, as in git.
+// Unix only: git for Windows has no no-follow open, so it follows the link.
+#[cfg(unix)]
+#[test]
+fn symlinked_gitignore() {
+    let scratch = Scratch::new("hidden-symlinked-gitignore");
+    scratch.write("tracked.txt", "one\n");
+    scratch.commit_all("init");
+    scratch.write("rules", "loose.txt\n");
+    assert!(
+        scratch.symlink_file("rules", ".gitignore"),
+        "link .gitignore"
+    );
+    scratch.write("loose.txt", "two\n");
+    assert!(
+        scratch
+            .git(&["status", "--porcelain", "--untracked-files=all"])
+            .contains("?? loose.txt"),
+        "the fixture is wrong: git has to list loose.txt as untracked"
+    );
+
+    let worktree = Worktree::discover(scratch.root()).expect("discover");
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    assert!(
+        frame
+            .files()
+            .iter()
+            .any(|change| change.path == "loose.txt"),
+        "git does not follow a symlinked .gitignore, so loose.txt is listed"
+    );
+}

@@ -52,14 +52,19 @@ vigia-core = { path = "crates/vigia-core", version = "1.2.3" }
 # `default-features = false` is deliberate. gix's defaults pull in credentials,
 # mailmap, blame, worktree-archive and worktree-mutation, none of which a
 # read-only monitor uses, and all of which cost startup against I7.
-gix = { version = "0.88", default-features = false, features = [
+gix = { version = "0.91", default-features = false, features = [
     "status",
-    "max-performance-safe",
+    "max-performance",
     "sha1",
     # `merge_base` and `rev_walk`, for SPEC.md section 11.1's position. A feature
     # rather than a crate: `gix-revision` is already compiled beneath `status`,
     # so this adds nothing to the graph. Measured at 213 crates either way.
     "revision",
+    # The legacy and Asian `working-tree-encoding` tables, which 0.88 had
+    # through encoding_rs. Without them gix-filter knows only the Unicode
+    # forms, ASCII and Latin-1. The tables are pure Rust.
+    "encoding-legacy",
+    "encoding-asian",
 ] }
 # Header reads and decoding for a changed image. The defaults add rayon and an
 # AVIF encoder that builds C, so only the nine formats SPEC.md §11.1 draws.

@@ -53,6 +53,7 @@ impl Filter {
 
         let pipeline = gix::filter::plumbing::Pipeline::new(
             repo.command_context().map_err(Error::filter_setup)?,
+            repo.object_hash(),
             options,
         );
 
@@ -127,7 +128,12 @@ impl Filter {
                     // `text=auto` converts a file that git already tracks and
                     // leaves an untracked one alone, so the rule needs to know
                     // whether the index names this path.
-                    let unix = gix::path::to_unix_separators_on_windows(gix::path::into_bstr(path));
+                    //
+                    // `path` came from a `&str`, so this cannot fail.
+                    let Ok(path) = gix::path::into_bstr(path) else {
+                        return Ok(None);
+                    };
+                    let unix = gix::path::to_unix_separators_on_windows(path);
                     let Some(entry) = index.entry_by_path(unix.as_ref()) else {
                         return Ok(None);
                     };
@@ -138,7 +144,7 @@ impl Filter {
                         .map(|_| ()))
                 },
             )
-            .map_err(|source| Error::filter(rela_path, source.into_error()))?;
+            .map_err(|source| Error::filter(rela_path, source))?;
 
         match outcome {
             // Nothing applied, so the bytes already read are the answer.
