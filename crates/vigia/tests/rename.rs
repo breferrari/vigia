@@ -536,6 +536,26 @@ fn sizes_before_pairs() {
 }
 
 #[test]
+fn sides_handed_again() {
+    // Sides a walk handed on and nobody sized are handed on again by the next
+    // frame's walk.
+    let scratch = unrelated("rename-sides-again", 100);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.hand_sides(true);
+    frame.advance().expect("advance");
+    let first = frame.take_rest().expect("the first walk left no rest");
+    assert!(first.has_sides(), "the first walk handed on no sides");
+    drop(first);
+    frame.advance().expect("advance");
+    let again = frame.take_rest().expect("the second walk left no rest");
+    assert!(
+        again.has_sides(),
+        "a side handed in one frame read as handed in the next"
+    );
+}
+
+#[test]
 fn unreadable_side_quiet() {
     // Sides past a frame's sizing whose headers cannot be read, more than a
     // frame reads: the worker's answer for them wakes nothing, and no walk
