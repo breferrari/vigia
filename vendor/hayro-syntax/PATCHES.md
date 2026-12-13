@@ -1,34 +1,29 @@
-# Patches to hayro-syntax 0.8.0
+# Patches to hayro-syntax 0.10.0
 
-Base: `hayro-syntax` 0.8.0 from crates.io, sha256 `6cdc818d8d265dcb42081d488f7599df4f73fb79e9d347ecedcd3c23809d2026`.
+Base: `hayro-syntax` 0.10.0 from crates.io, sha256 `c55fe29b7de834c2dd0f248c06ac6f2d67e6943ddfecfc409bdba7d58fdc4f9e`.
 
-Upstream: `https://github.com/LaurenzV/hayro` at tag `hayro-syntax-v0.8.0`, in `hayro-syntax/`.
+Upstream: `https://github.com/LaurenzV/hayro` at tag `hayro-syntax-v0.10.0`, in `hayro-syntax/`.
 
-Suite: `cargo test --locked -p hayro-syntax -p hayro-interpret -p hayro -- --skip pdf_version_header --skip pdf_version_catalog`.
+Suite: `cargo test --locked -p hayro-syntax -p hayro-font -p hayro-interpret -p hayro -- --skip pdf_version_header --skip pdf_version_catalog`.
 
-The two skipped tests read PDFs from `hayro-tests/downloads/`, a corpus upstream downloads separately and does not commit; they fail the same way on upstream's own tag. The suite runs `hayro-interpret` and `hayro` too, since both build on the patched crate; all three tags and all three published crates are upstream commit `ea9c81dc`, so the clone holds what the forks ship.
+The two skipped tests read PDFs from `hayro-tests/downloads/`, a corpus upstream downloads separately and does not commit. The suite runs `hayro-font`, `hayro-interpret` and `hayro` too, since all three build on the patched crate. All four tags and all four published crates are upstream commit `3edadef1`, so the clone holds what the forks ship.
 
-This directory is that crate as published, with the patches in `patches/` applied in order, and nothing else. It is published to crates.io as `vigia-hayro-syntax`, and the workspace and `vigia-hayro-interpret` take it under the name `hayro-syntax`, so a `cargo install vigia` gets the decode limit too. `.github/scripts/forks.sh` rebuilds this directory from the published crate and the patches, and fails on any difference.
+This directory is that crate as published, with the patches in `patches/` applied in order, and nothing else. It is published to crates.io as `vigia-hayro-syntax`, and the workspace, `vigia-hayro-font` and `vigia-hayro-interpret` take it under the name `hayro-syntax`, so a `cargo install vigia` gets the decode limit too. `.github/scripts/forks.sh` rebuilds this directory from the published crate and the patches, and fails on any difference.
 
 ## `0001-decode-limit.patch`
 
-The decode limit, and the predictor row below it, so it can be dropped when upstream ships a decode limit ([LaurenzV/hayro#1301](https://github.com/LaurenzV/hayro/pull/1301)).
-
-### The decode limit
+The decode limit, so it can be dropped when upstream ships one ([LaurenzV/hayro#1301](https://github.com/LaurenzV/hayro/pull/1301)).
 
 `src/limit.rs` is new. `with_decode_limit(bytes, work)` runs `work` with a byte budget for everything decoded on this thread, and returns `Err(DecodeLimitExceeded)` when any decode inside it passed the budget. Inside another limit the smaller one holds, and what the inner call decodes is spent from the outer one. Outside any limit nothing is limited, so code that never calls it behaves as upstream does. It needs `std` for its thread-local.
 
 The budget is checked where each decode produces its output:
 
 - `src/object/stream.rs`: `Stream::decoded_image` spends the output of each filter in the chain, and fails with `StreamDecode` past the budget. Every stream decode goes through it.
-- `src/filter/lzw_flate.rs`, `run_length.rs`, `ascii_85.rs`: Flate (zlib, raw deflate and the pdf.js fallback), LZW, RunLength and ASCII85 grow their output through `limit::room`, which admits the bytes before the buffer grows, grows capacity in powers of two and never past what is left. A bomb stops at the limit, and the largest buffer a growth copies from is at most half of it when the limit is a power of two. ASCII85 no longer sizes its output from its input up front.
-- `src/filter/dct.rs`, `jpx.rs`, `jbig2.rs`, `ccitt.rs`: check the image's dimensions and component count, at the most bytes a sample can take while it decodes, before any pixel is decoded.
-- `src/filter/lzw_flate.rs`: a predictor's eight-bit path undoes rows in place. The bit-level path, for TIFF rows at a depth other than eight, writes a second buffer, so the input and output are admitted together.
-- `src/lib.rs`: exports `with_decode_limit` and `DecodeLimitExceeded` under `std`, and, hidden, `fallback_capacity`, which reports the capacity the fallback inflater's output reached, for tests of the limit. `src/filter/mod.rs` makes `lzw_flate` visible in the crate for it.
+- `src/filter/lzw_flate.rs`, `run_length.rs`, `ascii_85.rs`: Flate, LZW, RunLength and ASCII85 grow their output through `limit::room`, which admits the bytes before the buffer grows, grows capacity in powers of two and never past what is left. A bomb stops at the limit, and the largest buffer a growth copies from is at most half of it when the limit is a power of two. Flate's inflate reports a stream stopped at the limit apart from a broken one, so the retry upstream makes for a broken stream is not made for it. The retry's 32 KiB of leading zeros are not output, and `limit::room_past` leaves them out of the count. The patch covers both of upstream's inflaters. `hayro-interpret` turns on the `unsafe` feature, so the vigia binary inflates with `zlib-rs`; `vigia-core` built alone inflates with `miniz_oxide`. CI runs the limit's tests on both. ASCII85 no longer sizes its output from its input up front.
+- `src/filter/dct.rs`, `jpx.rs`, `jbig2.rs`, `ccitt.rs`: check the image's dimensions and component count, at the most bytes a sample can take while it decodes, before any pixel is decoded, with a checked multiply. JBIG2's page size comes from `hayro_jbig2::Page::new_embedded`, which reads the segment headers, and the check sits between it and `Page::decode`; the decoder's own memory limit, which bounds its symbol dictionaries and regions, is set no higher than what the decode limit leaves. CCITT without `/Rows` decodes until its data ends, so it also grows its output a row at a time through `limit::room`, and stops adding rows past the limit.
+- `src/lib.rs`: exports `with_decode_limit` and `DecodeLimitExceeded` under `std`, and, hidden, `inflate_capacity`, which reports whether an inflate stopped at the limit, the capacity its output reached and the largest buffer a growth copied from, for tests of the limit. `src/filter/mod.rs` makes `lzw_flate` visible in the crate for it.
 
-### The predictor row
-
-`src/filter/lzw_flate.rs`: a predictor's row length comes from `/Columns`, which the file claims. It is computed with an overflow check, and a row longer than the data, which yields no row, is never allocated. Before, a large `/Columns` allocated a row of that size and aborted the process when the allocation failed. This one does not depend on the limit.
+The predictor's row overflow that 0.8.0 needed a patch for is fixed upstream in 0.10.0: `src/filter/predictor.rs` computes the row length with a checked multiply and refuses a row of zero. vigia's `pdf_predictor_row_frame` test stays as a guard on that fix.
 
 ## `0002-name-the-fork.patch`
 
@@ -52,8 +47,8 @@ The registry's `.cargo-ok`, `.cargo_vcs_info.json` and `Cargo.lock` are not copi
 
 ## Versions
 
-The three forks require each other exactly (`=0.8.0`), so a change to any one is published as a new patch version of all three, in the order `vigia-hayro-syntax`, `vigia-hayro-interpret`, `vigia-hayro`.
+`vigia-hayro-syntax`, `vigia-hayro-interpret` and `vigia-hayro` are 0.10.0 and `vigia-hayro-font` is 0.6.0, as upstream's are. Each requires the forks below it exactly, so a change to any one is published as a new patch version of every fork above it too. They are published by hand, in the order `vigia-hayro-syntax`, `vigia-hayro-font`, `vigia-hayro-interpret`, `vigia-hayro`, before the vigia release that requires them; the workspace excludes them, so a release publishes none of them. The fork READMEs link this file at the tag `vigia-hayro-0.10.0`, which is pushed when they are published.
 
 ## When it goes
 
-When a hayro release carries the decode limit, the workspace takes that release, the three `vendor/hayro*` directories are deleted, and the published `vigia-hayro-syntax`, `vigia-hayro-interpret` and `vigia-hayro` versions are yanked.
+When a hayro release carries the decode limit, the workspace takes that release, the four `vendor/hayro*` directories are deleted, and the published `vigia-hayro-syntax`, `vigia-hayro-font`, `vigia-hayro-interpret` and `vigia-hayro` versions are yanked.

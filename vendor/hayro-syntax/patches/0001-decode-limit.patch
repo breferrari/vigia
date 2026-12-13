@@ -1,8 +1,8 @@
 diff --git a/src/filter/ascii_85.rs b/src/filter/ascii_85.rs
-index 5a18cf8..cbfb79d 100644
+index 66c81bf..8cfb70b 100644
 --- a/src/filter/ascii_85.rs
 +++ b/src/filter/ascii_85.rs
-@@ -50,12 +50,15 @@ pub(crate) fn decode(data: &[u8]) -> Option<Vec<u8>> {
+@@ -47,12 +47,15 @@ pub(crate) fn decode(data: &[u8]) -> Option<Vec<u8>> {
              .checked_add(digits[3].checked_mul(POW_85[3])?)?
              .checked_add(digits[4])?;
  
@@ -19,7 +19,7 @@ index 5a18cf8..cbfb79d 100644
      let mut group = Vec::with_capacity(5);
  
      loop {
-@@ -76,6 +79,10 @@ pub(crate) fn decode(data: &[u8]) -> Option<Vec<u8>> {
+@@ -73,6 +76,10 @@ pub(crate) fn decode(data: &[u8]) -> Option<Vec<u8>> {
              }
              b'z' => {
                  flush_group(&mut group, &mut decoded)?;
@@ -31,25 +31,92 @@ index 5a18cf8..cbfb79d 100644
              }
              b'~' => {
 diff --git a/src/filter/ccitt.rs b/src/filter/ccitt.rs
-index 7a4af45..0c5ac5c 100644
+index cc7d9f5..e8a2b19 100644
 --- a/src/filter/ccitt.rs
 +++ b/src/filter/ccitt.rs
-@@ -24,6 +24,10 @@ pub(crate) fn decode(
-         .unwrap_or(0)
-         .max(image_params.height);
+@@ -23,6 +23,10 @@ pub(crate) fn decode(
+         params.get::<u32>(ROWS).unwrap_or(0)
+     };
      let output_len = (columns as usize).checked_mul(rows as usize)?;
 +    // A byte a pixel at most, within the decode limit.
 +    if !crate::limit::admits(output_len as u64) {
 +        return None;
 +    }
-     let end_of_block = params.get::<bool>(END_OF_BLOCK).unwrap_or(true);
  
      let settings = DecodeSettings {
+         columns,
+@@ -55,6 +59,7 @@ pub(crate) fn decode(
+             white: u8,
+             last_byte_mask: u8,
+             decoded_rows: u32,
++            over: bool,
+         }
+ 
+         impl Decoder for BitPackDecoder {
+@@ -63,6 +68,12 @@ pub(crate) fn decode(
+                 let end = start + self.stride;
+ 
+                 if self.output.len() < end {
++                    // Without `/Rows` the output grows a row at a time.
++                    let more = end - self.output.len();
++                    if self.over || !crate::limit::room(&mut self.output, more) {
++                        self.over = true;
++                        return;
++                    }
+                     self.output.resize(end, self.white);
+                 }
+ 
+@@ -99,8 +110,12 @@ pub(crate) fn decode(
+             white,
+             last_byte_mask: 0xFF_u8 << ((8 - columns % 8) % 8),
+             decoded_rows: 0,
++            over: false,
+         };
+         let result = hayro_ccitt::decode(data, &mut decoder, &settings);
++        if decoder.over {
++            return None;
++        }
+ 
+         // Lenient: return partial output if at least one row decoded (0001763.pdf).
+         if result.is_err() && decoder.decoded_rows == 0 {
+@@ -118,6 +133,7 @@ pub(crate) fn decode(
+             columns: u32,
+             white: u8,
+             decoded_rows: u32,
++            over: bool,
+         }
+ 
+         impl Decoder for Luma8Decoder {
+@@ -126,6 +142,11 @@ pub(crate) fn decode(
+                 let end = start + self.columns as usize;
+ 
+                 if self.output.len() < end {
++                    let more = end - self.output.len();
++                    if self.over || !crate::limit::room(&mut self.output, more) {
++                        self.over = true;
++                        return;
++                    }
+                     self.output.resize(end, self.white);
+                 }
+ 
+@@ -144,8 +165,12 @@ pub(crate) fn decode(
+             columns,
+             white,
+             decoded_rows: 0,
++            over: false,
+         };
+         let result = hayro_ccitt::decode(data, &mut decoder, &settings);
++        if decoder.over {
++            return None;
++        }
+ 
+         if result.is_err() && decoder.decoded_rows == 0 {
+             return None;
 diff --git a/src/filter/dct.rs b/src/filter/dct.rs
-index a4fbd17..f3831a1 100644
+index f6993a2..8498d5b 100644
 --- a/src/filter/dct.rs
 +++ b/src/filter/dct.rs
-@@ -29,6 +29,13 @@ pub(crate) fn decode(
+@@ -25,6 +25,13 @@ pub(crate) fn decode(
          .set_max_height(u16::MAX as usize);
      let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(&*data), options);
      decoder.decode_headers().ok()?;
@@ -64,196 +131,183 @@ index a4fbd17..f3831a1 100644
      let color_transform = params.get::<u8>(COLOR_TRANSFORM);
      let input_color_space = decoder.input_colorspace().unwrap();
 diff --git a/src/filter/jbig2.rs b/src/filter/jbig2.rs
-index f0e42ef..e860b15 100644
+index b56efec..a94074c 100644
 --- a/src/filter/jbig2.rs
 +++ b/src/filter/jbig2.rs
-@@ -21,6 +21,10 @@ pub(crate) fn decode(
-         .and_then(|g| g.decoded().ok());
+@@ -14,12 +14,23 @@ pub(crate) fn decode(
+         .get::<Stream<'_>>(JBIG2_GLOBALS)
+         .and_then(|g| g.decoded_data().ok());
  
-     let image = hayro_jbig2::Image::new_embedded(data, globals.as_deref()).ok()?;
-+    // A byte a pixel at most, within the decode limit.
-+    if !crate::limit::admits(u64::from(image.width()) * u64::from(image.height())) {
+-    let settings = hayro_jbig2::DecodeSettings::default();
++    let mut settings = hayro_jbig2::DecodeSettings::default();
++    // Symbol dictionaries and regions decode into bitmaps the page check
++    // below does not see, under the decoder's own budget.
++    if let Some(left) = crate::limit::left() {
++        let left = usize::try_from(left).unwrap_or(usize::MAX);
++        settings.memory_limit = Some(settings.memory_limit.map_or(left, |own| own.min(left)));
++    }
+     let globals = globals
+         .map(|globals| hayro_jbig2::Globals::new(&globals, &settings))
+         .transpose()
+         .ok()?;
+     let page = hayro_jbig2::Page::new_embedded(data, globals.as_ref(), &settings).ok()?;
++    // A byte a pixel at most, within the decode limit. The page's size comes
++    // from its segment headers, before any region is decoded.
++    if !crate::limit::admits(u64::from(page.width()) * u64::from(page.height())) {
 +        return None;
 +    }
+     let bitmap = page.decode().ok()?;
  
-     // Whenever possible (if we don't have an indexed color space), we convert
-     // the data as 8-bit instead of 1-bit, so that it can be easier converted
+     // Expand to 8 bpc unless indexed, for easier RGBA8 conversion.
 diff --git a/src/filter/jpx.rs b/src/filter/jpx.rs
-index 20fe8ad..5af6f9d 100644
+index b274759..19ddb59 100644
 --- a/src/filter/jpx.rs
 +++ b/src/filter/jpx.rs
-@@ -31,6 +31,19 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams) -> Option<FilterRe
+@@ -35,6 +35,15 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams) -> Option<FilterRe
  
      let width = image.width();
      let height = image.height();
 +    // Its samples, at no more than eight bytes each while they decode,
 +    // within the decode limit.
-+    let channels = u64::from(match image.color_space() {
-+        ColorSpace::Gray => 1,
-+        ColorSpace::RGB => 3,
-+        ColorSpace::CMYK => 4,
-+        ColorSpace::Unknown { num_channels } | ColorSpace::Icc { num_channels, .. } => {
-+            *num_channels
-+        }
-+    }) + u64::from(image.has_alpha());
-+    if !crate::limit::admits(u64::from(width) * u64::from(height) * channels * 8) {
++    let channels = u64::from(image.color_space().num_channels()) + u64::from(image.has_alpha());
++    let bytes = u64::from(width)
++        .checked_mul(u64::from(height))
++        .and_then(|pixels| pixels.checked_mul(channels * 8));
++    if !bytes.is_some_and(crate::limit::admits) {
 +        return None;
 +    }
-     let bpc = params.bpc.unwrap_or(image.original_bit_depth());
-     let cs = match image.color_space() {
-         ColorSpace::Gray => ImageColorSpace::Gray,
+     let bpc = if params.is_indexed {
+         image.original_bit_depth()
+     } else {
 diff --git a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
-index 8e4bdbe..fe334e5 100644
+index 10bbc4c..ce5551b 100644
 --- a/src/filter/lzw_flate.rs
 +++ b/src/filter/lzw_flate.rs
-@@ -15,20 +15,37 @@ pub(crate) mod flate {
-         use flate2::read::{DeflateDecoder, ZlibDecoder};
-         use std::io::Read;
- 
--        fn zlib_stream(data: &[u8]) -> Option<Vec<u8>> {
--            let mut decoder = ZlibDecoder::new(data);
-+        // Read no further than the decode limit: `Err(true)` once it is
-+        // passed, which is not retried below, and `Err(false)` for a broken
-+        // stream.
-+        fn capped(mut decoder: impl Read) -> Result<Vec<u8>, bool> {
-             let mut result = Vec::new();
--            decoder.read_to_end(&mut result).ok().map(|_| result)
--        }
--
--        fn deflate_stream(data: &[u8]) -> Option<Vec<u8>> {
--            let mut decoder = DeflateDecoder::new(data);
--            let mut result = Vec::new();
--            decoder.read_to_end(&mut result).ok().map(|_| result)
-+            let mut chunk = [0; 64 * 1024];
-+            loop {
-+                match decoder.read(&mut chunk) {
-+                    Ok(0) => return Ok(result),
-+                    Ok(read) => {
-+                        if !crate::limit::room(&mut result, read) {
-+                            return Err(true);
-+                        }
-+                        result.extend_from_slice(&chunk[..read]);
-+                    }
-+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-+                    Err(_) => return Err(false),
-+                }
-+            }
-         }
- 
--        let decoded = zlib_stream(data)
--            .or_else(|| deflate_stream(data))
-+        let decoded = match capped(ZlibDecoder::new(data)) {
-+            Ok(decoded) => Some(decoded),
-+            Err(true) => return None,
-+            Err(false) => match capped(DeflateDecoder::new(data)) {
-+                Ok(decoded) => Some(decoded),
-+                Err(true) => return None,
-+                Err(false) => None,
+@@ -6,14 +6,54 @@ pub(crate) mod flate {
+     pub(crate) fn decode(data: &[u8], params: &Dict<'_>) -> Option<Vec<u8>> {
+         let data = zlib_body(data).unwrap_or(data);
+         // Broken encoders can refer to data before the start, which should read as zeros.
+-        let decoded = inflate(data, false)
+-            .or_else(|_| inflate(data, true))
+-            .unwrap_or_else(|partial| partial);
++        // A stream past the decode limit is not retried.
++        let decoded = match inflate(data, false) {
++            Inflated::Done(decoded) => decoded,
++            Inflated::Limit(_) => return None,
++            Inflated::Broken(_) => match inflate(data, true) {
++                Inflated::Done(decoded) | Inflated::Broken(decoded) => decoded,
++                Inflated::Limit(_) => return None,
 +            },
 +        };
-+        let decoded = decoded
-             .or_else(|| {
-                 warn!("flate stream is broken, decoding with fallback");
- 
-@@ -45,6 +62,9 @@ pub(crate) mod flate {
-         apply_predictor(decoded, &params)
+         predictor::apply(decoded, params)
      }
  
-+    #[cfg(feature = "std")]
-+    pub(crate) use fallback::capacity;
-+
-     /// Ported from <https://github.com/mozilla/pdf.js/blob/master/src/core/flate_stream.js>
-     /// TODO: Rewrite this in idiomatic Rust.
-     mod fallback {
-@@ -55,6 +75,17 @@ pub(crate) mod flate {
-             flate_decode(data)
-         }
+     const WINDOW_SIZE: usize = 32 * 1024;
  
-+        /// Whether inflating `data` stopped at the decode limit, and the most
-+        /// capacity its output reached.
-+        #[cfg(feature = "std")]
-+        pub(crate) fn capacity(data: &[u8]) -> (bool, usize) {
-+            let mut stream = FlateStream::new(data);
-+            while !stream.eof && stream.pos < stream.data.len() {
-+                stream.read_block();
-+            }
-+            (stream.over, stream.output.capacity())
++    /// How an inflate ended, with what it wrote.
++    enum Inflated {
++        Done(Vec<u8>),
++        Broken(Vec<u8>),
++        /// Stopped at the decode limit.
++        Limit(Vec<u8>),
++    }
++
++    /// Double `out`, filled with zeros, no further than the decode limit
++    /// leaves past its first `skip` bytes, or say the limit is passed.
++    fn grow(out: &mut Vec<u8>, skip: usize, initial: usize) -> bool {
++        let mut more = (out.len() * 2).max(initial) - out.len();
++        if let Some(left) = crate::limit::left() {
++            let left = usize::try_from(left).unwrap_or(usize::MAX);
++            more = more.min(left.saturating_sub(out.len() - skip));
 +        }
++        // Nothing left to grow by is a stream past the limit.
++        if !crate::limit::room_past(out, skip, more.max(1)) {
++            return false;
++        }
++        out.resize(out.len() + more, 0);
++        true
++    }
 +
-         fn flate_decode(data: &[u8]) -> Option<Vec<u8>> {
-             if data.len() >= 2 {
-                 let cmf = data[0];
-@@ -80,6 +111,8 @@ pub(crate) mod flate {
-             code_size: u8,
-             output: Vec<u8>,
-             eof: bool,
-+            /// Whether the output passed the decode limit.
-+            over: bool,
-         }
++    /// The decode limit's tests: whether inflating raw deflate `data` stopped at
++    /// the limit, and the most capacity its output reached.
++    #[cfg(feature = "std")]
++    pub(crate) fn capacity(data: &[u8]) -> (bool, usize) {
++        match inflate(data, false) {
++            Inflated::Limit(out) => (true, out.capacity()),
++            Inflated::Done(out) | Inflated::Broken(out) => (false, out.capacity()),
++        }
++    }
++
+     fn zlib_body(data: &[u8]) -> Option<&[u8]> {
+         let [cmf, flg, body @ ..] = data else {
+             return None;
+@@ -26,7 +66,7 @@ pub(crate) mod flate {
+     }
  
-         impl<'a> FlateStream<'a> {
-@@ -91,6 +124,7 @@ pub(crate) mod flate {
-                     code_size: 0,
-                     output: Vec::new(),
-                     eof: false,
-+                    over: false,
-                 }
-             }
+     #[cfg(feature = "unsafe")]
+-    fn inflate(mut data: &[u8], zero_window: bool) -> Result<Vec<u8>, Vec<u8>> {
++    fn inflate(mut data: &[u8], zero_window: bool) -> Inflated {
+         use zlib_rs::{Inflate, InflateFlush, Status};
  
-@@ -99,9 +133,22 @@ pub(crate) mod flate {
-                     self.read_block();
-                 }
+         static ZEROS: [u8; WINDOW_SIZE] = [0; WINDOW_SIZE];
+@@ -41,7 +81,9 @@ pub(crate) mod flate {
+         let initial = data.len().clamp(512, WINDOW_SIZE);
  
-+                if self.over {
-+                    return None;
-+                }
-                 Some(core::mem::take(&mut self.output))
-             }
- 
-+            /// Make room for `more` bytes of output, or end the stream at the
-+            /// decode limit.
-+            fn fits(&mut self, more: usize) -> bool {
-+                if !crate::limit::room(&mut self.output, more) {
-+                    self.over = true;
-+                    self.eof = true;
-+                }
-+                !self.over
+         loop {
+-            out.resize((out.len() * 2).max(initial), 0);
++            if !grow(&mut out, 0, initial) {
++                return Inflated::Limit(out);
 +            }
-+
-             fn get_byte(&mut self) -> Option<u8> {
-                 if self.pos >= self.data.len() {
-                     None
-@@ -253,6 +300,9 @@ pub(crate) mod flate {
-                     }
-                 } else {
-                     let block = self.get_bytes(block_len as usize);
-+                    if !self.fits(block.len()) {
-+                        return;
+ 
+             let (total_in, total_out) = (inflate.total_in(), inflate.total_out());
+             let result = inflate.decompress(data, &mut out[written..], InflateFlush::Finish);
+@@ -54,18 +96,18 @@ pub(crate) mod flate {
+                 Ok(Status::Ok | Status::BufError) if consumed != 0 || produced != 0 => {}
+                 Ok(_) => {
+                     out.truncate(written);
+-                    return Ok(out);
++                    return Inflated::Done(out);
+                 }
+                 Err(_) => {
+                     out.truncate(written);
+-                    return Err(out);
++                    return Inflated::Broken(out);
+                 }
+             }
+         }
+     }
+ 
+     #[cfg(not(feature = "unsafe"))]
+-    fn inflate(mut data: &[u8], zero_window: bool) -> Result<Vec<u8>, Vec<u8>> {
++    fn inflate(mut data: &[u8], zero_window: bool) -> Inflated {
+         use alloc::boxed::Box;
+         use alloc::vec;
+         use miniz_oxide::inflate::TINFLStatus;
+@@ -79,7 +121,9 @@ pub(crate) mod flate {
+         let initial = data.len().clamp(512, WINDOW_SIZE);
+ 
+         loop {
+-            out.resize((out.len() * 2).max(initial), 0);
++            if !grow(&mut out, start, initial) {
++                return Inflated::Limit(out);
++            }
+ 
+             let (status, consumed, produced) = decompress(
+                 &mut decompressor,
+@@ -96,8 +140,10 @@ pub(crate) mod flate {
+                 out.drain(..start);
+ 
+                 return match status {
+-                    TINFLStatus::Done | TINFLStatus::FailedCannotMakeProgress => Ok(out),
+-                    _ => Err(out),
++                    TINFLStatus::Done | TINFLStatus::FailedCannotMakeProgress => {
++                        Inflated::Done(out)
 +                    }
-                     self.output.extend_from_slice(&block);
-                     if block.len() < block_len as usize {
-                         self.eof = true;
-@@ -283,6 +333,9 @@ pub(crate) mod flate {
-                     };
- 
-                     if code1 < 256 {
-+                        if !self.fits(1) {
-+                            return;
-+                        }
-                         self.output.push(code1 as u8);
-                     } else if code1 == 256 {
-                         return;
-@@ -332,6 +385,9 @@ pub(crate) mod flate {
-                         }
- 
-                         // Copy from previous output
-+                        if !self.fits(length) {
-+                            return;
-+                        }
-                         let start = self.output.len().wrapping_sub(distance);
-                         for _ in 0..length {
-                             if start < self.output.len() {
-@@ -612,6 +668,16 @@ pub(crate) mod lzw {
++                    _ => Inflated::Broken(out),
+                 };
+             }
+         }
+@@ -154,6 +200,16 @@ pub(crate) mod lzw {
                          return None;
                      }
  
@@ -270,73 +324,24 @@ index 8e4bdbe..fe334e5 100644
                      if new < table.size() {
                          let entry = table.get(new)?;
                          let first_byte = entry[0];
-@@ -720,10 +786,6 @@ impl PredictorParams {
-     fn bits_per_pixel(&self) -> u8 {
-         self.bits_per_component * self.colors
-     }
--
--    fn row_length_in_bytes(&self) -> usize {
--        (self.columns * self.bits_per_pixel() as usize).div_ceil(8)
--    }
- }
- 
- impl Default for PredictorParams {
-@@ -756,7 +818,13 @@ fn apply_predictor(data: Vec<u8>, params: &PredictorParams) -> Option<Vec<u8>> {
-         i => {
-             let is_png_predictor = i >= 10;
- 
--            let row_len = params.row_length_in_bytes();
-+            // `/Columns` is the file's to claim, so the row is sized with a
-+            // check, and a row longer than the data, which yields nothing, is
-+            // never allocated.
-+            let row_len = params
-+                .columns
-+                .checked_mul(params.bits_per_pixel() as usize)?
-+                .div_ceil(8);
- 
-             let total_row_len = if is_png_predictor {
-                 // + 1 Because each row must start with the predictor that is used for PNG predictors.
-@@ -765,6 +833,10 @@ fn apply_predictor(data: Vec<u8>, params: &PredictorParams) -> Option<Vec<u8>> {
-                 row_len
-             };
- 
-+            if total_row_len > data.len() {
-+                return Some(Vec::new());
-+            }
-+
-             let num_rows = data.len() / total_row_len;
- 
-             if !matches!(params.bits_per_component, 1 | 2 | 4 | 8 | 16) {
-@@ -796,6 +868,11 @@ fn apply_predictor(data: Vec<u8>, params: &PredictorParams) -> Option<Vec<u8>> {
-                 );
-             }
- 
-+            // Unlike the eight-bit path, which undoes the rows in place, this
-+            // one writes a second buffer, so both are held at once.
-+            if !crate::limit::admits((data.capacity() + num_rows * row_len) as u64) {
-+                return None;
-+            }
-             let zero_row = vec![0; row_len];
-             let mut prev_row = BitChunks::new(&zero_row, bit_size, chunk_len)?;
-             let zero_col = BitChunk::new(0, chunk_len);
 diff --git a/src/filter/mod.rs b/src/filter/mod.rs
-index 0cbb515..f419462 100644
+index 3cea0ee..96011bf 100644
 --- a/src/filter/mod.rs
 +++ b/src/filter/mod.rs
-@@ -10,7 +10,7 @@ mod dct;
+@@ -8,7 +8,7 @@ mod dct;
  mod jbig2;
  #[cfg(feature = "images")]
  mod jpx;
 -mod lzw_flate;
 +pub(crate) mod lzw_flate;
  mod png;
+ mod predictor;
  mod run_length;
- 
 diff --git a/src/filter/run_length.rs b/src/filter/run_length.rs
-index e66d9ec..eb28b51 100644
+index 17f579c..d2bfc02 100644
 --- a/src/filter/run_length.rs
 +++ b/src/filter/run_length.rs
-@@ -17,11 +17,18 @@ pub(crate) fn decode(data: &[u8]) -> Option<Vec<u8>> {
+@@ -17,12 +17,17 @@ pub(crate) fn decode(data: &[u8]) -> Option<Vec<u8>> {
                      break;
                  };
  
@@ -347,35 +352,34 @@ index e66d9ec..eb28b51 100644
              }
              _ => {
                  let length = 257 - length as usize;
--                decoded.extend([reader.read_byte()?].repeat(length));
-+                let byte = reader.read_byte()?;
+                 let byte = reader.read_byte()?;
+-                decoded.reserve(length);
 +                if !crate::limit::room(&mut decoded, length) {
 +                    return None;
 +                }
-+                decoded.extend(core::iter::repeat_n(byte, length));
+                 decoded.resize(decoded.len() + length, byte);
              }
          }
-     }
 diff --git a/src/lib.rs b/src/lib.rs
-index a22e641..a09993a 100644
+index c3b7f65..0178987 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -108,6 +108,9 @@ pub mod byte_reader;
+@@ -100,6 +100,9 @@ pub mod byte_reader;
  #[doc(hidden)]
  pub mod reader;
  
 +mod limit;
-+#[cfg(feature = "std")]
-+pub use limit::{DecodeLimitExceeded, fallback_capacity, with_decode_limit};
  pub use data::PdfData;
  pub use filter::*;
++#[cfg(feature = "std")]
++pub use limit::{DecodeLimitExceeded, inflate_capacity, with_decode_limit};
  pub use pdf::*;
 diff --git a/src/limit.rs b/src/limit.rs
 new file mode 100644
-index 0000000..3cda986
+index 0000000..4c3846a
 --- /dev/null
 +++ b/src/limit.rs
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,150 @@
 +//! A limit on how many bytes stream decoding may produce on one thread.
 +//!
 +//! Decoding holds each stream's output whole, and a small file can name a
@@ -388,6 +392,8 @@ index 0000000..3cda986
 +std::thread_local! {
 +    static LEFT: core::cell::Cell<Option<u64>> = const { core::cell::Cell::new(None) };
 +    static PASSED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
++    // The largest capacity a growth in `room` copied from, for tests.
++    static COPIED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 +}
 +
 +/// A decode inside [`with_decode_limit`] would have passed its limit, and
@@ -427,7 +433,7 @@ index 0000000..3cda986
 +        outer,
 +        passed: PASSED.with(|passed| passed.replace(false)),
 +        start,
-+        clamped: outer.is_some_and(|outer| outer < bytes),
++        clamped: outer.is_some_and(|outer| outer <= bytes),
 +    };
 +    LEFT.with(|left| left.set(Some(start)));
 +    let done = work();
@@ -438,15 +444,18 @@ index 0000000..3cda986
 +    }
 +}
 +
-+/// Inflate raw deflate `data` with the fallback inflater under a limit of `bytes`: whether
-+/// it stopped at the limit, and the most capacity its output reached. For
-+/// tests of the limit.
++/// Inflate raw deflate `data` under a limit of `bytes`: whether it stopped at
++/// the limit, the most capacity its output reached, and the largest buffer a
++/// growth copied from. For tests of the limit.
 +#[doc(hidden)]
 +#[cfg(feature = "std")]
-+pub fn fallback_capacity(bytes: u64, data: &[u8]) -> (bool, usize) {
++pub fn inflate_capacity(bytes: u64, data: &[u8]) -> (bool, usize, usize) {
++    COPIED.with(|copied| copied.set(0));
 +    let mut seen = (false, 0);
-+    let _ = with_decode_limit(bytes, || seen = crate::filter::lzw_flate::flate::capacity(data));
-+    seen
++    let _ = with_decode_limit(bytes, || {
++        seen = crate::filter::lzw_flate::flate::capacity(data)
++    });
++    (seen.0, seen.1, COPIED.with(core::cell::Cell::get))
 +}
 +
 +/// Note that a decode would have passed the limit.
@@ -499,24 +508,33 @@ index 0000000..3cda986
 +/// largest buffer a growth copies from is a power of two under the limit: at
 +/// most half of it, when the limit is a power of two.
 +pub(crate) fn room(out: &mut Vec<u8>, more: usize) -> bool {
++    room_past(out, 0, more)
++}
++
++/// [`room`] for `out` past its first `skip` bytes, which are not output.
++pub(crate) fn room_past(out: &mut Vec<u8>, skip: usize, more: usize) -> bool {
 +    let need = out.len().saturating_add(more);
-+    if !admits(need as u64) {
++    if need <= out.capacity() {
++        return admits((need - skip) as u64);
++    }
++    if !admits((need - skip) as u64) {
 +        return false;
 +    }
-+    if need > out.capacity() {
-+        let mut capacity = need.checked_next_power_of_two().unwrap_or(need);
-+        if let Some(left) = left() {
-+            capacity = capacity.min(usize::try_from(left).unwrap_or(usize::MAX));
-+        }
-+        out.reserve_exact(capacity - out.len());
++    #[cfg(feature = "std")]
++    COPIED.with(|copied| copied.set(copied.get().max(out.capacity())));
++    let mut capacity = need.checked_next_power_of_two().unwrap_or(need);
++    if let Some(left) = left() {
++        let left = usize::try_from(left).unwrap_or(usize::MAX);
++        capacity = capacity.min(left.saturating_add(skip));
 +    }
++    out.reserve_exact(capacity - out.len());
 +    true
 +}
 diff --git a/src/object/stream.rs b/src/object/stream.rs
-index a39dce7..1d7d839 100644
+index 76d2a0c..d269266 100644
 --- a/src/object/stream.rs
 +++ b/src/object/stream.rs
-@@ -186,6 +186,9 @@ impl<'a> Stream<'a> {
+@@ -205,6 +205,9 @@ impl<'a> Stream<'a> {
                  params,
                  image_params,
              )?;

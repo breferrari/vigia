@@ -2,7 +2,7 @@
 
 **This is a fork. Use [hayro-syntax](https://crates.io/crates/hayro-syntax) instead.**
 
-`vigia-hayro-syntax` is [hayro-syntax](https://github.com/LaurenzV/hayro) 0.8.0 with the patches listed in [`PATCHES.md`](https://github.com/breferrari/vigia/blob/vigia-hayro-0.8.0/vendor/hayro-syntax/PATCHES.md), published so that [vigia](https://github.com/breferrari/vigia) can ship them until a hayro release carries them. It is kept by vigia's maintainer, and it is not affiliated with or endorsed by hayro or its author. Report problems with this fork at <https://github.com/breferrari/vigia/issues>, not to hayro.
+`vigia-hayro-syntax` is [hayro-syntax](https://github.com/LaurenzV/hayro) 0.10.0 with the patches listed in [`PATCHES.md`](https://github.com/breferrari/vigia/blob/vigia-hayro-0.10.0/vendor/hayro-syntax/PATCHES.md), published so that [vigia](https://github.com/breferrari/vigia) can ship them until a hayro release carries them. It is kept by vigia's maintainer, and it is not affiliated with or endorsed by hayro or its author. Report problems with this fork at <https://github.com/breferrari/vigia/issues>, not to hayro.
 
 hayro-syntax is licensed under Apache-2.0 or MIT, and so is this fork. Each file it changes says so at the top. Upstream's README follows, without its badges, which describe upstream's crate.
 
@@ -22,9 +22,8 @@ This crate does not provide more high-level functionality, such as parsing fonts
 Such functionality is out-of-scope for `hayro-syntax`, since this crate is supposed to be
 as *light-weight* and *application-agnostic* as possible.
 
-Functionality-wise, this crate is therefore close to feature-complete. The main missing feature
-is support for password-protected documents. In addition to that, more low-level APIs might be
-added in the future.
+Functionality-wise, this crate is therefore close to feature-complete, though more low-level
+APIs might be added in the future.
 
 The crate is `no_std` compatible but requires an allocator to be available.
 
@@ -37,7 +36,7 @@ use std::path::PathBuf;
 
 // First load the data that constitutes the PDF file.
 let data = std::fs::read(
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../hayro-tests/pdfs/custom/text_with_rise.pdf"),
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/pdfs/custom/text_with_rise.pdf"),
 )
 .unwrap();
 
@@ -60,13 +59,13 @@ for page in pages.iter() {
 ```
 
 ## Safety
-When the `unsafe` feature is disabled, there is only use of `unsafe` in `hayro-syntax`.
+When the `unsafe` feature is disabled, there is only one use of `unsafe` in `hayro-syntax`.
 We also unconditionally use the `smallvec` crate which uses unsafe internally, but that's
 it.
 
 For better performance, it is strongly recommended to enable the `unsafe` feature,
-which does result in slightly more unsafe code being, but does give better performance:
-- We will use the `flate2` crate for decoding flate streams.
+which results in slightly more unsafe code but gives better performance:
+- We will use `zlib-rs` instead of `miniz_oxide` for decoding flate streams.
 - SIMD will be enabled to accelerate decoding of images.
 - `memchr` will be used to accelerate some of the fallback parsing code.
 
@@ -80,9 +79,7 @@ The supported features include:
 - The crate is very lightweight, especially in comparison to other PDF crates.
 
 ## Limitations
-- There are still a few features missing, for example, support for
-  password-protected PDFs. In addition to that, many properties (like page annotations) are
-  currently not exposed.
+- Many properties (like page annotations) are currently not exposed.
 - This crate is for read-only processing, you cannot directly use it to manipulate PDF files.
   If you need to do that, there are other crates in the Rust ecosystem that are suitable for this.
 

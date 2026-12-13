@@ -603,6 +603,19 @@ fn bounded(name: &str, bomb: &[u8]) {
     bounded_within(name, bomb, HELD);
 }
 
+/// `page` draws, its peak no more than `mib` above where it started.
+fn drawn_within(name: &str, page: &[u8], mib: u64) {
+    let before = support::peak_resident();
+    let drawn = drawn(name, Some(&icon_pdf(1)), page);
+    assert_ne!(drawn.verdict, Some(Verdict::Undecoded), "{drawn:?}");
+    if let (Some(before), Some(after)) = (before, support::peak_resident()) {
+        assert!(
+            after < before + mib,
+            "memory went from {before} MiB to {after} MiB"
+        );
+    }
+}
+
 /// [`bounded`], its peak no more than `mib` above where it started.
 fn bounded_within(name: &str, bomb: &[u8], mib: u64) {
     let before = support::peak_resident();
@@ -620,11 +633,14 @@ fn bounded_within(name: &str, bomb: &[u8], mib: u64) {
 const GREY: &str = "/Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8";
 
 #[test]
-fn pdf_lenient_flate_bomb() {
+fn pdf_lenient_flate_unread() {
+    // A gigabyte behind a stored block whose length check is wrong. No
+    // inflater reads past that, so the image is broken and the page draws.
     let data = zlib_zeros_lenient(1 << 30);
-    bounded(
+    drawn_within(
         "pdf-lenient-flate",
         &image_page(&format!("{GREY} /Filter /FlateDecode"), &data),
+        64,
     );
 }
 
@@ -657,12 +673,13 @@ fn pdf_run_length_bomb() {
 
 #[test]
 fn pdf_ccitt_bomb() {
-    // A row of a million white pixels costs one bit.
+    // A row of a million white pixels costs one bit. The image's height
+    // counts over `/Rows`, so it is the height that holds 1,024 rows.
     let data = ccitt_white(1024);
     bounded(
         "pdf-ccitt",
         &image_page(
-            "/Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 1000000 /Rows 1024 >>",
+            "/Width 8 /Height 1024 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 1000000 /Rows 1024 >>",
             &data,
         ),
     );
@@ -706,15 +723,42 @@ fn pdf_predictor_in_place() {
 }
 
 #[test]
-fn pdf_predictor_two_buffers() {
-    // The same as sixteen-bit TIFF rows, which the predictor writes to a
-    // second buffer: the two together pass the limit.
-    bounded(
-        "pdf-predictor-two",
+fn pdf_predictor_sixteen_bits() {
+    // Sixteen-bit TIFF rows under the limit, which the predictor undoes in
+    // the decoded buffer rather than in a second one.
+    drawn_within(
+        "pdf-predictor-sixteen",
         &image_page(
             "/Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 16 /Filter /FlateDecode /DecodeParms << /Predictor 2 /Colors 1 /BitsPerComponent 16 /Columns 1024 >>",
             &zlib_zeros(250 << 20),
         ),
+        HELD,
+    );
+}
+
+#[test]
+fn pdf_predictor_over_limit() {
+    // The same rows just past the limit are refused.
+    bounded(
+        "pdf-predictor-over",
+        &image_page(
+            "/Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 16 /Filter /FlateDecode /DecodeParms << /Predictor 2 /Colors 1 /BitsPerComponent 16 /Columns 1024 >>",
+            &zlib_zeros(257 << 20),
+        ),
+    );
+}
+
+#[test]
+fn pdf_ccitt_height_over_rows() {
+    // A million `/Rows` under a height of eight: the height holds, so eight
+    // rows decode and the page draws.
+    drawn_within(
+        "pdf-ccitt-height",
+        &image_page(
+            "/Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 1000000 /Rows 1000000 >>",
+            &ccitt_white(1024),
+        ),
+        64,
     );
 }
 

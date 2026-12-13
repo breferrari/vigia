@@ -11,6 +11,8 @@ use alloc::vec::Vec;
 std::thread_local! {
     static LEFT: core::cell::Cell<Option<u64>> = const { core::cell::Cell::new(None) };
     static PASSED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    // The largest capacity a growth in `room` copied from, for tests.
+    static COPIED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 /// A decode inside [`with_decode_limit`] would have passed its limit, and
@@ -50,7 +52,7 @@ pub fn with_decode_limit<T>(
         outer,
         passed: PASSED.with(|passed| passed.replace(false)),
         start,
-        clamped: outer.is_some_and(|outer| outer < bytes),
+        clamped: outer.is_some_and(|outer| outer <= bytes),
     };
     LEFT.with(|left| left.set(Some(start)));
     let done = work();
@@ -61,15 +63,18 @@ pub fn with_decode_limit<T>(
     }
 }
 
-/// Inflate raw deflate `data` with the fallback inflater under a limit of `bytes`: whether
-/// it stopped at the limit, and the most capacity its output reached. For
-/// tests of the limit.
+/// Inflate raw deflate `data` under a limit of `bytes`: whether it stopped at
+/// the limit, the most capacity its output reached, and the largest buffer a
+/// growth copied from. For tests of the limit.
 #[doc(hidden)]
 #[cfg(feature = "std")]
-pub fn fallback_capacity(bytes: u64, data: &[u8]) -> (bool, usize) {
+pub fn inflate_capacity(bytes: u64, data: &[u8]) -> (bool, usize, usize) {
+    COPIED.with(|copied| copied.set(0));
     let mut seen = (false, 0);
-    let _ = with_decode_limit(bytes, || seen = crate::filter::lzw_flate::flate::capacity(data));
-    seen
+    let _ = with_decode_limit(bytes, || {
+        seen = crate::filter::lzw_flate::flate::capacity(data)
+    });
+    (seen.0, seen.1, COPIED.with(core::cell::Cell::get))
 }
 
 /// Note that a decode would have passed the limit.
@@ -122,16 +127,25 @@ pub(crate) fn spend(bytes: u64) -> bool {
 /// largest buffer a growth copies from is a power of two under the limit: at
 /// most half of it, when the limit is a power of two.
 pub(crate) fn room(out: &mut Vec<u8>, more: usize) -> bool {
+    room_past(out, 0, more)
+}
+
+/// [`room`] for `out` past its first `skip` bytes, which are not output.
+pub(crate) fn room_past(out: &mut Vec<u8>, skip: usize, more: usize) -> bool {
     let need = out.len().saturating_add(more);
-    if !admits(need as u64) {
+    if need <= out.capacity() {
+        return admits((need - skip) as u64);
+    }
+    if !admits((need - skip) as u64) {
         return false;
     }
-    if need > out.capacity() {
-        let mut capacity = need.checked_next_power_of_two().unwrap_or(need);
-        if let Some(left) = left() {
-            capacity = capacity.min(usize::try_from(left).unwrap_or(usize::MAX));
-        }
-        out.reserve_exact(capacity - out.len());
+    #[cfg(feature = "std")]
+    COPIED.with(|copied| copied.set(copied.get().max(out.capacity())));
+    let mut capacity = need.checked_next_power_of_two().unwrap_or(need);
+    if let Some(left) = left() {
+        let left = usize::try_from(left).unwrap_or(usize::MAX);
+        capacity = capacity.min(left.saturating_add(skip));
     }
+    out.reserve_exact(capacity - out.len());
     true
 }

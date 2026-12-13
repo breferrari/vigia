@@ -122,6 +122,10 @@ jobs:
         run: cargo nextest run --workspace --profile ci
         env:
           VIGIA_BUDGET_SLACK: "3"
+      # The workspace builds hayro-syntax with `unsafe`, through hayro-interpret,
+      # so it inflates with zlib-rs; vigia-core alone inflates with miniz_oxide.
+      - name: decode limit on miniz_oxide
+        run: cargo nextest run -p vigia-core --features pdf --profile ci --test pdf
       - name: doctests
         run: cargo test --workspace --doc
 
