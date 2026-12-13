@@ -1604,6 +1604,30 @@ fn file_watch_no_folder() {
     assert!(!above.exists(), "and none was made");
 }
 
+#[test]
+fn file_watch_folder_swapped() {
+    // A folder removed and made again before anyone looks, or renamed away,
+    // leaves the watch on something that is no longer the folder, and says so.
+    let scratch = Scratch::new("file-watch-swapped");
+    let folder = scratch.root().join("home");
+    std::fs::create_dir(&folder).expect("make the folder");
+    let path = folder.join("config");
+    let (watch, rx) = file_armed(&path);
+    std::fs::remove_dir(&folder).expect("remove the folder");
+    std::fs::create_dir(&folder).expect("make it again at once");
+    woke(&rx, "the folder's removal");
+    assert!(watch.lost(), "a folder made again is not the one watched");
+    drop(watch);
+
+    let (watch, rx) = file_armed(&path);
+    std::fs::rename(&folder, scratch.root().join("home.bak")).expect("rename it away");
+    woke(&rx, "the folder renamed away");
+    assert!(
+        watch.lost(),
+        "the folder renamed away is not the one watched"
+    );
+}
+
 /// Arm on `path`, sending each wake to a fresh channel, with nothing queued.
 fn file_armed(path: &std::path::Path) -> (vigia_core::FileWatch, mpsc::Receiver<()>) {
     let (tx, rx) = mpsc::channel();
@@ -1655,6 +1679,7 @@ fn file_watch_folder_gone() {
 
     std::fs::remove_dir_all(&folder).expect("remove the folder");
     woke(&rx, "the folder's removal");
+    assert!(watch.lost(), "the folder went from under the watch");
     drop(watch);
     let (watch, rx) = file_armed(&path);
     assert!(watch.waiting(), "armed on the folder above once it is gone");

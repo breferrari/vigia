@@ -1,6 +1,8 @@
 //! Watching single files through the folders that hold them.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use notify::{EventKind, RecursiveMode, Watcher as _};
 
@@ -11,13 +13,19 @@ use crate::watch::roots_of;
 pub struct FileWatch {
     _backend: notify::RecommendedWatcher,
     waiting: bool,
+    lost: Arc<AtomicBool>,
 }
 
 impl FileWatch {
-    /// Whether this watch is on the folder above the file's, waiting for the
-    /// file's own folder to be made. The caller arms again when it fires.
+    /// Whether this watch is on the folder above, so the caller arms again when it fires.
     pub fn waiting(&self) -> bool {
         self.waiting
+    }
+
+    /// Whether the watched folder was removed or renamed away. A folder made
+    /// again at the same path is not the one watched, so the caller arms again.
+    pub fn lost(&self) -> bool {
+        self.lost.load(Ordering::Relaxed)
     }
 }
 
@@ -46,15 +54,10 @@ pub fn watch_file(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Op
     // By where each folder resolves to, so one reached by two spellings is one watch.
     let mut resolved: Vec<PathBuf> = Vec::new();
     let mut spellings = Vec::new();
-    let mut homes = Vec::new();
+    let mut spelled_folders = Vec::new();
     for file in &files {
-        let (Some(folder), Some(name)) = (file.parent(), file.file_name()) else {
+        let Some((folder, name)) = split(file) else {
             continue;
-        };
-        let folder = if folder.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            folder
         };
         if !folder.is_dir() {
             continue;
@@ -64,8 +67,8 @@ pub fn watch_file(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Op
             if !spellings.contains(&file) {
                 spellings.push(file);
             }
-            if !homes.contains(&spelled) {
-                homes.push(spelled);
+            if !spelled_folders.contains(&spelled) {
+                spelled_folders.push(spelled);
             }
         }
         let real = folder
@@ -79,18 +82,28 @@ pub fn watch_file(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Op
     if folders.is_empty() {
         return watch_above(path, changed);
     }
+    let lost = Arc::new(AtomicBool::new(false));
+    let gone = Arc::clone(&lost);
     let backend = arm(
         &folders,
         RecursiveMode::NonRecursive,
         move |seen, kind| {
+            let left = matches!(
+                kind,
+                EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_))
+            );
+            if left && spelled_folders.iter().any(|folder| folder == seen) {
+                gone.store(true, Ordering::Relaxed);
+                return true;
+            }
             spellings.iter().any(|file| file == seen)
-                || (matches!(kind, EventKind::Remove(_)) && homes.iter().any(|home| home == seen))
         },
         changed,
     )?;
     Ok(Some(FileWatch {
         _backend: backend,
         waiting: false,
+        lost,
     }))
 }
 
@@ -98,16 +111,8 @@ pub fn watch_file(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Op
 /// is there. One level only: a watch on a home folder would be a stream over
 /// the whole tree on macOS.
 fn watch_above(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Option<FileWatch>> {
-    let Some(folder) = path.parent() else {
+    let Some((above, name)) = path.parent().and_then(split) else {
         return Ok(None);
-    };
-    let (Some(above), Some(name)) = (folder.parent(), folder.file_name()) else {
-        return Ok(None);
-    };
-    let above = if above.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        above
     };
     if !above.is_dir() {
         return Ok(None);
@@ -125,7 +130,19 @@ fn watch_above(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Optio
     Ok(Some(FileWatch {
         _backend: backend,
         waiting: true,
+        lost: Arc::default(),
     }))
+}
+
+/// The folder `path` is in, `.` for a bare name, and its last part.
+fn split(path: &Path) -> Option<(&Path, &std::ffi::OsStr)> {
+    let (folder, name) = (path.parent()?, path.file_name()?);
+    let folder = if folder.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        folder
+    };
+    Some((folder, name))
 }
 
 /// Watch each of `targets` in `mode`, and call `changed` for an event naming a
