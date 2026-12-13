@@ -1,7 +1,5 @@
-// Changed for vigia-hayro-syntax, which checks an image against the decode limit in `crate::limit` before decoding it. See PATCHES.md.
 use crate::bit_reader::BitWriter;
 use crate::filter::FilterResult;
-use crate::math::round_f32;
 use crate::object::stream::{ImageColorSpace, ImageData, ImageDecodeParams};
 use alloc::borrow::Cow;
 use alloc::vec;
@@ -26,26 +24,22 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams) -> Option<FilterRe
         resolve_palette_indices: false,
         strict: false,
         target_resolution: params.target_dimension,
+        cancel: None,
     };
 
-    let image = hayro_jpeg2000::Image::new(data, &settings).ok()?;
+    let image = params
+        .num_components
+        .filter(|_| !params.is_indexed)
+        .and_then(|channels| hayro_jpeg2000::Image::from_codestream(data, channels, &settings).ok())
+        .or_else(|| hayro_jpeg2000::Image::new(data, &settings).ok())?;
 
     let width = image.width();
     let height = image.height();
-    // Its samples, at no more than eight bytes each while they decode,
-    // within the decode limit.
-    let channels = u64::from(match image.color_space() {
-        ColorSpace::Gray => 1,
-        ColorSpace::RGB => 3,
-        ColorSpace::CMYK => 4,
-        ColorSpace::Unknown { num_channels } | ColorSpace::Icc { num_channels, .. } => {
-            *num_channels
-        }
-    }) + u64::from(image.has_alpha());
-    if !crate::limit::admits(u64::from(width) * u64::from(height) * channels * 8) {
-        return None;
-    }
-    let bpc = params.bpc.unwrap_or(image.original_bit_depth());
+    let bpc = if params.is_indexed {
+        image.original_bit_depth()
+    } else {
+        8
+    };
     let cs = match image.color_space() {
         ColorSpace::Gray => ImageColorSpace::Gray,
         ColorSpace::RGB => ImageColorSpace::Rgb,
@@ -63,12 +57,11 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams) -> Option<FilterRe
     };
     let has_alpha = image.has_alpha();
     let mut decoder_context = hayro_jpeg2000::DecoderContext::default();
-    let bitmap = image.decode(&mut decoder_context).ok()?.data_u8();
+    let bitmap = image.decode(&mut decoder_context).ok()?.data_u8().ok()?;
 
     let (mut data, mut alpha) = if !has_alpha {
         (bitmap, None)
     } else {
-        // Extract the alpha channel.
         let total_channels = cs.num_components() + 1;
         let mut color_channels = Vec::with_capacity(
             (bitmap.len() / total_channels as usize) * cs.num_components() as usize,
@@ -84,8 +77,7 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams) -> Option<FilterRe
         (color_channels, Some(alpha_channel))
     };
 
-    // The decoded image is always 8-bit, so if necessary we have to rescale
-    // ourselves.
+    // The decoder always outputs 8 bits.
     if bpc != 8 {
         data = scale(&data, bpc, cs.num_components(), width, height)?;
         alpha = alpha.and_then(|alpha| scale(&alpha, bpc, cs.num_components(), width, height));
@@ -127,7 +119,7 @@ fn scale(
 
     for bytes in data.chunks_exact(components_per_row) {
         for byte in bytes {
-            let scaled = round_f32((*byte as f32 / div_factor) * mul_factor) as u32;
+            let scaled = ((*byte as f32 / div_factor) * mul_factor + 0.5) as u32;
             writer.write(scaled)?;
         }
 

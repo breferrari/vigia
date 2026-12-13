@@ -9,12 +9,11 @@
 # will likely look very different (and much more reasonable).
 # See Cargo.toml.orig for the original contents.
 
-# Changed for vigia-hayro-interpret: the package name, description and links, the excluded files, and the dependency below it. See PATCHES.md.
 [package]
 edition = "2024"
 rust-version = "1.92"
-name = "vigia-hayro-interpret"
-version = "0.8.0"
+name = "hayro-interpret"
+version = "0.10.0"
 authors = ["Laurenz Stampfl <laurenz.stampfl@gmail.com>"]
 build = false
 autolib = false
@@ -22,16 +21,10 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "hayro-interpret 0.8.0 with the patches vigia ships, until upstream releases them. Use hayro-interpret instead."
-documentation = "https://docs.rs/vigia-hayro-interpret"
+description = "A crate for interpreting PDF files."
 readme = "README.md"
-exclude = [
-    "/Cargo.toml.orig",
-    "/PATCHES.md",
-    "/patches/*",
-]
 license = "Apache-2.0 OR MIT"
-repository = "https://github.com/breferrari/vigia"
+repository = "https://github.com/LaurenzV/hayro"
 resolver = "2"
 
 [features]
@@ -40,11 +33,7 @@ default = [
     "embed-cmaps",
 ]
 embed-cmaps = ["hayro-cmap/embed-cmaps"]
-embed-fonts = []
-logging = [
-    "dep:log",
-    "hayro-syntax/logging",
-]
+embed-fonts = ["hayro-font/embed-fonts"]
 
 [lib]
 name = "hayro_interpret"
@@ -62,13 +51,19 @@ path = "examples/extract_images.rs"
 version = "2.10"
 
 [dependencies.hayro-cmap]
-version = "0.1.0"
+version = "0.1.2"
+default-features = false
+
+[dependencies.hayro-font]
+version = "0.6.0"
+default-features = false
+
+[dependencies.hayro-postscript]
+version = "0.2.0"
 default-features = false
 
 [dependencies.hayro-syntax]
-version = "=0.8.0"
-path = "../hayro-syntax"
-package = "vigia-hayro-syntax"
+version = "0.10.0"
 features = [
     "std",
     "images",
@@ -79,18 +74,9 @@ default-features = false
 [dependencies.kurbo]
 version = "0.13.0"
 
-[dependencies.log]
-version = "0.4"
-optional = true
-
 [dependencies.moxcms]
 version = "0.8.1"
 features = ["in_place"]
-
-[dependencies.phf]
-version = "0.13.1"
-features = ["macros"]
-default-features = false
 
 [dependencies.rustc-hash]
 version = "2"
@@ -98,15 +84,8 @@ version = "2"
 [dependencies.siphasher]
 version = "1"
 
-[dependencies.skrifa]
-version = "0.46.0"
-
 [dependencies.smallvec]
 version = "1"
-
-[dependencies.yoke]
-version = "0.8"
-features = ["derive"]
 
 [dev-dependencies.image]
 version = "0.25"

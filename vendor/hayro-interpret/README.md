@@ -1,14 +1,7 @@
-# vigia-hayro-interpret
-
-**This is a fork. Use [hayro-interpret](https://crates.io/crates/hayro-interpret) instead.**
-
-`vigia-hayro-interpret` is [hayro-interpret](https://github.com/LaurenzV/hayro) 0.8.0 with no change to its code. It exists so that it builds on `vigia-hayro-syntax`, which carries the patches listed in [`PATCHES.md`](https://github.com/breferrari/vigia/blob/vigia-hayro-0.8.0/vendor/hayro-syntax/PATCHES.md), for [vigia](https://github.com/breferrari/vigia), until a hayro release carries them. It is kept by vigia's maintainer, and it is not affiliated with or endorsed by hayro or its author. Report problems with this fork at <https://github.com/breferrari/vigia/issues>, not to hayro.
-
-hayro-interpret is licensed under Apache-2.0 or MIT, and so is this fork. Upstream's README follows, without its badges, which describe upstream's crate.
-
----
-
 # hayro-interpret
+
+[![Crates.io](https://img.shields.io/crates/v/hayro-interpret.svg)](https://crates.io/crates/hayro-interpret)
+[![Documentation](https://docs.rs/hayro-interpret/badge.svg)](https://docs.rs/hayro-interpret)
 
 <!-- cargo-rdme start -->
 
@@ -20,7 +13,7 @@ example, to render PDF files to bitmaps (which is what the `hayro` crate does), 
 such as SVG.
 
 It should be noted that this crate is still very much in development. Therefore it currently
-lacks pretty much any documentation on how to use it. It's current API also only really makes it
+lacks pretty much any documentation on how to use it. Its current API also only really makes it
 useful for rendering to PNG or SVG, though this will be improved upon in the future.
 
 ## Examples
@@ -31,11 +24,13 @@ the implementation of `hayro` and `hayro-svg` to get an idea on how to use this 
 This crate forbids unsafe code via a crate-level attribute.
 
 ## Cargo features
-This crate has one optional feature:
+This crate has two default features:
 - `embed-fonts`: PDF processors are required to support 14 predefined fonts that do not need to be
   embedded into a PDF file. If you enable this feature, hayro will embed a (permissively-licensed)
   substitute for each font, so that you don't have to implement your custom font loading logic. This
   will add around ~240KB to your binary.
+- `embed-cmaps`: Embed the 61 predefined cmaps, so that you don't have to implement your custom
+  cmap loading logic. This will add around ~250KB to your binary.
 
 <!-- cargo-rdme end -->
 

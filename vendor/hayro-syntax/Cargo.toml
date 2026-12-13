@@ -9,12 +9,11 @@
 # will likely look very different (and much more reasonable).
 # See Cargo.toml.orig for the original contents.
 
-# Changed for vigia-hayro-syntax: the package name, description and links, the excluded files. See PATCHES.md.
 [package]
 edition = "2024"
 rust-version = "1.92"
-name = "vigia-hayro-syntax"
-version = "0.8.0"
+name = "hayro-syntax"
+version = "0.10.0"
 authors = ["Laurenz Stampfl <laurenz.stampfl@gmail.com>"]
 build = false
 autolib = false
@@ -22,16 +21,10 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "hayro-syntax 0.8.0 with the patches vigia ships, until upstream releases them. Use hayro-syntax instead."
-documentation = "https://docs.rs/vigia-hayro-syntax"
+description = "A low-level crate for reading PDF files."
 readme = "README.md"
-exclude = [
-    "/Cargo.toml.orig",
-    "/PATCHES.md",
-    "/patches/*",
-]
 license = "Apache-2.0 OR MIT"
-repository = "https://github.com/breferrari/vigia"
+repository = "https://github.com/LaurenzV/hayro"
 resolver = "2"
 
 [features]
@@ -45,11 +38,8 @@ images = [
     "dep:hayro-jbig2",
     "dep:hayro-jpeg2000",
 ]
-logging = [
-    "dep:log",
-    "hayro-jpeg2000?/logging",
-]
 std = [
+    "hayro-ccitt?/std",
     "hayro-jbig2?/std",
     "hayro-jpeg2000?/std",
     "dep:rustc-hash",
@@ -57,7 +47,7 @@ std = [
 ]
 unsafe = [
     "std",
-    "dep:flate2",
+    "dep:zlib-rs",
     "dep:memchr",
     "hayro-jbig2?/simd",
     "hayro-jpeg2000?/simd",
@@ -73,34 +63,30 @@ path = "src/lib.rs"
 name = "iterate"
 path = "examples/iterate.rs"
 
-[dependencies.flate2]
-version = "1"
-features = ["zlib-rs"]
-optional = true
-
 [dependencies.hayro-ccitt]
-version = "0.4.0"
+version = "0.6.0"
 optional = true
 default-features = false
 
 [dependencies.hayro-jbig2]
-version = "0.3.1"
+version = "0.5.0"
 optional = true
 default-features = false
 
 [dependencies.hayro-jpeg2000]
-version = "0.4.1"
+version = "0.6.0"
 optional = true
 default-features = false
-
-[dependencies.log]
-version = "0.4"
-optional = true
 
 [dependencies.memchr]
 version = "2.8.0"
 features = ["alloc"]
 optional = true
+default-features = false
+
+[dependencies.miniz_oxide]
+version = "0.8"
+features = ["with-alloc"]
 default-features = false
 
 [dependencies.rustc-hash]
@@ -109,6 +95,12 @@ optional = true
 
 [dependencies.smallvec]
 version = "1"
+
+[dependencies.zlib-rs]
+version = "0.6.8"
+features = ["rust-allocator"]
+optional = true
+default-features = false
 
 [dependencies.zune-jpeg]
 version = "0.5"

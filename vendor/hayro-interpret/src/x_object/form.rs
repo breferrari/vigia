@@ -15,15 +15,17 @@ pub(crate) struct FormXObject<'a> {
     pub(crate) matrix: Affine,
     pub(crate) bbox: [f32; 4],
     is_transparency_group: bool,
+    isolated: bool,
+    knockout: bool,
     pub(crate) dict: Dict<'a>,
-    resources: Option<Resources<'a>>,
+    pub(crate) resources: Option<Resources<'a>>,
 }
 
 impl<'a> FormXObject<'a> {
     pub(crate) fn new(stream: &Stream<'a>) -> Option<Self> {
         let dict = stream.dict();
 
-        let decoded = stream.decoded().ok()?;
+        let decoded = stream.decoded_data().ok()?;
         let resources = dict.get(RESOURCES).map(Resources::new);
 
         let matrix = Affine::new(
@@ -31,12 +33,20 @@ impl<'a> FormXObject<'a> {
                 .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
         );
         let bbox = dict.get::<[f32; 4]>(BBOX)?;
-        let is_transparency_group = dict.get::<Dict<'_>>(GROUP).is_some();
+        let group = dict.get::<Dict<'_>>(GROUP);
+        let flag = |key| {
+            group
+                .as_ref()
+                .and_then(|g| g.get::<bool>(key))
+                .unwrap_or(false)
+        };
 
         Some(Self {
             decoded,
             matrix,
-            is_transparency_group,
+            is_transparency_group: group.is_some(),
+            isolated: flag(I),
+            knockout: flag(K),
             bbox,
             dict: dict.clone(),
             resources,
@@ -75,17 +85,19 @@ impl<'a> FormXObject<'a> {
 
         if self.is_transparency_group {
             device.push_transparency_group(
-                context.get().graphics_state.non_stroke_alpha,
-                std::mem::take(&mut context.get_mut().graphics_state.soft_mask),
-                std::mem::take(&mut context.get_mut().graphics_state.blend_mode),
+                context.fill_paint().alpha,
+                std::mem::take(&mut context.compositing_mut().soft_mask),
+                std::mem::take(&mut context.compositing_mut().blend_mode),
+                self.isolated,
+                self.knockout,
             );
 
-            context.get_mut().graphics_state.non_stroke_alpha = 1.0;
-            context.get_mut().graphics_state.stroke_alpha = 1.0;
+            context.fill_paint_mut().alpha = 1.0;
+            context.stroke_paint_mut().alpha = 1.0;
         }
 
         device.push_clip_path(&ClipPath {
-            path: context.get().ctm
+            path: context.ctm()
                 * Rect::new(
                     self.bbox[0] as f64,
                     self.bbox[1] as f64,

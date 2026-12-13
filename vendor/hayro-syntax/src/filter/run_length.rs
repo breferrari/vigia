@@ -1,4 +1,3 @@
-// Changed for vigia-hayro-syntax, which grows its output within the decode limit in `crate::limit`. See PATCHES.md.
 use crate::reader::Reader;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -18,18 +17,13 @@ pub(crate) fn decode(data: &[u8]) -> Option<Vec<u8>> {
                     break;
                 };
 
-                if !crate::limit::room(&mut decoded, bytes.len()) {
-                    return None;
-                }
                 decoded.extend(bytes);
             }
             _ => {
                 let length = 257 - length as usize;
                 let byte = reader.read_byte()?;
-                if !crate::limit::room(&mut decoded, length) {
-                    return None;
-                }
-                decoded.extend(core::iter::repeat_n(byte, length));
+                decoded.reserve(length);
+                decoded.resize(decoded.len() + length, byte);
             }
         }
     }
@@ -48,5 +42,11 @@ mod tests {
             decode(&input).unwrap(),
             vec![10, 11, 12, 13, 14, 3, 3, 3, 3]
         );
+    }
+
+    #[test]
+    fn consecutive_maximum_runs() {
+        let output = decode(&[129, 3, 129, 4, 128]).unwrap();
+        assert_eq!(output, [[3; 128], [4; 128]].concat());
     }
 }
