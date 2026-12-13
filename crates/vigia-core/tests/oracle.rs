@@ -475,8 +475,7 @@ fn check(scratch: &Scratch, ops: &[Op]) {
         .expect("a tree id")
         .trim()
         .to_owned();
-    let index = scratch.path_of(".git/oracle-index");
-    std::fs::copy(scratch.path_of(".git/index"), &index).expect("copy the index");
+    let index = scratch.index_copy("oracle-index");
     git(dir, Some(&index), &["add", "-A"]);
     let unstaged = Unstaged { index, tree };
 
