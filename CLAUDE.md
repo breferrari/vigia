@@ -162,7 +162,8 @@ Do not dispatch when every PR since the last tag is `internal`: the bump refuses
 
 ## House rules
 
-- **No agent-session artifacts in anything that lands in the repo.** No `claude.ai/code/session_*` URL, no `Claude-Session:` trailer, no local absolute path. Not in commit messages, PR or issue bodies, or files. `Co-Authored-By:` is fine and wanted. `.claude/scripts/leak-guard.mjs` refuses a `gh` publish or a `git commit` carrying one, and `sh .claude/scripts/selftest.sh` exercises every guard offline.
+- **No agent-session artifacts in anything that lands in the repo.** No `claude.ai/code/session_*` URL, no `Claude-Session:` trailer, no local absolute path. Not in commit messages, PR or issue bodies, or files. `.claude/scripts/leak-guard.mjs` refuses a `gh` publish or a `git commit` carrying one, and `sh .claude/scripts/selftest.sh` exercises every guard offline.
+- **No AI attribution.** No `Co-Authored-By:` trailer naming a model and no "Generated with" footer, on commits, PR or issue bodies, or comments. When a squash merge would carry such a trailer from a branch's commits, write the squash message without it.
 - **No em-dashes** in anything published under Brenno's name: README prose, release notes, issue and PR bodies, commit messages. Use a period, a comma, a colon, or parentheses.
 - Probe capability by behaviour, never by asking. A single green run is not evidence when the defect is non-deterministic.
 - Verify the whole artifact, not just the property you were fixing.
