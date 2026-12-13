@@ -208,7 +208,7 @@ pub struct Strip {
     /// The screen row it is drawn on, or 0 where there is none.
     pub row: u16,
     /// Each tab's columns, start inclusive and end exclusive, where drawn whole.
-    pub spans: [(u16, u16); 5],
+    pub spans: [(u16, u16); crate::menu::TABS.len()],
     /// The two arrow cells of the collapsed strip.
     pub steps: Option<(u16, u16)>,
 }

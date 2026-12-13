@@ -180,6 +180,8 @@ pub struct App {
     protocol: usize,
     /// The update row, in memory only.
     updates: bool,
+    /// Whether `VIGIA_PICTURES` and `VIGIA_UPDATE` hold those two rows, read once.
+    held: (bool, bool),
     /// Whether the reader has asked for the list beside the diff. What the pane
     /// can give is [`Body::rail`].
     rail: bool,
@@ -277,6 +279,7 @@ pub struct App {
 impl Default for App {
     /// Hand-written because [`Samples`] takes its capacity at construction.
     fn default() -> Self {
+        let env = menu_env();
         Self {
             pictures: false,
             picture_cell: crate::pictures::BEFORE_CELL,
@@ -306,8 +309,9 @@ impl Default for App {
             // OSC 8 degrades silently, so it costs nothing where unsupported.
             links: true,
             persist: false,
-            protocol: menu_env().0,
-            updates: menu_env().2,
+            protocol: env.0,
+            updates: env.2,
+            held: (env.1, env.3),
             staged_files: 0,
             sheet: None,
             sheet_pages: 1,
@@ -703,9 +707,9 @@ impl App {
             links: self.links,
             persist: self.persist,
             protocol: self.protocol,
-            protocol_env: menu_env().1,
+            protocol_env: self.held.0,
             updates: self.updates,
-            updates_env: menu_env().3,
+            updates_env: self.held.1,
         }
     }
 
@@ -815,11 +819,6 @@ impl App {
             .then_some(top + offset)
     }
 
-    /// Press the row the caret is on.
-    fn press_menu(&mut self, frame: &mut Frame, height: usize) -> Result<bool> {
-        self.change_menu(1, frame, height)
-    }
-
     /// Change the caret's row: a value steps `by`, a toggle flips either way.
     fn change_menu(&mut self, by: isize, frame: &mut Frame, height: usize) -> Result<bool> {
         let Some(caret) = self.menu else {
@@ -829,11 +828,11 @@ impl App {
             return Ok(true);
         };
         match row {
-            Row::Protocol if !menu_env().1 => {
+            Row::Protocol if !self.held.0 => {
                 self.protocol =
                     (self.protocol + PROTOCOLS.len()).wrapping_add_signed(by) % PROTOCOLS.len();
             }
-            Row::Updates if !menu_env().3 => self.updates = !self.updates,
+            Row::Updates if !self.held.1 => self.updates = !self.updates,
             _ => {}
         }
         match flips(row) {
@@ -1080,10 +1079,10 @@ impl App {
                 self.icons = icons;
                 self.links = links;
                 self.persist = persist;
-                if !menu_env().1 {
+                if !self.held.0 {
                     self.protocol = 0;
                 }
-                if !menu_env().3 {
+                if !self.held.1 {
                     self.updates = true;
                 }
                 // The one that changes what the frame walks, so it goes through the
@@ -1110,7 +1109,7 @@ impl App {
                 // drawn, which is `sheet_pages`' rule one overlay over.
                 self.settle_menu();
             }
-            Action::MenuFlip => return self.press_menu(frame, height),
+            Action::MenuFlip => return self.change_menu(1, frame, height),
             Action::MenuChange(by) => {
                 // Reset is an act, not a value: the arrows leave it alone.
                 let reset = self
@@ -1198,7 +1197,7 @@ impl App {
                     // it, but settling here is what keeps that a fact rather than an
                     // unstated invariant `MenuMove` happens to maintain alone.
                     self.settle_menu();
-                    return self.press_menu(frame, height);
+                    return self.change_menu(1, frame, height);
                 }
             }
             Action::Scroll(rows) => {

@@ -160,6 +160,10 @@ pub const BOX_WIDTH: u16 = 64;
 /// The box's height in rows, on a pane tall enough.
 pub const BOX_HEIGHT: u16 = 16;
 
+/// Whether a press outside the box closes the menu, as a press outside the
+/// note box closes it, rather than doing nothing.
+pub const OUTSIDE_CLOSES: bool = true;
+
 /// The words the protocol row steps through.
 pub const PROTOCOLS: [&str; 5] = ["auto", "kitty", "sixel", "iterm2", "blocks"];
 
@@ -202,7 +206,16 @@ pub const TABS: [(&str, &[Row]); 5] = [
 ];
 
 /// The most rows any tab has, which sizes the box on every tab.
-pub const TALLEST: usize = 4;
+pub const TALLEST: usize = {
+    let (mut at, mut most) = (0, 0);
+    while at < TABS.len() {
+        if TABS[at].1.len() > most {
+            most = TABS[at].1.len();
+        }
+        at += 1;
+    }
+    most
+};
 
 /// The rows of tab `tab`.
 #[must_use]
@@ -401,8 +414,8 @@ fn key_route(key: &KeyEvent, drawn: bool) -> MenuRoute {
         };
     }
     match key.code {
-        KeyCode::Esc | KeyCode::Char('m') if drawn => MenuRoute::Close,
         KeyCode::Esc => MenuRoute::Close,
+        KeyCode::Char('m') if drawn => MenuRoute::Close,
         KeyCode::Char('q') => MenuRoute::Through,
         _ if !drawn => MenuRoute::Through,
         KeyCode::Down => MenuRoute::Move(1),
@@ -437,7 +450,13 @@ fn mouse_route(mouse: &MouseEvent, over: Option<Sheet>) -> MenuRoute {
             over.row_at(mouse.row)
                 .map_or(MenuRoute::Inert, MenuRoute::Row)
         }
-        MouseEventKind::Down(_) if !inside => MenuRoute::Close,
+        MouseEventKind::Down(_) if !inside => {
+            if OUTSIDE_CLOSES {
+                MenuRoute::Close
+            } else {
+                MenuRoute::Inert
+            }
+        }
         // Inside the box the wheel steps the rows, and only when they overflow.
         MouseEventKind::ScrollDown if inside && over.overflow => MenuRoute::Move(1),
         MouseEventKind::ScrollUp if inside && over.overflow => MenuRoute::Move(-1),

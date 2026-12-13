@@ -3080,11 +3080,33 @@ const MENU_AIR: usize = 6;
 /// Rule cells the bottom edge keeps after its legend, at least.
 const MENU_EDGE_RULE: usize = 2;
 
-/// The widest label any row draws.
-const MENU_LABEL: usize = 17;
+/// The widest label any row draws. Every label is ASCII, so bytes are columns.
+const MENU_LABEL: usize = {
+    let (mut tab, mut most) = (0, 0);
+    while tab < TABS.len() {
+        let mut row = 0;
+        while row < TABS[tab].1.len() {
+            if TABS[tab].1[row].label().len() > most {
+                most = TABS[tab].1[row].label().len();
+            }
+            row += 1;
+        }
+        tab += 1;
+    }
+    most
+};
 
-/// Columns the value cell takes, the widest protocol word.
-pub const VALUE_WIDTH: usize = 6;
+/// Columns the value cell takes, the widest word a value row draws.
+pub const VALUE_WIDTH: usize = {
+    let (mut at, mut most) = (0, menu::OFF.len());
+    while at < menu::PROTOCOLS.len() {
+        if menu::PROTOCOLS[at].len() > most {
+            most = menu::PROTOCOLS[at].len();
+        }
+        at += 1;
+    }
+    most
+};
 
 /// Where a row's label starts and the gap that rung wants. Widest first.
 const MENU_INSETS: [(usize, usize); 2] = [(5, MENU_AIR), (4, MENU_GAP)];
@@ -3113,19 +3135,26 @@ fn row_ink(theme: &Theme, carets: bool, pointed: bool) -> Style {
 
 /// Each tab's title as the strip draws it, padding inside the title so the
 /// reversed active tab reads as a block.
-fn tab_titles() -> [String; 5] {
+fn tab_titles() -> [String; TABS.len()] {
     TABS.map(|(name, _)| format!(" {name} "))
 }
 
 /// Columns the whole strip takes: every padded title and a divider between.
-fn strip_width() -> usize {
-    tab_titles().iter().map(|t| width_of(t)).sum::<usize>() + TABS.len() - 1
-}
+/// Tab names are ASCII, so bytes are columns.
+const STRIP_WIDTH: usize = {
+    let (mut at, mut sum) = (0, TABS.len() - 1);
+    while at < TABS.len() {
+        sum += TABS[at].0.len() + 2;
+        at += 1;
+    }
+    sum
+};
 
 /// The title bar, corner excluded.
-fn menu_title() -> (String, String) {
-    (format!("{RULE} config "), " config ".to_owned())
-}
+const MENU_TITLE: &str = "─ config ";
+
+/// The title spliced into a bar that already has its rule.
+const MENU_SPLICE: &str = " config ";
 
 /// Rows the description takes: the blank above it and its two lines.
 const MENU_DESCRIBE: usize = 3;
@@ -3169,11 +3198,8 @@ fn menu_plan(area: Rect, footer_rows: u16, margins: (u16, u16), menu: Menu) -> O
     let of = menu::rows(menu.caret.tab).len();
     let top = menu.caret.window(rows);
     let counter = (rows < of).then(|| overlay_counter(top, rows, of));
-    let titled = width_of(&menu_title().0) + counter.as_deref().map_or(0, width_of) + 5;
-    let total = wanted_width
-        .clamp(MENU_FLOOR, room.max(MENU_FLOOR))
-        .min(room)
-        .max(titled);
+    let titled = width_of(MENU_TITLE) + counter.as_deref().map_or(0, width_of) + 5;
+    let total = wanted_width.min(room).max(titled);
     if total > room {
         return None;
     }
@@ -3188,7 +3214,7 @@ fn menu_plan(area: Rect, footer_rows: u16, margins: (u16, u16), menu: Menu) -> O
     let left = area.x + margins.0 + (u16::try_from(room).unwrap_or(u16::MAX) - width) / 2;
     let top_row = area.y + 1 + (u16::try_from(body).unwrap_or(0) - height) / 2;
     // Whole when it fits beside the label column, else one name and its place.
-    let collapsed = inset - 1 + strip_width() > total - 2;
+    let collapsed = inset - 1 + STRIP_WIDTH > total - 2;
     Some(MenuPlan {
         area: Rect {
             x: left,
@@ -3464,23 +3490,23 @@ impl MenuPlan {
     }
 
     /// Each tab's columns when the strip is whole.
-    fn spans(&self) -> [(u16, u16); 5] {
-        let mut spans = [(0, 0); 5];
+    fn spans(&self) -> [(u16, u16); TABS.len()] {
+        let mut spans = [(0, 0); TABS.len()];
         let mut x = self.strip_x();
-        for (at, title) in tab_titles().iter().enumerate() {
-            let w = u16::try_from(width_of(title)).unwrap_or(0);
+        for (at, (name, _)) in TABS.iter().enumerate() {
+            let w = u16::try_from(name.len() + 2).unwrap_or(0);
             spans[at] = (x, x + w);
             x += w + 1;
         }
         spans
     }
 
-    /// The collapsed strip's text for tab `tab`, and its two arrow cells.
-    fn collapsed_strip(&self, tab: usize, ascii: bool) -> (String, (u16, u16)) {
-        let (back, on) = if ascii { ("<", ">") } else { ("‹", "›") };
-        let text = format!("{back} {} {}/{} {on}", TABS[tab].0, tab + 1, TABS.len());
+    /// The collapsed strip's text between its arrows for tab `tab`, and the
+    /// two arrow cells.
+    fn collapsed_strip(&self, tab: usize) -> (String, (u16, u16)) {
+        let text = format!("{} {}/{}", TABS[tab].0, tab + 1, TABS.len());
         let x = self.area.x + u16::try_from(self.inset).unwrap_or(0);
-        let end = x + u16::try_from(width_of(&text)).unwrap_or(1) - 1;
+        let end = x + u16::try_from(width_of(&text) + 3).unwrap_or(1);
         (text, (x, end))
     }
 
@@ -3492,11 +3518,11 @@ impl MenuPlan {
         sheet.strip = crate::input::Strip {
             row: self.strip_row(),
             spans: if self.collapsed {
-                [(0, 0); 5]
+                [(0, 0); TABS.len()]
             } else {
                 self.spans()
             },
-            steps: self.collapsed.then(|| self.collapsed_strip(tab, false).1),
+            steps: self.collapsed.then(|| self.collapsed_strip(tab).1),
         };
         sheet.overflow = self.overflow;
         sheet
@@ -4341,11 +4367,10 @@ impl Painter<'_> {
         let width = usize::from(area.width);
         let rounded = !matches!(self.glyphs, Glyphs::Block);
 
-        let (title, splice) = menu_title();
         self.overlay_head(
             area,
-            &title,
-            &splice,
+            MENU_TITLE,
+            MENU_SPLICE,
             plan.counter.as_deref().unwrap_or_default(),
             plan.close,
         );
@@ -4408,19 +4433,14 @@ impl Painter<'_> {
         let lit = self.theme.chrome;
         let active = lit.add_modifier(Modifier::REVERSED | Modifier::BOLD);
         if plan.collapsed {
-            let (text, (back, on)) = plan.collapsed_strip(tab, ascii);
-            let x = back;
-            self.put(x, y, &text, width_of(&text), lit);
-            for cell in [back, on] {
+            let (text, (back, on)) = plan.collapsed_strip(tab);
+            self.put(back + 2, y, &text, width_of(&text), lit);
+            let arrows = if ascii { ["<", ">"] } else { ["‹", "›"] };
+            for (cell, glyph) in [back, on].into_iter().zip(arrows) {
                 let ink = if self.hovered == Some(Hovered::Button(cell, y)) {
                     self.theme.path_hover
                 } else {
                     lit
-                };
-                let glyph = if cell == back {
-                    &text[..text.find(' ').unwrap_or(1)]
-                } else {
-                    &text[text.rfind(' ').map_or(0, |i| i + 1)..]
                 };
                 self.put(cell, y, glyph, 1, ink);
             }
@@ -4433,7 +4453,7 @@ impl Painter<'_> {
         let strip = Rect {
             x: plan.strip_x(),
             y,
-            width: u16::try_from(strip_width()).unwrap_or(0),
+            width: u16::try_from(STRIP_WIDTH).unwrap_or(0),
             height: 1,
         };
         ratatui::widgets::Widget::render(

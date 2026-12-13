@@ -601,6 +601,7 @@ fn a_press_outside_closes_it_and_the_control_closes_it() {
             MenuRoute::Close,
             "the close control does not close it"
         );
+        // `menu::OUTSIDE_CLOSES` is the switch; reversing it flips this.
         assert_eq!(
             menu_route(&click(0, 0), Some(menu)),
             MenuRoute::Close,
