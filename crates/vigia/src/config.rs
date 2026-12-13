@@ -421,13 +421,15 @@ pub fn rewrite(source: &str, wanted: &[(&str, &str)], append: bool) -> String {
         }) {
             Some((key, word, at)) => {
                 written.push(key);
+                let after = &raw[at + 1..];
                 out.push_str(&raw[..=at]);
-                out.push(' ');
+                out.push_str(&after[..after.len() - after.trim_start().len()]);
                 out.push_str(word);
                 // What the reader wrote after their value, which is a comment or
-                // nothing.
-                if let Some(said) = comment_in(&raw[at + 1..]) {
-                    out.push(' ');
+                // nothing, with the spacing they put before it.
+                if let Some(said) = comment_in(after) {
+                    let before = &after[..after.len() - said.len()];
+                    out.push_str(&before[before.trim_end().len()..]);
                     out.push_str(said.trim_end());
                 }
             }

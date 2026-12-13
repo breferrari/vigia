@@ -1365,3 +1365,15 @@ fn pictures_and_update_keys() {
         Err(ConfigError::UnknownChoice { line: 1, ref key, .. }) if key == "update"
     );
 }
+
+#[test]
+fn rewrite_keeps_spacing() {
+    // Only the word changes: the reader's spacing around it is theirs.
+    for (source, wanted) in [
+        ("rail     = on    # wide\n", "rail     = off    # wide\n"),
+        ("rail=on\t# tab\n", "rail=off\t# tab\n"),
+        ("rail =   on\n", "rail =   off\n"),
+    ] {
+        assert_eq!(config::rewrite(source, &[("rail", "off")], true), wanted);
+    }
+}
