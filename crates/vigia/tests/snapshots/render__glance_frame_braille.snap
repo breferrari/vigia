@@ -1,6 +1,7 @@
 ---
 source: crates/vigia/tests/render.rs
-expression: "screen_on(Glyphs::Braille, 80, 16, &view, &chrome)"
+assertion_line: 7586
+expression: "glance_frame_on(Glyphs::Braille)"
 ---
 "  vigia · current ▾ · 3 changed                                       watching  "
 "                                                                                "

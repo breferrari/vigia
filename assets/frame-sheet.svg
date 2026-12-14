@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 859 748" width="859" height="748" role="img"
      aria-label="The vigia pane with the gestures sheet open over it: every key in one column and every mouse gesture in the next, each beside what it does.">
-  <!-- source: crates/vigia/tests/snapshots/sheet__sheet_frame.snap rows=1-34, rendered at 100x34. Drawn by the xtask frames binary; package.rs::frame_svgs_match holds it to the snapshot. -->
+  <!-- source: crates/vigia/tests/snapshots/sheet__sheet_frame_braille.snap rows=1-34, rendered at 100x34. Drawn by the xtask frames binary; package.rs::frame_svgs_match holds it to the snapshot. -->
   <defs>
     <clipPath id="win"><rect x="8" y="8" width="843" height="732" rx="12"/></clipPath>
     <style>
@@ -20,11 +20,49 @@
     <line x1="8" y1="710" x2="851" y2="710" stroke="#21262d" stroke-width="1"/>
     <text class="m row" y="36" font-size="13.5" xml:space="preserve"><tspan x="102.0" class="fg">fixture · main · current </tspan><tspan x="304.5" class="cyn">▾</tspan><tspan x="312.6" class="fg"> · 3 changed</tspan> <tspan x="737.0" class="fg">+120 </tspan><tspan x="777.5" class="fg"> -120</tspan></text>
     <text class="m row" y="76" font-size="13.5" xml:space="preserve"></text>
-    <text class="m row" y="96" font-size="13.5" xml:space="preserve"><tspan x="24.2" class="cyn">▸</tspan><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/mod_0.rs                                            </tspan><tspan x="518.3" class="dim">■■■■■■■■■■■■</tspan><tspan x="623.6" class="faint">▁▁▁▁▁▁▁▁▁▁▁▁</tspan><tspan x="745.1" class="grn">+40</tspan><tspan x="793.7" class="red">-40</tspan></text>
-    <text class="m row" y="116" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/mod_1.rs                                            </tspan><tspan x="518.3" class="dim">■■■■■■■■■■■■</tspan><tspan x="623.6" class="faint">▁▁▁▁▁▁▁▁▁▁▁▁</tspan><tspan x="745.1" class="grn">+40</tspan><tspan x="793.7" class="red">-40</tspan></text>
-    <text class="m row" y="136" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/mod_2.rs                                            </tspan><tspan x="518.3" class="dim">■■■■■■■■■■■■</tspan><tspan x="623.6" class="faint">▁▁▁▁▁▁▁▁▁▁▁▁</tspan><tspan x="745.1" class="grn">+40</tspan><tspan x="793.7" class="red">-40</tspan></text>
-    <text class="m row" y="156" font-size="13.5" xml:space="preserve"><tspan x="24.2" class="faint">──────────────┌─</tspan><tspan x="153.8" class="fg"> gestures </tspan><tspan x="234.8" class="faint">───────────────────────────────────────────────────────</tspan><tspan x="688.4" class="cyn">✕</tspan><tspan x="704.6" class="faint">┐───────────────</tspan></text>
-    <text class="m row" y="176" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/mod_0.</tspan><tspan x="137.6" class="faint">│</tspan><tspan x="145.7" class="fg"> working tree's diff, live · it follows on its own                  </tspan><tspan x="704.6" class="faint">│▁</tspan><tspan x="745.1" class="grn">+40</tspan><tspan x="793.7" class="red">-40</tspan><tspan x="826.1" class="cyn">▲</tspan></text>
+    <text class="m row" y="96" font-size="13.5" xml:space="preserve"><tspan x="24.2" class="cyn">▸</tspan><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/mod_0.rs                                                  </tspan><tspan x="566.9" class="dim">■■■■■■■■■■■■</tspan><tspan x="745.1" class="grn">+40</tspan><tspan x="793.7" class="red">-40</tspan></text>
+    <circle class="faint" cx="674.6" cy="96.3" r="1.1"/>
+    <circle class="faint" cx="677.9" cy="96.3" r="1.1"/>
+    <circle class="faint" cx="682.7" cy="96.3" r="1.1"/>
+    <circle class="faint" cx="686.0" cy="96.3" r="1.1"/>
+    <circle class="faint" cx="690.8" cy="96.3" r="1.1"/>
+    <circle class="faint" cx="694.1" cy="96.3" r="1.1"/>
+    <circle class="faint" cx="698.9" cy="96.3" r="1.1"/>
+    <circle class="faint" cx="702.2" cy="96.3" r="1.1"/>
+    <circle class="faint" cx="707.0" cy="96.3" r="1.1"/>
+    <circle class="faint" cx="710.3" cy="96.3" r="1.1"/>
+    <circle class="faint" cx="715.1" cy="96.3" r="1.1"/>
+    <circle class="faint" cx="718.4" cy="96.3" r="1.1"/>
+    <text class="m row" y="116" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/mod_1.rs                                                  </tspan><tspan x="566.9" class="dim">■■■■■■■■■■■■</tspan><tspan x="745.1" class="grn">+40</tspan><tspan x="793.7" class="red">-40</tspan></text>
+    <circle class="faint" cx="674.6" cy="116.3" r="1.1"/>
+    <circle class="faint" cx="677.9" cy="116.3" r="1.1"/>
+    <circle class="faint" cx="682.7" cy="116.3" r="1.1"/>
+    <circle class="faint" cx="686.0" cy="116.3" r="1.1"/>
+    <circle class="faint" cx="690.8" cy="116.3" r="1.1"/>
+    <circle class="faint" cx="694.1" cy="116.3" r="1.1"/>
+    <circle class="faint" cx="698.9" cy="116.3" r="1.1"/>
+    <circle class="faint" cx="702.2" cy="116.3" r="1.1"/>
+    <circle class="faint" cx="707.0" cy="116.3" r="1.1"/>
+    <circle class="faint" cx="710.3" cy="116.3" r="1.1"/>
+    <circle class="faint" cx="715.1" cy="116.3" r="1.1"/>
+    <circle class="faint" cx="718.4" cy="116.3" r="1.1"/>
+    <text class="m row" y="136" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/mod_2.rs                                                  </tspan><tspan x="566.9" class="dim">■■■■■■■■■■■■</tspan><tspan x="745.1" class="grn">+40</tspan><tspan x="793.7" class="red">-40</tspan></text>
+    <circle class="faint" cx="674.6" cy="136.3" r="1.1"/>
+    <circle class="faint" cx="677.9" cy="136.3" r="1.1"/>
+    <circle class="faint" cx="682.7" cy="136.3" r="1.1"/>
+    <circle class="faint" cx="686.0" cy="136.3" r="1.1"/>
+    <circle class="faint" cx="690.8" cy="136.3" r="1.1"/>
+    <circle class="faint" cx="694.1" cy="136.3" r="1.1"/>
+    <circle class="faint" cx="698.9" cy="136.3" r="1.1"/>
+    <circle class="faint" cx="702.2" cy="136.3" r="1.1"/>
+    <circle class="faint" cx="707.0" cy="136.3" r="1.1"/>
+    <circle class="faint" cx="710.3" cy="136.3" r="1.1"/>
+    <circle class="faint" cx="715.1" cy="136.3" r="1.1"/>
+    <circle class="faint" cx="718.4" cy="136.3" r="1.1"/>
+    <text class="m row" y="156" font-size="13.5" xml:space="preserve"><tspan x="24.2" class="faint">──────────────</tspan><tspan x="137.6" class="fg">╭</tspan><tspan x="145.7" class="faint">┐</tspan><tspan x="153.8" class="fg"> gestures </tspan><tspan x="234.8" class="faint">┌──────────────────────────────────────────────────────</tspan><tspan x="688.4" class="cyn">✕</tspan><tspan x="696.5" class="fg"> ╮</tspan><tspan x="712.7" class="faint">───────────────</tspan></text>
+    <text class="m row" y="176" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/mod_0.</tspan><tspan x="137.6" class="faint">│</tspan><tspan x="145.7" class="fg"> working tree's diff, live · it follows on its own                  </tspan><tspan x="704.6" class="faint">│ </tspan><tspan x="745.1" class="grn">+40</tspan><tspan x="793.7" class="red">-40</tspan><tspan x="826.1" class="cyn">▲</tspan></text>
+    <circle class="faint" cx="715.1" cy="176.3" r="1.1"/>
+    <circle class="faint" cx="718.4" cy="176.3" r="1.1"/>
     <text class="m row" y="196" font-size="13.5" xml:space="preserve"><tspan x="24.2" class="cyn">  @@ -1,40 +1,</tspan><tspan x="137.6" class="faint">│</tspan><tspan x="145.7" class="fg"> keyboard </tspan><tspan x="226.7" class="faint">───────────────────────</tspan><tspan x="413.0" class="fg"> mouse </tspan><tspan x="469.7" class="faint">────────────────────────────</tspan><tspan x="704.6" class="faint">│</tspan><tspan x="826.1" class="cyn">█</tspan></text>
     <text class="m row" y="216" font-size="13.5" xml:space="preserve"><tspan x="48.5" class="dim">1</tspan><tspan x="56.6" class="red"> - fn befo</tspan><tspan x="137.6" class="faint">│</tspan><tspan x="145.7" class="fg"> j </tspan><tspan x="170.0" class="fg"> k </tspan><tspan x="194.3" class="fg"> ↓ </tspan><tspan x="218.6" class="fg"> ↑  </tspan><tspan x="251.0" class="fg"> scroll a row       </tspan><tspan x="413.0" class="fg"> wheel         </tspan><tspan x="534.5" class="fg"> what you point at  </tspan><tspan x="704.6" class="faint">│</tspan><tspan x="826.1" class="cyn">█</tspan></text>
     <text class="m row" y="236" font-size="13.5" xml:space="preserve"><tspan x="48.5" class="dim">2</tspan><tspan x="56.6" class="red"> - fn befo</tspan><tspan x="137.6" class="faint">│</tspan><tspan x="145.7" class="fg"> Space </tspan><tspan x="202.4" class="fg"> PgDn </tspan><tspan x="251.0" class="fg"> page               </tspan><tspan x="413.0" class="fg"> drag a bar    </tspan><tspan x="534.5" class="fg"> move that region   </tspan><tspan x="704.6" class="faint">│</tspan><tspan x="826.1" class="faint">│</tspan></text>
@@ -45,7 +83,7 @@
     <text class="m row" y="536" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">17</tspan><tspan x="56.6" class="red"> - fn befo</tspan><tspan x="137.6" class="faint">│</tspan><tspan x="145.7" class="fg"> m </tspan><tspan x="170.0" class="fg"> Esc      </tspan><tspan x="251.0" class="fg"> config menu                                           </tspan><tspan x="704.6" class="faint">│</tspan><tspan x="826.1" class="faint">│</tspan></text>
     <text class="m row" y="556" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">18</tspan><tspan x="56.6" class="red"> - fn befo</tspan><tspan x="137.6" class="faint">│</tspan><tspan x="145.7" class="fg"> ? </tspan><tspan x="170.0" class="fg"> Esc      </tspan><tspan x="251.0" class="fg"> this sheet                                            </tspan><tspan x="704.6" class="faint">│</tspan><tspan x="826.1" class="faint">│</tspan></text>
     <text class="m row" y="576" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">19</tspan><tspan x="56.6" class="red"> - fn befo</tspan><tspan x="137.6" class="faint">│</tspan><tspan x="145.7" class="fg"> q           </tspan><tspan x="251.0" class="fg"> quit                                                  </tspan><tspan x="704.6" class="faint">│</tspan><tspan x="826.1" class="faint">│</tspan></text>
-    <text class="m row" y="596" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">20</tspan><tspan x="56.6" class="red"> - fn befo</tspan><tspan x="137.6" class="faint">└─────────────────────────────────────────────────────────────────────┘</tspan><tspan x="826.1" class="faint">│</tspan></text>
+    <text class="m row" y="596" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">20</tspan><tspan x="56.6" class="red"> - fn befo╰</tspan><tspan x="145.7" class="faint">─────────────────────────────────────────────────────────────────────</tspan><tspan x="704.6" class="red">╯             </tspan><tspan x="826.1" class="faint">│</tspan></text>
     <text class="m row" y="616" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">21</tspan><tspan x="56.6" class="red"> - fn before_21() { let value = 147; }                                                        </tspan><tspan x="826.1" class="faint">│</tspan></text>
     <text class="m row" y="636" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">22</tspan><tspan x="56.6" class="red"> - fn before_22() { let value = 154; }                                                        </tspan><tspan x="826.1" class="faint">│</tspan></text>
     <text class="m row" y="656" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">23</tspan><tspan x="56.6" class="red"> - fn before_23() { let value = 161; }                                                        </tspan><tspan x="826.1" class="faint">│</tspan></text>

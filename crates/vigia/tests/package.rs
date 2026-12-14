@@ -3201,6 +3201,29 @@ mod frames;
 /// its snapshot today, every picture there is one the generator knows, and every
 /// docs page that shows one names it with its label. A failure is fixed by
 /// `cargo run -p xtask --bin frames`.
+/// Each picture draws a braille twin of a pinned scene, so a scene that changes
+/// on the default rung has a twin that changes with it.
+#[test]
+fn frame_twins_exist() {
+    for frame in frames::FRAMES {
+        let scene = frame
+            .snapshot
+            .strip_suffix("_braille.snap")
+            .unwrap_or_else(|| {
+                panic!(
+                    "{} draws {}, which is not a braille twin",
+                    frame.file, frame.snapshot
+                )
+            });
+        let pinned = format!("{}/{scene}.snap", frames::SNAPSHOTS);
+        assert!(
+            repo_root().join(&pinned).exists(),
+            "{} has no pinned scene at {pinned}",
+            frame.snapshot
+        );
+    }
+}
+
 #[test]
 fn frame_svgs_match() {
     for frame in frames::FRAMES {

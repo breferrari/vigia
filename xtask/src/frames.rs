@@ -71,7 +71,7 @@ pub const FRAMES: &[Frame] = &[
         ],
     },
     Frame {
-        snapshot: "notes__note_states_frame.snap",
+        snapshot: "notes__note_states_frame_braille.snap",
         size: "80x40",
         rows: &[(0, 27), (39, 40)],
         file: "frame-note-states.svg",
@@ -79,7 +79,7 @@ pub const FRAMES: &[Frame] = &[
         labels: &[],
     },
     Frame {
-        snapshot: "notes__note_box_frame.snap",
+        snapshot: "notes__note_box_frame_braille.snap",
         size: "80x24",
         rows: &[(0, 17), (23, 24)],
         file: "frame-note-box.svg",
@@ -87,7 +87,7 @@ pub const FRAMES: &[Frame] = &[
         labels: &[],
     },
     Frame {
-        snapshot: "sheet__sheet_frame.snap",
+        snapshot: "sheet__sheet_frame_braille.snap",
         size: "100x34",
         rows: &[(0, 34)],
         file: "frame-sheet.svg",
@@ -95,7 +95,7 @@ pub const FRAMES: &[Frame] = &[
         labels: &[],
     },
     Frame {
-        snapshot: "menu__menu_frame.snap",
+        snapshot: "menu__menu_frame_braille.snap",
         size: "80x24",
         rows: &[(0, 24)],
         file: "frame-menu.svg",
@@ -103,7 +103,7 @@ pub const FRAMES: &[Frame] = &[
         labels: &[],
     },
     Frame {
-        snapshot: "render__rename_frame.snap",
+        snapshot: "render__rename_frame_braille.snap",
         size: "100x14",
         rows: &[(0, 14)],
         file: "frame-rename.svg",
@@ -111,7 +111,7 @@ pub const FRAMES: &[Frame] = &[
         labels: &[],
     },
     Frame {
-        snapshot: "render__the_staged_run_at_eighty_columns.snap",
+        snapshot: "render__the_staged_run_at_eighty_columns_braille.snap",
         size: "80x12",
         rows: &[(0, 12)],
         file: "frame-staged.svg",
@@ -119,7 +119,7 @@ pub const FRAMES: &[Frame] = &[
         labels: &[],
     },
     Frame {
-        snapshot: "render__a_file_with_no_line_diff_says_why.snap",
+        snapshot: "render__a_file_with_no_line_diff_says_why_braille.snap",
         size: "60x8",
         rows: &[(0, 8)],
         file: "frame-no-diff.svg",

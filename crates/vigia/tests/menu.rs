@@ -99,14 +99,7 @@ fn paint_on(
         .view(frame, highlighter, history, body)
         .expect("collect a view");
     let mut buf = Buffer::empty(at);
-    render(
-        &mut buf,
-        at,
-        &view,
-        &Theme::default(),
-        glyphs,
-        &chrome,
-    );
+    render(&mut buf, at, &view, &Theme::default(), glyphs, &chrome);
     let laid = regions(at, &chrome, &view);
     (buf, laid)
 }

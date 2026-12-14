@@ -122,7 +122,15 @@ fn paint_with(
     at: Rect,
     theme: &Theme,
 ) -> (Buffer, Regions) {
-    paint_on(app, frame, highlighter, history, at, theme, Glyphs::default())
+    paint_on(
+        app,
+        frame,
+        highlighter,
+        history,
+        at,
+        theme,
+        Glyphs::default(),
+    )
 }
 
 /// [`paint_with`] on one glyph rung.
