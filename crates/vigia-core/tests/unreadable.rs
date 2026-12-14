@@ -562,6 +562,9 @@ fn unreadable_ignore_named() {
             "git reads the tree as if the file were absent"
         );
         let worktree = scratch.worktree();
+        // The folders the index names are opened whatever the cap: the tree
+        // search would stop at the root.
+        worktree.cap_listing_search(1);
         let mut frame = worktree.frame();
         frame
             .advance()
