@@ -495,6 +495,39 @@ pub fn drawn(truecolour: bool, protocol: ProtocolType) -> bool {
     truecolour || protocol != ProtocolType::Halfblocks
 }
 
+/// What `auto` picked: a protocol, or nothing this terminal can draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picked {
+    /// Pictures are drawn with this protocol.
+    Drawn(ProtocolType),
+    /// Half-blocks below truecolour: pictures show as text.
+    Nothing,
+}
+
+impl Picked {
+    /// What `auto` picks on this terminal.
+    #[must_use]
+    pub fn of(truecolour: bool, protocol: ProtocolType) -> Self {
+        if drawn(truecolour, protocol) {
+            Self::Drawn(protocol)
+        } else {
+            Self::Nothing
+        }
+    }
+
+    /// The Protocol row's word on `auto`.
+    #[must_use]
+    pub const fn auto_word(self) -> &'static str {
+        match self {
+            Self::Drawn(ProtocolType::Kitty) => "auto (kitty)",
+            Self::Drawn(ProtocolType::Sixel) => "auto (sixel)",
+            Self::Drawn(ProtocolType::Iterm2) => "auto (iterm2)",
+            Self::Drawn(ProtocolType::Halfblocks) => "auto (halfblocks)",
+            Self::Nothing => "auto (none)",
+        }
+    }
+}
+
 /// Whether the terminal can be sent `o=z`: Ghostty up to 1.3 inflates with
 /// Zig 0.15's flate, which crashes on valid streams. A Ghostty that gives no
 /// version is not trusted with it.

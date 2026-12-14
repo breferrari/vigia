@@ -90,6 +90,7 @@ fn each_key_sets_the_state_the_pane_starts_in() {
             Config {
                 follow: true,
                 pictures: 0,
+                glyphs: 0,
                 update: true,
                 rail: true,
                 ..Config::default()
@@ -100,6 +101,7 @@ fn each_key_sets_the_state_the_pane_starts_in() {
             Config {
                 follow: true,
                 pictures: 0,
+                glyphs: 0,
                 update: true,
                 single: true,
                 ..Config::default()
@@ -110,6 +112,7 @@ fn each_key_sets_the_state_the_pane_starts_in() {
             Config {
                 follow: true,
                 pictures: 0,
+                glyphs: 0,
                 update: true,
                 overview: true,
                 ..Config::default()
@@ -128,6 +131,7 @@ fn each_key_sets_the_state_the_pane_starts_in() {
         Config {
             follow: true,
             pictures: 0,
+            glyphs: 0,
             update: true,
             rail: true,
             single: true,
@@ -158,6 +162,7 @@ fn the_key_still_toggles_from_the_configured_state() {
     let config = Config {
         follow: true,
         pictures: 0,
+        glyphs: 0,
         update: true,
         rail: true,
         single: true,
@@ -217,7 +222,7 @@ icons = off
 links = on
 pictures = auto
 update = auto
-glyphs = braille
+sparks = dense
 ";
 
 #[test]
@@ -269,11 +274,11 @@ fn unknown_line_kept() {
     // A save by this version keeps a newer version's lines as they were.
     let home = support::Scratch::new("config-unknown-kept");
     let path = home.root().join("config");
-    std::fs::write(&path, "glyphs = braille\nrail = off\nfuture=  3 # mine\n").expect("seed");
+    std::fs::write(&path, "sparks = dense\nrail = off\nfuture=  3 # mine\n").expect("seed");
     config::write_keys(&path, &[("rail", "on"), ("wrap", "on")], true).expect("the save");
     assert_eq!(
         std::fs::read_to_string(&path).expect("read back"),
-        "glyphs = braille\nrail = on\nfuture=  3 # mine\nwrap = on\n",
+        "sparks = dense\nrail = on\nfuture=  3 # mine\nwrap = on\n",
         "a line this version does not know was changed or dropped"
     );
 }
@@ -394,6 +399,7 @@ fn comments_and_blank_lines_and_a_byte_order_mark_are_all_survivable() {
         Config {
             follow: true,
             pictures: 0,
+            glyphs: 0,
             update: true,
             rail: true,
             single: true,
@@ -415,6 +421,7 @@ fn comments_and_blank_lines_and_a_byte_order_mark_are_all_survivable() {
         Config {
             follow: true,
             pictures: 0,
+            glyphs: 0,
             update: true,
             rail: true,
             ..Config::default()
@@ -436,6 +443,7 @@ fn an_empty_home_falls_through_rather_than_being_taken_as_one() {
         Config {
             follow: true,
             pictures: 0,
+            glyphs: 0,
             update: true,
             single: true,
             ..Config::default()
@@ -500,6 +508,7 @@ fn a_railed_default_below_the_arrival_width_keeps_the_request() {
     let app = App::configured(&Config {
         follow: true,
         pictures: 0,
+        glyphs: 0,
         update: true,
         rail: true,
         ..Config::default()
@@ -547,6 +556,7 @@ fn the_configured_pane_is_the_pane_the_keys_would_have_made() {
     let mut configured = App::configured(&Config {
         follow: true,
         pictures: 0,
+        glyphs: 0,
         update: true,
         rail: true,
         single: true,
@@ -621,6 +631,7 @@ fn every_key_is_a_field_and_every_field_is_a_key() {
         Config {
             follow: true,
             pictures: 0,
+            glyphs: 0,
             update: true,
             rail: true,
             single: true,
@@ -685,6 +696,7 @@ fn a_configured_staged_run_is_walked_on_the_first_frame() {
     let config = Config {
         follow: true,
         pictures: 0,
+        glyphs: 0,
         update: true,
         staged: true,
         ..Config::default()
@@ -815,6 +827,7 @@ fn every_key_the_file_accepts_is_a_gesture_or_is_config_only() {
         let word = match (key, config::word_for(key, &shipped)) {
             ("hide", _) => "^x",
             ("pictures", _) => "kitty",
+            ("glyphs", _) => "braille",
             ("update", _) => "off",
             (_, Some("on")) => "off",
             _ => "on",

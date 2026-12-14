@@ -135,10 +135,18 @@ pub struct Settings {
     pub protocol: usize,
     /// Whether `VIGIA_PICTURES` holds it.
     pub protocol_env: bool,
+    /// What `auto` picked, once the terminal has answered.
+    pub protocol_auto: Option<crate::pictures::Picked>,
     /// Whether the update check runs.
     pub updates: bool,
     /// Whether `VIGIA_UPDATE` holds it.
     pub updates_env: bool,
+    /// The glyph style, as an index into [`crate::config::GLYPHS`].
+    pub glyphs: usize,
+    /// Whether `VIGIA_GLYPHS` holds it.
+    pub glyphs_env: bool,
+    /// The rung `auto` stands for on this terminal.
+    pub glyphs_auto: crate::Glyphs,
     /// Lines of the config file this version does not use, or `None` when the
     /// file does not parse.
     pub unused: Option<usize>,
@@ -153,9 +161,21 @@ pub const BOX_HEIGHT: u16 = 16;
 /// note box closes it, rather than doing nothing.
 pub const OUTSIDE_CLOSES: bool = true;
 
-/// The words the protocol row steps through.
-pub const PROTOCOLS: [&str; crate::config::PICTURES.len()] =
-    ["auto", "kitty", "sixel", "iterm2", "blocks"];
+/// The words the protocol row steps through, which are the config file's.
+pub const PROTOCOLS: [&str; crate::config::PICTURES.len()] = crate::config::PICTURES;
+
+/// What a value row draws in its column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Value {
+    /// The word, as wide as the row allows.
+    pub word: Cow<'static, str>,
+    /// The word where the row has no room for [`Value::word`].
+    pub short: Option<&'static str>,
+    /// Whether a toggle is on; a value row is always drawn as on.
+    pub on: bool,
+    /// Whether an environment variable holds it.
+    pub held: bool,
+}
 
 /// One row of a tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +184,8 @@ pub enum Row {
     Toggle(Setting),
     /// The picture protocol, a value Space steps through.
     Protocol,
+    /// The glyph style, a value Space steps through.
+    Glyphs,
     /// The update check.
     Updates,
     /// Remove the config file's unused lines, which it counts.
@@ -186,10 +208,12 @@ pub const TABS: [(&str, &[Row]); 5] = [
     (
         "Look",
         &[
+            // The rail and what is in it, then the diff, then the drawing style.
             Row::Toggle(Setting::Rail),
-            Row::Toggle(Setting::Wrap),
             Row::Toggle(Setting::Icons),
             Row::Toggle(Setting::Links),
+            Row::Toggle(Setting::Wrap),
+            Row::Glyphs,
         ],
     ),
     ("Pictures", &[Row::Protocol]),
@@ -233,6 +257,7 @@ impl Row {
         match self {
             Self::Toggle(setting) => setting.label(),
             Self::Protocol => "Protocol",
+            Self::Glyphs => "Glyphs",
             Self::Updates => "Update check",
             Self::Cleanup => "Clean up config",
             Self::Reset => RESET,
@@ -246,6 +271,24 @@ impl Row {
             Self::Protocol if settings.protocol_env => {
                 "Held by VIGIA_PICTURES. Unset it to choose here."
             }
+            Self::Glyphs if settings.glyphs_env => "Held by VIGIA_GLYPHS. Unset it to choose here.",
+            Self::Protocol
+                if settings.protocol == 0
+                    && matches!(
+                        settings.protocol_auto,
+                        Some(crate::pictures::Picked::Nothing)
+                    ) =>
+            {
+                "Nothing this terminal can draw. Pictures show as text."
+            }
+            Self::Glyphs => match crate::Glyphs::named(settings.glyphs) {
+                None => "Picked from the terminal. Space to choose.",
+                Some(crate::Glyphs::Braille) => "Two-column dots. Most terminals draw these.",
+                Some(crate::Glyphs::Octant) => {
+                    "Solid cells. Needs a terminal that draws Unicode 16 octants."
+                }
+                Some(crate::Glyphs::Block) => "Plain blocks. The safest choice for older consoles.",
+            },
             Self::Updates if settings.updates_env => {
                 "Held by VIGIA_UPDATE. Unset it to choose here."
             }
@@ -268,30 +311,49 @@ impl Row {
         }
     }
 
-    /// The word in the value column, whether it is on, and whether an
-    /// environment variable holds it.
+    /// What the value column draws for this row.
     #[must_use]
-    pub fn value(self, settings: Settings) -> Option<(Cow<'static, str>, bool, bool)> {
+    pub fn value(self, settings: Settings) -> Option<Value> {
+        let value = |word: &'static str, on, held| Value {
+            word: word.into(),
+            short: None,
+            on,
+            held,
+        };
         match self {
             Self::Toggle(setting) => {
                 let on = setting.of(settings);
-                Some(((if on { ON } else { OFF }).into(), on, false))
+                Some(value(if on { ON } else { OFF }, on, false))
             }
-            Self::Protocol => Some((
-                PROTOCOLS[settings.protocol % PROTOCOLS.len()].into(),
-                true,
-                settings.protocol_env,
-            )),
-            Self::Updates => Some((
-                (if settings.updates { ON } else { OFF }).into(),
+            Self::Protocol => Some(
+                match (settings.protocol % PROTOCOLS.len(), settings.protocol_auto) {
+                    (0, Some(picked)) => Value {
+                        short: Some(PROTOCOLS[0]),
+                        ..value(picked.auto_word(), true, settings.protocol_env)
+                    },
+                    (at, _) => value(PROTOCOLS[at], true, settings.protocol_env),
+                },
+            ),
+            Self::Glyphs => Some(match crate::Glyphs::named(settings.glyphs) {
+                Some(chosen) => value(chosen.word(), true, settings.glyphs_env),
+                None => Value {
+                    short: Some(crate::glyphs::WORDS[0]),
+                    ..value(settings.glyphs_auto.auto_word(), true, settings.glyphs_env)
+                },
+            }),
+            Self::Updates => Some(value(
+                if settings.updates { ON } else { OFF },
                 settings.updates,
                 settings.updates_env,
             )),
             Self::Cleanup => Some(match settings.unused {
                 // Held, as an environment variable holds a row: dim, and a press does nothing.
-                None => ("".into(), false, true),
-                Some(0) => ("none".into(), false, false),
-                Some(count) => (lines(count), true, false),
+                None => value("", false, true),
+                Some(0) => value("none", false, false),
+                Some(count) => Value {
+                    word: lines(count),
+                    ..value("", true, false)
+                },
             }),
             Self::Reset => None,
         }

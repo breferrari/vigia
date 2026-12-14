@@ -121,12 +121,6 @@ pub type Failure = Box<dyn std::error::Error>;
 /// rebuilt so its re-diff is incremental through I2a's machinery. §3's I4 carries it.
 type Aside<'w> = Option<(vigia_core::Standing, vigia_core::Frame<'w>)>;
 
-/// The protocol the menu's row `at` draws with, `auto` found from `answer`.
-fn protocol_at(at: usize, answer: pictures::Answer) -> ratatui_image::picker::ProtocolType {
-    pictures::named(at)
-        .unwrap_or_else(|| pictures::detected(answer, &|key: &str| std::env::var(key).ok()))
-}
-
 /// Why the shell woke up.
 enum Wake {
     /// The terminal reported something.
@@ -445,7 +439,9 @@ pub fn run(path: &Path) -> Result<(), Failure> {
 
     // Resolved once before the screen is taken, so the frame path never asks the
     // environment anything. An unrecognised value is refused, not defaulted.
-    let glyphs = Glyphs::detect()?;
+    let lookup = |key: &str| std::env::var(key).ok();
+    Glyphs::forced(&lookup)?;
+    let glyphs = Glyphs::detected(cfg!(windows), &lookup);
 
     // Only the override is read here, so a value it refuses is reported on a
     // terminal the reader can still read. The query itself waits for the first
@@ -512,7 +508,11 @@ pub fn run(path: &Path) -> Result<(), Failure> {
     let mut shell = Shell {
         pictures,
         session: Session::enter(writer_wakes(&tx))?,
-        app: App::configured(&config),
+        app: {
+            let mut app = App::configured(&config);
+            app.detected_glyphs(glyphs);
+            app
+        },
         hide: config.hide.clone(),
         config_path,
         file: config::Watched::new(config.clone()),
@@ -541,7 +541,6 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         // something writes to it.
         history: History::new(),
         theme,
-        glyphs,
         name: short_name(worktree.workdir()),
         root: worktree.workdir().to_string_lossy().into_owned(),
         branch: None,
@@ -1334,8 +1333,6 @@ struct Shell {
     /// and the pulse.
     history: History,
     theme: Theme,
-    /// Which glyphs the sparkline may draw from, resolved once at startup.
-    glyphs: Glyphs,
     /// What the header calls the working tree.
     name: String,
     /// The worktree's absolute path, spelled once for the links' `file://`
@@ -1972,6 +1969,12 @@ impl Shell {
             // looking at.
             *aside = None;
             self.places_stale = false;
+            if self.app.places().frees(frame.standing()) {
+                worktree.drop_history();
+                let mut places = self.app.places().clone();
+                places.restart(vigia_core::Page::default());
+                self.app.set_places(places);
+            }
             return;
         }
         // One gate and not two: deriving *never walked* from the collection's emptiness
@@ -1980,11 +1983,15 @@ impl Shell {
             return;
         }
         let mut places = self.app.places().clone();
-        // Re-anchored rather than only filled: a checkout moves HEAD, and a list walked
-        // from one branch would name its commits for the life of the process.
-        match worktree.commits_from(None, self.positions_page()) {
-            Ok(page) => {
-                if places.re_anchor(page) {
+        // Re-anchored rather than only filled: a list walked before HEAD moved would
+        // name the old history's commits for the life of the process.
+        match worktree.head_page(self.positions_page()) {
+            Ok(head) => {
+                let page = head.page;
+                if head.restarted {
+                    places.restart(page);
+                    self.app.owe_caret();
+                } else if places.re_anchor(page) {
                     self.app.owe_caret();
                 }
             }
@@ -2280,8 +2287,11 @@ impl Shell {
         &mut self,
         frame: &mut vigia_core::Frame,
     ) -> ratatui_image::picker::ProtocolType {
-        let protocol = protocol_at(self.app.settings().protocol, self.answer);
+        let auto = pictures::detected(self.answer, &|key: &str| std::env::var(key).ok());
+        let protocol = pictures::named(self.app.settings().protocol).unwrap_or(auto);
         let drawn = pictures::drawn(self.truecolour, protocol);
+        self.app
+            .detected_protocol(pictures::Picked::of(self.truecolour, auto));
         self.app.draw_pictures(drawn);
         frame.draw_svg(drawn);
         protocol
@@ -2793,7 +2803,7 @@ impl Shell {
         // Borrowed out of `self` before the draw, not for style: the closure would
         // otherwise hold `&self` while `self.session` is borrowed mutably to reach
         // the terminal.
-        let (theme, screen, glyphs) = (&self.theme, &self.screen, self.glyphs);
+        let (theme, screen, glyphs) = (&self.theme, &self.screen, self.app.glyphs());
         // What an effect is told passed. Taken before the draw so it and the frame
         // agree on the interval.
         let since = effect_interval(
@@ -2847,7 +2857,7 @@ impl Shell {
                 armed.draw(since, f.buffer_mut(), over);
             }
             // The menu's flipped cell, drawn after the overlay it sits on and
-            // clipped to the three columns the word takes.
+            // clipped to the columns the word takes.
             if let Some(armed) = menu_effect.as_mut()
                 && let Some(over) = render::menu_cell(area, &chrome, screen.files)
             {
@@ -3671,6 +3681,10 @@ mod tests {
             "if !std::mem::take(&mut self.places_stale) {",
             // Re-anchored, or a checkout leaves every commit row on the old branch.
             "if places.re_anchor(page)",
+            // Started again, or a merge on top leaves rows a resume would skip past.
+            "if head.restarted {",
+            // Closed, the walk and its rows go, and the list reopens at the top.
+            "worktree.drop_history();",
         ] {
             assert!(
                 refresh.contains(rule),
@@ -4021,7 +4035,7 @@ mod tests {
             "Worktree::discover(",
             "frame.advance()",
             "theme::from_env(",
-            "Glyphs::detect(",
+            "Glyphs::forced(",
             "config::from_env(",
             "update::wanted(",
         ] {
