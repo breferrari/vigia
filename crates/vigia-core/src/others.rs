@@ -6,16 +6,17 @@ use std::io;
 use std::ops::{Deref, DerefMut};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Instant, SystemTime};
 
 use notify::Watcher as _;
 
 use crate::git::{self, excludes_of};
-use crate::pulse::{PULSE_CELLS, Pulse, ROW_CELLS};
+use crate::pulse::{PULSE_CELLS, PULSE_STEP, Pulse, ROW_CELLS};
 use crate::session::{Registry, Whereabouts};
 use crate::watch::{IndexWatch, roots_of, within};
+use crate::worktree::Worktree;
 
 /// Watch units every other worktree may take together, off Linux: a `FSEvents`
 /// root or a directory handle each. Measured ceiling is 196 roots under
@@ -76,6 +77,8 @@ pub struct Other {
     pub locked: Option<String>,
     /// `workdir`, canonical, which its activity is kept under.
     key: PathBuf,
+    /// Its git dir, whose index and `HEAD` say it may have changed.
+    git_dir: PathBuf,
 }
 
 impl Other {
@@ -95,8 +98,36 @@ pub struct Activity {
     pub last: Option<Instant>,
 }
 
+/// The most commits [`Tally::ahead`] counts. One more means more than this.
+pub const AHEAD_CAP: u32 = 99;
+
+/// Another worktree's changes as a pane started in it would count them, and
+/// how far its `HEAD` is ahead of the pane's own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tally {
+    /// Unstaged lines added, over every changed file.
+    pub added: u32,
+    /// Unstaged lines removed.
+    pub removed: u32,
+    /// Commits on its `HEAD` and not on the pane's own, up to one past
+    /// [`AHEAD_CAP`]. Zero with no common ancestor.
+    pub ahead: u32,
+}
+
 /// A worktree's own pulse, shared with its watch.
 type Row = Arc<Mutex<Pulse<ROW_CELLS>>>;
+
+/// A git dir as the listing watcher names it: `None` for the main worktree's,
+/// which is the common dir, or a folder's name in `worktrees`.
+type GitName = Option<std::ffi::OsString>;
+
+/// The git dirs the listing watcher saw an index or `HEAD` written in, kept
+/// only while the rows are shown.
+#[derive(Default)]
+struct Touched {
+    showing: std::sync::atomic::AtomicBool,
+    names: Mutex<Vec<GitName>>,
+}
 
 /// One agent session registered against a worktree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +147,7 @@ pub struct Others {
     /// The pane's own worktree, in the spelling [`Other::key`] uses.
     own: PathBuf,
     heard: Arc<Heard>,
+    touched: Arc<Touched>,
 }
 
 /// How many of the listing watcher's events [`Heard`] keeps.
@@ -209,6 +241,20 @@ struct Shared {
     agents: HashMap<PathBuf, Vec<Agent>>,
     /// How many times the sessions have been read.
     agent_reads: u64,
+    /// Each other worktree's tally by canonical tree, as counted while the rows
+    /// were last shown.
+    tallies: HashMap<PathBuf, Tally>,
+    /// How many times a tally has been counted.
+    tally_reads: u64,
+    /// Worktrees to count again, each when its write's 700 ms step is over.
+    stale: HashMap<PathBuf, Instant>,
+    /// Raised when every worktree is to be counted again: the rows shown, or
+    /// what is hidden changed.
+    recounts: u64,
+    /// Paths the pane keeps out, kept out of the counts too.
+    hide: Option<crate::Hidden>,
+    /// The arming thread's requests, for a watch that marks a worktree stale.
+    requests: Sender<Asked>,
 }
 
 impl Others {
@@ -229,6 +275,8 @@ impl Others {
     ) -> Self {
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let beside = Arc::new(Mutex::new(Vec::new()));
+        let touched = Arc::new(Touched::default());
+        let (requests, asked) = mpsc::channel::<Asked>();
         let shared = Arc::new(Mutex::new(Shared {
             beside: Arc::clone(&beside),
             others: Vec::new(),
@@ -242,11 +290,22 @@ impl Others {
             registry: None,
             agents: HashMap::new(),
             agent_reads: 0,
+            tallies: HashMap::new(),
+            tally_reads: 0,
+            stale: HashMap::new(),
+            recounts: 0,
+            hide: None,
+            requests: requests.clone(),
         }));
-        let (requests, asked) = mpsc::channel::<Asked>();
         let heard = Arc::new(Heard::default());
         let mut listing = Listing {
-            list: list_watch(common_dir, beside, requests.clone(), Arc::clone(&heard)),
+            list: list_watch(
+                common_dir,
+                beside,
+                Arc::clone(&touched),
+                requests.clone(),
+                Arc::clone(&heard),
+            ),
             listed: Vec::new(),
             held: Vec::new(),
             requests: requests.clone(),
@@ -257,17 +316,33 @@ impl Others {
             let workdir = workdir.to_path_buf();
             let folder = common_dir.join("worktrees");
             let requests = requests.clone();
+            let touched = Arc::clone(&touched);
             move || {
-                while let Ok(first) = asked.recv() {
+                let mut counting = Counting::new(&workdir, Arc::clone(&touched));
+                loop {
+                    let due = lock(&shared).stale.values().min().copied();
+                    let first = match due {
+                        None => match asked.recv() {
+                            Ok(first) => Some(first),
+                            Err(_) => break,
+                        },
+                        Some(due) => {
+                            match asked.recv_timeout(due.saturating_duration_since(Instant::now()))
+                            {
+                                Ok(first) => Some(first),
+                                Err(RecvTimeoutError::Timeout) => None,
+                                Err(RecvTimeoutError::Disconnected) => break,
+                            }
+                        }
+                    };
                     // Requests that piled up while arming are one more. A read of
-                    // the sessions rides beside the highest, so an arm cannot
-                    // swallow it.
-                    let batch: Vec<Asked> =
-                        std::iter::once(first).chain(asked.try_iter()).collect();
+                    // the sessions, or a count, rides beside the highest, so an
+                    // arm cannot swallow it.
+                    let batch: Vec<Asked> = first.into_iter().chain(asked.try_iter()).collect();
                     let agents = batch.contains(&Asked::Agents);
                     let wanted = batch
                         .into_iter()
-                        .filter(|asked| *asked != Asked::Agents)
+                        .filter(|asked| !matches!(asked, Asked::Agents | Asked::Tally))
                         .max();
                     if wanted == Some(Asked::Relist) {
                         watch_listing(&mut listing, &folder);
@@ -288,6 +363,7 @@ impl Others {
                     if agents || armed {
                         read_agents(&workdir, state.as_deref(), &shared, &requests, &*wake);
                     }
+                    counting.count(&workdir, &shared, armed, &*wake);
                 }
             }
         };
@@ -300,6 +376,7 @@ impl Others {
             requests,
             own: canonical(workdir),
             heard,
+            touched,
         }
     }
 
@@ -351,7 +428,13 @@ impl Others {
     /// Say whether each worktree's row is drawn. While it is, a change to a row,
     /// a head or a lock wakes the pane, and [`Others::due`] counts the rows.
     pub fn show(&self, showing: bool) {
-        let was = std::mem::replace(&mut lock(&self.shared).showing, showing);
+        let mut shared = lock(&self.shared);
+        let was = std::mem::replace(&mut shared.showing, showing);
+        if showing && !was {
+            shared.recounts += 1;
+        }
+        drop(shared);
+        self.touched.showing.store(showing, Ordering::Relaxed);
         if was != showing {
             let _ = self.requests.send(Asked::Agents);
         }
@@ -373,6 +456,30 @@ impl Others {
     #[must_use]
     pub fn agent_reads(&self) -> u64 {
         lock(&self.shared).agent_reads
+    }
+
+    /// The tally of the other worktree keyed `key`, as counted while the rows
+    /// were last shown.
+    #[must_use]
+    pub fn tally(&self, key: &Path) -> Option<Tally> {
+        lock(&self.shared).tallies.get(key).copied()
+    }
+
+    /// Keep the paths `hide` matches out of the counts, as the pane keeps them
+    /// out of its own.
+    pub fn hide(&self, hide: Option<crate::Hidden>) {
+        let mut shared = lock(&self.shared);
+        shared.hide = hide;
+        shared.recounts += 1;
+        drop(shared);
+        let _ = self.requests.send(Asked::Tally);
+    }
+
+    /// How many times a tally has been counted, so a reader can tell new ones
+    /// from those it has.
+    #[must_use]
+    pub fn tally_reads(&self) -> u64 {
+        lock(&self.shared).tally_reads
     }
 
     /// Watch units the registry watch takes.
@@ -453,6 +560,8 @@ enum Asked {
     /// Read every worktree's sessions again, and watch their registries while
     /// the rows are shown. Never the highest: it rides beside it.
     Agents,
+    /// A worktree may need counting again. Rides beside, as `Agents` does.
+    Tally,
 }
 
 thread_local! {
@@ -534,6 +643,7 @@ fn change_paths(watcher: &mut impl notify::Watcher, mut ops: Vec<notify::PathOp>
 fn list_watch(
     common_dir: &Path,
     beside: Arc<Mutex<Vec<PathBuf>>>,
+    touched: Arc<Touched>,
     requests: Sender<Asked>,
     heard: Arc<Heard>,
 ) -> Option<notify::RecommendedWatcher> {
@@ -548,6 +658,15 @@ fn list_watch(
         let Some(event) = written(res) else {
             return;
         };
+        let names: Vec<GitName> = event
+            .paths
+            .iter()
+            .filter_map(|path| staged(&commons, &folders, path))
+            .collect();
+        if !names.is_empty() && touched.showing.load(Ordering::Relaxed) {
+            lock(&touched.names).extend(names);
+            let _ = requests.send(Asked::Tally);
+        }
         if event
             .paths
             .iter()
@@ -579,6 +698,23 @@ fn lists(folder: &Path, path: &Path) -> bool {
             _ => false,
         }
     })
+}
+
+/// The git dir whose index or `HEAD` `path` is: the main worktree's in the
+/// common dir, or a linked one's in a folder of `worktrees`.
+fn staged(commons: &[PathBuf], folders: &[PathBuf], path: &Path) -> Option<GitName> {
+    let named = |name: &std::ffi::OsStr| name == "index" || name == "HEAD";
+    if within(commons, path).is_some_and(|rest| named(rest.as_os_str())) {
+        return Some(None);
+    }
+    let rest = within(folders, path)?;
+    let mut parts = rest.components();
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(folder), Some(name), None) if named(name.as_os_str()) => {
+            Some(Some(folder.as_os_str().to_os_string()))
+        }
+        _ => None,
+    }
 }
 
 /// Whether `path` is a worktree's `HEAD` or lock: the main one's `HEAD` in the
@@ -613,6 +749,249 @@ fn watch_listing(listing: &mut Listing, folder: &Path) {
     }
     let old = std::mem::take(&mut listing.listed);
     listing.listed = listing.rewatch(old, wanted);
+}
+
+/// What the arming thread keeps to count the tallies while the rows are shown.
+/// Built on that thread, which every [`Worktree`] here stays on.
+struct Counting {
+    /// Git dirs the listing watcher saw an index or `HEAD` written in.
+    touched: Arc<Touched>,
+    /// The pane's own repository, which commits are counted against.
+    own: Option<gix::Repository>,
+    own_key: PathBuf,
+    own_git: PathBuf,
+    hash: gix::hash::Kind,
+    /// [`Shared::recounts`] at the last count of every worktree.
+    recounts: u64,
+    /// The common dir, canonical, which is the main worktree's git dir.
+    common: PathBuf,
+    /// Each worktree opened for counting, by key, while the rows are shown.
+    trees: HashMap<PathBuf, Worktree>,
+    /// Each worktree's index and `HEAD` as last seen, by key, so a rewrite
+    /// that changed neither counts nothing.
+    prints: HashMap<PathBuf, (IndexWatch, Option<gix::ObjectId>)>,
+    /// The pane's own `HEAD`, which the last count measured against.
+    own_head: Option<gix::ObjectId>,
+}
+
+impl Counting {
+    fn new(workdir: &Path, touched: Arc<Touched>) -> Self {
+        let own = git::open(workdir).ok();
+        let own_git = own
+            .as_ref()
+            .map_or_else(|| workdir.join(".git"), |repo| repo.git_dir().to_path_buf());
+        let common = own
+            .as_ref()
+            .map_or_else(PathBuf::new, |repo| canonical(repo.common_dir()));
+        Self {
+            touched,
+            own,
+            own_key: canonical(workdir),
+            own_git,
+            hash: git::object_hash_at(workdir),
+            recounts: 0,
+            common,
+            trees: HashMap::new(),
+            prints: HashMap::new(),
+            own_head: None,
+        }
+    }
+
+    /// While the rows are shown, count every other worktree when they open or
+    /// the worktrees are armed again, and otherwise those written whose step is
+    /// over. A worktree whose index or `HEAD` was rewritten is written only
+    /// when either changed. The pane's own `HEAD` moving counts every
+    /// worktree's commits again, and nothing else.
+    fn count(
+        &mut self,
+        workdir: &Path,
+        shared: &Mutex<Shared>,
+        armed: bool,
+        wake: &(dyn Fn() + Send + Sync),
+    ) {
+        let touched = std::mem::take(&mut *lock(&self.touched.names));
+        let (trees, recounts, hide): (Vec<Tree>, u64, Option<crate::Hidden>) = {
+            let mut held = lock(shared);
+            if !held.showing {
+                held.stale.clear();
+                drop(held);
+                self.trees.clear();
+                self.prints.clear();
+                return;
+            }
+            let trees = held
+                .others
+                .iter()
+                .filter(|other| other.reach == Reach::Open)
+                .map(|other| Tree {
+                    key: other.key.clone(),
+                    workdir: other.workdir.clone(),
+                    git_dir: other.git_dir.clone(),
+                })
+                .collect();
+            (trees, held.recounts, held.hide.clone())
+        };
+        // The pane's own is watched for its `HEAD` only: the header counts its
+        // changes.
+        let own = Tree {
+            key: self.own_key.clone(),
+            workdir: workdir.to_path_buf(),
+            git_dir: self.own_git.clone(),
+        };
+        let now = Instant::now();
+        let head = self.own.as_ref().and_then(|repo| git::head(repo).ok());
+        if armed || recounts != self.recounts {
+            self.recounts = recounts;
+            self.own_head = head;
+            // Opened afresh: a worktree removed and added again at the same
+            // folder can have another git dir.
+            self.trees.clear();
+            self.prints.clear();
+            for tree in trees.iter().chain([&own]) {
+                self.moved(tree);
+            }
+            let counted: Vec<(PathBuf, Tally)> = trees
+                .iter()
+                .filter_map(|tree| Some((tree.key.clone(), self.tally(tree, hide.as_ref())?)))
+                .collect();
+            let mut shared = lock(shared);
+            shared.stale.clear();
+            shared.tallies = counted.into_iter().collect();
+            shared.tally_reads += 1;
+            drop(shared);
+            wake();
+            return;
+        }
+        for tree in trees.iter().chain([&own]).filter(|_| !touched.is_empty()) {
+            if touched.contains(&self.git_name(&tree.git_dir)) && self.moved(tree) {
+                stale(&mut lock(shared), &tree.key, now);
+            }
+        }
+        // Read on every pass: git can write the index before it moves the ref,
+        // and FSEvents can fold the write after into that one event.
+        let rebased = std::mem::replace(&mut self.own_head, head) != head;
+        let due: Vec<&Tree> = {
+            let mut shared = lock(shared);
+            let due: Vec<PathBuf> = shared
+                .stale
+                .iter()
+                .filter(|(_, at)| **at <= now)
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in &due {
+                shared.stale.remove(key);
+            }
+            trees
+                .iter()
+                .filter(|tree| due.contains(&tree.key))
+                .collect()
+        };
+        if due.is_empty() && !rebased {
+            return;
+        }
+        let counted: Vec<(PathBuf, Tally)> = due
+            .into_iter()
+            .filter_map(|tree| Some((tree.key.clone(), self.tally(tree, hide.as_ref())?)))
+            .collect();
+        let behind: Vec<(PathBuf, u32)> = if rebased {
+            trees
+                .iter()
+                .map(|tree| (tree.key.clone(), self.ahead_of(tree)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut shared = lock(shared);
+        shared.tallies.extend(counted);
+        for (key, ahead) in behind {
+            if let Some(tally) = shared.tallies.get_mut(&key) {
+                tally.ahead = ahead;
+            }
+        }
+        shared.tally_reads += 1;
+        drop(shared);
+        wake();
+    }
+
+    /// Whether the worktree's index or `HEAD` changed since it was last seen.
+    fn moved(&mut self, tree: &Tree) -> bool {
+        let head = self.open(tree).and_then(Worktree::head_id);
+        let hash = self.hash;
+        let (index, seen) = self
+            .prints
+            .entry(tree.key.clone())
+            .or_insert_with(|| (IndexWatch::at(tree.git_dir.join("index"), hash), None));
+        let moved = index.moved() | (*seen != head);
+        *seen = head;
+        moved
+    }
+
+    /// How the listing watcher names `git_dir`: `None` for the common dir.
+    fn git_name(&self, git_dir: &Path) -> GitName {
+        (canonical(git_dir) != self.common).then(|| git_dir.file_name().map(ToOwned::to_owned))?
+    }
+
+    /// The worktree, opened once while the rows are shown.
+    fn open(&mut self, tree: &Tree) -> Option<&Worktree> {
+        if !self.trees.contains_key(&tree.key) {
+            let opened = Worktree::discover(&tree.workdir).ok()?;
+            self.trees.insert(tree.key.clone(), opened);
+        }
+        self.trees.get(&tree.key)
+    }
+
+    /// The worktree's unstaged lines, as its own pane measures them, and its
+    /// commits past the pane's own `HEAD`.
+    fn tally(&mut self, tree: &Tree, hide: Option<&crate::Hidden>) -> Option<Tally> {
+        let opened = self.open(tree)?;
+        let mut tally = Tally::default();
+        let options = crate::ChangeOptions {
+            hide,
+            ..crate::ChangeOptions::default()
+        };
+        for change in opened.changes_with(options).ok()?.flatten() {
+            // A total short one file is not the worktree's total: blank, as the
+            // header's.
+            let Ok(span) = opened.measure(&change) else {
+                tally = Tally::default();
+                break;
+            };
+            tally.added = tally.added.saturating_add(span.added);
+            tally.removed = tally.removed.saturating_add(span.removed);
+        }
+        tally.ahead = self.ahead_of(tree);
+        Some(tally)
+    }
+
+    /// The worktree's commits past the pane's own `HEAD`.
+    fn ahead_of(&mut self, tree: &Tree) -> u32 {
+        let own_head = self.own_head;
+        let theirs = self.open(tree).and_then(Worktree::head_id);
+        match (&self.own, own_head, theirs) {
+            (Some(repo), Some(own), Some(theirs)) => ahead(repo, own, theirs),
+            _ => 0,
+        }
+    }
+}
+
+/// A worktree [`Counting`] reads: its key, its folder and its git dir.
+struct Tree {
+    key: PathBuf,
+    workdir: PathBuf,
+    git_dir: PathBuf,
+}
+
+/// Commits on `theirs` and not on `own`, up to one past [`AHEAD_CAP`]. Zero
+/// when they share no ancestor: the count would be all of `theirs`' history.
+fn ahead(repo: &gix::Repository, own: gix::ObjectId, theirs: gix::ObjectId) -> u32 {
+    if own == theirs || git::merge_base(repo, own, theirs).is_none() {
+        return 0;
+    }
+    let Ok(walk) = repo.rev_walk([theirs]).with_hidden([own]).all() else {
+        return 0;
+    };
+    let past = AHEAD_CAP as usize + 1;
+    u32::try_from(walk.take(past).filter(Result::is_ok).count()).unwrap_or(AHEAD_CAP + 1)
 }
 
 /// One worktree the listing found, not the pane's own.
@@ -675,13 +1054,13 @@ fn arm(
         if found.reach != Reach::Open {
             // Listed, not watched.
         } else if let Some(units) = files_units(&found.workdir, left)
-            && let Some(watch) = files_watch(&found.workdir, &row, shared, wake)
+            && let Some(watch) = files_watch(&found.workdir, &found.key, &row, shared, wake)
         {
             left -= units;
             watches.push(watch);
             coverage = Coverage::Files;
         } else if left >= COMMITS_UNITS
-            && let Some(watch) = commits_watch(&found.git_dir, &row, hash, shared, wake)
+            && let Some(watch) = commits_watch(&found.git_dir, &found.key, &row, hash, shared, wake)
         {
             left -= COMMITS_UNITS;
             watches.push(watch);
@@ -695,6 +1074,7 @@ fn arm(
             reach: found.reach,
             locked: found.locked,
             key: found.key,
+            git_dir: found.git_dir,
         });
     }
     others.sort_by(|a, b| a.key.cmp(&b.key));
@@ -1025,6 +1405,7 @@ fn files_units(tree: &Path, room: u64) -> Option<u64> {
 /// `row`.
 fn files_watch(
     tree: &Path,
+    key: &Path,
     row: &Row,
     shared: &Arc<Mutex<Shared>>,
     wake: &Arc<dyn Fn() + Send + Sync>,
@@ -1038,6 +1419,7 @@ fn files_watch(
         nested: HashMap::new(),
         ignored: HashMap::new(),
     };
+    let key = key.to_path_buf();
     let row = Arc::clone(row);
     let shared = Arc::clone(shared);
     let wake = Arc::clone(wake);
@@ -1053,7 +1435,7 @@ fn files_watch(
             return;
         }
         if event.paths.iter().any(|path| judge.listed(path)) {
-            pulse(&row, &shared, &*wake);
+            pulse(&key, &row, &shared, &*wake);
         }
     };
     let config = notify::Config::default().with_follow_symlinks(false);
@@ -1065,11 +1447,13 @@ fn files_watch(
 /// Non-recursive watches on `git_dir` and its `logs`, for commits and staging.
 fn commits_watch(
     git_dir: &Path,
+    key: &Path,
     row: &Row,
     hash: gix::hash::Kind,
     shared: &Arc<Mutex<Shared>>,
     wake: &Arc<dyn Fn() + Send + Sync>,
 ) -> Option<notify::RecommendedWatcher> {
+    let key = key.to_path_buf();
     let row = Arc::clone(row);
     let shared = Arc::clone(shared);
     let wake = Arc::clone(wake);
@@ -1081,7 +1465,7 @@ fn commits_watch(
             return;
         };
         if committed(&event.paths, &mut index) {
-            pulse(&row, &shared, &*wake);
+            pulse(&key, &row, &shared, &*wake);
         }
     })
     .ok()?;
@@ -1113,14 +1497,31 @@ fn written(res: notify::Result<notify::Event>) -> Option<notify::Event> {
 
 /// Count a write into `row`, waking the pane when the header's pulse changed,
 /// or the row did while the rows are shown.
-fn pulse(row: &Mutex<Pulse<ROW_CELLS>>, shared: &Mutex<Shared>, wake: &(dyn Fn() + Send + Sync)) {
+fn pulse(
+    key: &Path,
+    row: &Mutex<Pulse<ROW_CELLS>>,
+    shared: &Mutex<Shared>,
+    wake: &(dyn Fn() + Send + Sync),
+) {
     let now = Instant::now();
     let moved = lock(row).hit(now);
     let mut shared = lock(shared);
     let changed = shared.pulse.hit(now) || (moved && shared.showing);
+    if shared.showing {
+        stale(&mut shared, key, now);
+    }
     drop(shared);
     if changed {
         wake();
+    }
+}
+
+/// Count `key` again once the 700 ms step a write at `now` fell in is over, so
+/// the step's later writes, which the pulse does not judge, are counted too.
+fn stale(shared: &mut Shared, key: &Path, now: Instant) {
+    if !shared.stale.contains_key(key) {
+        shared.stale.insert(key.to_path_buf(), now + PULSE_STEP);
+        let _ = shared.requests.send(Asked::Tally);
     }
 }
 
@@ -1358,6 +1759,7 @@ mod tests {
             list: list_watch(
                 &common,
                 Arc::new(Mutex::new(Vec::new())),
+                Arc::default(),
                 requests.clone(),
                 Arc::new(Heard::default()),
             ),

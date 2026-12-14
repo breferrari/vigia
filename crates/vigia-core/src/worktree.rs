@@ -334,6 +334,11 @@ impl Worktree {
         self.live.borrow()
     }
 
+    /// The commit HEAD points at, `None` when HEAD is unborn or unreadable.
+    pub(crate) fn head_id(&self) -> Option<gix::ObjectId> {
+        git::head(&self.repo()).ok()
+    }
+
     /// The branch HEAD names, shortened, or `None` when HEAD is detached.
     pub fn branch(&self) -> Option<String> {
         git::branch_name(&self.repo())

@@ -856,3 +856,227 @@ fn foreign_registry_quiet() {
         "another repository's registry woke the pane"
     );
 }
+
+/// While the rows are shown, a worktree's unstaged lines and its commits past
+/// the pane's own are counted, and counted again after a write and a commit.
+#[test]
+fn tally_counted() {
+    let scratch = three_trees("others-tally");
+    let (others, woken) = started(&scratch);
+    let key = key_of(&others, "one");
+    others.show(true);
+    until("the worktrees were never counted", || {
+        others.tally(&key).is_some()
+    });
+    let quiet = others.tally(&key).expect("counted");
+    assert_eq!((quiet.added, quiet.removed, quiet.ahead), (0, 0, 0));
+    let before = woken.load(Ordering::SeqCst);
+    std::fs::write(scratch.path_of("one/a.txt"), "x\ny\nz\n").expect("write");
+    until("a written worktree was never counted again", || {
+        others.tally(&key).is_some_and(|tally| tally.added == 2)
+    });
+    assert!(
+        woken.load(Ordering::SeqCst) > before,
+        "a new count woke nothing"
+    );
+    scratch.git(&["-C", "one", "commit", "-qam", "more"]);
+    until("a commit was never counted", || {
+        others
+            .tally(&key)
+            .is_some_and(|tally| tally.ahead == 1 && tally.added == 0)
+    });
+    assert!(
+        others.tally(others.own_key()).is_none(),
+        "the pane's own worktree was counted beside its header"
+    );
+}
+
+/// The pane's own `HEAD` taking another worktree's commits counts it again.
+#[test]
+fn own_head_recounts() {
+    let scratch = three_trees("others-own-head");
+    scratch.write("one/b.txt", "b\n");
+    scratch.git(&["-C", "one", "add", "b.txt"]);
+    scratch.git(&["-C", "one", "commit", "-qm", "b"]);
+    let (others, _) = started(&scratch);
+    let key = key_of(&others, "one");
+    others.show(true);
+    until("the commit was never counted", || {
+        others.tally(&key).is_some_and(|tally| tally.ahead == 1)
+    });
+    scratch.git(&["merge", "-q", "--ff-only", "one"]);
+    until("the pane's own HEAD moving did not count again", || {
+        others.tally(&key).is_some_and(|tally| tally.ahead == 0)
+    });
+}
+
+/// An index rewritten with nothing in it changed, as `git status` does after a
+/// file is touched, counts nothing and wakes nothing.
+#[test]
+fn restat_quiet() {
+    let scratch = three_trees("others-restat");
+    let (others, woken) = started(&scratch);
+    let key = key_of(&others, "one");
+    others.show(true);
+    until("the worktrees were never counted", || {
+        others.tally(&key).is_some()
+    });
+    // A touched file is a tree write, counted; the index rewrite after it is not.
+    let touched = std::fs::File::options()
+        .write(true)
+        .open(scratch.path_of("one/a.txt"))
+        .expect("open");
+    touched
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
+        .expect("touch");
+    drop(touched);
+    std::thread::sleep(IDLE * 2);
+    let index = scratch.path_of(".git/worktrees/one/index");
+    let written = || {
+        std::fs::metadata(&index)
+            .and_then(|meta| meta.modified())
+            .ok()
+    };
+    let (reads, before, was) = (
+        others.tally_reads(),
+        woken.load(Ordering::SeqCst),
+        written(),
+    );
+    scratch.git(&["-C", "one", "status", "--porcelain"]);
+    assert_ne!(written(), was, "git status left the index as it was");
+    std::thread::sleep(IDLE * 2);
+    assert_eq!(others.tally_reads(), reads, "a rewritten index was counted");
+    assert_eq!(
+        woken.load(Ordering::SeqCst),
+        before,
+        "a rewritten index woke the pane"
+    );
+}
+
+/// A hidden menu counts nothing.
+#[test]
+fn hidden_tally_quiet() {
+    let scratch = three_trees("others-tally-hidden");
+    let (others, _) = started(&scratch);
+    std::fs::write(scratch.path_of("one/a.txt"), "x\ny\n").expect("write");
+    scratch.git(&["-C", "one", "commit", "-qam", "more"]);
+    std::thread::sleep(IDLE * 2);
+    assert_eq!(others.tally_reads(), 0, "a hidden menu counted");
+}
+
+/// The pane's own `HEAD` moving after the index write that woke the count, in
+/// the same step, still counts every worktree again.
+#[test]
+fn own_head_late() {
+    let scratch = three_trees("others-own-head-late");
+    scratch.write("one/b.txt", "b\n");
+    scratch.git(&["-C", "one", "add", "b.txt"]);
+    scratch.git(&["-C", "one", "commit", "-qm", "b"]);
+    let (others, _) = started(&scratch);
+    let key = key_of(&others, "one");
+    others.show(true);
+    until("the commit was never counted", || {
+        others.tally(&key).is_some_and(|tally| tally.ahead == 1)
+    });
+    scratch.write("c.txt", "c\n");
+    scratch.git(&["add", "c.txt"]);
+    std::thread::sleep(Duration::from_millis(300));
+    scratch.git(&["update-ref", "refs/heads/main", "one"]);
+    until(
+        "the pane's own HEAD moving late did not count again",
+        || others.tally(&key).is_some_and(|tally| tally.ahead == 0),
+    );
+}
+
+/// A main worktree whose folder is named `worktrees` is still counted again
+/// when its index changes.
+#[test]
+fn worktrees_folder_staged() {
+    let scratch = Scratch::new("others-worktrees-folder");
+    let main = scratch.path_of("worktrees");
+    std::fs::create_dir_all(&main).expect("mkdir");
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&main)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .status()
+            .expect("git");
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(main.join("a.txt"), "x\n").expect("write");
+    git(&["add", "a.txt"]);
+    git(&["commit", "-qm", "first"]);
+    git(&["worktree", "add", "-q", "-b", "one", "../one"]);
+    let pane = vigia_core::Worktree::discover(scratch.path_of("one")).expect("discover");
+    let others = Others::start(pane.workdir(), pane.common_dir(), None, |_| false, || {});
+    until("the other worktrees never armed", || others.arms() > 0);
+    others.show(true);
+    let key = others
+        .list()
+        .into_iter()
+        .find(|other| other.workdir.ends_with("worktrees"))
+        .expect("the main worktree is listed")
+        .key()
+        .to_path_buf();
+    std::fs::write(main.join("a.txt"), "x\ny\n").expect("write");
+    until("a write in the main worktree was never counted", || {
+        others.tally(&key).is_some_and(|tally| tally.added == 1)
+    });
+    // A late event for the write would count it again by itself.
+    std::thread::sleep(IDLE * 2);
+    git(&["add", "a.txt"]);
+    until("staging in the main worktree was never counted", || {
+        others.tally(&key).is_some_and(|tally| tally.added == 0)
+    });
+}
+
+/// What the pane hides is kept out of the counts.
+#[test]
+fn hidden_uncounted() {
+    let scratch = three_trees("others-tally-hide");
+    let (others, _) = started(&scratch);
+    others.hide(Some(vigia_core::Hidden::new("lock").expect("pattern")));
+    let key = key_of(&others, "one");
+    others.show(true);
+    std::fs::write(scratch.path_of("one/a.txt"), "x\ny\n").expect("write");
+    std::fs::write(scratch.path_of("one/Cargo.lock"), "1\n2\n3\n").expect("write");
+    until("the write was never counted", || {
+        others.tally(&key).is_some_and(|tally| tally.added > 0)
+    });
+    std::thread::sleep(IDLE);
+    assert_eq!(
+        others.tally(&key).map(|tally| tally.added),
+        Some(1),
+        "a hidden file was counted"
+    );
+}
+
+/// A write made while the menu was closed is counted when it opens again.
+#[test]
+fn reopen_recounts() {
+    let scratch = three_trees("others-tally-reopen");
+    let (others, _) = started(&scratch);
+    let key = key_of(&others, "one");
+    others.show(true);
+    until("the worktrees were never counted", || {
+        others.tally(&key).is_some()
+    });
+    others.show(false);
+    std::thread::sleep(IDLE);
+    std::fs::write(scratch.path_of("one/a.txt"), "x\ny\n").expect("write");
+    std::thread::sleep(IDLE * 2);
+    others.show(true);
+    until("a write made while closed was never counted", || {
+        others.tally(&key).is_some_and(|tally| tally.added == 1)
+    });
+}
