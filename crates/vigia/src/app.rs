@@ -166,9 +166,8 @@ pub struct App {
     /// Whether a changed image may draw its pictures, which the shell sets once
     /// from the terminal's colour depth.
     pictures: bool,
-    /// What `auto` picked, as an index into [`crate::menu::AUTO_PROTOCOLS`], once
-    /// the terminal has answered.
-    protocol_auto: Option<usize>,
+    /// What `auto` picked, once the terminal has answered.
+    protocol_auto: Option<crate::pictures::Picked>,
     /// The device cell pictures are sized at, which the shell sets once the
     /// terminal's is known.
     picture_cell: crate::pictures::Cell,
@@ -531,10 +530,9 @@ impl App {
         self.notice = None;
     }
 
-    /// Tell the menu what `auto` picked, as an index into
-    /// [`crate::menu::AUTO_PROTOCOLS`].
-    pub fn auto_protocol(&mut self, at: usize) {
-        self.protocol_auto = Some(at);
+    /// Tell the menu what `auto` picked.
+    pub fn detected_protocol(&mut self, picked: crate::pictures::Picked) {
+        self.protocol_auto = Some(picked);
     }
 
     /// Let a changed image draw its pictures, or stop it.

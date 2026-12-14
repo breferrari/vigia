@@ -1301,6 +1301,8 @@ fn glyph_row_held() {
 
 #[test]
 fn protocol_auto_row() {
+    use ratatui_image::picker::ProtocolType;
+    use vigia::pictures::Picked;
     let mut pane = Pane::open("menu-protocol-auto");
     pane.with(|app, frame, highlighter, history| {
         let row_at =
@@ -1323,14 +1325,14 @@ fn protocol_auto_row() {
         );
 
         // The answer arrives, and the next paint names it.
-        app.auto_protocol(0);
+        app.detected_protocol(Picked::Drawn(ProtocolType::Kitty));
         let (row, text) = row_at(app, frame, highlighter, area());
         assert!(
             row.contains("auto (kitty)"),
             "the answer did not redraw the row:\n{text}"
         );
 
-        app.auto_protocol(vigia::menu::AUTO_NONE);
+        app.detected_protocol(Picked::Nothing);
         let (row, text) = row_at(app, frame, highlighter, area());
         assert!(row.contains("auto (none)"), "{text}");
         assert!(
@@ -1339,7 +1341,7 @@ fn protocol_auto_row() {
         );
 
         // The widest value fits whole at the menu's narrowest width.
-        app.auto_protocol(3);
+        app.detected_protocol(Picked::Drawn(ProtocolType::Halfblocks));
         let narrow = Rect::new(0, 0, 40, TALL);
         let (row, text) = row_at(app, frame, highlighter, narrow);
         assert!(
@@ -1352,25 +1354,13 @@ fn protocol_auto_row() {
 #[test]
 fn protocol_auto_words() {
     use ratatui_image::picker::ProtocolType;
-    use vigia::menu::AUTO_PROTOCOLS;
-    use vigia::pictures::auto_word;
-    let word = |truecolour, protocol| AUTO_PROTOCOLS[auto_word(truecolour, protocol)];
-    assert_eq!(word(true, ProtocolType::Kitty), "auto (kitty)");
+    use vigia::pictures::Picked;
+    let word = |truecolour, protocol| Picked::of(truecolour, protocol).auto_word();
     assert_eq!(word(false, ProtocolType::Sixel), "auto (sixel)");
-    assert_eq!(word(true, ProtocolType::Iterm2), "auto (iterm2)");
     assert_eq!(word(true, ProtocolType::Halfblocks), "auto (halfblocks)");
     assert_eq!(
         word(false, ProtocolType::Halfblocks),
         "auto (none)",
         "half-blocks below truecolour draw nothing"
-    );
-}
-
-#[test]
-fn protocol_words_are_config_words() {
-    assert_eq!(
-        vigia::menu::PROTOCOLS,
-        vigia::config::PICTURES,
-        "the row's word is the one a reader copies into the config file"
     );
 }

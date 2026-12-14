@@ -495,18 +495,36 @@ pub fn drawn(truecolour: bool, protocol: ProtocolType) -> bool {
     truecolour || protocol != ProtocolType::Halfblocks
 }
 
-/// What the Protocol row names on `auto`, as an index into
-/// [`crate::menu::AUTO_PROTOCOLS`]: the protocol, or none when it draws nothing.
-#[must_use]
-pub fn auto_word(truecolour: bool, protocol: ProtocolType) -> usize {
-    if !drawn(truecolour, protocol) {
-        return crate::menu::AUTO_NONE;
+/// What `auto` picked: a protocol, or nothing this terminal can draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picked {
+    /// Pictures are drawn with this protocol.
+    Drawn(ProtocolType),
+    /// Half-blocks below truecolour: pictures show as text.
+    Nothing,
+}
+
+impl Picked {
+    /// What `auto` picks on this terminal.
+    #[must_use]
+    pub fn of(truecolour: bool, protocol: ProtocolType) -> Self {
+        if drawn(truecolour, protocol) {
+            Self::Drawn(protocol)
+        } else {
+            Self::Nothing
+        }
     }
-    match protocol {
-        ProtocolType::Kitty => 0,
-        ProtocolType::Sixel => 1,
-        ProtocolType::Iterm2 => 2,
-        ProtocolType::Halfblocks => 3,
+
+    /// The Protocol row's word on `auto`.
+    #[must_use]
+    pub const fn auto_word(self) -> &'static str {
+        match self {
+            Self::Drawn(ProtocolType::Kitty) => "auto (kitty)",
+            Self::Drawn(ProtocolType::Sixel) => "auto (sixel)",
+            Self::Drawn(ProtocolType::Iterm2) => "auto (iterm2)",
+            Self::Drawn(ProtocolType::Halfblocks) => "auto (halfblocks)",
+            Self::Nothing => "auto (none)",
+        }
     }
 }
 

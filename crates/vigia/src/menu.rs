@@ -133,8 +133,8 @@ pub struct Settings {
     pub protocol: usize,
     /// Whether `VIGIA_PICTURES` holds it.
     pub protocol_env: bool,
-    /// What `auto` picked, as an index into [`AUTO_PROTOCOLS`], once known.
-    pub protocol_auto: Option<usize>,
+    /// What `auto` picked, once the terminal has answered.
+    pub protocol_auto: Option<crate::pictures::Picked>,
     /// Whether the update check runs.
     pub updates: bool,
     /// Whether `VIGIA_UPDATE` holds it.
@@ -158,18 +158,6 @@ pub const OUTSIDE_CLOSES: bool = true;
 
 /// The words the protocol row steps through, which are the config file's.
 pub const PROTOCOLS: [&str; crate::config::PICTURES.len()] = crate::config::PICTURES;
-
-/// The Protocol row's value on `auto`, once the terminal has answered.
-pub const AUTO_PROTOCOLS: [&str; 5] = [
-    "auto (kitty)",
-    "auto (sixel)",
-    "auto (iterm2)",
-    "auto (halfblocks)",
-    "auto (none)",
-];
-
-/// [`AUTO_PROTOCOLS`]' entry for a terminal that cannot draw a picture.
-pub const AUTO_NONE: usize = 4;
 
 /// What a value row draws in its column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,7 +257,11 @@ impl Row {
             }
             Self::Glyphs if settings.glyphs_env => "Held by VIGIA_GLYPHS. Unset it to choose here.",
             Self::Protocol
-                if settings.protocol == 0 && matches!(settings.protocol_auto, Some(AUTO_NONE)) =>
+                if settings.protocol == 0
+                    && matches!(
+                        settings.protocol_auto,
+                        Some(crate::pictures::Picked::Nothing)
+                    ) =>
             {
                 "Nothing this terminal can draw. Pictures show as text."
             }
@@ -315,13 +307,9 @@ impl Row {
             }
             Self::Protocol => Some(
                 match (settings.protocol % PROTOCOLS.len(), settings.protocol_auto) {
-                    (0, Some(auto)) => Value {
+                    (0, Some(picked)) => Value {
                         short: Some(PROTOCOLS[0]),
-                        ..value(
-                            AUTO_PROTOCOLS[auto % AUTO_PROTOCOLS.len()],
-                            true,
-                            settings.protocol_env,
-                        )
+                        ..value(picked.auto_word(), true, settings.protocol_env)
                     },
                     (at, _) => value(PROTOCOLS[at], true, settings.protocol_env),
                 },
