@@ -132,19 +132,17 @@ fn content(row: &str, width: u16) -> &str {
 
 /// Draw a view at `width` by `height` and hand back the backend to snapshot.
 fn screen(width: u16, height: u16, view: &View, chrome: &Chrome) -> TestBackend {
+    screen_on(Glyphs::default(), width, height, view, chrome)
+}
+
+/// [`screen`] on one glyph rung.
+fn screen_on(glyphs: Glyphs, width: u16, height: u16, view: &View, chrome: &Chrome) -> TestBackend {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
     let theme = Theme::default();
     terminal
         .draw(|f| {
             let area = f.area();
-            render(
-                f.buffer_mut(),
-                area,
-                view,
-                &theme,
-                Glyphs::default(),
-                chrome,
-            );
+            render(f.buffer_mut(), area, view, &theme, glyphs, chrome);
         })
         .expect("draw");
     terminal.backend().clone()
@@ -1909,6 +1907,16 @@ fn a_detached_head_names_no_branch_anywhere() {
 
 #[test]
 fn a_file_with_no_line_diff_says_why() {
+    insta::assert_snapshot!(a_file_with_no_line_diff_says_why_on(Glyphs::default()));
+}
+
+/// [`a_file_with_no_line_diff_says_why`] on the braille rung, which the docs picture draws.
+#[test]
+fn a_file_with_no_line_diff_says_why_braille() {
+    insta::assert_snapshot!(a_file_with_no_line_diff_says_why_on(Glyphs::Braille));
+}
+
+fn a_file_with_no_line_diff_says_why_on(glyphs: Glyphs) -> TestBackend {
     let view = {
         let mut view = View::default();
         view.hidden = 0;
@@ -1973,7 +1981,7 @@ fn a_file_with_no_line_diff_says_why() {
         view.notes = Default::default();
         view
     };
-    insta::assert_snapshot!(screen(60, 8, &view, &chrome()));
+    screen_on(glyphs, 60, 8, &view, &chrome())
 }
 
 #[test]
@@ -6487,7 +6495,18 @@ fn an_empty_view_with_nothing_anywhere_says_only_that() {
 
 #[test]
 fn the_staged_run_at_eighty_columns() {
-    insta::assert_snapshot!(screen(
+    insta::assert_snapshot!(the_staged_run_at_eighty_columns_on(Glyphs::default()));
+}
+
+/// [`the_staged_run_at_eighty_columns`] on the braille rung, which the docs picture draws.
+#[test]
+fn the_staged_run_at_eighty_columns_braille() {
+    insta::assert_snapshot!(the_staged_run_at_eighty_columns_on(Glyphs::Braille));
+}
+
+fn the_staged_run_at_eighty_columns_on(glyphs: Glyphs) -> TestBackend {
+    screen_on(
+        glyphs,
         80,
         12,
         &both_runs(),
@@ -6495,8 +6514,8 @@ fn the_staged_run_at_eighty_columns() {
             menu: None,
             staged: Some(2),
             ..chrome()
-        }
-    ));
+        },
+    )
 }
 
 #[test]
@@ -7532,6 +7551,16 @@ fn caret_weight_themed() {
 /// `docs/READING.md`.
 #[test]
 fn rename_frame() {
+    insta::assert_snapshot!(rename_frame_on(Glyphs::default()));
+}
+
+/// [`rename_frame`] on the braille rung, which the docs picture draws.
+#[test]
+fn rename_frame_braille() {
+    insta::assert_snapshot!(rename_frame_on(Glyphs::Braille));
+}
+
+fn rename_frame_on(glyphs: Glyphs) -> TestBackend {
     let renamed = FileEntry {
         from: Some("crates/vigia/src/main.rs".to_owned()),
         kind: 'R',
@@ -7541,13 +7570,23 @@ fn rename_frame() {
     view.list_span = 1;
     view.list = vec![renamed.clone().into()];
     view.rows[0] = Row::file(renamed);
-    insta::assert_snapshot!(screen(100, 14, &view, &chrome()));
+    screen_on(glyphs, 100, 14, &view, &chrome())
 }
 
 /// The pane as the README's "What you see" draws it: three files in the list,
 /// the newest one's diff below, and the status bar's readouts.
 #[test]
 fn glance_frame() {
+    insta::assert_snapshot!(glance_frame_on(Glyphs::default()));
+}
+
+/// [`glance_frame`] on the braille rung, which the docs picture draws.
+#[test]
+fn glance_frame_braille() {
+    insta::assert_snapshot!(glance_frame_on(Glyphs::Braille));
+}
+
+fn glance_frame_on(glyphs: Glyphs) -> TestBackend {
     let glance = glancing();
     let scale = glance.scale;
     let mut entries: Vec<FileEntry> = glance
@@ -7572,7 +7611,7 @@ fn glance_frame() {
         memory: Some(19 * 1024 * 1024),
         ..chrome()
     };
-    insta::assert_snapshot!(screen(80, 16, &view, &chrome));
+    screen_on(glyphs, 80, 16, &view, &chrome)
 }
 
 /// The sparkline cells of a row with no writes yet, with the theme field each
