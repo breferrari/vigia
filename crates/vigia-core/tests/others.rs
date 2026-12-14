@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use support::Scratch;
-use vigia_core::{Coverage, Head, Others, Reach};
+use vigia_core::{Coverage, Head, Other, Others, Reach};
 
 /// How long to insist that nothing happens.
 const IDLE: Duration = Duration::from_millis(800);
@@ -296,21 +296,43 @@ fn pulse_runs_flat() {
     assert!(timed > 0, "the pulse never redrew on its own timer");
 }
 
+/// The last part of `other`'s path.
+fn name(other: &Other) -> String {
+    other
+        .workdir
+        .file_name()
+        .expect("a named folder")
+        .to_string_lossy()
+        .into_owned()
+}
+
 /// `others`' rows as (folder name, head, reach, lock reason).
 fn heads(others: &Others) -> Vec<(String, Head, Reach, Option<String>)> {
     others
         .list()
-        .into_iter()
+        .iter()
         .map(|other| {
-            let name = other
-                .workdir
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned();
-            (name, other.head, other.reach, other.locked)
+            (
+                name(other),
+                other.head.clone(),
+                other.reach,
+                other.locked.clone(),
+            )
         })
         .collect()
+}
+
+/// `others`' rows as (folder name, reach, coverage).
+fn reaches(others: &Others) -> Vec<(String, Reach, Coverage)> {
+    others
+        .list()
+        .iter()
+        .map(|other| (name(other), other.reach, other.coverage))
+        .collect()
+}
+
+fn branch(name: &str) -> Head {
+    Head::Branch(name.to_owned())
 }
 
 /// Wait until `done` holds, or fail with `what`.
@@ -331,28 +353,43 @@ fn others_heads() {
     assert_eq!(
         heads(&others),
         [
-            (
-                "one".to_owned(),
-                Head::Branch("one".to_owned()),
-                Reach::Open,
-                None
-            ),
+            ("one".to_owned(), branch("one"), Reach::Open, None),
             ("two".to_owned(), Head::Detached, Reach::Open, None),
         ]
     );
 }
 
-/// A checkout in another worktree changes its head without arming again.
+/// A checkout in another worktree changes its head without arming again or
+/// waking the pane, since nothing draws a head yet.
 #[test]
 fn head_follows_checkout() {
     let scratch = three_trees("others-checkout");
-    let (others, _) = started(&scratch);
+    let (others, woken) = started(&scratch);
     let arms = others.arms();
+    let before = woken.load(Ordering::SeqCst);
     scratch.git(&["-C", "one", "checkout", "-q", "-b", "renamed"]);
     until("the new branch was never listed", || {
-        heads(&others)[0].1 == Head::Branch("renamed".to_owned())
+        heads(&others)[0].1 == branch("renamed")
     });
     assert_eq!(others.arms(), arms, "a checkout armed every watch again");
+    assert_eq!(
+        woken.load(Ordering::SeqCst),
+        before,
+        "a new head woke the pane"
+    );
+}
+
+/// A lock taken while the pane runs is listed without arming again.
+#[test]
+fn lock_refresh() {
+    let scratch = three_trees("others-lock");
+    let (others, _) = started(&scratch);
+    let arms = others.arms();
+    scratch.git(&["worktree", "lock", "--reason", "on a drive", "one"]);
+    until("the lock was never listed", || {
+        heads(&others)[0].3.as_deref() == Some("on a drive")
+    });
+    assert_eq!(others.arms(), arms, "a lock armed every watch again");
 }
 
 /// From a linked worktree, a checkout in the main one changes its head: the
@@ -368,13 +405,13 @@ fn main_head_followed() {
         others
             .list()
             .into_iter()
-            .find(|other| other.workdir.file_name() != Some("two".as_ref()))
+            .find(|other| name(other) != "two")
             .map(|other| other.head)
     };
-    assert_eq!(main(), Some(Head::Branch("main".to_owned())));
+    assert_eq!(main(), Some(branch("main")));
     scratch.git(&["checkout", "-q", "-b", "moved"]);
     until("the main worktree's new branch was never listed", || {
-        main() == Some(Head::Branch("moved".to_owned()))
+        main() == Some(branch("moved"))
     });
 }
 
@@ -391,20 +428,64 @@ fn unavailable_listed() {
         [
             (
                 "one".to_owned(),
-                Head::Branch("one".to_owned()),
+                branch("one"),
                 Reach::Open,
                 Some("on a drive".to_owned())
             ),
-            (
-                "two".to_owned(),
-                Head::Branch("two".to_owned()),
-                Reach::Missing,
-                None
-            ),
+            ("two".to_owned(), branch("two"), Reach::Missing, None),
         ]
     );
-    let coverage: Vec<Coverage> = others.list().iter().map(|other| other.coverage).collect();
-    assert_eq!(coverage, [Coverage::Files, Coverage::Unwatched]);
+    assert_eq!(
+        reaches(&others).iter().map(|row| row.2).collect::<Vec<_>>(),
+        [Coverage::Files, Coverage::Unwatched]
+    );
+}
+
+/// A missing worktree alone is no other worktree to show a pulse for.
+#[test]
+fn only_missing_quiet() {
+    let scratch = Scratch::new("others-only-missing");
+    scratch.write("a.txt", "x\n");
+    scratch.commit_all("first");
+    scratch.git(&["worktree", "add", "-q", "-b", "gone", "gone"]);
+    std::fs::remove_dir_all(scratch.path_of("gone")).expect("remove");
+    let scratch = scratch.settled();
+    let (others, _) = started(&scratch);
+    assert_eq!(
+        others.list().len(),
+        1,
+        "the missing worktree was not listed"
+    );
+    assert!(!others.any(), "a missing worktree counts as one to watch");
+}
+
+/// A worktree's folder moved away while the pane runs lists as missing and
+/// unwatched; moved back, it is open and watched again.
+#[test]
+fn folder_moved() {
+    let scratch = three_trees("others-moved");
+    let (others, _) = started(&scratch);
+    let away = scratch.path_of("one-away");
+    std::fs::rename(scratch.path_of("one"), &away).expect("move away");
+    until("a moved-away folder still lists as open", || {
+        reaches(&others)[0] == ("one".to_owned(), Reach::Missing, Coverage::Unwatched)
+    });
+    std::fs::rename(&away, scratch.path_of("one")).expect("move back");
+    until("a folder moved back never listed as open", || {
+        reaches(&others)[0] == ("one".to_owned(), Reach::Open, Coverage::Files)
+    });
+}
+
+/// Whether permissions stop this process reading, which they do not for root.
+#[cfg(unix)]
+fn modes_bite(path: &std::path::Path) -> bool {
+    std::fs::read_dir(path).is_err()
+}
+
+#[cfg(unix)]
+fn set_mode(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
 }
 
 /// A tree folder, or a `gitdir` file, that cannot be read lists the worktree
@@ -413,32 +494,20 @@ fn unavailable_listed() {
 #[cfg(unix)]
 #[test]
 fn unreadable_listed() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let scratch = three_trees("others-unreadable");
     let tree = scratch.path_of("one");
     let gitdir = scratch.path_of(".git/worktrees/two/gitdir");
-    let set = |path: &std::path::Path, mode| {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
-    };
-    set(&tree, 0o000);
-    set(&gitdir, 0o000);
+    set_mode(&tree, 0o000);
+    set_mode(&gitdir, 0o000);
+    if !modes_bite(&tree) {
+        set_mode(&tree, 0o755);
+        set_mode(&gitdir, 0o644);
+        return;
+    }
     let (others, _) = started(&scratch);
-    let listed: Vec<(String, Reach, Coverage)> = others
-        .list()
-        .into_iter()
-        .map(|other| {
-            let name = other
-                .workdir
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned();
-            (name, other.reach, other.coverage)
-        })
-        .collect();
-    set(&tree, 0o755);
-    set(&gitdir, 0o644);
+    let listed = reaches(&others);
+    set_mode(&tree, 0o755);
+    set_mode(&gitdir, 0o644);
     assert_eq!(
         listed,
         [
@@ -448,29 +517,43 @@ fn unreadable_listed() {
     );
 }
 
+/// A pane in a linked worktree whose `gitdir` file cannot be read does not
+/// list itself among the others.
+#[cfg(unix)]
+#[test]
+fn own_unreadable() {
+    let scratch = three_trees("others-own");
+    let worktree = vigia_core::Worktree::discover(scratch.path_of("one")).expect("discover");
+    let gitdir = scratch.path_of(".git/worktrees/one/gitdir");
+    set_mode(&gitdir, 0o000);
+    let others = Others::start(worktree.workdir(), worktree.common_dir(), |_| false, || {});
+    until("the linked worktree never armed", || others.arms() > 0);
+    let names: Vec<String> = others.list().iter().map(name).collect();
+    set_mode(&gitdir, 0o644);
+    assert_eq!(names.len(), 2, "the pane listed itself: {names:?}");
+    assert!(names.contains(&"two".to_owned()), "{names:?}");
+}
+
 /// Each worktree keeps its own activity, and two written in one step both rise.
 #[test]
 fn row_activity() {
     let scratch = three_trees("others-rows");
     let (others, woken) = started(&scratch);
-    let one = scratch.path_of("one");
-    let two = scratch.path_of("two");
+    let listed = others.list();
     assert_eq!(
-        others.activity(&one, Instant::now()).last,
+        others.activity(&listed[0], Instant::now()).last,
         None,
         "a quiet row was written"
     );
     let before = woken.load(Ordering::SeqCst);
-    std::fs::write(one.join("a.txt"), "y\n").expect("write one");
-    std::fs::write(two.join("a.txt"), "y\n").expect("write two");
+    std::fs::write(scratch.path_of("one/a.txt"), "y\n").expect("write one");
+    std::fs::write(scratch.path_of("two/a.txt"), "y\n").expect("write two");
     assert!(woke(&woken, before), "the writes did not wake the pane");
     until("the second worktree's row never rose", || {
         let now = Instant::now();
-        [&one, &two].iter().all(|tree| {
-            let activity = others.activity(tree, now);
+        listed.iter().all(|other| {
+            let activity = others.activity(other, now);
             activity.last.is_some() && activity.cells.iter().any(|&cell| cell > 0)
         })
     });
-    let flat = others.activity(&scratch.path_of("nowhere"), Instant::now());
-    assert_eq!((flat.cells, flat.last), ([0; vigia_core::ROW_CELLS], None));
 }

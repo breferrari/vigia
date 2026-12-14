@@ -17,7 +17,7 @@ use gix::status::plumbing::index_as_worktree::traits::{CompareBlobs, FastEq, Rea
 use gix::status::plumbing::index_as_worktree_with_renames::{Entry, VisitEntry};
 
 use crate::error::{Error, Result};
-use crate::others::{Head, Reach};
+use crate::others::Head;
 
 pub(crate) mod filter;
 use filter::Filter;
@@ -66,37 +66,38 @@ pub(crate) fn object_hash_at(workdir: &Path) -> gix::hash::Kind {
 
 /// One worktree of a repository, as its git dir describes it.
 pub(crate) struct Checkout {
-    /// Its working tree, or its git dir when the `gitdir` file naming the tree
-    /// cannot be read.
-    pub tree: PathBuf,
+    /// Its working tree, `None` when the `gitdir` file naming it cannot be read.
+    pub tree: Option<PathBuf>,
     pub git_dir: PathBuf,
     pub head: Head,
-    pub reach: Reach,
     /// The lock's reason, empty when it gives none; `None` when not locked.
     pub locked: Option<String>,
+    /// Whether it is the worktree the repository was opened from.
+    pub own: bool,
 }
 
 /// The main worktree and every linked one of `workdir`'s repository, `workdir`
-/// itself included, none left out for being missing, locked or unreadable.
-/// Empty when it cannot be opened.
+/// itself included and marked, none left out for being missing, locked or
+/// unreadable. Empty when it cannot be opened.
 ///
 /// Depends on: `main_repo` opening the main worktree from a linked one,
-/// `worktrees` listing the linked ones from either, and a worktree's `HEAD`
-/// reading through `into_repo_with_possibly_inaccessible_worktree` when its
-/// tree is gone.
+/// `worktrees` listing the linked ones with a `gitdir` file from either, and a
+/// worktree's `HEAD` reading through
+/// `into_repo_with_possibly_inaccessible_worktree` when its tree is gone.
 pub(crate) fn worktrees_of(workdir: &Path) -> Vec<Checkout> {
     let Ok(repo) = gix::open(workdir) else {
         return Vec::new();
     };
+    let own = |git_dir: &Path| same_dir(git_dir, repo.git_dir());
     let mut found = Vec::new();
     if let Ok(main) = repo.main_repo()
         && let Some(tree) = main.workdir()
     {
         found.push(Checkout {
-            tree: tree.to_path_buf(),
+            tree: Some(tree.to_path_buf()),
+            own: own(main.git_dir()),
             git_dir: main.git_dir().to_path_buf(),
             head: head_of(&main),
-            reach: reach_of(tree),
             locked: None,
         });
     }
@@ -109,43 +110,33 @@ pub(crate) fn worktrees_of(workdir: &Path) -> Vec<Checkout> {
         let head = proxy
             .into_repo_with_possibly_inaccessible_worktree()
             .map_or(Head::Unknown, |repo| head_of(&repo));
-        found.push(match tree {
-            Some(tree) => Checkout {
-                reach: reach_of(&tree),
-                tree,
-                git_dir,
-                head,
-                locked,
-            },
-            None => Checkout {
-                tree: git_dir.clone(),
-                git_dir,
-                head,
-                reach: Reach::Unreadable,
-                locked,
-            },
+        found.push(Checkout {
+            tree,
+            own: own(&git_dir),
+            git_dir,
+            head,
+            locked,
         });
     }
     found
 }
 
-/// What `repo`'s `HEAD` names.
-fn head_of(repo: &gix::Repository) -> Head {
-    match repo.head_name() {
-        Ok(Some(name)) => Head::Branch(name.shorten().to_str_lossy().into_owned()),
-        Ok(None) => Head::Detached,
-        Err(_) => Head::Unknown,
-    }
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b
+        || a.canonicalize()
+            .ok()
+            .is_some_and(|a| b.canonicalize().ok() == Some(a))
 }
 
-/// Whether the tree at `tree` is there to be read.
-fn reach_of(tree: &Path) -> Reach {
-    if !tree.is_dir() {
-        Reach::Missing
-    } else if std::fs::read_dir(tree).is_err() {
-        Reach::Unreadable
-    } else {
-        Reach::Open
+/// What `repo`'s `HEAD` names.
+///
+/// Depends on: `head_name` answering `None` for a detached HEAD, and `shorten`
+/// dropping `refs/heads/`.
+fn head_of(repo: &gix::Repository) -> Head {
+    match repo.head_name() {
+        Ok(Some(name)) => Head::Branch(name.shorten().to_string()),
+        Ok(None) => Head::Detached,
+        Err(_) => Head::Unknown,
     }
 }
 
@@ -603,13 +594,13 @@ pub(crate) fn excluded_path(
         .is_ok_and(|platform| platform.is_excluded())
 }
 
-/// The branch HEAD names, shortened, or `None` when HEAD is detached.
-///
-/// Depends on: `head_name` answering `None` for a detached HEAD, and `shorten`
-/// dropping `refs/heads/`.
+/// The branch HEAD names, shortened, or `None` when HEAD is detached or
+/// cannot be read.
 pub(crate) fn branch_name(repo: &gix::Repository) -> Option<String> {
-    let name = repo.head_name().ok()??;
-    Some(name.shorten().to_string())
+    match head_of(repo) {
+        Head::Branch(name) => Some(name),
+        Head::Detached | Head::Unknown => None,
+    }
 }
 
 /// The commit HEAD points at.

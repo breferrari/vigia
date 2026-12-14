@@ -128,7 +128,7 @@ mod tests {
     #[test]
     fn pulse_levels() {
         let start = Instant::now();
-        let mut pulse = Pulse::<PULSE_CELLS>::new(start);
+        let mut pulse: Pulse = Pulse::new(start);
         assert_eq!(pulse.cells(start), [0; 4], "a new pulse is not flat");
         assert!(pulse.hit(at(start, 100)), "the first write changed nothing");
         assert!(
@@ -157,7 +157,7 @@ mod tests {
     fn pulse_bin_edge() {
         // 4100 ms is in the second bin, though its 700 ms step began in the first.
         let start = Instant::now();
-        let mut pulse = Pulse::<PULSE_CELLS>::new(start);
+        let mut pulse: Pulse = Pulse::new(start);
         pulse.hit(at(start, 4100));
         assert_eq!(
             pulse.cells(at(start, 4100)),
@@ -180,7 +180,7 @@ mod tests {
     #[test]
     fn pulse_heat() {
         let start = Instant::now();
-        let mut pulse = Pulse::<PULSE_CELLS>::new(start);
+        let mut pulse: Pulse = Pulse::new(start);
         assert!(!pulse.hot(start), "a pulse with no write is hot");
         pulse.hit(at(start, 1000));
         assert!(
@@ -196,7 +196,7 @@ mod tests {
     #[test]
     fn pulse_due() {
         let start = Instant::now();
-        let mut pulse = Pulse::<PULSE_CELLS>::new(start);
+        let mut pulse: Pulse = Pulse::new(start);
         assert_eq!(pulse.due(start), None, "a flat pulse asks for a wake");
         pulse.hit(at(start, 1000));
         // The next bin boundary, while a cell stands.

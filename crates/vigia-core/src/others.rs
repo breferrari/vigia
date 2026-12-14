@@ -1,6 +1,7 @@
 //! The repository's other worktrees, watched for writes off the frame path.
 
 use std::collections::HashMap;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -22,7 +23,6 @@ const INOTIFY_SHARE: u64 = 10;
 
 /// `max_user_watches` when it cannot be read.
 const INOTIFY_DEFAULT: u64 = 8192;
-
 /// What a watch on another worktree sees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Coverage {
@@ -59,7 +59,8 @@ pub enum Reach {
 /// One other worktree of the repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Other {
-    /// Its working tree, or its git dir when the tree cannot be named.
+    /// Its working tree, or its git dir when the `gitdir` file naming the tree
+    /// cannot be read.
     pub workdir: PathBuf,
     /// What its watch sees. Only an open worktree is watched.
     pub coverage: Coverage,
@@ -69,6 +70,8 @@ pub struct Other {
     pub reach: Reach,
     /// The lock's reason, empty when it gives none; `None` when not locked.
     pub locked: Option<String>,
+    /// `workdir`, canonical, which its activity is kept under.
+    key: PathBuf,
 }
 
 /// How recently one worktree was written.
@@ -80,6 +83,9 @@ pub struct Activity {
     pub last: Option<Instant>,
 }
 
+/// A worktree's own pulse, shared with its watch.
+type Row = Arc<Mutex<Pulse<ROW_CELLS>>>;
+
 /// The repository's other worktrees and the pulse of what is written in them.
 pub struct Others {
     shared: Arc<Mutex<Shared>>,
@@ -90,10 +96,13 @@ struct Shared {
     list: Option<notify::RecommendedWatcher>,
     /// The folders `list` watches beyond the common dir.
     listed: Vec<PathBuf>,
+    /// Every spelling of the folder holding each missing worktree, watched so
+    /// the worktree coming back is seen.
+    beside: Arc<Mutex<Vec<PathBuf>>>,
     others: Vec<Other>,
     pulse: Pulse,
-    /// Each watched worktree's own pulse, by canonical tree.
-    rows: HashMap<PathBuf, Pulse<ROW_CELLS>>,
+    /// Each listed worktree's own pulse, by canonical tree.
+    rows: HashMap<PathBuf, Row>,
     watches: Vec<notify::RecommendedWatcher>,
     arms: u64,
 }
@@ -102,7 +111,7 @@ impl Others {
     /// Watch the other worktrees of the repository `workdir` belongs to. `session`
     /// says whether an agent session is registered in a worktree, which puts it
     /// first in the budget. `wake` is called from a watch thread whenever what
-    /// [`Others::cells`] or [`Others::list`] would return has changed.
+    /// [`Others::cells`] or [`Others::any`] would return has changed.
     ///
     /// Nothing is armed on the caller's thread: an arming thread lists and
     /// counts, and the pulse is flat until it is done.
@@ -114,9 +123,11 @@ impl Others {
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+        let beside = Arc::new(Mutex::new(Vec::new()));
         let shared = Arc::new(Mutex::new(Shared {
             list: None,
             listed: Vec::new(),
+            beside: Arc::clone(&beside),
             others: Vec::new(),
             pulse: Pulse::new(Instant::now()),
             rows: HashMap::new(),
@@ -124,22 +135,21 @@ impl Others {
             arms: 0,
         }));
         let (requests, asked) = mpsc::channel::<Asked>();
-        lock(&shared).list = list_watch(common_dir, requests.clone());
+        lock(&shared).list = list_watch(common_dir, beside, requests.clone());
         let armer = {
             let shared = Arc::clone(&shared);
-            let wake = Arc::clone(&wake);
             let workdir = workdir.to_path_buf();
             let folder = common_dir.join("worktrees");
+            let requests = requests.clone();
             move || {
                 while let Ok(first) = asked.recv() {
                     // Requests that piled up while arming are one more.
                     let wanted = std::iter::once(first).chain(asked.try_iter()).max();
-                    if wanted == Some(Asked::Arm) {
-                        watch_listing(&shared, &folder);
-                        arm(&workdir, &session, &shared, &wake);
-                    } else {
-                        reread_heads(&workdir, &shared, &wake);
+                    if wanted == Some(Asked::Refresh) && refresh(&workdir, &shared) {
+                        continue;
                     }
+                    watch_listing(&shared, &folder);
+                    arm(&workdir, &session, &shared, &wake, &requests);
                 }
             }
         };
@@ -150,16 +160,19 @@ impl Others {
         Self { shared }
     }
 
-    /// The other worktrees, as last armed.
+    /// The other worktrees, as last listed.
     #[must_use]
     pub fn list(&self) -> Vec<Other> {
         lock(&self.shared).others.clone()
     }
 
-    /// Whether the repository has a worktree other than the pane's.
+    /// Whether the repository has another worktree that can be read.
     #[must_use]
     pub fn any(&self) -> bool {
-        !lock(&self.shared).others.is_empty()
+        lock(&self.shared)
+            .others
+            .iter()
+            .any(|other| other.reach == Reach::Open)
     }
 
     /// The pulse's cells at `now`, oldest first, and whether it is hot.
@@ -175,15 +188,14 @@ impl Others {
         lock(&self.shared).pulse.due(now)
     }
 
-    /// How recently the worktree at `workdir` was written. Flat for one not
-    /// watched for files or commits.
+    /// How recently `other` was written. Flat for one not watched.
     #[must_use]
-    pub fn activity(&self, workdir: &Path, now: Instant) -> Activity {
-        let shared = lock(&self.shared);
-        let row = shared.rows.get(&canonical(workdir));
+    pub fn activity(&self, other: &Other, now: Instant) -> Activity {
+        let row = lock(&self.shared).rows.get(&other.key).map(Arc::clone);
+        let row = row.as_deref().map(lock);
         Activity {
-            cells: row.map_or([0; ROW_CELLS], |row| row.cells(now)),
-            last: row.and_then(Pulse::last_write),
+            cells: row.as_ref().map_or([0; ROW_CELLS], |row| row.cells(now)),
+            last: row.as_ref().and_then(|row| row.last_write()),
         }
     }
 
@@ -195,24 +207,31 @@ impl Others {
     }
 }
 
-/// What a change in the git dirs asks of the arming thread. An arm reads the
-/// heads too, so it outranks a re-read.
+/// What a change asks of the arming thread. An arm lists everything again, so
+/// it outranks a refresh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Asked {
-    Heads,
+    /// A head, a lock or a tree's presence may have changed.
+    Refresh,
+    /// A worktree may have been added or removed.
     Arm,
 }
 
-fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
-    shared.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Watch `<common>/worktrees` for a worktree added or removed, and `<common>`
-/// for that folder being made.
-fn list_watch(common_dir: &Path, requests: Sender<Asked>) -> Option<notify::RecommendedWatcher> {
+/// Watch `<common>/worktrees` for a worktree added or removed, `<common>` for
+/// that folder being made, and the folders in `beside` for a missing worktree
+/// coming back.
+fn list_watch(
+    common_dir: &Path,
+    beside: Arc<Mutex<Vec<PathBuf>>>,
+    requests: Sender<Asked>,
+) -> Option<notify::RecommendedWatcher> {
     // Every spelling: FSEvents reports `/private/var` for a watch armed on `/var`.
     let commons = roots_of(common_dir);
-    let spelled: Vec<PathBuf> = commons
+    let folders: Vec<PathBuf> = commons
         .iter()
         .map(|common| common.join("worktrees"))
         .collect();
@@ -220,18 +239,19 @@ fn list_watch(common_dir: &Path, requests: Sender<Asked>) -> Option<notify::Reco
         let Some(event) = written(res) else {
             return;
         };
-        if event
-            .paths
+        let paths = &event.paths;
+        if paths
             .iter()
-            .any(|path| spelled.iter().any(|folder| lists(folder, path)))
+            .any(|path| folders.iter().any(|folder| lists(folder, path)))
         {
             let _ = requests.send(Asked::Arm);
-        } else if event
-            .paths
-            .iter()
-            .any(|path| names_head(&commons, &spelled, path))
-        {
-            let _ = requests.send(Asked::Heads);
+        } else if paths.iter().any(|path| {
+            refreshes(&commons, &folders, path)
+                || path
+                    .parent()
+                    .is_some_and(|parent| lock(&beside).iter().any(|it| it == parent))
+        }) {
+            let _ = requests.send(Asked::Refresh);
         }
     })
     .ok()?;
@@ -242,51 +262,31 @@ fn list_watch(common_dir: &Path, requests: Sender<Asked>) -> Option<notify::Reco
 }
 
 /// Whether a change at `path` can add or remove a worktree: `worktrees`, one of
-/// its folders, or the `gitdir` and `locked` git writes into one. git removes
-/// `locked` last, once the new worktree is whole.
+/// its folders, or the `gitdir` git writes into one.
 fn lists(folder: &Path, path: &Path) -> bool {
     path.strip_prefix(folder).is_ok_and(|rest| {
         let mut parts = rest.components();
         match (parts.next(), parts.next(), parts.next()) {
             (_, None, _) => true,
-            (Some(_), Some(name), None) => {
-                name.as_os_str() == "gitdir" || name.as_os_str() == "locked"
-            }
+            (Some(_), Some(name), None) => name.as_os_str() == "gitdir",
             _ => false,
         }
     })
 }
 
-/// Whether `path` is a worktree's `HEAD`: the main one's in a spelling of the
-/// common dir, or a linked one's in a folder of `worktrees`.
-fn names_head(commons: &[PathBuf], folders: &[PathBuf], path: &Path) -> bool {
-    path.file_name().is_some_and(|name| name == "HEAD")
-        && path.parent().is_some_and(|parent| {
-            commons.iter().any(|common| parent == common)
-                || parent
-                    .parent()
-                    .is_some_and(|up| folders.iter().any(|folder| up == folder))
-        })
-}
-
-/// Read every other worktree's head again, waking the pane when one changed.
-fn reread_heads(workdir: &Path, shared: &Mutex<Shared>, wake: &Arc<dyn Fn() + Send + Sync>) {
-    let heads: HashMap<PathBuf, Head> = others_of(workdir)
-        .into_iter()
-        .map(|listed| (canonical(&listed.tree), listed.head))
-        .collect();
-    let mut changed = false;
-    for other in &mut lock(shared).others {
-        if let Some(head) = heads.get(&canonical(&other.workdir))
-            && *head != other.head
-        {
-            other.head = head.clone();
-            changed = true;
-        }
+/// Whether `path` is a worktree's `HEAD` or lock: the main one's `HEAD` in the
+/// common dir, or a linked one's `HEAD` or `locked` in a folder of `worktrees`.
+fn refreshes(commons: &[PathBuf], folders: &[PathBuf], path: &Path) -> bool {
+    if within(commons, path) == Some(Path::new("HEAD")) {
+        return true;
     }
-    if changed {
-        wake();
-    }
+    within(folders, path).is_some_and(|rest| {
+        let mut parts = rest.components();
+        matches!(
+            (parts.next(), parts.next().map(|name| name.as_os_str()), parts.next()),
+            (Some(_), Some(name), None) if name == "HEAD" || name == "locked"
+        )
+    })
 }
 
 /// Watch `worktrees` and each of its folders, again on every arm: inotify drops a
@@ -319,12 +319,23 @@ fn watch_listing(shared: &Mutex<Shared>, folder: &Path) {
     }
 }
 
+/// One worktree the listing found, not the pane's own.
+struct Found {
+    workdir: PathBuf,
+    key: PathBuf,
+    git_dir: PathBuf,
+    head: Head,
+    reach: Reach,
+    locked: Option<String>,
+}
+
 /// List the other worktrees, decide each one's coverage, and arm.
 fn arm(
     workdir: &Path,
     session: &impl Fn(&Path) -> bool,
     shared: &Arc<Mutex<Shared>>,
     wake: &Arc<dyn Fn() + Send + Sync>,
+    requests: &Sender<Asked>,
 ) {
     // Dropped first and outside the lock: a watcher's drop waits for its event
     // thread, which can be waiting on the lock in `pulse`. On Linux the old watches
@@ -333,58 +344,67 @@ fn arm(
     drop(old);
     let mut found = others_of(workdir);
     // Sessions first, then the most recently written.
-    found.sort_by_cached_key(|listed| {
+    found.sort_by_cached_key(|found| {
         (
-            std::cmp::Reverse(session(&listed.tree)),
-            std::cmp::Reverse(written_at(&listed.git_dir)),
+            std::cmp::Reverse(session(&found.workdir)),
+            std::cmp::Reverse(written_at(&found.git_dir)),
         )
     });
     let mut left = budget();
     // Every worktree of one repository shares its object format.
     let hash = git::object_hash_at(workdir);
+    let mut rows = std::mem::take(&mut lock(shared).rows);
+    let mut kept = HashMap::new();
     let mut watches = Vec::new();
     let mut others = Vec::new();
-    for listed in found {
-        let (tree, git_dir) = (&listed.tree, &listed.git_dir);
-        let key = canonical(tree);
+    let mut beside = Vec::new();
+    for found in found {
+        let row = rows
+            .remove(&found.key)
+            .unwrap_or_else(|| Arc::new(Mutex::new(Pulse::new(Instant::now()))));
         let mut coverage = Coverage::Unwatched;
-        if listed.reach != Reach::Open {
+        if found.reach == Reach::Missing {
+            if let Some(parent) = found.workdir.parent() {
+                beside.extend(roots_of(parent));
+            }
+        } else if found.reach != Reach::Open {
             // Listed, not watched.
-        } else if let Some(units) = files_units(tree, left)
-            && let Some(watch) = files_watch(tree, &key, shared, wake)
+        } else if let Some(units) = files_units(&found.workdir, left)
+            && let Some(watch) = files_watch(&found.workdir, &row, shared, wake, requests)
         {
             left -= units;
             watches.push(watch);
             coverage = Coverage::Files;
         } else if left >= COMMITS_UNITS
-            && let Some(watch) = commits_watch(git_dir, &key, hash, shared, wake)
+            && let Some(watch) = commits_watch(&found.git_dir, &row, hash, shared, wake)
         {
             left -= COMMITS_UNITS;
             watches.push(watch);
             coverage = Coverage::Commits;
         }
+        kept.insert(found.key.clone(), row);
         others.push(Other {
-            workdir: listed.tree,
+            workdir: found.workdir,
             coverage,
-            head: listed.head,
-            reach: listed.reach,
-            locked: listed.locked,
+            head: found.head,
+            reach: found.reach,
+            locked: found.locked,
+            key: found.key,
         });
     }
     others.sort_by(|a, b| a.workdir.cmp(&b.workdir));
     {
         let mut shared = lock(shared);
-        let keys: Vec<PathBuf> = others
-            .iter()
-            .map(|other| canonical(&other.workdir))
-            .collect();
-        shared.rows.retain(|key, _| keys.contains(key));
-        for key in keys {
-            shared
-                .rows
-                .entry(key)
-                .or_insert_with(|| Pulse::new(Instant::now()));
+        let Shared { list, listed, .. } = &mut *shared;
+        if let Some(list) = list.as_mut() {
+            for folder in &beside {
+                if folder.is_dir() && list.watch(folder, RecursiveMode::NonRecursive).is_ok() {
+                    listed.push(folder.clone());
+                }
+            }
         }
+        *lock(&shared.beside) = beside;
+        shared.rows = kept;
         shared.watches = watches;
         shared.others = others;
         shared.arms += 1;
@@ -392,17 +412,82 @@ fn arm(
     wake();
 }
 
+/// Bring each listed worktree's head and lock up to date. False when the set of
+/// worktrees, or whether one can be read, changed, which takes an arm. A head
+/// or a lock wakes nothing while nothing draws it.
+fn refresh(workdir: &Path, shared: &Mutex<Shared>) -> bool {
+    let found = others_of(workdir);
+    let mut shared = lock(shared);
+    let same = found.len() == shared.others.len()
+        && found.iter().all(|found| {
+            shared
+                .others
+                .iter()
+                .any(|other| other.key == found.key && other.reach == found.reach)
+        });
+    if !same {
+        return false;
+    }
+    for found in found {
+        if let Some(other) = shared
+            .others
+            .iter_mut()
+            .find(|other| other.key == found.key)
+        {
+            other.head = found.head;
+            other.locked = found.locked;
+        }
+    }
+    true
+}
+
 /// The watch units a commits-only watch takes: its git dir and its `logs`.
 const COMMITS_UNITS: u64 = 2;
 
 /// Every worktree of `workdir`'s repository but its own.
-fn others_of(workdir: &Path) -> Vec<git::Checkout> {
+fn others_of(workdir: &Path) -> Vec<Found> {
     let own = canonical(workdir);
-    let mut found = git::worktrees_of(workdir);
-    found.retain(|listed| canonical(&listed.tree) != own);
-    found.sort_by(|a, b| a.tree.cmp(&b.tree));
-    found.dedup_by(|a, b| canonical(&a.tree) == canonical(&b.tree));
+    let mut found: Vec<Found> = git::worktrees_of(workdir)
+        .into_iter()
+        .filter(|checkout| !checkout.own)
+        .map(|checkout| {
+            let (workdir, reach) = match checkout.tree {
+                Some(tree) => {
+                    let reach = reach_of(&tree);
+                    (tree, reach)
+                }
+                None => (checkout.git_dir.clone(), Reach::Unreadable),
+            };
+            Found {
+                key: canonical(&workdir),
+                workdir,
+                git_dir: checkout.git_dir,
+                head: checkout.head,
+                reach,
+                locked: checkout.locked,
+            }
+        })
+        .filter(|found| found.key != own)
+        .collect();
+    found.sort_by(|a, b| a.key.cmp(&b.key));
+    found.dedup_by(|a, b| a.key == b.key);
     found
+}
+
+/// Whether the tree at `tree` is there to be read.
+fn reach_of(tree: &Path) -> Reach {
+    match std::fs::read_dir(tree) {
+        Ok(_) => Reach::Open,
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Reach::Missing
+        }
+        Err(_) => Reach::Unreadable,
+    }
 }
 
 fn canonical(path: &Path) -> PathBuf {
@@ -456,12 +541,14 @@ fn files_units(tree: &Path, room: u64) -> Option<u64> {
     Some(folders)
 }
 
-/// A recursive watch on `tree` that counts a write the pane would list.
+/// A recursive watch on `tree` that counts a write the pane would list into
+/// `row`, and asks for a refresh when the tree itself goes.
 fn files_watch(
     tree: &Path,
-    key: &Path,
+    row: &Row,
     shared: &Arc<Mutex<Shared>>,
     wake: &Arc<dyn Fn() + Send + Sync>,
+    requests: &Sender<Asked>,
 ) -> Option<notify::RecommendedWatcher> {
     let repo = git::open(tree).ok()?;
     let excludes = excludes_of(&repo).ok()?;
@@ -472,26 +559,26 @@ fn files_watch(
         nested: HashMap::new(),
         ignored: HashMap::new(),
     };
+    let row = Arc::clone(row);
     let shared = Arc::clone(shared);
     let wake = Arc::clone(wake);
-    let key = key.to_path_buf();
+    let requests = requests.clone();
     // Links are not followed, as git does not follow them and the count above does
     // not: inotify would otherwise take a watch for every folder behind one.
     let handler = move |res: notify::Result<notify::Event>| {
         let Some(event) = written(res) else {
             return;
         };
+        if event.paths.iter().any(|path| judge.roots.contains(path)) {
+            let _ = requests.send(Asked::Refresh);
+        }
         // A step this worktree already counted takes no judging: a build writes
         // thousands of paths.
-        if lock(&shared)
-            .rows
-            .get(&key)
-            .is_some_and(|row| row.counted(Instant::now()))
-        {
+        if lock(&row).counted(Instant::now()) {
             return;
         }
         if event.paths.iter().any(|path| judge.listed(path)) {
-            pulse(&shared, &*wake, &key);
+            pulse(&row, &shared, &*wake);
         }
     };
     let config = notify::Config::default().with_follow_symlinks(false);
@@ -503,14 +590,14 @@ fn files_watch(
 /// Non-recursive watches on `git_dir` and its `logs`, for commits and staging.
 fn commits_watch(
     git_dir: &Path,
-    key: &Path,
+    row: &Row,
     hash: gix::hash::Kind,
     shared: &Arc<Mutex<Shared>>,
     wake: &Arc<dyn Fn() + Send + Sync>,
 ) -> Option<notify::RecommendedWatcher> {
+    let row = Arc::clone(row);
     let shared = Arc::clone(shared);
     let wake = Arc::clone(wake);
-    let key = key.to_path_buf();
     let mut index = IndexWatch::at(git_dir.join("index"), hash);
     // Seeded, so the first stat refresh after arming is not a write.
     index.moved();
@@ -519,7 +606,7 @@ fn commits_watch(
             return;
         };
         if committed(&event.paths, &mut index) {
-            pulse(&shared, &*wake, &key);
+            pulse(&row, &shared, &*wake);
         }
     })
     .ok()?;
@@ -549,17 +636,12 @@ fn written(res: notify::Result<notify::Event>) -> Option<notify::Event> {
         .filter(|event| !matches!(event.kind, notify::EventKind::Access(_)))
 }
 
-/// Count a write in the worktree `key`, waking the pane when the header's
-/// pulse changed. A row alone changing wakes nothing while nothing draws it.
-fn pulse(shared: &Mutex<Shared>, wake: &(dyn Fn() + Send + Sync), key: &Path) {
+/// Count a write into `row`, waking the pane when the header's pulse changed.
+/// A row alone changing wakes nothing while nothing draws it.
+fn pulse(row: &Mutex<Pulse<ROW_CELLS>>, shared: &Mutex<Shared>, wake: &(dyn Fn() + Send + Sync)) {
     let now = Instant::now();
-    let changed = {
-        let mut shared = lock(shared);
-        if let Some(row) = shared.rows.get_mut(key) {
-            row.hit(now);
-        }
-        shared.pulse.hit(now)
-    };
+    lock(row).hit(now);
+    let changed = lock(shared).pulse.hit(now);
     if changed {
         wake();
     }
@@ -672,16 +754,43 @@ mod tests {
             "/c/worktrees",
             "/c/worktrees/one",
             "/c/worktrees/one/gitdir",
-            "/c/worktrees/one/locked",
         ] {
             assert!(lists(folder, Path::new(path)), "{path} does not re-list");
         }
         for path in [
+            "/c/worktrees/one/locked",
             "/c/worktrees/one/index",
             "/c/worktrees/one/logs/HEAD",
             "/c/index",
         ] {
             assert!(!lists(folder, Path::new(path)), "{path} re-lists");
+        }
+    }
+
+    #[test]
+    fn refresh_paths() {
+        let commons = [PathBuf::from("/c")];
+        let folders = [PathBuf::from("/c/worktrees")];
+        for path in [
+            "/c/HEAD",
+            "/c/worktrees/one/HEAD",
+            "/c/worktrees/one/locked",
+        ] {
+            assert!(
+                refreshes(&commons, &folders, Path::new(path)),
+                "{path} does not refresh"
+            );
+        }
+        for path in [
+            "/c/index",
+            "/c/worktrees/one/index",
+            "/c/worktrees/one/logs/HEAD",
+            "/c/refs/heads/HEAD",
+        ] {
+            assert!(
+                !refreshes(&commons, &folders, Path::new(path)),
+                "{path} refreshes"
+            );
         }
     }
 
