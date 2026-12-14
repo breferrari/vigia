@@ -873,6 +873,15 @@ impl Worktree {
         self.unlisted.borrow().more
     }
 
+    /// Ignore and attribute files the last failed walk could not read, as git
+    /// names them in its warning.
+    #[must_use]
+    pub fn unreadable_rules(&self) -> Ref<'_, [String]> {
+        Ref::map(self.unreadable.borrow(), |left_out| {
+            left_out.rules.as_slice()
+        })
+    }
+
     /// Let the next walk try untracked files again, after an entry moved or had
     /// its metadata changed.
     pub fn retry_untracked(&self) {
@@ -2766,6 +2775,7 @@ fn fall_back<T>(
 struct LeftOut {
     folders: Vec<BString>,
     names: Vec<String>,
+    rules: Vec<String>,
 }
 
 impl LeftOut {
@@ -2774,7 +2784,11 @@ impl LeftOut {
             .iter()
             .map(|f| f.to_str_lossy().into_owned())
             .collect();
-        Self { folders, names }
+        Self {
+            folders,
+            names,
+            rules: Vec::new(),
+        }
     }
 
     fn is_empty(&self) -> bool {

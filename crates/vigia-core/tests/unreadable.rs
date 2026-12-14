@@ -509,3 +509,101 @@ fn held_tracked_file() {
         "the diff names another error: {reason}"
     );
 }
+
+/// A tree whose `sub/{rule}` cannot be read, and nothing else: the rule file is
+/// older than the index, so no walk reads it as a tracked file.
+#[cfg(unix)]
+fn locked_rule(name: &str, rule: &str, body: &str, tracked: bool) -> Option<(Scratch, Unreadable)> {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new(name);
+    let path = scratch.root().join("sub").join(rule);
+    scratch.write(&format!("sub/{rule}"), body);
+    scratch.write("sub/a.txt", "one\n");
+    scratch.write("top.txt", "two\n");
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|file| file.set_modified(old))
+        .expect("age the rule file");
+    if tracked {
+        scratch.commit_all("initial");
+    } else {
+        scratch.git(&["add", "sub/a.txt", "top.txt"]);
+        scratch.git(&["commit", "-qm", "initial"]);
+    }
+    scratch.write("top.txt", "two, longer\n");
+    scratch.write("sub/x.log", "noise\n");
+    scratch.write("new.txt", "new\n");
+    let locked = Unreadable(vec![path]);
+    std::fs::set_permissions(&locked.0[0], std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    if std::fs::read(&locked.0[0]).is_ok() {
+        eprintln!("skipped: the file is still readable, as it is for root");
+        return None;
+    }
+    Some((scratch, locked))
+}
+
+/// An unreadable `.gitignore` is named, as git warns of it.
+#[cfg(unix)]
+#[test]
+fn unreadable_ignore_named() {
+    for tracked in [false, true] {
+        let Some((scratch, _locked)) =
+            locked_rule("core-unreadable-ignore", ".gitignore", "*.log\n", tracked)
+        else {
+            return;
+        };
+        assert!(
+            scratch.git(&["status", "--short"]).contains("sub/x.log"),
+            "git reads the tree as if the file were absent"
+        );
+        let worktree = scratch.worktree();
+        let mut frame = worktree.frame();
+        frame
+            .advance()
+            .expect("an unreadable .gitignore takes the frame down");
+        assert!(
+            frame.files().iter().any(|c| c.path == "top.txt"),
+            "the tracked change is not listed"
+        );
+        assert_eq!(
+            worktree.unreadable_rules().to_vec(),
+            ["sub/.gitignore"],
+            "the file is not named, tracked: {tracked}"
+        );
+    }
+}
+
+/// An unreadable `.gitattributes` is named, as git warns of it, though the walk
+/// still fails.
+#[cfg(unix)]
+#[test]
+fn unreadable_attributes_named() {
+    for tracked in [false, true] {
+        let Some((scratch, locked)) = locked_rule(
+            "core-unreadable-rules",
+            ".gitattributes",
+            "*.txt text\n",
+            tracked,
+        ) else {
+            return;
+        };
+        let worktree = scratch.worktree();
+        let mut frame = worktree.frame();
+        let _ = frame.advance();
+        assert_eq!(
+            worktree.unreadable_rules().to_vec(),
+            ["sub/.gitattributes"],
+            "the file is not named, tracked: {tracked}"
+        );
+        // Readable again: the next walk after a retry names nothing.
+        drop(locked);
+        worktree.retry_untracked();
+        frame.advance().expect("a readable tree fails its walk");
+        assert!(
+            worktree.unreadable_rules().is_empty(),
+            "a file readable again is still named"
+        );
+    }
+}
