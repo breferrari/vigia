@@ -646,6 +646,8 @@ fn two_regions() -> Regions {
         sheet: None,
         positions: None,
         position: None,
+        worktrees: None,
+        name: None,
     }
 }
 
@@ -659,6 +661,8 @@ fn beside() -> Regions {
         sheet: None,
         positions: None,
         position: None,
+        worktrees: None,
+        name: None,
     }
 }
 
@@ -720,6 +724,8 @@ fn a_bar_in_one_region_leaves_the_others_rows_clickable() {
         sheet: None,
         positions: None,
         position: None,
+        worktrees: None,
+        name: None,
     };
     // The list's last row, in the column the diff's bar occupies further down.
     let (column, row) = (79, 3);
@@ -978,6 +984,8 @@ fn a_stepped_list_bar_steps_the_map_and_not_the_diff() {
         sheet: None,
         positions: None,
         position: None,
+        worktrees: None,
+        name: None,
     };
     let press = MouseEventKind::Down(MouseButton::Left);
 
@@ -1446,6 +1454,8 @@ fn a_step_button_inherits_the_follow_rule_of_the_region_it_is_on() {
         sheet: None,
         positions: None,
         position: None,
+        worktrees: None,
+        name: None,
     };
     let press = MouseEventKind::Down(MouseButton::Left);
 
@@ -2131,6 +2141,8 @@ fn a_region_with_no_rows_lights_nothing() {
         sheet: None,
         positions: None,
         position: None,
+        worktrees: None,
+        name: None,
     };
     assert_eq!(
         regions.list.top, regions.diff.top,

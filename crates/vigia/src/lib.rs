@@ -49,6 +49,8 @@ pub mod theme;
 /// Public for [`theme`]'s reason, and it is where `VIGIA_UPDATE` is read.
 pub mod update;
 mod view;
+/// `SPEC.md` §11.1's worktree menu. Public for [`positions`]' reason.
+pub mod worktrees;
 mod writer;
 
 pub use app::{App, Asked, Sending, Stood, Voice};
@@ -99,6 +101,7 @@ pub use view::{
     Marked, NoteLead, NoteMark, Noted, Position, Row, Scale, Slot, View, Viewport, block_rows,
     diff_rows, file_at, last_top, list_plan, list_rows_wanted, rows_in, rows_of, span_in,
 };
+pub use worktrees::WorktreeMenu;
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -858,6 +861,29 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                             PositionsRoute::Through => {}
                         }
                     }
+                    // The worktree menu takes the history list's route. A pick opens
+                    // nothing.
+                    shell.sync_others();
+                    if shell.app.worktrees_open() {
+                        match positions_route(&event, regions.worktrees) {
+                            PositionsRoute::Move(rows) => {
+                                shell.apply_menu(
+                                    Action::WorktreesMove(rows),
+                                    &mut frame,
+                                    &worktree,
+                                );
+                                continue;
+                            }
+                            PositionsRoute::Close => {
+                                shell.apply_menu(Action::CloseWorktrees, &mut frame, &worktree);
+                                continue;
+                            }
+                            PositionsRoute::Pick
+                            | PositionsRoute::Row(_)
+                            | PositionsRoute::Inert => continue,
+                            PositionsRoute::Through => {}
+                        }
+                    }
                     // The pane's second bounded mode, and a narrow one: four keys are
                     // the menu's while it is up and every other one reaches the map
                     // below, so `r` still flips the rail from inside it. B22.
@@ -1569,8 +1595,19 @@ impl Shell {
             self.elsewhere,
             &self.root,
         );
+        // The rows wake the pane only while they are drawn, and before `beat`
+        // reads when the pane is next due.
+        if let Some(others) = &self.others {
+            others.show(chrome.worktrees.is_some());
+        }
         chrome.pulse = self.beat();
         chrome
+    }
+
+    /// Tell the app whether there is another worktree for its menu to list.
+    fn sync_others(&mut self) {
+        let any = self.others.as_ref().is_some_and(vigia_core::Others::any);
+        self.app.set_listable(any);
     }
 
     /// The header's pulse, while the repository has another worktree.
@@ -2624,12 +2661,13 @@ impl Shell {
         )
     }
 
-    /// The sheet's page, and whether the menu and the position list are up.
+    /// The sheet's page, and which other overlay is up.
     fn overlays(&self) -> Overlays {
         (
             self.app.sheet_page(),
             self.app.menu_open(),
             self.app.positions_open(),
+            self.app.worktrees_open(),
         )
     }
 
@@ -2749,6 +2787,7 @@ impl Shell {
         // The chrome is built before the layout, not after, because the footer takes a
         // second line at narrow widths and `body_layout` has to know whether this frame
         // is one of those.
+        self.sync_others();
         let chrome = self.chrome(frame);
         let area = self.area()?;
         let body = body_layout(
@@ -2944,8 +2983,9 @@ type Pointer = (
     Option<Selection>,
     Option<notes::NoteDrag>,
 );
-/// The sheet's page, and whether the menu and the position list are drawn.
-type Overlays = (Option<usize>, bool, bool);
+/// The sheet's page, and whether the config menu, the position list and the
+/// worktree menu are drawn.
+type Overlays = (Option<usize>, bool, bool, bool);
 
 /// Watch the repository's other worktrees, waking the loop when the pulse moves.
 fn watch_others(worktree: &Worktree, tx: &Sender<Wake>) -> vigia_core::Others {

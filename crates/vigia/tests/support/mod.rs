@@ -199,6 +199,12 @@ pub fn place_of(action: &Action) -> Place {
             key: "follow",
             gesture: "f",
         },
+        Action::ToggleWorktrees | Action::CloseWorktrees | Action::WorktreesMove(_) => {
+            Place::Neither(
+                "the worktree menu is drawn over the pane and put away again, so there is no \
+                 pane a launch could start inside one of",
+            )
+        }
         Action::ToggleSheet | Action::CloseSheet => Place::Neither(
             "the sheet is drawn over the pane and put away again, so there is no \
              pane a launch could start inside one of",

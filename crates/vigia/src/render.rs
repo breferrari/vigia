@@ -23,6 +23,7 @@ use crate::view::{
     BOX_FRAME, BoxPart, FileEntry, FileNotes, HEAT_BUCKETS, HeatBucket, ListRow, NoteLead,
     NoteMark, Row, Scale, View,
 };
+use crate::worktrees::WorktreeMenu;
 
 /// Columns a tab advances to the next multiple of.
 pub(crate) const TAB_STOP: usize = 4;
@@ -573,6 +574,8 @@ pub struct Chrome {
     pub memory: Option<u64>,
     /// What is being written in the repository's other worktrees, when it has any.
     pub pulse: Option<Beat>,
+    /// The worktree menu, when `W` or a click on the name has drawn it.
+    pub worktrees: Option<WorktreeMenu>,
 }
 
 /// The header's pulse, as drawn.
@@ -861,6 +864,10 @@ fn header_left(chrome: &Chrome, view: &View) -> Vec<(String, Option<usize>)> {
     // space` is a non-empty string that draws nothing, and joining it would lead
     // the pane with a separator that has nothing on its left to join.
     let name = (width_of(shown.trim()) != 0).then_some(shown.as_str());
+    // With another worktree to list, the chevron rides the name on every rung that
+    // keeps the name, and goes only when the name is cut.
+    let marked = name.and_then(|name| name_text(chrome, name, false));
+    let lead_name = marked.as_deref().or(name);
     // Widest first, dropping one fact per rung in the order §11.1 rules: rightmost
     // first, because each qualifies the one before it, then the branch, then the
     // name, which B3's empty state leans on to say which repository this is.
@@ -869,7 +876,7 @@ fn header_left(chrome: &Chrome, view: &View) -> Vec<(String, Option<usize>)> {
     // may legally be named the same thing the token spells, and finding the word in
     // the joined line would then mark the wrong cells.
     let rung = |kept: &[&str], branch: Option<&str>, standing: Option<&str>| {
-        let lead: Vec<&str> = name
+        let lead: Vec<&str> = lead_name
             .into_iter()
             .chain(branch)
             .filter(|fact| !fact.is_empty())
@@ -916,17 +923,75 @@ fn header_left(chrome: &Chrome, view: &View) -> Vec<(String, Option<usize>)> {
             rungs.push(rung(&[], None, standing));
         }
     }
+    if let Some(marked) = &marked {
+        rungs.push((marked.clone(), None));
+    }
     rungs.push((name.unwrap_or_default().to_owned(), None));
-    // The pulse drops first: its one rung is the widest, ahead of the whole ladder.
-    if let (Some(beat), Some(name)) = (&chrome.pulse, name)
+    // The pulse drops first, ahead of every fact: its rung is the widest.
+    if let (Some(name), Some(marked)) = (name, &marked)
+        && let Some(pulsed) = name_text(chrome, name, true)
         && let Some((text, at)) = rungs.first()
-        && let Some(rest) = text.strip_prefix(name)
+        && let Some(rest) = text.strip_prefix(marked.as_str())
     {
-        let shift = width_of(&beat.cells) + 1;
-        let pulsed = format!("{name} {}{rest}", beat.cells);
-        rungs.insert(0, (pulsed, at.map(|at| at + shift)));
+        let shift = width_of(&pulsed) - width_of(marked);
+        let rung = (format!("{pulsed}{rest}"), at.map(|at| at + shift));
+        rungs.insert(0, rung);
     }
     rungs
+}
+
+/// The header's name through its chevron, with the pulse's cells when `pulsed`,
+/// or `None` without another worktree. The one spelling the ladder, the pointer
+/// and the pulse's position read.
+fn name_text(chrome: &Chrome, name: &str, pulsed: bool) -> Option<String> {
+    let beat = chrome.pulse.as_ref()?;
+    let chevron = worktrees_chevron(chrome);
+    Some(if pulsed {
+        format!("{name} {} {chevron}", beat.cells)
+    } else {
+        format!("{name} {chevron}")
+    })
+}
+
+/// The chevron after the header's name, which says the worktree menu opens there.
+fn worktrees_chevron(chrome: &Chrome) -> char {
+    if chrome.worktrees.is_some() {
+        OPENED
+    } else {
+        OPENS
+    }
+}
+
+/// Where the header's name token lands, the name through its chevron, or `None`
+/// on a rung that cut the name. The one derivation the painter, the
+/// pointer and the menu's notch read; `notched` asks for the notch, which also
+/// needs a separator after the token.
+fn name_token(
+    area: Rect,
+    chrome: &Chrome,
+    view: &View,
+    margins: (u16, u16),
+    rungs: &[(String, Option<usize>)],
+    notched: bool,
+) -> Option<Token> {
+    if area.width == 0 || area.height == 0 {
+        return None;
+    }
+    let (text, room) = left_room(area, chrome, view, margins);
+    let at = fitting_at(rungs.len(), |at| width_of(&rungs[at].0), room);
+    let token = name_text(chrome, &worktree_name(&chrome.worktree), at == 0)?;
+    rungs[at].0.starts_with(&token).then_some(())?;
+    // The notch's right corner takes the separator after the token, so a rung
+    // with nothing after it has no notch.
+    let after = &rungs[at].0[token.len()..];
+    (!notched || after.starts_with(FACT_SEPARATOR)).then_some(())?;
+    let end = text.x.saturating_add(text.width);
+    let width = u16::try_from(width_of(&token)).ok()?;
+    Some(Token {
+        left: text.x,
+        row: text.y,
+        width: width.min(end.saturating_sub(text.x)),
+    })
 }
 
 /// Where the pulse's cells land, when the drawn rung carries them.
@@ -937,15 +1002,15 @@ fn pulse_at(
     margins: (u16, u16),
     rungs: &[(String, Option<usize>)],
 ) -> Option<u16> {
-    let beat = chrome.pulse.as_ref()?;
+    let name = worktree_name(&chrome.worktree);
+    let pulsed = name_text(chrome, &name, true)?;
     let (text, left) = left_room(area, chrome, view, margins);
     // The pulse rides only the widest rung, which header_left puts first, and only
     // when a name led it there.
     let at = fitting_at(rungs.len(), |at| width_of(&rungs[at].0), left);
-    let name = worktree_name(&chrome.worktree);
     let carried = rungs
         .first()
-        .is_some_and(|(rung, _)| rung.starts_with(&format!("{name} {}", beat.cells)));
+        .is_some_and(|(rung, _)| rung.starts_with(&pulsed));
     (at == 0 && carried).then(|| text.x + u16::try_from(width_of(&name)).unwrap_or(u16::MAX) + 1)
 }
 
@@ -2285,6 +2350,18 @@ pub fn regions(area: Rect, chrome: &Chrome, view: &View) -> Regions {
         }),
         // The token, from the derivation the painter marks it with.
         position: position_token(area, chrome, view, margins_of(area.width)),
+        worktrees: chrome.worktrees.as_ref().and_then(|_| {
+            worktrees_plan(area, footer.height(), margins_of(area.width), None)
+                .map(|plan| plan.target())
+        }),
+        name: name_token(
+            area,
+            chrome,
+            view,
+            margins_of(area.width),
+            &header_left(chrome, view),
+            false,
+        ),
     }
 }
 
@@ -2421,6 +2498,17 @@ pub fn render(
         positions_drawn(area, footer.height(), margins, list, chrome.reading)
             .map(|plan| (plan, list))
     });
+    let drawn_worktrees = chrome.worktrees.as_ref().and_then(|menu| {
+        let notch = name_token(
+            area,
+            chrome,
+            view,
+            margins,
+            &header_left(chrome, view),
+            true,
+        );
+        worktrees_plan(area, footer.height(), margins, notch).map(|plan| (plan, menu))
+    });
 
     let mut painter = Painter {
         buf,
@@ -2448,6 +2536,7 @@ pub fn render(
             .as_ref()
             .map(|(plan, _)| plan.area)
             .or_else(|| drawn_list.as_ref().map(|(plan, _)| plan.area))
+            .or_else(|| drawn_worktrees.as_ref().map(|(plan, _)| plan.area))
             .or_else(|| sheet.as_ref().map(|plan| plan.area)),
         icons: chrome.icons,
         link_root: (chrome.links && !chrome.root.is_empty()).then(|| chrome.root.clone()),
@@ -2515,11 +2604,86 @@ pub fn render(
     if let Some((plan, menu)) = drawn_menu {
         painter.menu(&plan, menu);
     }
+    if let Some((plan, menu)) = drawn_worktrees {
+        painter.worktrees(&plan, menu);
+    }
     if let Some(plan) = sheet {
         painter.sheet(&plan);
     }
 
     painter.paint
+}
+
+/// The worktree menu's bottom edge, widest rung first.
+const WORKTREES_HINT_RUNGS: [&str; 3] = [" ↑↓ move · esc close ", " ↑↓ · esc ", ""];
+
+/// The menu's column labels, left to right.
+const WORKTREES_LABELS: [&str; 3] = ["worktree", "agent", "activity"];
+
+/// Rows the menu's frame takes: its top edge, the labels and the blank row under
+/// them, and the hint edge.
+const WORKTREES_FRAME: u16 = 4;
+
+/// Where a row's first cell starts, from the menu's left edge. The caret hangs
+/// two columns inside it.
+const WORKTREES_INSET: u16 = 4;
+
+/// Columns between the menu's cells.
+const WORKTREES_GAP: usize = 3;
+
+/// The narrowest menu drawn at all.
+const WORKTREES_FLOOR: u16 = 20;
+
+/// Where the worktree menu goes: under the header, one column out from the text
+/// on each side where the margins leave one, down as far as its rows need.
+struct WorktreesPlan {
+    /// The whole box, frame included, from the row under the header.
+    area: Rect,
+    /// The header's name token the box opens from, when the header draws it.
+    notch: Option<Token>,
+    /// Rows of worktrees it draws.
+    rows: usize,
+}
+
+impl WorktreesPlan {
+    /// The cells a pointer is told the box occupies.
+    fn target(&self) -> Sheet {
+        let mut sheet = overlay_target(self.area, (self.area.x, self.area.y));
+        // Under the top edge, the labels and the blank row.
+        sheet.first = self.area.y + 3;
+        sheet.rows = u16::try_from(self.rows).unwrap_or(u16::MAX);
+        sheet
+    }
+}
+
+/// The plan, or `None` on a pane that cannot hold the menu. Takes the pane and
+/// the footer and never the body's split, for the config menu's reason.
+fn worktrees_plan(
+    area: Rect,
+    footer_rows: u16,
+    margins: (u16, u16),
+    notch: Option<Token>,
+) -> Option<WorktreesPlan> {
+    let body = area.height.saturating_sub(1 + footer_rows);
+    let left = area.x + margins.0.saturating_sub(1);
+    let right = (area.x + area.width).min(area.x + area.width - margins.1 + 1);
+    let width = right.saturating_sub(left);
+    if width < WORKTREES_FLOOR || body < WORKTREES_FRAME {
+        return None;
+    }
+    // The notch needs a column left of the name for its corner.
+    let notch = notch.filter(|token| token.left > left && margins.0 > 0);
+    let rows = 0;
+    Some(WorktreesPlan {
+        area: Rect {
+            x: left,
+            y: area.y + 1,
+            width,
+            height: WORKTREES_FRAME + u16::try_from(rows).unwrap_or(0),
+        },
+        notch,
+        rows,
+    })
 }
 
 /// One row of the gestures sheet: how to ask for a thing, and what it does.
@@ -2619,8 +2783,8 @@ const KEYBOARD: [Gesture; 19] = [
     // tight one is 19 on the mouse group's `a row, held repeats`, where these are 15
     // and 11.
     Gesture {
-        keys: ["m  Esc", "m  Esc"],
-        verb: ["the config menu", "config menu"],
+        keys: ["m  W  Esc", "m  W"],
+        verb: ["config, worktree menus", "menus"],
     },
     // `Ctrl+L` shares this row to keep 80 by 24 one page; tight drops it.
     Gesture {
@@ -2662,7 +2826,7 @@ fn kept_keyboard(from: usize) -> impl Iterator<Item = &'static Gesture> {
 }
 
 /// The mouse half, which is the first thing the width ladder drops.
-const MOUSE: [Gesture; 12] = [
+const MOUSE: [Gesture; 13] = [
     Gesture {
         keys: ["wheel", "wheel"],
         verb: ["scroll what you point at", "what you point at"],
@@ -2691,6 +2855,10 @@ const MOUSE: [Gesture; 12] = [
     Gesture {
         keys: ["click the position", "click where"],
         verb: ["where it stands", "where it stands"],
+    },
+    Gesture {
+        keys: ["click the name", "click name"],
+        verb: ["the worktree menu", "worktrees"],
     },
     Gesture {
         keys: ["drag the diff", "drag the diff"],
@@ -4109,6 +4277,26 @@ impl Painter<'_> {
         // Over the rung that was just drawn, so a pointer resting on the token lifts
         // the same cells the pointer was told about. B10's ladder minus its top rung,
         // which is the close control's rule: a hover says clickable, nothing more.
+        if chrome.worktrees.is_none()
+            && self.hovered == Some(Hovered::Name)
+            && let Some(token) = name_token(
+                area,
+                chrome,
+                view,
+                (self.inset, self.trailing),
+                &rungs,
+                false,
+            )
+        {
+            let name = worktree_name(&chrome.worktree);
+            self.put(
+                token.left,
+                token.row,
+                &name,
+                width_of(&name).min(usize::from(token.width)),
+                self.theme.path_hover,
+            );
+        }
         if self.hovered == Some(Hovered::Position)
             && let Some(token) = token_in(area, chrome, view, (self.inset, self.trailing), &rungs)
         {
@@ -4926,6 +5114,68 @@ impl Painter<'_> {
         // places and neither should have to know what painted the cells first.
         self.put(right - 1, y, " ", 1, style);
         self.put(right, y, "│", 1, style);
+    }
+
+    /// The worktree menu, dropped from the header's name.
+    fn worktrees(&mut self, plan: &WorktreesPlan, _menu: &WorktreeMenu) {
+        let area = plan.area;
+        let frame = self.theme.chrome_dim;
+        let width = usize::from(area.width);
+        let (top_left, top_right) = self.corners(true);
+        let bottom = self.corners(false);
+        for y in area.y..area.y.saturating_add(area.height) {
+            for x in area.x..area.x.saturating_add(area.width) {
+                if let Some(cell) = self.buf.cell_mut((x, y)) {
+                    cell.reset();
+                    cell.set_symbol(" ").set_style(frame);
+                }
+            }
+        }
+        let right = area.x + area.width - 1;
+        if let Some(token) = plan.notch {
+            // The name's own box on the header row, open into the menu below it.
+            let header = area.y - 1;
+            let close = token.left + token.width + 1;
+            self.put(token.left - 1, header, &top_left.to_string(), 1, frame);
+            self.put(close, header, &top_right.to_string(), 1, frame);
+            self.put(area.x, area.y, "│", 1, frame);
+            self.put(close, area.y, &bottom.0.to_string(), 1, frame);
+            let rule: String =
+                std::iter::repeat_n(RULE, usize::from(right.saturating_sub(close + 1)))
+                    .chain(std::iter::once(top_right))
+                    .collect();
+            self.put(close + 1, area.y, &rule, usize::from(right - close), frame);
+        } else {
+            self.box_edge(
+                area.x,
+                area.y,
+                width,
+                (top_left, top_right),
+                ("", ""),
+                frame,
+            );
+        }
+        self.sheet_pipes_over(area, area.y + 1);
+        let mut x = area.x + WORKTREES_INSET;
+        for label in WORKTREES_LABELS {
+            if x >= right {
+                break;
+            }
+            self.put(x, area.y + 1, label, usize::from(right - x), frame);
+            x += u16::try_from(width_of(label) + WORKTREES_GAP).unwrap_or(u16::MAX);
+        }
+        let hint = widest_fitting_or_last(
+            &WORKTREES_HINT_RUNGS,
+            width.saturating_sub(2 + MENU_EDGE_RULE),
+        );
+        self.box_edge(
+            area.x,
+            area.y + area.height - 1,
+            width,
+            bottom,
+            (hint, ""),
+            frame,
+        );
     }
 
     /// The frame down both edges of every interior row from `first` down.
@@ -6768,7 +7018,7 @@ mod sheet_tables {
         // Addressed by the cell it draws, not by its index. View toggles outlive
         // notes, and the standing toggle outlives them: it changes what is walked.
         // The menu's door outlives all of them, which is `DROP_ORDER`'s own rule.
-        const EXPECTED: [&str; 5] = ["s", "o", "w", "b  /  B  /  O", "m  Esc"];
+        const EXPECTED: [&str; 5] = ["s", "o", "w", "b  /  B  /  O", "m  W  Esc"];
         let outside: Vec<&str> = DROP_ORDER[DROP_ORDER.len() - SHEET_KEEP.len() - EXPECTED.len()..]
             .iter()
             .take(EXPECTED.len())

@@ -379,6 +379,34 @@ fn head_follows_checkout() {
     );
 }
 
+/// While the rows are shown, a checkout in another worktree wakes the pane,
+/// and a written row keeps a step due.
+#[test]
+fn shown_rows_wake() {
+    let scratch = three_trees("others-shown");
+    let (others, woken) = started(&scratch);
+    others.show(true);
+    let before = woken.load(Ordering::SeqCst);
+    scratch.git(&["-C", "one", "checkout", "-q", "-b", "shown"]);
+    assert!(woke(&woken, before), "a new head did not wake a shown menu");
+    std::fs::write(scratch.path_of("two/a.txt"), "y\n").expect("write two");
+    until("a shown row never asked for its next step", || {
+        others.due(Instant::now()).is_some()
+    });
+    others.show(false);
+    std::thread::sleep(IDLE);
+    let after = woken.load(Ordering::SeqCst);
+    scratch.git(&["-C", "one", "checkout", "-q", "-b", "hidden"]);
+    until("the hidden head was never listed", || {
+        heads(&others)[0].1 == branch("hidden")
+    });
+    assert_eq!(
+        woken.load(Ordering::SeqCst),
+        after,
+        "a hidden menu woke on a head"
+    );
+}
+
 /// A lock taken while the pane runs is listed without arming again.
 #[test]
 fn lock_refresh() {

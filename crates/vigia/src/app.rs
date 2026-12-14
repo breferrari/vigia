@@ -255,6 +255,11 @@ pub struct App {
     positions: Option<positions::Caret>,
     /// Rows that list's window has on this pane, from [`Body::positions_rows`].
     positions_rows: usize,
+    /// Where the reader is inside the worktree menu, or `None` while it is away.
+    worktrees: Option<positions::Caret>,
+    /// Whether there is another worktree for the menu to list. Without one `W`
+    /// opens nothing, and an open menu closes.
+    listable: bool,
     /// The places it draws, walked by the shell because history is a repository
     /// question. Kept here so one frame's rows and the caret over them are one
     /// answer.
@@ -343,6 +348,8 @@ impl Default for App {
             menu: None,
             menu_rows: 0,
             positions: None,
+            worktrees: None,
+            listable: false,
             positions_rows: 0,
             places: Places::default(),
             caret_owed: false,
@@ -749,6 +756,9 @@ impl App {
                 settings: self.settings(),
                 refused: self.unused.as_ref().err().cloned(),
             }),
+            worktrees: self
+                .worktrees
+                .map(|caret| crate::worktrees::WorktreeMenu { caret }),
             frame: self.frames.percentile(0.99),
             memory: self.memory,
             pulse: None,
@@ -835,6 +845,28 @@ impl App {
     #[must_use]
     pub const fn positions_open(&self) -> bool {
         self.positions.is_some()
+    }
+
+    /// Whether the worktree menu is drawn.
+    #[must_use]
+    pub const fn worktrees_open(&self) -> bool {
+        self.worktrees.is_some()
+    }
+
+    /// Say whether there is another worktree for the menu to list.
+    pub fn set_listable(&mut self, any: bool) {
+        self.listable = any;
+        if !any {
+            self.worktrees = None;
+        }
+    }
+
+    /// Put every overlay away, since one is up at a time.
+    fn close_overlays(&mut self) {
+        self.sheet = None;
+        self.menu = None;
+        self.positions = None;
+        self.worktrees = None;
     }
 
     /// Where its caret is, for the shell to resolve a pick against.
@@ -1137,6 +1169,7 @@ impl App {
             // a real pane: a reader pressed `Esc` to put the help away and the monitor
             // exited.
             Action::Escape if self.menu.is_some() => self.menu = None,
+            Action::Escape if self.worktrees.is_some() => self.worktrees = None,
             Action::Escape if self.sheet.is_some() => self.sheet = None,
             Action::Escape => return Ok(false),
             Action::Redraw | Action::Refresh => {}
@@ -1217,9 +1250,9 @@ impl App {
             // even resize a region: it draws over rows the diff keeps.
             Action::ToggleSheet => {
                 // One overlay at a time, from this side too. B22.
-                self.menu = None;
-                self.positions = None;
-                self.sheet = match self.sheet {
+                let sheet = self.sheet;
+                self.close_overlays();
+                self.sheet = match sheet {
                     None => Some(0),
                     Some(page) if page + 1 < self.sheet_pages => Some(page + 1),
                     Some(_) => None,
@@ -1240,9 +1273,9 @@ impl App {
             }
             // One overlay at a time, so opening either puts the other away. B22.
             Action::ToggleMenu => {
-                self.sheet = None;
-                self.positions = None;
-                self.menu = match self.menu {
+                let menu = self.menu;
+                self.close_overlays();
+                self.menu = match menu {
                     None => Some(Caret::default()),
                     Some(_) => None,
                 };
@@ -1278,9 +1311,9 @@ impl App {
             // One overlay at a time, which is B22's rule, so opening this puts the
             // other two away.
             Action::TogglePositions => {
-                self.sheet = None;
-                self.menu = None;
-                self.positions = match self.positions {
+                let positions = self.positions;
+                self.close_overlays();
+                self.positions = match positions {
                     // Opened on the row the pane is standing on, so a list of
                     // destinations says where you are in no ink at all.
                     None => Some(positions::Caret {
@@ -1296,6 +1329,20 @@ impl App {
                 self.settle_positions();
             }
             Action::ClosePositions => self.positions = None,
+            Action::ToggleWorktrees if self.listable => {
+                let worktrees = self.worktrees;
+                self.close_overlays();
+                self.worktrees = match worktrees {
+                    None => Some(positions::Caret::default()),
+                    Some(_) => None,
+                };
+            }
+            Action::ToggleWorktrees | Action::CloseWorktrees => self.worktrees = None,
+            Action::WorktreesMove(rows) => {
+                if let Some(caret) = self.worktrees.as_mut() {
+                    caret.at = caret.stepped(rows, 0);
+                }
+            }
             Action::PositionsMove(rows) => {
                 let of = self.places.rows(self.reading());
                 // The reader has moved it, so it is no longer owed a row: landing it

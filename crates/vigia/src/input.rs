@@ -156,6 +156,11 @@ pub struct Regions {
     pub positions: Option<Sheet>,
     /// The header's position token, which a click opens the list from.
     pub position: Option<Token>,
+    /// The worktree menu, when it is drawn. Never beside the others.
+    pub worktrees: Option<Sheet>,
+    /// The header's name, which a click opens the worktree menu from, when the
+    /// repository has another worktree.
+    pub name: Option<Token>,
 }
 
 /// Where the header's position token is, so a pointer can be told it is over one. A
@@ -279,6 +284,7 @@ impl Regions {
             .into_iter()
             .chain(self.menu)
             .chain(self.positions)
+            .chain(self.worktrees)
             .any(|over| over.covers(column, row))
     }
 
@@ -307,6 +313,7 @@ impl Regions {
         self.sheet.is_none()
             && self.menu.is_none()
             && self.positions.is_none()
+            && self.worktrees.is_none()
             && self.diff.covers(column, row)
             && !self.diff.on_bar(column, row)
     }
@@ -374,6 +381,16 @@ impl Regions {
             && token.covers(column, row)
         {
             return Some(Hovered::Position);
+        }
+        if let Some(name) = self.name
+            && name.covers(column, row)
+        {
+            return Some(Hovered::Name);
+        }
+        if let Some(menu) = self.worktrees
+            && menu.covers(column, row)
+        {
+            return None;
         }
         if let Some(sheet) = self.sheet
             && sheet.covers(column, row)
@@ -525,6 +542,8 @@ pub enum Hovered {
     /// The header's position token. It carries no cell, because the one
     /// derivation that says where the token is drawn is what marks it.
     Position,
+    /// The header's name, which opens the worktree menu, for the same reason.
+    Name,
     /// The diff's gutter, by the screen row; drawn only where that row is a line.
     Gutter(u16),
     /// A note's left side, by the screen row; drawn only on a row of a note's own.
@@ -631,6 +650,9 @@ pub fn scroll_mark(action: Action, regions: Regions) -> Option<(Grabbed, isize)>
         | Action::PositionsMove(_)
         | Action::PositionsPick
         | Action::PositionsRow(_)
+        | Action::ToggleWorktrees
+        | Action::CloseWorktrees
+        | Action::WorktreesMove(_)
         | Action::Escape
         | Action::Redraw
         | Action::Refresh
@@ -849,6 +871,13 @@ pub enum Action {
     PositionsPick,
     /// Stand where the row this many rows down its drawn window names.
     PositionsRow(u16),
+    /// Draw the worktree menu, or stop drawing it. `W`, and the header's name under
+    /// a click.
+    ToggleWorktrees,
+    /// Stop drawing it, wherever the caret is.
+    CloseWorktrees,
+    /// Move its caret by this many rows, negative for up.
+    WorktreesMove(isize),
     /// Leave the frontmost thing: the gestures sheet if one is up, and the
     /// program if none is. `Esc`.
     Escape,
@@ -909,6 +938,8 @@ impl Action {
             | Self::ClosePositions
             | Self::PositionsPick
             | Self::PositionsRow(_)
+            | Self::ToggleWorktrees
+            | Self::CloseWorktrees
             | Self::Escape
             | Self::Redraw
             | Self::Refresh
@@ -916,6 +947,7 @@ impl Action {
             // A caret steps, so `n` steps is one action with `n` in it.
             Self::MenuMove(by) => Self::MenuMove(by.saturating_mul(times)),
             Self::PositionsMove(by) => Self::PositionsMove(by.saturating_mul(times)),
+            Self::WorktreesMove(by) => Self::WorktreesMove(by.saturating_mul(times)),
         }
     }
 
@@ -981,6 +1013,10 @@ impl Action {
             | Self::PositionsMove(_)
             | Self::PositionsPick
             | Self::PositionsRow(_)
+            // And the worktree menu's, the same way again.
+            | Self::ToggleWorktrees
+            | Self::CloseWorktrees
+            | Self::WorktreesMove(_)
             | Self::ScrollList(_) => false,
             // Dragging the list's bar moves the map and not the diff, so it
             // is `ScrollList` by another input device. Dragging the diff's
@@ -1035,7 +1071,10 @@ impl Action {
             | Self::ClosePositions
             | Self::PositionsMove(_)
             | Self::PositionsPick
-            | Self::PositionsRow(_) => false,
+            | Self::PositionsRow(_)
+            | Self::ToggleWorktrees
+            | Self::CloseWorktrees
+            | Self::WorktreesMove(_) => false,
         }
     }
 
@@ -1142,6 +1181,8 @@ fn key_action(key: &KeyEvent) -> Option<Action> {
         // and `j`/`J` have already taught that case is load bearing here, and the
         // menu's arrival is the precedent for the letter staying where it was.
         KeyCode::Char('B') => Some(Action::TogglePositions),
+        // `W` for the worktrees, a rung up from `w` as `B` is from `b`.
+        KeyCode::Char('W') => Some(Action::ToggleWorktrees),
         // `O` for the word it puts in the token. `Ctrl+B` is tmux's own prefix on a
         // tool built to sit in a tmux pane, and no two terminals deliver `Alt` alike.
         KeyCode::Char('O') => Some(Action::ToggleReading),
@@ -1192,6 +1233,12 @@ fn mouse_action(mouse: &MouseEvent, regions: Regions) -> Option<Action> {
     {
         return matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
             .then_some(Action::TogglePositions);
+    }
+    if let Some(name) = regions.name
+        && name.covers(mouse.column, mouse.row)
+    {
+        return matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+            .then_some(Action::ToggleWorktrees);
     }
 
     // The bar is checked before the region it sits in. A press on the scrollbar column

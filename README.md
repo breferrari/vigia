@@ -165,6 +165,7 @@ Each row answers one question: the caret says where you are, the pulse `●` whi
 | `s` | one file, or the whole diff |
 | `a` | show or hide staged changes |
 | `B` | everywhere else it can stand |
+| `W` | the repository's other worktrees |
 | `Ctrl+L` | redraw, and send pictures again after a tmux reattach |
 | `?` `Esc` | every gesture, on screen |
 | `q` `Ctrl+C` | quit |
