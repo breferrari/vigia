@@ -17,7 +17,7 @@ use vigia::{
 };
 use vigia_core::{
     CHECKPOINT_STRIDE, Class, Frame, HISTORY_PATHS, HISTORY_SAMPLE, Highlighter, History, LineKind,
-    Note, Samples, Side, Standing, Status,
+    Note, Others, Samples, Side, Standing, Status,
 };
 
 use support::{
@@ -3982,4 +3982,61 @@ fn pictures_frame_at(
         || timed(&mut frame, &mut app, &mut highlighter, &mut pictures),
     );
     (sent.get(), first)
+}
+
+/// Linked worktrees beside the main one in [`arming_frame_wait`].
+const ARMING_TREES: [usize; 2] = [12, 50];
+
+/// How long the frame side keeps asking after the first arm, so the arms and
+/// relists that follow it are inside the window.
+const ARMING_TAIL: Duration = Duration::from_millis(1_500);
+
+/// I9 while the other worktrees arm: what a frame asks `Others` for waits
+/// behind no watch being changed, and no watch is changed under its lock.
+#[test]
+fn arming_frame_wait() {
+    for trees in ARMING_TREES {
+        let scratch = Scratch::new(&format!("budget-arming-{trees}"));
+        scratch.write("a.txt", "x\n");
+        scratch.commit_all("first");
+        for at in 0..trees {
+            let name = format!("tree{at}");
+            scratch.git(&["worktree", "add", "-q", "-b", &name, &name]);
+        }
+        let scratch = scratch.settled();
+        let worktree = scratch.worktree();
+        let before = Others::watched_under_lock();
+        let others = Others::start(worktree.workdir(), worktree.common_dir(), |_| false, || {});
+        let mut longest = Duration::ZERO;
+        let mut armed_at = None;
+        let started = Instant::now();
+        loop {
+            let now = Instant::now();
+            let asked = time(|| {
+                std::hint::black_box((others.any(), others.cells(now), others.due(now)));
+            });
+            longest = longest.max(asked);
+            if armed_at.is_none() && others.arms() > 0 {
+                armed_at = Some(Instant::now());
+            }
+            if armed_at.is_some_and(|at| at.elapsed() > ARMING_TAIL) {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "{trees} worktrees never armed"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            Others::watched_under_lock(),
+            before,
+            "{trees} worktrees: a watch was changed while a lock a frame takes was held"
+        );
+        assert!(
+            longest <= budget(I9_FRAME),
+            "{trees} worktrees: a frame's calls into Others waited {longest:?} while they armed, \
+             against I9's {I9_FRAME:?}"
+        );
+    }
 }
