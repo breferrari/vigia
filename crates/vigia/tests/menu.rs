@@ -1104,7 +1104,7 @@ fn the_reset_spells_no_state_and_no_receipt_runs_over_it() {
         );
 
         apply(app, frame, area(), Action::MenuTabTo(TABS.len() - 1));
-        apply(app, frame, area(), Action::MenuMove(1));
+        apply(app, frame, area(), Action::MenuMove(2));
         let (buf, laid) = paint(app, frame, highlighter, history, area());
         let (text, _) = drawn(&buf, &laid);
         let row = text
@@ -1378,4 +1378,121 @@ fn protocol_auto_words() {
         "auto (none)",
         "half-blocks below truecolour draw nothing"
     );
+}
+
+/// The App tab's cleanup row sits above the reset, says how many lines would go,
+/// and is an act: the arrows reach it and change nothing.
+#[test]
+fn cleanup_row() {
+    let app_tab = TABS.len() - 1;
+    assert_eq!(
+        vigia::menu::rows(app_tab),
+        [
+            vigia::menu::Row::Updates,
+            vigia::menu::Row::Cleanup,
+            vigia::menu::Row::Reset
+        ]
+    );
+    let mut pane = Pane::open("menu-cleanup");
+    pane.with(|app, frame, highlighter, history| {
+        apply(app, frame, area(), Action::ToggleMenu);
+        apply(app, frame, area(), Action::MenuTabTo(app_tab));
+        apply(app, frame, area(), Action::MenuMove(1));
+        assert_eq!(app.menu_row(), Some(vigia::menu::Row::Cleanup));
+        let refused = vigia::config::unused_in("wrap = on\nwrap = off\n")
+            .expect_err("a repeated key parses")
+            .to_string();
+        // The last state is the file parsing again after it did not.
+        for (state, word, says) in [
+            (
+                Ok(3),
+                "3 lines",
+                "Remove lines this version does not use: newer keys and typos.",
+            ),
+            (
+                Ok(1),
+                "1 line",
+                "Remove lines this version does not use: newer keys and typos.",
+            ),
+            (Ok(0), "none", "Nothing to remove: every line is in use."),
+            (
+                Err(refused.clone()),
+                "Clean up config",
+                "line 2: wrap was already set",
+            ),
+            (
+                Ok(2),
+                "2 lines",
+                "Remove lines this version does not use: newer keys and typos.",
+            ),
+        ] {
+            app.set_unused(state.clone());
+            let (buf, laid) = paint(app, frame, highlighter, history, area());
+            let (text, _) = drawn(&buf, &laid);
+            let row = text
+                .lines()
+                .find(|line| line.contains("Clean up config"))
+                .expect("the menu draws no cleanup row");
+            assert!(
+                row.trim_end_matches(['│', ' ']).ends_with(word),
+                "{state:?} did not draw {word:?}: {row:?}"
+            );
+            // The slot wraps a description onto two rows.
+            let flat = text
+                .replace('│', " ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(flat.contains(says), "{state:?} did not say {says:?}");
+        }
+        // A file that does not parse holds the row: its label dims and a press does nothing.
+        let label_ink = |app: &mut App, frame: &mut Frame<'_>, highlighter: &mut Highlighter| {
+            let (buf, _) = paint(app, frame, highlighter, history, area());
+            let at = buf.area();
+            (at.y..at.y + at.height)
+                .flat_map(|y| (at.x..at.x + at.width).map(move |x| (x, y)))
+                .find(|&(x, y)| {
+                    (0..15).all(|i| {
+                        x + i < at.x + at.width
+                            && buf[(x + i, y)].symbol()
+                                == &"Clean up config"[i as usize..=i as usize]
+                    })
+                })
+                .map(|cell| buf[cell].fg)
+                .expect("the menu draws no cleanup label")
+        };
+        app.set_unused(Ok(2));
+        let live = label_ink(app, frame, highlighter);
+        app.set_unused(Err(refused));
+        assert_ne!(
+            label_ink(app, frame, highlighter),
+            live,
+            "a refused row is not dim"
+        );
+        apply(app, frame, area(), Action::MenuFlip);
+        assert!(
+            !app.take_cleanup(),
+            "a press on a refused row asked for a cleanup"
+        );
+        app.set_unused(Ok(3));
+        let before = app.settings();
+        apply(app, frame, area(), Action::MenuChange(1));
+        apply(app, frame, area(), Action::MenuChange(-1));
+        assert_eq!(
+            app.settings(),
+            before,
+            "an arrow changed something on the cleanup row"
+        );
+        assert_eq!(app.menu_row(), Some(vigia::menu::Row::Cleanup));
+        assert!(!app.take_cleanup(), "an arrow asked for a cleanup");
+        // A click below the rows lands on no row and leaves the caret where it is.
+        apply(app, frame, area(), Action::MenuRow(u16::MAX));
+        assert!(!app.take_cleanup(), "a click on no row asked for a cleanup");
+        apply(app, frame, area(), Action::MenuFlip);
+        assert!(
+            app.take_cleanup(),
+            "Space on the row did not ask for a cleanup"
+        );
+        assert!(!app.take_cleanup(), "one press asked for two cleanups");
+    });
 }

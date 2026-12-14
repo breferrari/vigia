@@ -1596,3 +1596,85 @@ fn watch_alert_once() {
         "a cause after a watch that armed was not said"
     );
 }
+
+/// The lines this version does not use: a key it does not know, and a known key
+/// with a word it does not read. Comments, blank lines, `hide`, every `update`
+/// word (read as off) and every word a key takes are in use.
+const MIXED: &str = "\u{FEFF}# my pane\r\n\
+    rail = on   # wide\r\n\
+    sparks = dense\r\n\
+    \r\n\
+    wrapp = on\r\n\
+    wrap = maybe\r\n\
+    pictures = kitty\r\n\
+    pictures2 = x\r\n\
+    update = later\r\n\
+    hide = ^target/\r\n\
+    icons = off";
+
+#[test]
+fn unused_lines_counted() {
+    assert_eq!(config::unused(MIXED), 4);
+    assert_eq!(
+        config::unused("rail = on\npictures = sixel\nupdate = off\n"),
+        0
+    );
+    assert_eq!(config::unused(""), 0);
+    assert_eq!(config::unused("sparks =\nglow = # later\n"), 2);
+}
+
+#[test]
+fn unused_lines_removed() {
+    assert_eq!(
+        config::without_unused(MIXED),
+        "\u{FEFF}# my pane\r\n\
+         rail = on   # wide\r\n\
+         \r\n\
+         pictures = kitty\r\n\
+         update = later\r\n\
+         hide = ^target/\r\n\
+         icons = off",
+        "a line in use changed, or one not in use stayed"
+    );
+    assert_eq!(config::without_unused("sparks = dense"), "");
+    assert_eq!(
+        config::without_unused("\u{FEFF}sparks = dense\n"),
+        "\u{FEFF}"
+    );
+}
+
+#[test]
+fn unused_file_cleaned() {
+    let home = home_with("cleanup", Some(MIXED));
+    let path = home.join(".config").join("vigia").join("config");
+    assert_eq!(config::remove_unused(&path).expect("the cleanup"), 4);
+    let left = std::fs::read_to_string(&path).expect("the file");
+    assert_eq!(left, config::without_unused(MIXED));
+    assert_eq!(
+        config::from_env(home_env(&home)).expect("the file still parses"),
+        config::parse(MIXED).expect("the old file parsed"),
+        "removing unused lines changed a setting"
+    );
+    assert_eq!(config::remove_unused(&path).expect("a second cleanup"), 0);
+
+    let absent = home_with("cleanup-absent", None);
+    let path = absent.join(".config").join("vigia").join("config");
+    assert_eq!(config::remove_unused(&path).expect("no file"), 0);
+    assert!(
+        !path.exists(),
+        "a cleanup with nothing to remove made a file"
+    );
+
+    let broken = "sparks = dense\nrail\n";
+    let home = home_with("cleanup-broken", Some(broken));
+    let path = home.join(".config").join("vigia").join("config");
+    assert!(
+        config::remove_unused(&path).is_err(),
+        "a file that does not parse was cleaned"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the file"),
+        broken,
+        "a file that does not parse was rewritten"
+    );
+}

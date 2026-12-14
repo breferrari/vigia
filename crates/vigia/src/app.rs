@@ -82,11 +82,7 @@ impl Sending {
     /// is several rows and one line, and the count names what was sent.
     fn lines(lines: &[String]) -> Self {
         Self {
-            said: if lines.len() == 1 {
-                "1 line".to_owned()
-            } else {
-                format!("{} lines", lines.len())
-            },
+            said: crate::menu::lines(lines.len()).into_owned(),
             text: lines.join("\n"),
         }
     }
@@ -120,7 +116,7 @@ fn flips(row: Row) -> Option<Action> {
     match row {
         Row::Toggle(setting) => Some(setting.action()),
         Row::Reset => Some(Action::MenuReset),
-        Row::Protocol | Row::Glyphs | Row::Updates => None,
+        Row::Protocol | Row::Glyphs | Row::Updates | Row::Cleanup => None,
     }
 }
 
@@ -201,6 +197,11 @@ pub struct App {
     glyphs_auto: crate::Glyphs,
     /// Whether `Reset to defaults` ran since the shell last asked.
     reset: bool,
+    /// Lines of the config file this version does not use, as the shell last
+    /// counted them, or why the file does not parse.
+    unused: std::result::Result<usize, String>,
+    /// Whether `Clean up config` ran since the shell last asked.
+    cleanup: bool,
     /// Whether the reader has asked for the list beside the diff. What the pane
     /// can give is [`Body::rail`].
     rail: bool,
@@ -334,6 +335,8 @@ impl Default for App {
             glyphs: env.glyphs,
             glyphs_auto: crate::Glyphs::default(),
             reset: false,
+            unused: Ok(0),
+            cleanup: false,
             staged_files: 0,
             sheet: None,
             sheet_pages: 1,
@@ -744,6 +747,7 @@ impl App {
             menu: self.menu.map(|caret| Menu {
                 caret,
                 settings: self.settings(),
+                refused: self.unused.as_ref().err().cloned(),
             }),
             frame: self.frames.percentile(0.99),
             memory: self.memory,
@@ -782,7 +786,25 @@ impl App {
             glyphs: self.glyphs,
             glyphs_env: self.held.glyphs,
             glyphs_auto: self.glyphs_auto,
+            unused: self.unused.as_ref().ok().copied(),
         }
+    }
+
+    /// Take the shell's count of the config file's unused lines.
+    pub fn set_unused(&mut self, unused: std::result::Result<usize, String>) {
+        self.unused = unused;
+    }
+
+    /// Whether `Clean up config` ran since the shell last asked.
+    pub const fn take_cleanup(&mut self) -> bool {
+        std::mem::replace(&mut self.cleanup, false)
+    }
+
+    /// The menu row the caret is on, while the menu is open.
+    #[must_use]
+    pub fn menu_row(&self) -> Option<Row> {
+        let caret = self.menu?;
+        crate::menu::rows(caret.tab).get(caret.at).copied()
     }
 
     /// Put the window where the caret is, which is what a pane too short needs.
@@ -994,6 +1016,7 @@ impl App {
                 self.glyphs = (self.glyphs + words).wrapping_add_signed(by) % words;
             }
             Row::Updates if !self.held.updates => self.updates = !self.updates,
+            Row::Cleanup if self.unused.is_ok() => self.cleanup = true,
             _ => {}
         }
         match flips(row) {
@@ -1234,12 +1257,8 @@ impl App {
             }
             Action::MenuFlip => return self.change_menu(1, frame, height),
             Action::MenuChange(by) => {
-                // Reset is an act, not a value: the arrows leave it alone.
-                let reset = self
-                    .menu
-                    .and_then(|caret| crate::menu::rows(caret.tab).get(caret.at).copied())
-                    == Some(Row::Reset);
-                if !reset {
+                // Reset and cleanup are acts, not values: the arrows leave them alone.
+                if !matches!(self.menu_row(), Some(Row::Reset | Row::Cleanup)) {
                     return self.change_menu(by, frame, height);
                 }
             }

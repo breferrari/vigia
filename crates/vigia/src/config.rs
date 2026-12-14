@@ -546,20 +546,113 @@ fn landing(path: &Path) -> PathBuf {
 /// The directory cannot be made, the file cannot be read or no longer parses, or
 /// the write cannot land.
 pub fn write_keys(path: &Path, wanted: &[(&str, &str)], append: bool) -> Result<(), ConfigError> {
-    let refuse = |why: std::io::Error| ConfigError::Unwritable {
-        path: path.to_owned(),
-        why: why.to_string(),
-    };
-    let source = match std::fs::read_to_string(path) {
-        Ok(source) => source,
-        Err(why) if why.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(why) => return Err(refuse(why)),
-    };
-    parse(&source)?;
+    let source = read_fresh(path)?;
     let out = rewrite(&source, wanted, append);
     if out == source {
         return Ok(());
     }
+    land(path, out)
+}
+
+/// The file at `path` as it is now, empty when it is missing, refused when it no
+/// longer parses.
+fn read_fresh(path: &Path) -> Result<String, ConfigError> {
+    let source = match std::fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(why) => {
+            return Err(ConfigError::Unwritable {
+                path: path.to_owned(),
+                why: why.to_string(),
+            });
+        }
+    };
+    parse(&source)?;
+    Ok(source)
+}
+
+/// Whether the line `raw` is one this version does not use: a key it does not
+/// know, or a known key with a word it does not read.
+fn unused_line(raw: &str) -> bool {
+    let text = raw.trim();
+    if text.is_empty() || text.starts_with('#') {
+        return false;
+    }
+    let Some((key, value)) = text.split_once('=') else {
+        return false;
+    };
+    let (key, value) = (key.trim(), value_of(value));
+    let known = KEYS.contains(&key) || VALUES.contains(&key);
+    // A known key with no value fails `parse`, which refuses the whole file.
+    if known && value.is_empty() {
+        return false;
+    }
+    match key {
+        "pictures" => !PICTURES.contains(&value),
+        // Every other valued key reads any word: `update` reads one it lacks as
+        // off, so removing it would turn the check on.
+        _ if VALUES.contains(&key) => false,
+        _ if KEYS.contains(&key) => !matches!(value, "on" | "off"),
+        _ => true,
+    }
+}
+
+/// How many lines of `source` this version does not use.
+#[must_use]
+pub fn unused(source: &str) -> usize {
+    let source = source.strip_prefix('\u{FEFF}').unwrap_or(source);
+    source.lines().filter(|raw| unused_line(raw)).count()
+}
+
+/// [`unused`], or why `source` does not parse, which the cleanup would refuse.
+///
+/// # Errors
+///
+/// The [`ConfigError`] [`parse`] gives.
+pub fn unused_in(source: &str) -> Result<usize, ConfigError> {
+    parse(source).map(|_| unused(source))
+}
+
+/// `source` without the lines this version does not use. Every other line,
+/// comments and blank lines included, is kept byte for byte.
+#[must_use]
+pub fn without_unused(source: &str) -> String {
+    let (mark, body) = source
+        .strip_prefix('\u{FEFF}')
+        .map_or(("", source), |body| ("\u{FEFF}", body));
+    let mut out = String::with_capacity(source.len());
+    out.push_str(mark);
+    for piece in body.split_inclusive('\n') {
+        if !unused_line(piece) {
+            out.push_str(piece);
+        }
+    }
+    out
+}
+
+/// Remove the lines of the file at `path` this version does not use, and say
+/// how many went. A file that is missing has none.
+///
+/// # Errors
+///
+/// As [`write_keys`]: the file cannot be read or no longer parses, or the write
+/// cannot land.
+pub fn remove_unused(path: &Path) -> Result<usize, ConfigError> {
+    let source = read_fresh(path)?;
+    let removed = unused(&source);
+    if removed > 0 {
+        land(path, without_unused(&source))?;
+    }
+    Ok(removed)
+}
+
+/// Put `out` at `path` through a temp file and a rename, so a reader who quits
+/// mid-write has a whole file either way.
+fn land(path: &Path, out: String) -> Result<(), ConfigError> {
+    let refuse = |why: std::io::Error| ConfigError::Unwritable {
+        path: path.to_owned(),
+        why: why.to_string(),
+    };
     let target = landing(path);
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(refuse)?;
@@ -688,6 +781,18 @@ impl Watched {
             }
         }
         alert(&mut self.said, result)
+    }
+
+    /// Remove the unused lines of `path`, as [`remove_unused`] does: how many went,
+    /// or the alert [`alert`] decides.
+    pub fn clean(&mut self, path: &Path) -> Result<usize, Option<String>> {
+        match remove_unused(path) {
+            Ok(removed) => {
+                self.said.clear();
+                Ok(removed)
+            }
+            Err(why) => Err(alert(&mut self.said, Err(why))),
+        }
     }
 
     /// Write `wanted` into `path`, as [`write_keys`] does. A file the write makes

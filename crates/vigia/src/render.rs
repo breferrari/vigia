@@ -2138,6 +2138,7 @@ pub fn body_layout(area: Rect, chrome: &Chrome, files: usize, list_rows: usize) 
     // allocates the counter, which a closed menu would pay for on every frame.
     body.menu_rows = chrome
         .menu
+        .as_ref()
         .map(|menu| menu_rows_of(area, footer, margins_of(area.width), menu));
     // And the same for the list, whose row count is its own: the menu's is the
     // length of a constant table, and this one is however much history the reader
@@ -2223,7 +2224,7 @@ pub fn regions(area: Rect, chrome: &Chrome, view: &View) -> Regions {
             .and_then(|page| sheet_plan(area, footer.height(), margins_of(area.width), page))
             .map(|plan| plan.target()),
         // From the plan the painter draws, for the line above's reason.
-        menu: chrome.menu.and_then(|menu| {
+        menu: chrome.menu.as_ref().and_then(|menu| {
             menu_plan(area, footer.height(), margins_of(area.width), menu)
                 .map(|plan| plan.target(menu.caret.tab))
         }),
@@ -2369,6 +2370,7 @@ pub fn render(
         .and_then(|page| sheet_plan(area, footer.height(), margins, page));
     let drawn_menu = chrome
         .menu
+        .as_ref()
         .and_then(|menu| menu_plan(area, footer.height(), margins, menu).map(|plan| (plan, menu)));
     let drawn_list = chrome.positions.as_ref().and_then(|list| {
         positions_drawn(area, footer.height(), margins, list, chrome.reading)
@@ -2466,7 +2468,7 @@ pub fn render(
         painter.positions(&plan, list, chrome.reading, chrome.now);
     }
     if let Some((plan, menu)) = drawn_menu {
-        painter.menu(&plan, &menu);
+        painter.menu(&plan, menu);
     }
     if let Some(plan) = sheet {
         painter.sheet(&plan);
@@ -3185,7 +3187,7 @@ const MENU_FIXED: usize = 3;
 /// [`menu::BOX_WIDTH`] by [`menu::BOX_HEIGHT`], clamped to the pane. A short pane
 /// gives up the description first, then the blank rows (empty slots, then the
 /// air), and only then do the rows scroll under the pinned strip and edge.
-fn menu_plan(area: Rect, footer_rows: u16, margins: (u16, u16), menu: Menu) -> Option<MenuPlan> {
+fn menu_plan(area: Rect, footer_rows: u16, margins: (u16, u16), menu: &Menu) -> Option<MenuPlan> {
     let body = usize::from(area.height.saturating_sub(1 + footer_rows));
     let room = usize::from(area.width.saturating_sub(margins.0 + margins.1));
     if room < MENU_FLOOR {
@@ -3441,19 +3443,19 @@ fn spelled_age(when: i64, now: i64) -> String {
 /// The value cell of the row the caret is on, for its receipt to run over.
 #[must_use]
 pub fn menu_cell(area: Rect, chrome: &Chrome, files: usize) -> Option<Rect> {
-    let menu = chrome.menu?;
+    let menu = chrome.menu.as_ref()?;
     let row = *menu::rows(menu.caret.tab).get(menu.caret.at)?;
     let value = row.value(menu.settings)?;
     let footer = Footer::plan(area, chrome, files).height();
     let plan = menu_plan(area, footer, margins_of(area.width), menu)?;
     let window = menu.caret.window(plan.rows);
     let offset = menu.caret.at.checked_sub(window)?;
-    Some(plan.drawn_value(offset, row, value.word, value.short).1)
+    Some(plan.drawn_value(offset, row, &value.word, value.short).1)
 }
 
 /// How many rows the config menu's window has on this pane, and zero where it
 /// draws none.
-fn menu_rows_of(area: Rect, footer_rows: u16, margins: (u16, u16), menu: Menu) -> usize {
+fn menu_rows_of(area: Rect, footer_rows: u16, margins: (u16, u16), menu: &Menu) -> usize {
     menu_plan(area, footer_rows, margins, menu).map_or(0, |plan| plan.rows)
 }
 
@@ -3544,13 +3546,13 @@ impl MenuPlan {
     /// The word a value row draws and the cells it takes. A wider value grows
     /// left over the gap after its own label, and takes its short form where
     /// the row has no room for it.
-    fn drawn_value(
+    fn drawn_value<'a>(
         &self,
         offset: usize,
         row: menu::Row,
-        word: &'static str,
+        word: &'a str,
         short: Option<&'static str>,
-    ) -> (&'static str, Rect) {
+    ) -> (&'a str, Rect) {
         let room = usize::from(self.area.width).saturating_sub(self.inset * 2 + VALUE_WIDTH);
         let spare = room.saturating_sub(width_of(row.label()) + MENU_GAP);
         let word = match short {
@@ -4435,10 +4437,7 @@ impl Painter<'_> {
             let inset = u16::try_from(plan.inset).unwrap_or(0);
             let y = area.y + area.height - 4;
             let room = width.saturating_sub(plan.inset * 2);
-            for (line, text) in wrapped_two(row.describe(menu.settings), room)
-                .iter()
-                .enumerate()
-            {
+            for (line, text) in wrapped_two(&menu.describe(*row), room).iter().enumerate() {
                 let y = y + u16::try_from(line).unwrap_or(0);
                 self.put_marked(area.x + inset, y, text, room, frame);
             }
@@ -4537,7 +4536,7 @@ impl Painter<'_> {
         let carets = at == menu.caret.at;
         let pointed = self.hovered == Some(Hovered::MenuRow(y));
         let value = row.value(menu.settings);
-        let held = value.is_some_and(|value| value.held);
+        let held = value.as_ref().is_some_and(|value| value.held);
         let name = if held {
             self.theme.chrome_dim
         } else {
@@ -4559,16 +4558,15 @@ impl Painter<'_> {
         else {
             return;
         };
-        let ink = if held {
-            self.theme.chrome_dim
-        } else if matches!(row, menu::Row::Protocol | menu::Row::Glyphs) {
-            self.theme.chrome
-        } else if on {
-            self.theme.added
-        } else {
-            self.theme.removed
+        let ink = match row {
+            _ if held => self.theme.chrome_dim,
+            menu::Row::Protocol | menu::Row::Glyphs => self.theme.chrome,
+            menu::Row::Cleanup if on => self.theme.chrome,
+            menu::Row::Cleanup => self.theme.chrome_dim,
+            _ if on => self.theme.added,
+            _ => self.theme.removed,
         };
-        let (word, cell) = plan.drawn_value(offset, row, word, short);
+        let (word, cell) = plan.drawn_value(offset, row, &word, short);
         self.put(cell.x, y, word, usize::from(cell.width), ink);
     }
 
