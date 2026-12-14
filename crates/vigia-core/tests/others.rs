@@ -752,6 +752,40 @@ fn shown_agents_read() {
     until("the new session was never read", || {
         others.agents(&key).iter().any(|agent| agent.id == SESSION)
     });
+    others.show(false);
+    until("the registry watch was never dropped", || {
+        others.registry_units() == 0
+    });
+    assert!(
+        others.agents(&key).iter().any(|agent| agent.id == SESSION),
+        "a hidden menu forgot what it read, so it reopens with no sessions"
+    );
+}
+
+/// A session placed in another worktree moves to that worktree's row, with
+/// only its place rewritten.
+#[test]
+fn moved_agent_read() {
+    let scratch = three_trees("others-agents-moved");
+    let state = scratch.path_of("state");
+    for tree in ["one", "two"] {
+        register(&state, &scratch.path_of(tree), SESSION);
+    }
+    let places = vigia_core::Whereabouts::open(&state);
+    places
+        .set(SESSION, &scratch.path_of("one"), "one")
+        .expect("place one");
+    let (others, _) = started_with(&scratch, Some(state.clone()));
+    others.show(true);
+    let (one, two) = (key_of(&others, "one"), key_of(&others, "two"));
+    let has = |key: &PathBuf| others.agents(key).iter().any(|agent| agent.id == SESSION);
+    until("the session was never read in one", || {
+        has(&one) && !has(&two)
+    });
+    places
+        .set(SESSION, &scratch.path_of("two"), "two")
+        .expect("place two");
+    until("the session never moved to two", || has(&two) && !has(&one));
 }
 
 /// With the rows hidden no registry is watched, and a session registering

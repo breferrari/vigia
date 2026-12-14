@@ -14,7 +14,7 @@ use notify::Watcher as _;
 
 use crate::git::{self, excludes_of};
 use crate::pulse::{PULSE_CELLS, Pulse, ROW_CELLS};
-use crate::session::Registry;
+use crate::session::{Registry, Whereabouts};
 use crate::watch::{IndexWatch, roots_of, within};
 
 /// Watch units every other worktree may take together, off Linux: a `FSEvents`
@@ -204,8 +204,8 @@ struct Shared {
     left: u64,
     /// The watch on each worktree's session registry, while the rows are shown.
     registry: Option<RegistryWatch>,
-    /// Each worktree's sessions by canonical tree, the pane's own included,
-    /// while the rows are shown.
+    /// Each worktree's sessions by canonical tree, the pane's own included, as
+    /// read while the rows were last shown.
     agents: HashMap<PathBuf, Vec<Agent>>,
     /// How many times the sessions have been read.
     agent_reads: u64,
@@ -357,8 +357,8 @@ impl Others {
         }
     }
 
-    /// The sessions registered against the worktree keyed `key`, as last read.
-    /// Read only while the rows are shown.
+    /// The sessions registered against the worktree keyed `key`, as read while
+    /// the rows were last shown.
     #[must_use]
     pub fn agents(&self, key: &Path) -> Vec<Agent> {
         lock(&self.shared)
@@ -717,8 +717,8 @@ fn arm(
 }
 
 /// While the rows are shown, watch each worktree's session registry, the pane's
-/// own first, and read every worktree's sessions; otherwise drop the watch and
-/// what was read. A registry folder not made yet is seen through the shared
+/// own first, and the places, and read every worktree's sessions; otherwise
+/// drop the watch. A registry folder not made yet is seen through the shared
 /// folder above it, so a change there is filtered to this repository's keys.
 /// Past the units the last arm left, a registry is read but not watched.
 fn read_agents(
@@ -749,10 +749,15 @@ fn read_agents(
             .collect(),
         None => Vec::new(),
     };
-    let dirs: Vec<PathBuf> = registries
+    // The places come second: a session moving between worktrees is told by
+    // its place, not by its registry.
+    let mut dirs: Vec<PathBuf> = registries
         .iter()
         .map(|(_, registry)| registry.dir().to_path_buf())
         .collect();
+    if let Some(root) = state.filter(|_| !dirs.is_empty()) {
+        dirs.insert(1, Whereabouts::open(root).dir().to_path_buf());
+    }
     let targets = registry_targets(&dirs, left);
     let kept = lock(shared)
         .registry
@@ -762,8 +767,17 @@ fn read_agents(
         // Dropped outside the lock, as in `arm`.
         let old = lock(shared).registry.take();
         drop(old);
-        let registry = registry_watch(dirs, targets, requests);
+        let registry = registry_watch(dirs.clone(), targets.clone(), requests);
         lock(shared).registry = registry;
+        // A registry made while this armed is watched by the next read, and
+        // that read sees what was written into it meanwhile.
+        if registry_targets(&dirs, left) != targets {
+            let _ = requests.send(Asked::Agents);
+        }
+    }
+    // Kept while hidden, so the menu opens on the last read rather than none.
+    if !showing {
+        return;
     }
     let agents = registries
         .iter()
@@ -773,9 +787,7 @@ fn read_agents(
     shared.agents = agents;
     shared.agent_reads += 1;
     drop(shared);
-    if showing {
-        wake();
-    }
+    wake();
 }
 
 /// A watch on the session registries, and what it was armed for.
