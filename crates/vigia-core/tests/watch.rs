@@ -1687,12 +1687,8 @@ fn file_watch_folder_swapped() {
     let (watch, rx) = file_armed(&path);
     std::fs::remove_dir(&folder).expect("remove the folder");
     std::fs::create_dir(&folder).expect("make it again at once");
-    // Windows sends no event for a watched folder's own removal or rename, so
-    // there is nothing to record there. Armed again, a save is seen everywhere.
-    if !cfg!(windows) {
-        woke(&rx, "the folder's removal");
-        assert!(watch.lost(), "a folder made again is not the one watched");
-    }
+    woke(&rx, "the folder's removal");
+    assert!(watch.lost(), "a folder made again is not the one watched");
     drop(watch);
     let (watch, rx) = file_armed(&path);
     std::fs::write(&path, "rail = off\n").expect("save");
@@ -1761,12 +1757,7 @@ fn file_watch_folder_gone() {
 
     std::fs::remove_dir_all(&folder).expect("remove the folder");
     woke(&rx, "the file's removal with its folder");
-    // Windows sends no event for a watched folder's own removal.
-    assert_eq!(
-        watch.lost(),
-        !cfg!(windows),
-        "whether the folder's own removal was seen"
-    );
+    assert!(watch.lost(), "the folder's own removal was not seen");
     drop(watch);
     let (watch, rx) = file_armed(&path);
     assert!(watch.waiting(), "armed on the folder above once it is gone");
