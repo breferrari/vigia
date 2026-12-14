@@ -385,8 +385,8 @@ pub(crate) fn without_drivers(repo: &gix::Repository) -> Result<gix::Repository>
     Ok(bare)
 }
 
-/// An object read, its failure kept whole for the caller's own error.
-pub(crate) type Read<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+/// A `gix` result, its failure kept whole for the caller's own error.
+pub(crate) type Gix<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// The size of object `id`, read from its header.
 ///
@@ -407,10 +407,10 @@ pub(crate) fn blob_bytes(repo: &gix::Repository, id: gix::ObjectId) -> Option<Ve
 ///
 /// Depends on: `peel_to_commit` following a tag to the commit it names, and the
 /// first of `parent_ids` being git's first parent.
-pub(crate) fn commit(
+pub(crate) fn commit_tree(
     repo: &gix::Repository,
     id: gix::ObjectId,
-) -> Read<(gix::Tree<'_>, Option<gix::ObjectId>)> {
+) -> Gix<(gix::Tree<'_>, Option<gix::ObjectId>)> {
     let commit = repo.find_object(id)?.peel_to_commit()?;
     let parent = commit.parent_ids().next().map(gix::Id::detach);
     Ok((commit.tree()?, parent))
@@ -419,7 +419,7 @@ pub(crate) fn commit(
 /// The tree `id` names, a commit or tag peeled to it.
 ///
 /// Depends on: `peel_to_tree` following a commit to its tree.
-pub(crate) fn tree(repo: &gix::Repository, id: gix::ObjectId) -> Read<gix::Tree<'_>> {
+pub(crate) fn tree(repo: &gix::Repository, id: gix::ObjectId) -> Gix<gix::Tree<'_>> {
     Ok(repo.find_object(id)?.peel_to_tree()?)
 }
 
@@ -433,7 +433,7 @@ pub(crate) fn tree_changes(
     before: Option<&gix::Tree<'_>>,
     after: &gix::Tree<'_>,
     rewrites: Option<gix::diff::Rewrites>,
-) -> Read<Vec<gix::object::tree::diff::ChangeDetached>> {
+) -> Gix<Vec<gix::object::tree::diff::ChangeDetached>> {
     Ok(repo.diff_tree_to_tree(
         before,
         Some(after),
@@ -467,8 +467,8 @@ pub(crate) fn rule_files_of(repo: &gix::Repository) -> [Option<PathBuf>; 2] {
 /// The ignore rules the repository's config and index name, detached from it.
 ///
 /// Depends on: the stack reading each folder's `.gitignore` as a path below it
-/// is asked about, and a `.gitignore` in the index standing in for a missing one
-/// (`WorktreeThenIdMappingIfNotSkipped`).
+/// is asked about, and reading it from the index only for an entry git skips in
+/// a sparse checkout, as git does.
 pub(crate) fn excludes_of(repo: &gix::Repository) -> Result<gix::worktree::Stack> {
     let index = repo
         .index_or_empty()
@@ -488,7 +488,8 @@ pub(crate) fn excludes_of(repo: &gix::Repository) -> Result<gix::worktree::Stack
 /// showed.
 ///
 /// Depends on: `at_entry` reading the `.gitignore` of each folder on the way to
-/// `rela`, and `is_excluded` answering as `git check-ignore` does for a folder.
+/// `rela`, and `is_excluded` answering as `git check-ignore` does for a path of
+/// `mode`.
 pub(crate) fn excluded(
     excludes: &mut gix::worktree::Stack,
     repo: &gix::Repository,

@@ -2063,7 +2063,7 @@ impl Worktree {
         // place nobody can stand. The parent and the diff between them are the
         // comparison, which leaves the reader where they are.
         let repo = self.repo();
-        let (tree, parent) = git::commit(&repo, at).map_err(Error::Standing)?;
+        let (tree, parent) = git::commit_tree(&repo, at).map_err(Error::Standing)?;
         let before = parent
             .map(|parent| git::tree(&repo, parent).map_err(Error::Comparison))
             .transpose()?;
@@ -4070,9 +4070,8 @@ mod reading {
             .split_once("let before =")
             .expect("`only` no longer reads the parent's tree after the commit it names");
 
-        // Which kinds each half names, never how many times. A count would fail the
-        // day the three identical `map_err` calls in either half became one helper,
-        // which changes nothing about where a failure sends the reader.
+        // Which kinds each half names, never how many times: how many reads a
+        // helper makes changes nothing about where a failure sends the reader.
         assert!(
             position.contains("map_err(Error::Standing"),
             "nothing before the parent brings a reader home, so a commit that              cannot be read leaves them standing at it:{position}"
