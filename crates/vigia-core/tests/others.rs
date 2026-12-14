@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use support::Scratch;
-use vigia_core::{Coverage, Others};
+use vigia_core::{Coverage, Head, Other, Others, Reach};
 
 /// How long to insist that nothing happens.
 const IDLE: Duration = Duration::from_millis(800);
@@ -294,4 +294,318 @@ fn pulse_runs_flat() {
         "the timer stopped before the pulse was flat"
     );
     assert!(timed > 0, "the pulse never redrew on its own timer");
+}
+
+/// The last part of `other`'s path.
+fn name(other: &Other) -> String {
+    other
+        .workdir
+        .file_name()
+        .expect("a named folder")
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// `others`' rows as (folder name, head, reach, lock reason).
+fn heads(others: &Others) -> Vec<(String, Head, Reach, Option<String>)> {
+    others
+        .list()
+        .iter()
+        .map(|other| {
+            (
+                name(other),
+                other.head.clone(),
+                other.reach,
+                other.locked.clone(),
+            )
+        })
+        .collect()
+}
+
+/// `others`' rows as (folder name, reach, coverage).
+fn reaches(others: &Others) -> Vec<(String, Reach, Coverage)> {
+    others
+        .list()
+        .iter()
+        .map(|other| (name(other), other.reach, other.coverage))
+        .collect()
+}
+
+fn branch(name: &str) -> Head {
+    Head::Branch(name.to_owned())
+}
+
+/// Wait until `done` holds, or fail with `what`.
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + support::ceiling(SETTLE);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A linked worktree lists its branch, or detached when it has none.
+#[test]
+fn others_heads() {
+    let scratch = three_trees("others-heads");
+    scratch.git(&["-C", "two", "checkout", "-q", "--detach"]);
+    let (others, _) = started(&scratch);
+    assert_eq!(
+        heads(&others),
+        [
+            ("one".to_owned(), branch("one"), Reach::Open, None),
+            ("two".to_owned(), Head::Detached, Reach::Open, None),
+        ]
+    );
+}
+
+/// A checkout in another worktree changes its head without arming again or
+/// waking the pane, since nothing draws a head yet.
+#[test]
+fn head_follows_checkout() {
+    let scratch = three_trees("others-checkout");
+    let (others, woken) = started(&scratch);
+    let arms = others.arms();
+    let before = woken.load(Ordering::SeqCst);
+    scratch.git(&["-C", "one", "checkout", "-q", "-b", "renamed"]);
+    until("the new branch was never listed", || {
+        heads(&others)[0].1 == branch("renamed")
+    });
+    assert_eq!(others.arms(), arms, "a checkout armed every watch again");
+    assert_eq!(
+        woken.load(Ordering::SeqCst),
+        before,
+        "a new head woke the pane"
+    );
+}
+
+/// A lock taken while the pane runs is listed without arming again.
+#[test]
+fn lock_refresh() {
+    let scratch = three_trees("others-lock");
+    let (others, _) = started(&scratch);
+    let arms = others.arms();
+    scratch.git(&["worktree", "lock", "--reason", "on a drive", "one"]);
+    until("the lock was never listed", || {
+        heads(&others)[0].3.as_deref() == Some("on a drive")
+    });
+    assert_eq!(others.arms(), arms, "a lock armed every watch again");
+}
+
+/// From a linked worktree, a checkout in the main one changes its head: the
+/// main worktree's `HEAD` sits in the common dir, not under `worktrees`.
+#[test]
+fn main_head_followed() {
+    let scratch = three_trees("others-main-head");
+    let worktree = vigia_core::Worktree::discover(scratch.path_of("one")).expect("discover");
+    let others = Others::start(worktree.workdir(), worktree.common_dir(), |_| false, || {});
+    until("the linked worktree never armed", || others.arms() > 0);
+    std::thread::sleep(IDLE);
+    let main = || {
+        others
+            .list()
+            .into_iter()
+            .find(|other| name(other) != "two")
+            .map(|other| other.head)
+    };
+    assert_eq!(main(), Some(branch("main")));
+    scratch.git(&["checkout", "-q", "-b", "moved"]);
+    until("the main worktree's new branch was never listed", || {
+        main() == Some(branch("moved"))
+    });
+}
+
+/// A worktree whose folder is gone and one locked are listed rather than
+/// dropped, and only an open one is watched.
+#[test]
+fn unavailable_listed() {
+    let scratch = three_trees("others-unavailable");
+    scratch.git(&["worktree", "lock", "--reason", "on a drive", "one"]);
+    std::fs::remove_dir_all(scratch.path_of("two")).expect("remove two");
+    let (others, _) = started(&scratch);
+    assert_eq!(
+        heads(&others),
+        [
+            (
+                "one".to_owned(),
+                branch("one"),
+                Reach::Open,
+                Some("on a drive".to_owned())
+            ),
+            ("two".to_owned(), branch("two"), Reach::Missing, None),
+        ]
+    );
+    assert_eq!(
+        reaches(&others).iter().map(|row| row.2).collect::<Vec<_>>(),
+        [Coverage::Files, Coverage::Unwatched]
+    );
+}
+
+/// A missing worktree alone is no other worktree to show a pulse for.
+#[test]
+fn only_missing_quiet() {
+    let scratch = Scratch::new("others-only-missing");
+    scratch.write("a.txt", "x\n");
+    scratch.commit_all("first");
+    scratch.git(&["worktree", "add", "-q", "-b", "gone", "gone"]);
+    std::fs::remove_dir_all(scratch.path_of("gone")).expect("remove");
+    let scratch = scratch.settled();
+    let (others, _) = started(&scratch);
+    assert_eq!(
+        others.list().len(),
+        1,
+        "the missing worktree was not listed"
+    );
+    assert!(!others.any(), "a missing worktree counts as one to watch");
+}
+
+/// A worktree's folder moved away while the pane runs lists as missing and
+/// unwatched; moved back, it is open and watched again.
+#[test]
+fn folder_moved() {
+    let scratch = three_trees("others-moved");
+    let (others, _) = started(&scratch);
+    let away = scratch.path_of("one-away");
+    std::fs::rename(scratch.path_of("one"), &away).expect("move away");
+    until("a moved-away folder still lists as open", || {
+        reaches(&others)[0] == ("one".to_owned(), Reach::Missing, Coverage::Unwatched)
+    });
+    std::fs::rename(&away, scratch.path_of("one")).expect("move back");
+    until("a folder moved back never listed as open", || {
+        reaches(&others)[0] == ("one".to_owned(), Reach::Open, Coverage::Files)
+    });
+}
+
+/// A listing read again that changed nothing keeps the folders holding the
+/// worktrees watched.
+#[test]
+fn moved_after_relist() {
+    let scratch = three_trees("others-moved-relist");
+    let (others, _) = started(&scratch);
+    let refreshes = others.refreshes();
+    std::fs::create_dir(scratch.path_of(".git/worktrees/empty")).expect("mkdir");
+    until("an empty folder in worktrees read nothing again", || {
+        others.refreshes() > refreshes
+    });
+    let away = scratch.path_of("one-away");
+    std::fs::rename(scratch.path_of("one"), &away).expect("move away");
+    until(
+        "a folder moved away after a relist still lists as open",
+        || reaches(&others)[0] == ("one".to_owned(), Reach::Missing, Coverage::Unwatched),
+    );
+}
+
+/// Entries written, renamed and removed beside the worktrees, in the folder
+/// that holds them, read nothing again, arm nothing and wake nothing.
+#[test]
+fn holder_noise() {
+    let scratch = three_trees("others-holder-noise");
+    let (others, woken) = started(&scratch);
+    std::thread::sleep(IDLE);
+    let counts = || {
+        (
+            others.refreshes(),
+            others.arms(),
+            woken.load(Ordering::SeqCst),
+        )
+    };
+    let before = counts();
+    std::fs::create_dir(scratch.path_of("sibling")).expect("mkdir");
+    std::fs::write(scratch.path_of("sibling/file.txt"), "x\n").expect("write in sibling");
+    std::fs::rename(scratch.path_of("sibling"), scratch.path_of("renamed")).expect("rename");
+    std::fs::write(scratch.path_of("loose.txt"), "x\n").expect("write loose");
+    std::fs::rename(scratch.path_of("loose.txt"), scratch.path_of("moved.txt"))
+        .expect("rename loose");
+    std::fs::remove_file(scratch.path_of("moved.txt")).expect("remove");
+    std::fs::remove_dir_all(scratch.path_of("renamed")).expect("remove dir");
+    std::thread::sleep(IDLE);
+    assert_eq!(
+        counts(),
+        before,
+        "(refreshes, arms, wakes) moved for siblings"
+    );
+}
+
+/// Whether permissions stop this process reading, which they do not for root.
+#[cfg(unix)]
+fn modes_bite(path: &std::path::Path) -> bool {
+    std::fs::read_dir(path).is_err()
+}
+
+#[cfg(unix)]
+fn set_mode(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+}
+
+/// A tree folder, or a `gitdir` file, that cannot be read lists the worktree
+/// as unreadable and unwatched; the second under its git dir, the only name
+/// left for it.
+#[cfg(unix)]
+#[test]
+fn unreadable_listed() {
+    let scratch = three_trees("others-unreadable");
+    let tree = scratch.path_of("one");
+    let gitdir = scratch.path_of(".git/worktrees/two/gitdir");
+    set_mode(&tree, 0o000);
+    set_mode(&gitdir, 0o000);
+    if !modes_bite(&tree) {
+        set_mode(&tree, 0o755);
+        set_mode(&gitdir, 0o644);
+        return;
+    }
+    let (others, _) = started(&scratch);
+    let mut listed = reaches(&others);
+    // The second is named by its git dir, which sorts apart from the trees.
+    listed.sort_by(|a, b| a.0.cmp(&b.0));
+    set_mode(&tree, 0o755);
+    set_mode(&gitdir, 0o644);
+    assert_eq!(
+        listed,
+        [
+            ("one".to_owned(), Reach::Unreadable, Coverage::Unwatched),
+            ("two".to_owned(), Reach::Unreadable, Coverage::Unwatched),
+        ]
+    );
+}
+
+/// A pane in a linked worktree whose `gitdir` file cannot be read does not
+/// list itself among the others.
+#[cfg(unix)]
+#[test]
+fn own_unreadable() {
+    let scratch = three_trees("others-own");
+    let worktree = vigia_core::Worktree::discover(scratch.path_of("one")).expect("discover");
+    let gitdir = scratch.path_of(".git/worktrees/one/gitdir");
+    set_mode(&gitdir, 0o000);
+    let others = Others::start(worktree.workdir(), worktree.common_dir(), |_| false, || {});
+    until("the linked worktree never armed", || others.arms() > 0);
+    let names: Vec<String> = others.list().iter().map(name).collect();
+    set_mode(&gitdir, 0o644);
+    assert_eq!(names.len(), 2, "the pane listed itself: {names:?}");
+    assert!(names.contains(&"two".to_owned()), "{names:?}");
+}
+
+/// Each worktree keeps its own activity, and two written in one step both rise.
+#[test]
+fn row_activity() {
+    let scratch = three_trees("others-rows");
+    let (others, woken) = started(&scratch);
+    let listed = others.list();
+    assert_eq!(
+        others.activity(&listed[0], Instant::now()).last,
+        None,
+        "a quiet row was written"
+    );
+    let before = woken.load(Ordering::SeqCst);
+    std::fs::write(scratch.path_of("one/a.txt"), "y\n").expect("write one");
+    std::fs::write(scratch.path_of("two/a.txt"), "y\n").expect("write two");
+    assert!(woke(&woken, before), "the writes did not wake the pane");
+    until("the second worktree's row never rose", || {
+        let now = Instant::now();
+        listed.iter().all(|other| {
+            let activity = others.activity(other, now);
+            activity.last.is_some() && activity.cells.iter().any(|&cell| cell > 0)
+        })
+    });
 }
