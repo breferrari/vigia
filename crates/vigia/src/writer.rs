@@ -1063,10 +1063,12 @@ mod tests {
         );
         let mut sink = writer.sink();
         let upload = three_chunks(9);
-        let first = upload.ends[0];
+        // Into the second chunk, not at its start: the writer takes a job only
+        // between chunks, so at a boundary the delete could close after the first.
+        let into_second = upload.ends[0] + 2;
         sink.upload(upload).expect("upload");
-        out.room.store(first, Ordering::Release);
-        taken_len(&out, first);
+        out.room.store(into_second, Ordering::Release);
+        taken_len(&out, into_second);
         sink.delete(9, b"<delete>".to_vec()).expect("delete");
         std::thread::sleep(Duration::from_millis(20));
         out.room.store(usize::MAX, Ordering::Release);
