@@ -433,14 +433,19 @@ fn watch_listing(shared: &Mutex<Shared>, folder: &Path) {
             );
         }
     }
-    let mut shared = lock(shared);
-    let Shared { list, listed, .. } = &mut *shared;
-    let Some(list) = list.as_mut() else {
+    // Changed outside the lock and put back: the arming thread alone uses it.
+    let (list, old) = {
+        let mut shared = lock(shared);
+        (shared.list.take(), std::mem::take(&mut shared.listed))
+    };
+    let Some(mut list) = list else {
         return;
     };
-    let failed = rewatch(list, std::mem::take(listed), &wanted);
+    let failed = rewatch(&mut list, old, &wanted);
     wanted.retain(|path| !failed.contains(path));
-    *listed = wanted;
+    let mut shared = lock(shared);
+    shared.list = Some(list);
+    shared.listed = wanted;
 }
 
 /// Unwatch `old` and watch `wanted` without recursion, in one batch, and
@@ -540,18 +545,24 @@ fn arm(
         });
     }
     others.sort_by(|a, b| a.key.cmp(&b.key));
+    // Changed outside the lock and put back, as in `watch_listing`.
+    let (list, old) = {
+        let mut shared = lock(shared);
+        (shared.list.take(), std::mem::take(&mut shared.held))
+    };
+    let mut held: Vec<PathBuf> = holders
+        .into_iter()
+        .filter(|holder| holder.is_dir())
+        .collect();
+    let list = list.map(|mut list| {
+        let failed = rewatch(&mut list, old, &held);
+        held.retain(|holder| !failed.contains(holder));
+        list
+    });
     {
         let mut shared = lock(shared);
-        let Shared { list, held, .. } = &mut *shared;
-        if let Some(list) = list.as_mut() {
-            let mut kept_holders: Vec<PathBuf> = holders
-                .into_iter()
-                .filter(|holder| holder.is_dir())
-                .collect();
-            let failed = rewatch(list, std::mem::take(held), &kept_holders);
-            kept_holders.retain(|holder| !failed.contains(holder));
-            *held = kept_holders;
-        }
+        shared.list = list;
+        shared.held = held;
         *lock(&shared.beside) = beside;
         shared.rows = kept;
         shared.watches = watches;
