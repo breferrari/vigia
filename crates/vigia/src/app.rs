@@ -267,6 +267,10 @@ pub struct App {
     ),
     /// The changed files of the worktree under the menu's cursor.
     worktree_files: Option<std::sync::Arc<vigia_core::Files>>,
+    /// The worktree rows folded into the menu's last line.
+    worktree_folded: Vec<crate::worktrees::MenuRow>,
+    /// Whether the reader opened the folded line since the menu opened.
+    worktree_unfolded: bool,
     /// The places it draws, walked by the shell because history is a repository
     /// question. Kept here so one frame's rows and the caret over them are one
     /// answer.
@@ -359,6 +363,8 @@ impl Default for App {
             listable: false,
             worktree_rows: (std::sync::Arc::new([]), std::time::Instant::now()),
             worktree_files: None,
+            worktree_folded: Vec::new(),
+            worktree_unfolded: false,
             positions_rows: 0,
             places: Places::default(),
             caret_owed: false,
@@ -770,6 +776,7 @@ impl App {
                 rows: std::sync::Arc::clone(&self.worktree_rows.0),
                 now: self.worktree_rows.1,
                 files: self.worktree_files.clone(),
+                folded: self.worktree_folded.len(),
             }),
             frame: self.frames.percentile(0.99),
             memory: self.memory,
@@ -892,7 +899,7 @@ impl App {
             .as_deref()
             .filter(|files| Some(files.key.as_path()) == self.worktree_at())
             .map_or(0, |files| files.rows.len() + usize::from(files.more > 0));
-        self.worktrees.map(|_| (self.worktree_rows.0.len(), files))
+        self.worktrees.map(|_| (self.worktree_stops(), files))
     }
 
     /// The changed files of the worktree under the menu's cursor.
@@ -909,13 +916,47 @@ impl App {
         rows: Vec<crate::worktrees::MenuRow>,
         now: std::time::Instant,
     ) {
-        if let Some(caret) = self.worktrees.as_mut() {
-            let held = self.worktree_rows.0.get(caret.at).map(|row| &row.key);
-            caret.at = held
-                .and_then(|held| rows.iter().position(|row| &row.key == held))
-                .unwrap_or_else(|| caret.at.min(rows.len().saturating_sub(1)));
+        self.worktree_rows.1 = now;
+        self.fold_worktrees(rows);
+    }
+
+    /// The caret's stops in the worktree menu: its rows, then the folded line.
+    fn worktree_stops(&self) -> usize {
+        self.worktree_rows.0.len() + usize::from(!self.worktree_folded.is_empty())
+    }
+
+    /// Hide the rows that fold behind the last line. Once the reader opens it
+    /// they stay at the end until the menu closes. The caret's own row never
+    /// folds, and a caret whose row folds moves to the line.
+    fn fold_worktrees(&mut self, rows: Vec<crate::worktrees::MenuRow>) {
+        let now = self.worktree_rows.1;
+        let held = self
+            .worktrees
+            .and_then(|caret| self.worktree_rows.0.get(caret.at))
+            .map(|row| row.key.clone());
+        let unfolded = self.worktree_unfolded;
+        let (mut folded, mut shown): (Vec<_>, Vec<_>) = rows
+            .into_iter()
+            .partition(|row| row.folds(now) && (unfolded || Some(&row.key) != held.as_ref()));
+        if unfolded {
+            shown.append(&mut folded);
         }
-        self.worktree_rows = (rows.into(), now);
+        if let Some(caret) = self.worktrees.as_mut() {
+            caret.at = match held.and_then(|held| shown.iter().position(|row| row.key == held)) {
+                Some(at) => at,
+                None if !folded.is_empty() => shown.len(),
+                None => caret.at.min(shown.len().saturating_sub(1)),
+            };
+        }
+        self.worktree_folded = folded;
+        self.worktree_rows.0 = shown.into();
+    }
+
+    /// Every row, the folded ones after the shown.
+    fn worktree_all(&mut self) -> Vec<crate::worktrees::MenuRow> {
+        let mut rows = self.worktree_rows.0.to_vec();
+        rows.append(&mut self.worktree_folded);
+        rows
     }
 
     /// Put every overlay away, since one is up at a time.
@@ -1393,11 +1434,27 @@ impl App {
                     None => Some(positions::Caret::default()),
                     Some(_) => None,
                 };
+                if self.worktrees.is_some() {
+                    self.worktree_unfolded = false;
+                    let rows = self.worktree_all();
+                    self.fold_worktrees(rows);
+                }
             }
             Action::ToggleWorktrees | Action::CloseWorktrees => self.worktrees = None,
             Action::WorktreesMove(rows) => {
+                let stops = self.worktree_stops();
                 if let Some(caret) = self.worktrees.as_mut() {
-                    caret.at = caret.stepped(rows, self.worktree_rows.0.len());
+                    caret.at = caret.stepped(rows, stops);
+                }
+            }
+            Action::WorktreesPick => {
+                let fold = self.worktree_rows.0.len();
+                let on_fold = self.worktrees.is_some_and(|caret| caret.at == fold);
+                if on_fold && !self.worktree_folded.is_empty() {
+                    // Opened in place: the caret stays where the line was, on
+                    // the first worktree it held.
+                    self.worktree_unfolded = true;
+                    self.worktree_rows.0 = self.worktree_all().into();
                 }
             }
             Action::PositionsMove(rows) => {

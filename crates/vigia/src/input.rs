@@ -653,6 +653,7 @@ pub fn scroll_mark(action: Action, regions: Regions) -> Option<(Grabbed, isize)>
         | Action::ToggleWorktrees
         | Action::CloseWorktrees
         | Action::WorktreesMove(_)
+        | Action::WorktreesPick
         | Action::Escape
         | Action::Redraw
         | Action::Refresh
@@ -878,6 +879,8 @@ pub enum Action {
     CloseWorktrees,
     /// Move its caret by this many rows, negative for up.
     WorktreesMove(isize),
+    /// Open the line under its caret, when it is the folded line.
+    WorktreesPick,
     /// Leave the frontmost thing: the gestures sheet if one is up, and the
     /// program if none is. `Esc`.
     Escape,
@@ -940,6 +943,7 @@ impl Action {
             | Self::PositionsRow(_)
             | Self::ToggleWorktrees
             | Self::CloseWorktrees
+            | Self::WorktreesPick
             | Self::Escape
             | Self::Redraw
             | Self::Refresh
@@ -1017,6 +1021,7 @@ impl Action {
             | Self::ToggleWorktrees
             | Self::CloseWorktrees
             | Self::WorktreesMove(_)
+            | Self::WorktreesPick
             | Self::ScrollList(_) => false,
             // Dragging the list's bar moves the map and not the diff, so it
             // is `ScrollList` by another input device. Dragging the diff's
@@ -1074,7 +1079,8 @@ impl Action {
             | Self::PositionsRow(_)
             | Self::ToggleWorktrees
             | Self::CloseWorktrees
-            | Self::WorktreesMove(_) => false,
+            | Self::WorktreesMove(_)
+            | Self::WorktreesPick => false,
         }
     }
 

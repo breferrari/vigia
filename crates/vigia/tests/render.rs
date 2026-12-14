@@ -7893,6 +7893,7 @@ fn worktrees_frame(glyphs: Glyphs, width: u16) -> String {
         rows: std::sync::Arc::new([]),
         now: std::time::Instant::now(),
         files: None,
+        folded: 0,
     });
     let backend = screen_on(glyphs, width, 12, &view, &chrome);
     (0..5)
@@ -7931,6 +7932,7 @@ fn notch_keeps_header() {
                 rows: std::sync::Arc::new([]),
                 now: std::time::Instant::now(),
                 files: None,
+                folded: 0,
             });
             let before: Vec<char> = row_text(&screen(w, 12, &view, &closed), 0)
                 .chars()
@@ -8012,6 +8014,7 @@ fn sample_menu(caret: usize) -> vigia::WorktreeMenu {
             added,
             removed,
             ahead,
+            files: u32::from(added + removed > 0),
         });
     }
     vigia::WorktreeMenu {
@@ -8019,6 +8022,7 @@ fn sample_menu(caret: usize) -> vigia::WorktreeMenu {
         rows: rows.into(),
         now,
         files: None,
+        folded: 0,
     }
 }
 
@@ -8136,6 +8140,62 @@ fn worktree_rows_window() {
         text.iter()
             .any(|row| row.contains("▸ release/1.2 (locked)")),
         "the cursor's worktree is off screen:\n{}",
+        text.join("\n")
+    );
+}
+
+/// [`sample_menu`] with four quiet worktrees folded into its last line, and the
+/// caret on `caret`.
+fn folded_menu(caret: usize) -> vigia::WorktreeMenu {
+    let mut menu = sample_menu(caret);
+    menu.folded = 4;
+    menu
+}
+
+#[test]
+fn worktree_fold_wide() {
+    let view = a_list_of(3, 3, 0);
+    let mut chrome = pulsed("⣤⣶⣿⣤", true);
+    chrome.worktrees = Some(folded_menu(2));
+    let backend = screen_on(Glyphs::Braille, 110, 24, &view, &chrome);
+    let rows: Vec<String> = (0..20).map(|y| row_text(&backend, y)).collect();
+    insta::assert_snapshot!(rows.join("\n"));
+}
+
+#[test]
+fn worktree_fold_caret() {
+    // The caret stops on the folded line after the last row.
+    let view = a_list_of(3, 3, 0);
+    let mut chrome = pulsed("⣤⣶⣿⣤", true);
+    chrome.worktrees = Some(folded_menu(7));
+    let backend = screen_on(Glyphs::Braille, 110, 24, &view, &chrome);
+    let text: Vec<String> = (0..24).map(|y| row_text(&backend, y)).collect();
+    assert!(
+        text.iter()
+            .any(|row| row.contains("▸ 4 more with no changes")),
+        "the caret is not drawn on the folded line:\n{}",
+        text.join("\n")
+    );
+    assert!(
+        text.iter()
+            .any(|row| row.contains("↑↓ move · space open · esc close")),
+        "the edge does not say space opens the folded line:\n{}",
+        text.join("\n")
+    );
+}
+
+#[test]
+fn worktree_fold_scrolled() {
+    // On a short pane the caret on the folded line scrolls it into view.
+    let view = a_list_of(3, 3, 0);
+    let mut chrome = pulsed("⣤⣶⣿⣤", true);
+    chrome.worktrees = Some(folded_menu(7));
+    let backend = screen_on(Glyphs::Braille, 110, 12, &view, &chrome);
+    let text: Vec<String> = (0..12).map(|y| row_text(&backend, y)).collect();
+    assert!(
+        text.iter()
+            .any(|row| row.contains("4 more with no changes")),
+        "the folded line under the caret was scrolled away:\n{}",
         text.join("\n")
     );
 }

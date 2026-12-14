@@ -1674,3 +1674,154 @@ fn files_shape() {
         );
     });
 }
+
+#[test]
+fn worktrees_fold() {
+    // Worktrees with nothing changed fold into one line that opens in place.
+    use std::path::PathBuf;
+    use std::time::Instant;
+    let now = Instant::now();
+    let row = |name: &str, tally: Option<(u32, u32, u32, u32)>, last: Option<Instant>| {
+        vigia::worktrees::MenuRow {
+            key: PathBuf::from(name),
+            name: name.to_owned(),
+            reason: None,
+            sessions: Vec::new(),
+            activity: Some(vigia_core::Activity {
+                cells: [0; 8],
+                last,
+            }),
+            tally: tally.map(|(added, removed, ahead, files)| vigia_core::Tally {
+                added,
+                removed,
+                ahead,
+                files,
+            }),
+            own: name == "main",
+        }
+    };
+    let rows = |c_last: Option<Instant>| {
+        vec![
+            row("main", Some((0, 0, 0, 0)), None),
+            row("a", Some((1, 0, 0, 1)), None),
+            row("b", Some((0, 0, 0, 0)), None),
+            row("c", Some((0, 0, 0, 0)), c_last),
+            row("d", None, None),
+            row("e", Some((0, 0, 2, 0)), None),
+            // A binary file changes no lines and is still a change.
+            row("f", Some((0, 0, 0, 1)), None),
+            vigia::worktrees::MenuRow {
+                sessions: vec!["agent".to_owned()],
+                ..row("g", Some((0, 0, 0, 0)), None)
+            },
+        ]
+    };
+    let mut pane = Pane::open("menu-worktrees-fold");
+    pane.with(|app, frame, _, _| {
+        app.set_listable(true);
+        app.set_worktree_rows(rows(None), now);
+        apply(app, frame, area(), Action::ToggleWorktrees);
+        let shown = |app: &App| {
+            let menu = chrome(app).worktrees.expect("the menu is open");
+            let names: Vec<String> = menu.rows.iter().map(|row| row.name.clone()).collect();
+            (names.join(" "), menu.folded, menu.caret.at)
+        };
+        assert_eq!(
+            shown(app),
+            ("main a d e f g".into(), 2, 0),
+            "the quiet worktrees did not fold"
+        );
+
+        apply(app, frame, area(), Action::WorktreesMove(9));
+        assert_eq!(shown(app).2, 6, "the caret did not stop on the folded line");
+        assert_eq!(app.worktree_at(), None, "the folded line named a worktree");
+
+        apply(app, frame, area(), Action::WorktreesPick);
+        assert_eq!(
+            shown(app),
+            ("main a d e f g b c".into(), 0, 6),
+            "the folded line did not open in place with the caret on its first row"
+        );
+        app.set_worktree_rows(rows(None), now);
+        assert_eq!(
+            shown(app),
+            ("main a d e f g b c".into(), 0, 6),
+            "the opened rows moved on the next read"
+        );
+
+        apply(app, frame, area(), Action::ToggleWorktrees);
+        apply(app, frame, area(), Action::ToggleWorktrees);
+        assert_eq!(shown(app).1, 2, "the menu did not fold again when reopened");
+
+        app.set_worktree_rows(rows(Some(now)), now);
+        assert_eq!(
+            shown(app),
+            ("main a c d e f g".into(), 1, 0),
+            "a folded worktree being written did not unfold"
+        );
+
+        apply(app, frame, area(), Action::WorktreesMove(2));
+        app.set_worktree_rows(rows(None), now);
+        assert_eq!(
+            app.worktree_at(),
+            Some(std::path::Path::new("c")),
+            "the row under the caret folded"
+        );
+    });
+}
+
+#[test]
+fn fold_caret_held() {
+    // The row under the caret does not fold, and a caret on the folded line
+    // stays on it when the rows above change.
+    use std::path::PathBuf;
+    use std::time::Instant;
+    let now = Instant::now();
+    let row = |name: &str, added: u32| vigia::worktrees::MenuRow {
+        key: PathBuf::from(name),
+        name: name.to_owned(),
+        reason: None,
+        sessions: Vec::new(),
+        activity: None,
+        tally: Some(vigia_core::Tally {
+            added,
+            removed: 0,
+            ahead: 0,
+            files: u32::from(added > 0),
+        }),
+        own: name == "main",
+    };
+    let mut pane = Pane::open("menu-fold-caret-held");
+    pane.with(|app, frame, _, _| {
+        app.set_listable(true);
+        app.set_worktree_rows(vec![row("main", 0), row("a", 1), row("b", 0)], now);
+        apply(app, frame, area(), Action::ToggleWorktrees);
+        apply(app, frame, area(), Action::WorktreesMove(1));
+        let at = |app: &App| chrome(app).worktrees.expect("the menu is open").caret.at;
+        assert_eq!(at(app), 1, "the caret is not on `a`");
+
+        app.set_worktree_rows(vec![row("main", 0), row("a", 0), row("b", 0)], now);
+        assert_eq!(at(app), 1, "the caret left `a`");
+        assert_eq!(
+            app.worktree_rows(),
+            Some((3, 0)),
+            "the row under the caret folded"
+        );
+
+        apply(app, frame, area(), Action::WorktreesMove(1));
+        app.set_worktree_rows(
+            vec![row("main", 0), row("0", 3), row("a", 0), row("b", 0)],
+            now,
+        );
+        assert_eq!(
+            at(app),
+            2,
+            "the caret left the folded line when a row came above it"
+        );
+        assert_eq!(
+            app.worktree_at(),
+            None,
+            "the caret is not on the folded line"
+        );
+    });
+}

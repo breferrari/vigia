@@ -865,8 +865,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                             PositionsRoute::Through => {}
                         }
                     }
-                    // The worktree menu takes the history list's route. A pick opens
-                    // nothing.
+                    // The worktree menu takes the history list's route.
                     shell.sync_others();
                     if shell.app.worktrees_open() {
                         match positions_route(&event, regions.worktrees) {
@@ -882,9 +881,11 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                                 shell.apply_menu(Action::CloseWorktrees, &mut frame, &worktree);
                                 continue;
                             }
-                            PositionsRoute::Pick
-                            | PositionsRoute::Row(_)
-                            | PositionsRoute::Inert => continue,
+                            PositionsRoute::Pick => {
+                                shell.apply_menu(Action::WorktreesPick, &mut frame, &worktree);
+                                continue;
+                            }
+                            PositionsRoute::Row(_) | PositionsRoute::Inert => continue,
                             PositionsRoute::Through => {}
                         }
                     }
@@ -1668,6 +1669,7 @@ impl Shell {
             added: run.added,
             removed: run.removed,
             ahead: 0,
+            files: u32::try_from(self.screen.files).unwrap_or(u32::MAX),
         });
         let mut rows = self
             .menu_read

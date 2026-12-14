@@ -112,6 +112,8 @@ pub struct Tally {
     /// Commits on its `HEAD` and not on the pane's own, up to one past
     /// [`AHEAD_CAP`]. Zero with no common ancestor.
     pub ahead: u32,
+    /// Files with an unstaged change, lines or not.
+    pub files: u32,
 }
 
 /// The most files [`Files::rows`] holds.
@@ -1045,6 +1047,7 @@ impl Counting {
             ..crate::ChangeOptions::default()
         };
         for change in opened.changes_with(options).ok()?.flatten() {
+            tally.files = tally.files.saturating_add(1);
             let measured = opened.measure(&change);
             if list {
                 let churn = measured

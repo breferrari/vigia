@@ -751,6 +751,7 @@ fn tag(action: Action) -> usize {
         Action::ToggleWorktrees => 121,
         Action::CloseWorktrees => 122,
         Action::WorktreesMove(_) => 123,
+        Action::WorktreesPick => 124,
         Action::ToggleSheet => 11,
         Action::CloseSheet => 12,
         Action::ListTo(_) => 13,
