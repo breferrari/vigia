@@ -114,6 +114,8 @@ struct Listing {
     /// The folders holding the worktrees, which `list` watches. Kept apart from
     /// `listed` because a relist replaces that without an arm.
     held: Vec<PathBuf>,
+    /// The arming thread's own requests.
+    requests: Sender<Asked>,
 }
 
 impl Listing {
@@ -129,6 +131,9 @@ impl Listing {
             .chain(wanted.iter().map(notify::PathOp::watch_non_recursive))
             .collect();
         let failed = change_paths(list, ops);
+        // A watch is down while it is changed, and FSEvents drops every event
+        // while it restarts: a worktree made then is found by a refresh.
+        let _ = self.requests.send(Asked::Refresh);
         wanted.retain(|path| !failed.contains(path));
         wanted
     }
@@ -182,6 +187,7 @@ impl Others {
             list: list_watch(common_dir, beside, requests.clone()),
             listed: Vec::new(),
             held: Vec::new(),
+            requests: requests.clone(),
         };
         let armer = {
             let shared = Arc::clone(&shared);
@@ -1037,7 +1043,8 @@ mod tests {
         );
     }
 
-    /// A worktree folder made while the listing re-arms is listed or reported.
+    /// A worktree folder made while the listing re-arms is listed, or a request
+    /// follows that reads the listing again.
     #[test]
     fn rewatch_blind_window() {
         use std::time::Duration;
@@ -1048,9 +1055,10 @@ mod tests {
         std::fs::create_dir_all(&folder).expect("mkdir");
         let (requests, asked) = mpsc::channel();
         let mut listing = Listing {
-            list: list_watch(&common, Arc::new(Mutex::new(Vec::new())), requests),
+            list: list_watch(&common, Arc::new(Mutex::new(Vec::new())), requests.clone()),
             listed: Vec::new(),
             held: Vec::new(),
+            requests,
         };
         watch_listing(&mut listing, &folder);
         std::thread::sleep(Duration::from_millis(300));
