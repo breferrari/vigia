@@ -381,12 +381,7 @@ impl Source {
             Self::File(path) => Some(path.clone()),
             Self::Blob { git_dir, id, store } => {
                 let repo = crate::git::open(git_dir).ok()?;
-                let bytes = repo
-                    .find_object(*id)
-                    .ok()?
-                    .try_into_blob()
-                    .ok()?
-                    .take_data();
+                let bytes = crate::git::blob_bytes(&repo, *id)?;
                 lfs_oid(&bytes).map(|oid| lfs_object(store, oid))
             }
         }
@@ -399,12 +394,7 @@ impl Source {
             Self::Blob { git_dir, id, store } => {
                 // Opened per read, so the worker keeps no repository handle of its own.
                 let repo = crate::git::open(git_dir).ok()?;
-                let bytes = repo
-                    .find_object(*id)
-                    .ok()?
-                    .try_into_blob()
-                    .ok()?
-                    .take_data();
+                let bytes = crate::git::blob_bytes(&repo, *id)?;
                 match lfs_oid(&bytes) {
                     Some(oid) => read_file(&lfs_object(store, oid)),
                     None => Some(bytes),

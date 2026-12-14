@@ -31,7 +31,6 @@ mod change;
 mod emphasis;
 mod error;
 mod filewatch;
-mod filter;
 mod frame;
 mod git;
 mod hidden;

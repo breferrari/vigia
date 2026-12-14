@@ -321,9 +321,9 @@ impl<'repo> Watcher<'repo> {
         // Everything that reads the repository happens before the watch is armed, so
         // the watcher never observes its own construction.
         // Stated before the stack reads them, so a write in between is seen.
-        let rule_files = rule_files_of(repo);
+        let rule_files = crate::git::rule_files_of(repo);
         let rule_prints = prints_of(&rule_files);
-        let excludes = excludes_of(repo)?;
+        let excludes = crate::git::excludes_of(repo)?;
 
         let roots = roots_of(workdir);
         // A linked worktree's common dir comes back as `<git dir>/../..`, which would
@@ -762,7 +762,7 @@ impl<'repo> Watcher<'repo> {
             return;
         }
         if self.repo.reload().is_ok() {
-            self.rule_files = rule_files_of(&self.repo);
+            self.rule_files = crate::git::rule_files_of(&self.repo);
             self.stack_stale = true;
             self.loaded_config = now;
             self.reload_due = false;
@@ -790,7 +790,7 @@ impl<'repo> Watcher<'repo> {
             self.stack_stale = true;
         }
         if self.stack_stale
-            && let Ok(excludes) = excludes_of(&self.repo)
+            && let Ok(excludes) = crate::git::excludes_of(&self.repo)
         {
             self.excludes = excludes;
             self.stack_stale = false;
@@ -812,46 +812,11 @@ impl<'repo> Watcher<'repo> {
 /// decides whether an idle pane wakes: a burst that holds the edit ticks anyway.
 const RULES_EVERY: Duration = Duration::from_millis(100);
 
-/// `info/exclude` in the common dir, and the file `core.excludesFile` names or,
-/// unset, the default gix falls back to.
-pub(crate) fn rule_files_of(repo: &gix::Repository) -> [Option<PathBuf>; 2] {
-    let excludes_file = repo
-        .config_snapshot()
-        .trusted_path("core.excludesFile")
-        .ok()
-        .flatten()
-        .or_else(|| {
-            std::env::var_os("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                .or_else(|| gix::path::env::home_dir().map(|home| home.join(".config")))
-                .map(|config| config.join("git").join("ignore"))
-        });
-    [
-        Some(repo.common_dir().join("info").join("exclude")),
-        excludes_file,
-    ]
-}
-
 fn prints_of(files: &[Option<PathBuf>; 2]) -> [Option<Fingerprint>; 2] {
     // Followed, as gix follows it when it reads the file.
     files
         .each_ref()
         .map(|file| file.as_deref().and_then(followed_print))
-}
-
-/// The ignore rules the repository's config and index name, detached from it.
-pub(crate) fn excludes_of(repo: &gix::Repository) -> Result<gix::worktree::Stack> {
-    let index = repo
-        .index_or_empty()
-        .map_err(|e| Error::Watch(Box::new(e)))?;
-    Ok(repo
-        .excludes(
-            &index,
-            None,
-            gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped,
-        )
-        .map_err(|e| Error::Watch(Box::new(e)))?
-        .detach())
 }
 
 /// The worktree's own index, and what it held when an event was last judged.

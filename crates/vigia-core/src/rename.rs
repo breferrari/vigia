@@ -135,7 +135,7 @@ impl Rest {
         let blobs = repo.map_or_else(Vec::new, |repo| {
             self.blobs
                 .iter()
-                .filter_map(|&id| Some((id, repo.find_header(id).ok()?.size())))
+                .filter_map(|&id| Some((id, crate::git::object_size(&repo, id)?)))
                 .collect()
         });
         let pointers = self
