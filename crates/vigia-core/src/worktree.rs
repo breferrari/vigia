@@ -3781,11 +3781,11 @@ mod reading {
         // day the three identical `map_err` calls in either half became one helper,
         // which changes nothing about where a failure sends the reader.
         assert!(
-            position.contains("Error::Standing"),
+            position.contains("map_err(Error::Standing"),
             "nothing before the parent brings a reader home, so a commit that              cannot be read leaves them standing at it:{position}"
         );
         assert!(
-            comparison.contains("Error::Comparison"),
+            comparison.contains("map_err(Error::Comparison"),
             "nothing past the commit reads as the comparison, so this gate has              lost the half it is about:{comparison}"
         );
         assert!(
