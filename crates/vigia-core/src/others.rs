@@ -521,8 +521,17 @@ fn reach_of(tree: &Path) -> Reach {
     }
 }
 
+/// `path` resolved, or for a folder that is gone its parent resolved and its
+/// name joined, so a worktree's key keeps one spelling: Windows resolves to a
+/// `\\?\` path, which sorts apart from git's `C:/` one.
 fn canonical(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    path.canonicalize()
+        .ok()
+        .or_else(|| {
+            let name = path.file_name()?;
+            Some(path.parent()?.canonicalize().ok()?.join(name))
+        })
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 /// The newest of the worktree's index, `HEAD` and `logs/HEAD`.
@@ -772,6 +781,22 @@ impl Judge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder that is gone keeps the spelling it had while it was there.
+    #[cfg(unix)]
+    #[test]
+    fn canonical_gone() {
+        let base = std::env::temp_dir().join(format!("vigia-canonical-{}", std::process::id()));
+        let real = base.join("real");
+        std::fs::create_dir_all(&real).expect("mkdir");
+        let link = base.join("link");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&real, &link).expect("symlink");
+        let gone = canonical(&link.join("gone"));
+        let want = real.canonicalize().expect("real").join("gone");
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(gone, want);
+    }
 
     #[test]
     fn lists_paths() {
