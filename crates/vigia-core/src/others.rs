@@ -151,7 +151,7 @@ pub struct Others {
 }
 
 /// How many of the listing watcher's events [`Heard`] keeps.
-const HEARD_CAP: usize = 32;
+const HEARD_CAP: usize = 4000;
 
 /// The listing watcher's last events and failed watches, for a test that fails
 /// to say what the watcher saw. Its own lock: a frame never reads it.
@@ -200,12 +200,17 @@ impl Listing {
         let Some(list) = self.list.as_mut() else {
             return Vec::new();
         };
-        let ops = old
+        let ops: Vec<notify::PathOp> = old
             .into_iter()
             .map(notify::PathOp::unwatch)
             .chain(wanted.iter().map(notify::PathOp::watch_non_recursive))
             .collect();
+        let asked: Vec<String> = ops_debug(&ops);
         let failed = change_paths(list, ops);
+        self.heard.push(Err(format!(
+            "[DEBUG-953] rewatch ops={asked:?} failed={failed:?} exists={}",
+            wanted.first().is_some_and(|path| path.is_dir())
+        )));
         for path in &failed {
             self.heard
                 .push(Err(format!("watch failed {}", path.display())));
@@ -1829,4 +1834,14 @@ mod tests {
         assert_eq!(watch.targets, vec![base], "a failed target was kept");
         assert_eq!(watch.units, 1);
     }
+}
+
+fn ops_debug(ops: &[notify::PathOp]) -> Vec<String> {
+    ops.iter()
+        .map(|op| match op {
+            notify::PathOp::Watch(path, _) => format!("+{}", path.display()),
+            notify::PathOp::Unwatch(path) => format!("-{}", path.display()),
+            _ => "?".to_owned(),
+        })
+        .collect()
 }
