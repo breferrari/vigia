@@ -1265,5 +1265,15 @@ fn cleanup_row() {
             "an arrow changed something on the cleanup row"
         );
         assert_eq!(app.menu_row(), Some(vigia::menu::Row::Cleanup));
+        assert!(!app.take_cleanup(), "an arrow asked for a cleanup");
+        // A click below the rows lands on no row and leaves the caret where it is.
+        apply(app, frame, area(), Action::MenuRow(u16::MAX));
+        assert!(!app.take_cleanup(), "a click on no row asked for a cleanup");
+        apply(app, frame, area(), Action::MenuFlip);
+        assert!(
+            app.take_cleanup(),
+            "Space on the row did not ask for a cleanup"
+        );
+        assert!(!app.take_cleanup(), "one press asked for two cleanups");
     });
 }

@@ -214,17 +214,13 @@ pub fn rows(tab: usize) -> &'static [Row] {
     TABS.get(tab).map_or(&[], |(_, rows)| rows)
 }
 
-/// The cleanup row's value: how many lines go, or `none`.
-fn lines(count: usize) -> Cow<'static, str> {
+/// `count` lines, in words.
+pub(crate) fn lines(count: usize) -> Cow<'static, str> {
     match count {
-        0 => NONE.into(),
         1 => "1 line".into(),
         n => format!("{n} lines").into(),
     }
 }
-
-/// What the cleanup row's value spells when nothing would go.
-pub const NONE: &str = "none";
 
 /// What the reset row spells.
 pub const RESET: &str = "Reset to defaults";
@@ -288,7 +284,15 @@ impl Row {
                 settings.updates,
                 settings.updates_env,
             )),
-            Self::Cleanup => Some((lines(settings.unused), settings.unused > 0, false)),
+            Self::Cleanup => Some((
+                if settings.unused == 0 {
+                    "none".into()
+                } else {
+                    lines(settings.unused)
+                },
+                settings.unused > 0,
+                false,
+            )),
             Self::Reset => None,
         }
     }

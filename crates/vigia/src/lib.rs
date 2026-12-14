@@ -2039,10 +2039,7 @@ impl Shell {
         if !wanted.is_empty() {
             self.save(&wanted, append);
         }
-        // An act, like reset: the arrows reach the row and do nothing.
-        if matches!(action, Action::MenuFlip | Action::MenuRow(_))
-            && self.app.menu_row() == Some(menu::Row::Cleanup)
-        {
+        if self.app.take_cleanup() {
             self.clean_config();
         }
         let after = self.app.settings();
@@ -2059,12 +2056,14 @@ impl Shell {
     }
 
     /// Count the lines of the reader's file this version does not use, for the
-    /// cleanup row. A file that is missing or will not read has none.
+    /// cleanup row. A file that is missing, will not read or does not parse has
+    /// none, since the cleanup would refuse it.
     fn count_unused(&mut self) {
         let unused = self
             .config_path
             .as_ref()
             .and_then(|path| std::fs::read_to_string(path).ok())
+            .filter(|source| config::parse(source).is_ok())
             .map_or(0, |source| config::unused(&source));
         self.app.set_unused(unused);
     }
@@ -2072,25 +2071,27 @@ impl Shell {
     /// Remove the lines of the reader's file this version does not use, and say
     /// how many went.
     fn clean_config(&mut self) {
-        let removed = self
-            .config_path
-            .as_ref()
-            .map_or(Ok(0), |path| config::remove_unused(path));
+        let removed = match &self.config_path {
+            Some(path) => self.file.clean(path),
+            None => Ok(0),
+        };
         match removed {
-            Ok(0) => self.say("nothing to remove".to_owned(), Voice::Said, Instant::now()),
-            Ok(1) => self.say(
-                "removed 1 line from config".to_owned(),
-                Voice::Said,
-                Instant::now(),
-            ),
-            Ok(n) => self.say(
-                format!("removed {n} lines from config"),
-                Voice::Said,
-                Instant::now(),
-            ),
-            Err(why) => self.app.warn(format!("not saved: {why}")),
+            Ok(removed) => {
+                let said = if removed == 0 {
+                    "nothing to remove".to_owned()
+                } else {
+                    format!("removed {} from config", menu::lines(removed))
+                };
+                self.say(said, Voice::Said, Instant::now());
+                self.app.set_unused(0);
+            }
+            Err(alert) => {
+                if let Some(alert) = alert {
+                    self.app.warn(alert);
+                }
+                self.count_unused();
+            }
         }
-        self.count_unused();
     }
 
     /// Write `wanted` into the reader's own file, on the change rather than on exit:

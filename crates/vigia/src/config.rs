@@ -534,21 +534,29 @@ fn landing(path: &Path) -> PathBuf {
 /// The directory cannot be made, the file cannot be read or no longer parses, or
 /// the write cannot land.
 pub fn write_keys(path: &Path, wanted: &[(&str, &str)], append: bool) -> Result<(), ConfigError> {
-    let refuse = |why: std::io::Error| ConfigError::Unwritable {
-        path: path.to_owned(),
-        why: why.to_string(),
-    };
-    let source = match std::fs::read_to_string(path) {
-        Ok(source) => source,
-        Err(why) if why.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(why) => return Err(refuse(why)),
-    };
-    parse(&source)?;
+    let source = read_fresh(path)?;
     let out = rewrite(&source, wanted, append);
     if out == source {
         return Ok(());
     }
     land(path, out)
+}
+
+/// The file at `path` as it is now, empty when it is missing, refused when it no
+/// longer parses.
+fn read_fresh(path: &Path) -> Result<String, ConfigError> {
+    let source = match std::fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(why) => {
+            return Err(ConfigError::Unwritable {
+                path: path.to_owned(),
+                why: why.to_string(),
+            });
+        }
+    };
+    parse(&source)?;
+    Ok(source)
 }
 
 /// Whether the line `raw` is one this version does not use: a key it does not
@@ -562,10 +570,14 @@ fn unused_line(raw: &str) -> bool {
         return false;
     };
     let (key, value) = (key.trim(), value_of(value));
+    if value.is_empty() {
+        return false;
+    }
     match key {
-        // Any `update` word is read, as off, so removing one would turn the check on.
-        "hide" | "update" => false,
         "pictures" => !PICTURES.contains(&value),
+        // Every other valued key reads any word: `update` reads one it lacks as
+        // off, so removing it would turn the check on.
+        _ if VALUES.contains(&key) => false,
         _ if KEYS.contains(&key) => !matches!(value, "on" | "off"),
         _ => true,
     }
@@ -582,16 +594,11 @@ pub fn unused(source: &str) -> usize {
 /// comments and blank lines included, is kept byte for byte.
 #[must_use]
 pub fn without_unused(source: &str) -> String {
-    let mark = source.starts_with('\u{FEFF}');
-    let body = if mark {
-        &source['\u{FEFF}'.len_utf8()..]
-    } else {
-        source
-    };
+    let (mark, body) = source
+        .strip_prefix('\u{FEFF}')
+        .map_or(("", source), |body| ("\u{FEFF}", body));
     let mut out = String::with_capacity(source.len());
-    if mark {
-        out.push('\u{FEFF}');
-    }
+    out.push_str(mark);
     for piece in body.split_inclusive('\n') {
         if !unused_line(piece) {
             out.push_str(piece);
@@ -608,17 +615,7 @@ pub fn without_unused(source: &str) -> String {
 /// As [`write_keys`]: the file cannot be read or no longer parses, or the write
 /// cannot land.
 pub fn remove_unused(path: &Path) -> Result<usize, ConfigError> {
-    let source = match std::fs::read_to_string(path) {
-        Ok(source) => source,
-        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(why) => {
-            return Err(ConfigError::Unwritable {
-                path: path.to_owned(),
-                why: why.to_string(),
-            });
-        }
-    };
-    parse(&source)?;
+    let source = read_fresh(path)?;
     let removed = unused(&source);
     if removed > 0 {
         land(path, without_unused(&source))?;
@@ -761,6 +758,18 @@ impl Watched {
             }
         }
         alert(&mut self.said, result)
+    }
+
+    /// Remove the unused lines of `path`, as [`remove_unused`] does: how many went,
+    /// or the alert [`alert`] decides.
+    pub fn clean(&mut self, path: &Path) -> Result<usize, Option<String>> {
+        match remove_unused(path) {
+            Ok(removed) => {
+                self.said.clear();
+                Ok(removed)
+            }
+            Err(why) => Err(alert(&mut self.said, Err(why))),
+        }
     }
 
     /// Write `wanted` into `path`, as [`write_keys`] does. A file the write makes

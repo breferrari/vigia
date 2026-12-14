@@ -4516,20 +4516,13 @@ impl Painter<'_> {
         let Some((word, on, held)) = value else {
             return;
         };
-        let ink = if held {
-            self.theme.chrome_dim
-        } else if matches!(row, menu::Row::Protocol) {
-            self.theme.chrome
-        } else if matches!(row, menu::Row::Cleanup) {
-            if on {
-                self.theme.chrome
-            } else {
-                self.theme.chrome_dim
-            }
-        } else if on {
-            self.theme.added
-        } else {
-            self.theme.removed
+        let ink = match row {
+            _ if held => self.theme.chrome_dim,
+            menu::Row::Protocol => self.theme.chrome,
+            menu::Row::Cleanup if on => self.theme.chrome,
+            menu::Row::Cleanup => self.theme.chrome_dim,
+            _ if on => self.theme.added,
+            _ => self.theme.removed,
         };
         let cell = plan.value_cell(offset);
         // Right-aligned, so a count wider than the cell takes the air before it.
