@@ -661,10 +661,13 @@ impl Worktree {
             self.rule_files.borrow_mut().take();
         }
         if let Some(kept) = self.rule_files.borrow_mut().as_mut() {
-            for file in &mut kept.files {
-                let out = &left_out.attributes_folders;
-                file.shown.cost = file.cost(changes.is_ok(), out, lost.is_some());
-            }
+            let walked = WalkOutcome {
+                listed: changes.is_ok(),
+                searched: rules,
+                left_out: &left_out.attributes_folders,
+                untracked_lost: lost.is_some(),
+            };
+            kept.settle(&walked);
         }
         *self.untracked_lost.borrow_mut() = lost;
         *self.unreadable.borrow_mut() = if changes.is_ok() {
@@ -3045,8 +3048,8 @@ pub enum RuleCost {
     Folder(String),
     /// Untracked files are not listed.
     Untracked,
-    /// The walk fails, and the pane keeps its last list.
-    WalkFails,
+    /// Nothing is left out for it: the walk fails if it needs the file.
+    Denied,
 }
 
 /// An ignore or attributes file the pane cannot read, as git names it.
@@ -3086,7 +3089,7 @@ enum RuleKind {
 
 impl RuleFile {
     fn new(path: PathBuf, name: String, kind: RuleKind) -> Self {
-        let cost = RuleCost::WalkFails;
+        let cost = RuleCost::Denied;
         Self {
             shown: UnreadableRule { name, cost },
             path,
@@ -3095,13 +3098,32 @@ impl RuleFile {
     }
 
     /// What the walk just taken cost the pane for this file.
-    fn cost(&self, walked: bool, left_out: &[BString], untracked_lost: bool) -> RuleCost {
+    fn cost(&self, walked: &WalkOutcome<'_>) -> RuleCost {
         match &self.kind {
-            RuleKind::Attributes(folder) if walked && left_out.contains(folder) => {
+            RuleKind::Attributes(folder) if walked.listed && walked.left_out.contains(folder) => {
                 RuleCost::Folder(folder.to_str_lossy().into_owned())
             }
-            RuleKind::Ignore if untracked_lost => RuleCost::Untracked,
-            _ => RuleCost::WalkFails,
+            RuleKind::Ignore if walked.untracked_lost => RuleCost::Untracked,
+            _ => RuleCost::Denied,
+        }
+    }
+}
+
+/// What a whole walk did, for the rule files the last search named.
+struct WalkOutcome<'a> {
+    listed: bool,
+    /// The walk searched for rule files.
+    searched: bool,
+    left_out: &'a [BString],
+    untracked_lost: bool,
+}
+
+impl RuleFiles {
+    /// Each named file's cost after `walked`.
+    fn settle(&mut self, walked: &WalkOutcome<'_>) {
+        let _ = walked.searched;
+        for file in &mut self.files {
+            file.shown.cost = file.cost(walked);
         }
     }
 }
@@ -3659,6 +3681,132 @@ pub fn indexed_extensions(root: &Path, per_extension: usize) -> Vec<Indexed> {
 
 #[cfg(test)]
 mod tests {
+    use super::{RuleCost, RuleFile, RuleFiles, RuleKind, WalkOutcome};
+    use std::path::PathBuf;
+
+    fn rule_file(path: PathBuf, kind: RuleKind, cost: RuleCost) -> RuleFile {
+        let mut file = RuleFile::new(path, "sub/.gitattributes".to_owned(), kind);
+        file.shown.cost = cost;
+        file
+    }
+
+    /// A folder for one test, and its rule file, refused unless `readable`.
+    #[cfg(unix)]
+    struct RuleDir(PathBuf);
+
+    #[cfg(unix)]
+    impl RuleDir {
+        fn new(name: &str, readable: bool) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_nanos());
+            let dir = std::env::temp_dir().join(format!("vigia-{name}-{stamp}"));
+            std::fs::create_dir_all(&dir).expect("mkdir");
+            let file = dir.join(".gitattributes");
+            std::fs::write(&file, "*.txt text\n").expect("write");
+            if !readable {
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000))
+                    .expect("chmod");
+            }
+            Self(dir)
+        }
+
+        fn file(&self) -> PathBuf {
+            self.0.join(".gitattributes")
+        }
+
+        /// Whether the file is refused, which it is not for root.
+        fn refused(&self) -> bool {
+            std::fs::read(self.file()).is_err()
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for RuleDir {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(self.file(), std::fs::Permissions::from_mode(0o644));
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A walk that failed for another reason, with no search, keeps each
+    /// file's cost.
+    #[cfg(unix)]
+    #[test]
+    fn unsearched_failure_keeps_cost() {
+        let dir = RuleDir::new("keeps-cost", false);
+        if !dir.refused() {
+            return;
+        }
+        let left_out = RuleCost::Folder("sub".to_owned());
+        let kind = RuleKind::Attributes("sub".into());
+        let mut kept = RuleFiles {
+            files: vec![rule_file(dir.file(), kind, left_out.clone())],
+            capped: false,
+        };
+        kept.settle(&WalkOutcome {
+            listed: false,
+            searched: false,
+            left_out: &[],
+            untracked_lost: false,
+        });
+        assert_eq!(
+            kept.files[0].shown.cost, left_out,
+            "a passing failure changed the cost"
+        );
+    }
+
+    /// A file that opens now is no longer named.
+    #[cfg(unix)]
+    #[test]
+    fn readable_file_dropped() {
+        let dir = RuleDir::new("readable-dropped", true);
+        let mut kept = RuleFiles {
+            files: vec![rule_file(dir.file(), RuleKind::Ignore, RuleCost::Untracked)],
+            capped: false,
+        };
+        kept.settle(&WalkOutcome {
+            listed: true,
+            searched: false,
+            left_out: &[],
+            untracked_lost: true,
+        });
+        assert!(kept.files.is_empty(), "a readable file is still blamed");
+    }
+
+    /// An attributes file whose folder was not left out, in a walk that
+    /// listed, claims no folder.
+    #[cfg(unix)]
+    #[test]
+    fn unneeded_attributes_denied() {
+        let dir = RuleDir::new("unneeded", false);
+        if !dir.refused() {
+            return;
+        }
+        let kind = RuleKind::Attributes("sub".into());
+        let mut kept = RuleFiles {
+            files: vec![rule_file(
+                dir.file(),
+                kind,
+                RuleCost::Folder("sub".to_owned()),
+            )],
+            capped: false,
+        };
+        kept.settle(&WalkOutcome {
+            listed: true,
+            searched: false,
+            left_out: &[],
+            untracked_lost: true,
+        });
+        assert_eq!(
+            kept.files[0].shown.cost,
+            RuleCost::Denied,
+            "a folder not left out is claimed"
+        );
+    }
+
     fn failing(why: &str) -> crate::Error {
         crate::Error::Status(why.into())
     }

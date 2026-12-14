@@ -211,7 +211,7 @@ fn rule_alert(rule: &vigia_core::UnreadableRule) -> String {
         vigia_core::RuleCost::Untracked => {
             format!("'{name}' could not be read: {UNTRACKED_NOT_LISTED}")
         }
-        vigia_core::RuleCost::WalkFails => unreadable_alert(name),
+        vigia_core::RuleCost::Denied => unreadable_alert(name),
     }
 }
 
@@ -3920,7 +3920,7 @@ mod tests {
         assert_eq!(
             super::with_rules(
                 "walk failed".to_owned(),
-                &[rule("sub/.gitattributes", RuleCost::WalkFails)],
+                &[rule("sub/.gitattributes", RuleCost::Denied)],
                 false
             ),
             "walk failed\n'sub/.gitattributes' could not be read: permission denied"
@@ -3944,7 +3944,7 @@ mod tests {
             "'sub/.gitignore' could not be read: untracked files not listed"
         );
         assert_eq!(
-            super::rule_alert(&rule(".gitattributes", RuleCost::WalkFails)),
+            super::rule_alert(&rule(".gitattributes", RuleCost::Denied)),
             "'.gitattributes' could not be read: permission denied"
         );
         // The generic line goes only when a named file is the cause.

@@ -915,7 +915,7 @@ fn ignore_folder_listed() {
 fn root_rule_kept() {
     for (rule, cost) in [
         (".gitignore", RuleCost::Untracked),
-        (".gitattributes", RuleCost::WalkFails),
+        (".gitattributes", RuleCost::Denied),
     ] {
         let Some((scratch, _locked)) = locked_rule("core-root-rule", rule, "*.log\n", true) else {
             return;
@@ -1023,7 +1023,7 @@ fn global_ignore_named() {
             worktree.unreadable_rules(),
             [UnreadableRule {
                 name: name.to_owned(),
-                cost: RuleCost::WalkFails,
+                cost: RuleCost::Denied,
             }],
             "{name}"
         );
@@ -1058,7 +1058,7 @@ fn attributes_folder_and_top() {
     );
     let rule = |name: &str| UnreadableRule {
         name: name.to_owned(),
-        cost: RuleCost::WalkFails,
+        cost: RuleCost::Denied,
     };
     assert_eq!(
         worktree.unreadable_rules(),
