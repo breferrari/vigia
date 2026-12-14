@@ -1923,7 +1923,6 @@ impl Shell {
             // looking at.
             *aside = None;
             self.places_stale = false;
-            // The walk goes too, and the list reopens at the top.
             if !self.app.places().commits.is_empty() {
                 worktree.drop_history();
                 let mut places = self.app.places().clone();
@@ -1938,12 +1937,11 @@ impl Shell {
             return;
         }
         let mut places = self.app.places().clone();
-        // Re-anchored rather than only filled: a checkout moves HEAD, and a list walked
-        // from one branch would name its commits for the life of the process.
+        // Re-anchored rather than only filled: a list walked before HEAD moved would
+        // name the old history's commits for the life of the process.
         match worktree.head_page(self.positions_page()) {
             Ok(head) => {
                 let page = head.page;
-                // Rows from later pages would resume a walk that is gone.
                 if head.restarted {
                     places.restart(page);
                     self.app.owe_caret();

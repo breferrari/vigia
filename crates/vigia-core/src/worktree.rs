@@ -1770,7 +1770,7 @@ impl Worktree {
     ///
     /// The walk is kept between pages, so a page that resumes the last one costs a
     /// page. A first page leaves it in place while HEAD is where it started, or
-    /// within a page of commits straight on top of it: the list asks for one on every
+    /// fewer than a page of commits straight on top of it: the list asks for one on every
     /// write, and a reader deep in the history would otherwise pay for the whole walk
     /// back on the next page. Any other `after` walks again from HEAD up to it, or,
     /// once the walk is older than `after`, from `after` itself.
@@ -1785,7 +1785,7 @@ impl Worktree {
     /// The first `want` commits from HEAD, and whether the kept walk started again
     /// with them.
     ///
-    /// It starts again unless HEAD is where the walk began or within a page of
+    /// It starts again unless HEAD is where the walk began or fewer than a page of
     /// commits straight on top of it. A list holding later pages then holds another
     /// walk's rows, and resuming from them would skip what the new HEAD reaches.
     ///
@@ -1805,6 +1805,15 @@ impl Worktree {
     /// [`Worktree::commits_from`], and whether a page from HEAD replaced the kept
     /// walk.
     fn paged(&self, after: Option<gix::ObjectId>, want: usize) -> Result<(Page, bool)> {
+        let paged = self.walk_page(after, want);
+        // A page that failed part way leaves the walk past rows nobody was given.
+        if paged.is_err() {
+            self.drop_history();
+        }
+        paged
+    }
+
+    fn walk_page(&self, after: Option<gix::ObjectId>, want: usize) -> Result<(Page, bool)> {
         let repo = self.repo();
         let mut kept = self.history.borrow_mut();
         let mut page = Page::default();
@@ -1856,9 +1865,9 @@ impl Worktree {
         let mut restarted = false;
         if let Some(fresh) = fresh {
             let on_top = after.is_none()
-                && kept
-                    .as_ref()
-                    .is_some_and(|walk| git::straight_to(&repo, fresh.tip, walk.tip, want.max(1)));
+                && kept.as_ref().is_some_and(|walk| {
+                    git::straight_to(&repo, fresh.tip, walk.tip, want.saturating_sub(1))
+                });
             match kept.as_mut() {
                 Some(walk) if on_top => walk.tip = fresh.tip,
                 _ => {

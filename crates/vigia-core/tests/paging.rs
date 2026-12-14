@@ -339,3 +339,29 @@ fn history_drop_restarts() {
         Some("step 29")
     );
 }
+
+/// Commits on top that a first page holds whole keep the walk; a page's worth
+/// starts it again, since the page no longer reaches the rows held.
+#[test]
+fn history_page_on_top() {
+    let dated = Dated::new("history-page-on-top", false);
+    for nth in 0..30 {
+        dated.commit(&format!("step {nth}"));
+    }
+    let worktree = Worktree::discover(dated.scratch.root()).expect("discover");
+    scrolled(&worktree);
+    for nth in 0..4 {
+        dated.commit(&format!("four {nth}"));
+    }
+    assert!(
+        !worktree.head_page(5).expect("a page").restarted,
+        "four commits on top of a page of five restarted the walk"
+    );
+    for nth in 0..5 {
+        dated.commit(&format!("five {nth}"));
+    }
+    assert!(
+        worktree.head_page(5).expect("a page").restarted,
+        "five commits on top of a page of five kept a walk the page cannot reach"
+    );
+}
