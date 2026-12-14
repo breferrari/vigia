@@ -1315,6 +1315,50 @@ mod tests {
         );
     }
 
+    /// A change on a parent of a kept folder watches it again: a folder that
+    /// lists but cannot be entered reports its children, not itself.
+    #[test]
+    fn unentered_parent_opens() {
+        let (_base, tree) = fresh_repo("unentered-parent");
+        let repo = gix::open(&tree).expect("open");
+        let mut watcher = watch_with(&tree, &repo, |backend, path, mode| {
+            backend.watch(path, mode)
+        });
+        let child = tree.join("secret").join("sub");
+        watcher
+            .accept(Message::Unentered(child))
+            .expect("not a stop");
+        let chmod = Message::Event(Box::new(
+            notify::Event::new(EventKind::Modify(notify::event::ModifyKind::Metadata(
+                notify::event::MetadataKind::Permissions,
+            )))
+            .add_path(tree.join("secret")),
+        ));
+        watcher.accept(chmod).expect("not a stop");
+        assert!(
+            watcher.unentered.is_empty(),
+            "the parent's change was missed"
+        );
+    }
+
+    /// A folder another watch skipped, outside the worktree, is not kept: the
+    /// re-watch walks only the worktree.
+    #[test]
+    fn unentered_outside_root() {
+        let (_base, tree) = fresh_repo("unentered-outside");
+        let repo = gix::open(&tree).expect("open");
+        let mut watcher = watch_with(&tree, &repo, |backend, path, mode| {
+            backend.watch(path, mode)
+        });
+        watcher
+            .accept(Message::Unentered(std::env::temp_dir().join("elsewhere")))
+            .expect("not a stop");
+        assert!(
+            watcher.unentered.is_empty(),
+            "a folder outside the worktree was kept"
+        );
+    }
+
     /// A store inside the git dir, appearing whole in one burst: inotify
     /// watches each new directory only after it exists, so the burst can leave
     /// only the first directory's own event. That event ticks.
