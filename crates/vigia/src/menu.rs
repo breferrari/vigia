@@ -4,6 +4,8 @@ use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
+use std::borrow::Cow;
+
 use crate::input::{Action, Sheet};
 
 /// One toggle the menu draws.
@@ -137,6 +139,8 @@ pub struct Settings {
     pub updates: bool,
     /// Whether `VIGIA_UPDATE` holds it.
     pub updates_env: bool,
+    /// Lines of the config file this version does not use.
+    pub unused: usize,
 }
 
 /// The box's width in columns, on a pane wide enough.
@@ -161,6 +165,8 @@ pub enum Row {
     Protocol,
     /// The update check.
     Updates,
+    /// Remove the config file's unused lines, which it counts.
+    Cleanup,
     /// Put every setting back. No value.
     Reset,
 }
@@ -187,7 +193,7 @@ pub const TABS: [(&str, &[Row]); 5] = [
     ),
     ("Pictures", &[Row::Protocol]),
     ("Notes", &[Row::Toggle(Setting::Notes)]),
-    ("App", &[Row::Updates, Row::Reset]),
+    ("App", &[Row::Updates, Row::Cleanup, Row::Reset]),
 ];
 
 /// The most rows any tab has, which sizes the box on every tab.
@@ -208,6 +214,18 @@ pub fn rows(tab: usize) -> &'static [Row] {
     TABS.get(tab).map_or(&[], |(_, rows)| rows)
 }
 
+/// The cleanup row's value: how many lines go, or `none`.
+fn lines(count: usize) -> Cow<'static, str> {
+    match count {
+        0 => NONE.into(),
+        1 => "1 line".into(),
+        n => format!("{n} lines").into(),
+    }
+}
+
+/// What the cleanup row's value spells when nothing would go.
+pub const NONE: &str = "none";
+
 /// What the reset row spells.
 pub const RESET: &str = "Reset to defaults";
 
@@ -219,6 +237,7 @@ impl Row {
             Self::Toggle(setting) => setting.label(),
             Self::Protocol => "Protocol",
             Self::Updates => "Update check",
+            Self::Cleanup => "Clean up config",
             Self::Reset => RESET,
         }
     }
@@ -244,28 +263,32 @@ impl Row {
             Self::Toggle(Setting::Notes) => "Show the notes pinned to lines.",
             Self::Protocol => "Which image protocol draws pictures.",
             Self::Updates => "Look for a new release now and at launch.",
+            Self::Cleanup if settings.unused == 0 => "Nothing to remove: every line is in use.",
+            Self::Cleanup => "Remove lines this version does not use: newer keys and typos.",
             Self::Reset => "Put every setting back as shipped.",
         }
     }
 
-    /// The word in the value column, and whether an environment variable holds it.
+    /// The word in the value column, whether it is on, and whether an
+    /// environment variable holds it.
     #[must_use]
-    pub fn value(self, settings: Settings) -> Option<(&'static str, bool, bool)> {
+    pub fn value(self, settings: Settings) -> Option<(Cow<'static, str>, bool, bool)> {
         match self {
             Self::Toggle(setting) => {
                 let on = setting.of(settings);
-                Some((if on { ON } else { OFF }, on, false))
+                Some(((if on { ON } else { OFF }).into(), on, false))
             }
             Self::Protocol => Some((
-                PROTOCOLS[settings.protocol % PROTOCOLS.len()],
+                PROTOCOLS[settings.protocol % PROTOCOLS.len()].into(),
                 true,
                 settings.protocol_env,
             )),
             Self::Updates => Some((
-                if settings.updates { ON } else { OFF },
+                (if settings.updates { ON } else { OFF }).into(),
                 settings.updates,
                 settings.updates_env,
             )),
+            Self::Cleanup => Some((lines(settings.unused), settings.unused > 0, false)),
             Self::Reset => None,
         }
     }

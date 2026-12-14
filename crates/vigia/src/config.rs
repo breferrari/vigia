@@ -548,6 +548,91 @@ pub fn write_keys(path: &Path, wanted: &[(&str, &str)], append: bool) -> Result<
     if out == source {
         return Ok(());
     }
+    land(path, out)
+}
+
+/// Whether the line `raw` is one this version does not use: a key it does not
+/// know, or a known key with a word it does not read.
+fn unused_line(raw: &str) -> bool {
+    let text = raw.trim();
+    if text.is_empty() || text.starts_with('#') {
+        return false;
+    }
+    let Some((key, value)) = text.split_once('=') else {
+        return false;
+    };
+    let (key, value) = (key.trim(), value_of(value));
+    match key {
+        // Any `update` word is read, as off, so removing one would turn the check on.
+        "hide" | "update" => false,
+        "pictures" => !PICTURES.contains(&value),
+        _ if KEYS.contains(&key) => !matches!(value, "on" | "off"),
+        _ => true,
+    }
+}
+
+/// How many lines of `source` this version does not use.
+#[must_use]
+pub fn unused(source: &str) -> usize {
+    let source = source.strip_prefix('\u{FEFF}').unwrap_or(source);
+    source.lines().filter(|raw| unused_line(raw)).count()
+}
+
+/// `source` without the lines this version does not use. Every other line,
+/// comments and blank lines included, is kept byte for byte.
+#[must_use]
+pub fn without_unused(source: &str) -> String {
+    let mark = source.starts_with('\u{FEFF}');
+    let body = if mark {
+        &source['\u{FEFF}'.len_utf8()..]
+    } else {
+        source
+    };
+    let mut out = String::with_capacity(source.len());
+    if mark {
+        out.push('\u{FEFF}');
+    }
+    for piece in body.split_inclusive('\n') {
+        if !unused_line(piece) {
+            out.push_str(piece);
+        }
+    }
+    out
+}
+
+/// Remove the lines of the file at `path` this version does not use, and say
+/// how many went. A file that is missing has none.
+///
+/// # Errors
+///
+/// As [`write_keys`]: the file cannot be read or no longer parses, or the write
+/// cannot land.
+pub fn remove_unused(path: &Path) -> Result<usize, ConfigError> {
+    let source = match std::fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(why) => {
+            return Err(ConfigError::Unwritable {
+                path: path.to_owned(),
+                why: why.to_string(),
+            });
+        }
+    };
+    parse(&source)?;
+    let removed = unused(&source);
+    if removed > 0 {
+        land(path, without_unused(&source))?;
+    }
+    Ok(removed)
+}
+
+/// Put `out` at `path` through a temp file and a rename, so a reader who quits
+/// mid-write has a whole file either way.
+fn land(path: &Path, out: String) -> Result<(), ConfigError> {
+    let refuse = |why: std::io::Error| ConfigError::Unwritable {
+        path: path.to_owned(),
+        why: why.to_string(),
+    };
     let target = landing(path);
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(refuse)?;

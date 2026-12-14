@@ -4500,7 +4500,7 @@ impl Painter<'_> {
         let carets = at == menu.caret.at;
         let pointed = self.hovered == Some(Hovered::MenuRow(y));
         let value = row.value(menu.settings);
-        let held = value.is_some_and(|(_, _, held)| held);
+        let held = value.as_ref().is_some_and(|(_, _, held)| *held);
         let name = if held {
             self.theme.chrome_dim
         } else {
@@ -4520,14 +4520,22 @@ impl Painter<'_> {
             self.theme.chrome_dim
         } else if matches!(row, menu::Row::Protocol) {
             self.theme.chrome
+        } else if matches!(row, menu::Row::Cleanup) {
+            if on {
+                self.theme.chrome
+            } else {
+                self.theme.chrome_dim
+            }
         } else if on {
             self.theme.added
         } else {
             self.theme.removed
         };
         let cell = plan.value_cell(offset);
-        let pad = u16::try_from(VALUE_WIDTH - width_of(word)).unwrap_or(0);
-        self.put(cell.x + pad, y, word, width_of(word), ink);
+        // Right-aligned, so a count wider than the cell takes the air before it.
+        let width = u16::try_from(width_of(&word)).unwrap_or(0);
+        let x = (cell.x + cell.width).saturating_sub(width);
+        self.put(x, y, &word, width_of(&word), ink);
     }
 
     fn positions(&mut self, plan: &PositionsPlan, list: &Positions, reading: Reading, now: i64) {

@@ -1658,9 +1658,13 @@ impl Shell {
             self.noting = None;
         }
         let opened = self.app.positions_open();
+        let menued = self.app.menu_open();
         let stood = frame.standing().clone();
         let carried = self.app.apply(action, frame, height)?;
         self.stand(frame, worktree);
+        if !menued && self.app.menu_open() {
+            self.count_unused();
+        }
         // Owed where the list opened or the pane moved and on no other keystroke: the
         // facts are a walk, and a caret crossing a row re-measures nothing.
         self.places_stale |= opened != self.app.positions_open() || &stood != frame.standing();
@@ -2031,11 +2035,17 @@ impl Shell {
         let before = self.app.settings();
         let was = self.app.config();
         self.apply_menu(action, frame, worktree);
-        let after = self.app.settings();
         let (wanted, append) = self.app.menu_writes(&was);
         if !wanted.is_empty() {
             self.save(&wanted, append);
         }
+        // An act, like reset: the arrows reach the row and do nothing.
+        if matches!(action, Action::MenuFlip | Action::MenuRow(_))
+            && self.app.menu_row() == Some(menu::Row::Cleanup)
+        {
+            self.clean_config();
+        }
+        let after = self.app.settings();
         self.settings_moved(before, frame);
         // A pointer can land on the rule and the air around it, and a receipt over a
         // cell that did not change is a receipt for nothing.
@@ -2046,6 +2056,41 @@ impl Shell {
             motion::coalescing(SAID_ARRIVING),
             Instant::now(),
         ));
+    }
+
+    /// Count the lines of the reader's file this version does not use, for the
+    /// cleanup row. A file that is missing or will not read has none.
+    fn count_unused(&mut self) {
+        let unused = self
+            .config_path
+            .as_ref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map_or(0, |source| config::unused(&source));
+        self.app.set_unused(unused);
+    }
+
+    /// Remove the lines of the reader's file this version does not use, and say
+    /// how many went.
+    fn clean_config(&mut self) {
+        let removed = self
+            .config_path
+            .as_ref()
+            .map_or(Ok(0), |path| config::remove_unused(path));
+        match removed {
+            Ok(0) => self.say("nothing to remove".to_owned(), Voice::Said, Instant::now()),
+            Ok(1) => self.say(
+                "removed 1 line from config".to_owned(),
+                Voice::Said,
+                Instant::now(),
+            ),
+            Ok(n) => self.say(
+                format!("removed {n} lines from config"),
+                Voice::Said,
+                Instant::now(),
+            ),
+            Err(why) => self.app.warn(format!("not saved: {why}")),
+        }
+        self.count_unused();
     }
 
     /// Write `wanted` into the reader's own file, on the change rather than on exit:
@@ -2068,6 +2113,9 @@ impl Shell {
         if let Some(alert) = alert {
             self.app.warn(alert);
         }
+        // A write replaces a word the file had, which can be one this version
+        // does not read.
+        self.count_unused();
         // The first write made the folder, so there is something to watch.
         if landed && (!self.config_armed || self.config_rearm()) {
             self.watch_config(Instant::now());

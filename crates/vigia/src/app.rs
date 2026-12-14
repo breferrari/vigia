@@ -120,7 +120,7 @@ fn flips(row: Row) -> Option<Action> {
     match row {
         Row::Toggle(setting) => Some(setting.action()),
         Row::Reset => Some(Action::MenuReset),
-        Row::Protocol | Row::Updates => None,
+        Row::Protocol | Row::Updates | Row::Cleanup => None,
     }
 }
 
@@ -175,6 +175,9 @@ pub struct App {
     held: (bool, bool),
     /// Whether `Reset to defaults` ran since the shell last asked.
     reset: bool,
+    /// Lines of the config file this version does not use, as the shell last
+    /// counted them.
+    unused: usize,
     /// Whether the reader has asked for the list beside the diff. What the pane
     /// can give is [`Body::rail`].
     rail: bool,
@@ -305,6 +308,7 @@ impl Default for App {
             updates: env.2,
             held: (env.1, env.3),
             reset: false,
+            unused: 0,
             staged_files: 0,
             sheet: None,
             sheet_pages: 1,
@@ -719,7 +723,20 @@ impl App {
             protocol_env: self.held.0,
             updates: self.updates,
             updates_env: self.held.1,
+            unused: self.unused,
         }
+    }
+
+    /// Take the shell's count of the config file's unused lines.
+    pub const fn set_unused(&mut self, unused: usize) {
+        self.unused = unused;
+    }
+
+    /// The menu row the caret is on, while the menu is open.
+    #[must_use]
+    pub fn menu_row(&self) -> Option<Row> {
+        let caret = self.menu?;
+        crate::menu::rows(caret.tab).get(caret.at).copied()
     }
 
     /// Put the window where the caret is, which is what a pane too short needs.
@@ -1161,12 +1178,8 @@ impl App {
             }
             Action::MenuFlip => return self.change_menu(1, frame, height),
             Action::MenuChange(by) => {
-                // Reset is an act, not a value: the arrows leave it alone.
-                let reset = self
-                    .menu
-                    .and_then(|caret| crate::menu::rows(caret.tab).get(caret.at).copied())
-                    == Some(Row::Reset);
-                if !reset {
+                // Reset and cleanup are acts, not values: the arrows leave them alone.
+                if !matches!(self.menu_row(), Some(Row::Reset | Row::Cleanup)) {
                     return self.change_menu(by, frame, height);
                 }
             }

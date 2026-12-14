@@ -1099,7 +1099,7 @@ fn the_reset_spells_no_state_and_no_receipt_runs_over_it() {
         );
 
         apply(app, frame, area(), Action::MenuTabTo(TABS.len() - 1));
-        apply(app, frame, area(), Action::MenuMove(1));
+        apply(app, frame, area(), Action::MenuMove(2));
         let (buf, laid) = paint(app, frame, highlighter, history, area());
         let (text, _) = drawn(&buf, &laid);
         let row = text
@@ -1199,4 +1199,71 @@ fn row_labels() {
     for verb in ["Show notes", "Check for updates"] {
         assert!(!labels.contains(&verb), "a row still reads {verb:?}");
     }
+}
+
+/// The App tab's cleanup row sits above the reset, says how many lines would go,
+/// and is an act: the arrows reach it and change nothing.
+#[test]
+fn cleanup_row() {
+    let app_tab = TABS.len() - 1;
+    assert_eq!(
+        vigia::menu::rows(app_tab),
+        [
+            vigia::menu::Row::Updates,
+            vigia::menu::Row::Cleanup,
+            vigia::menu::Row::Reset
+        ]
+    );
+    let mut pane = Pane::open("menu-cleanup");
+    pane.with(|app, frame, highlighter, history| {
+        apply(app, frame, area(), Action::ToggleMenu);
+        apply(app, frame, area(), Action::MenuTabTo(app_tab));
+        apply(app, frame, area(), Action::MenuMove(1));
+        assert_eq!(app.menu_row(), Some(vigia::menu::Row::Cleanup));
+        for (count, word, says) in [
+            (
+                3,
+                "3 lines",
+                "Remove lines this version does not use: newer keys and typos.",
+            ),
+            (
+                1,
+                "1 line",
+                "Remove lines this version does not use: newer keys and typos.",
+            ),
+            (0, "none", "Nothing to remove: every line is in use."),
+        ] {
+            app.set_unused(count);
+            let (buf, laid) = paint(app, frame, highlighter, history, area());
+            let (text, _) = drawn(&buf, &laid);
+            let row = text
+                .lines()
+                .find(|line| line.contains("Clean up config"))
+                .expect("the menu draws no cleanup row");
+            assert!(
+                row.trim_end_matches(['│', ' ']).ends_with(word),
+                "{count} unused lines did not draw {word:?}: {row:?}"
+            );
+            // The slot wraps a description onto two rows.
+            let flat = text
+                .replace('│', " ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(
+                flat.contains(says),
+                "{count} unused lines did not say {says:?}"
+            );
+        }
+        app.set_unused(3);
+        let before = app.settings();
+        apply(app, frame, area(), Action::MenuChange(1));
+        apply(app, frame, area(), Action::MenuChange(-1));
+        assert_eq!(
+            app.settings(),
+            before,
+            "an arrow changed something on the cleanup row"
+        );
+        assert_eq!(app.menu_row(), Some(vigia::menu::Row::Cleanup));
+    });
 }
