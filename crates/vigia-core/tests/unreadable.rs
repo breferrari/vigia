@@ -3,7 +3,7 @@
 mod support;
 
 use support::{GONE, KEPT, Scratch, index_of};
-use vigia_core::Error;
+use vigia_core::{Error, RuleCost, UnreadableRule};
 
 /// How tall the shell draws a file, for the two cases these fixtures produce:
 /// a note is a heading and one line, anything else is a heading and its hunks.
@@ -511,14 +511,14 @@ fn held_tracked_file() {
     );
 }
 
-/// A tree whose `sub/{rule}` cannot be read, and nothing else: the rule file is
-/// older than the index, so no walk reads it as a tracked file.
+/// A tree whose rule file at `rule` cannot be read, and nothing else: the
+/// rule file is older than the index, so no walk reads it as a tracked file.
 #[cfg(unix)]
 fn locked_rule(name: &str, rule: &str, body: &str, tracked: bool) -> Option<(Scratch, Unreadable)> {
     use std::os::unix::fs::PermissionsExt;
     let scratch = Scratch::new(name);
-    let path = scratch.root().join("sub").join(rule);
-    scratch.write(&format!("sub/{rule}"), body);
+    let path = scratch.root().join(rule);
+    scratch.write(rule, body);
     scratch.write("sub/a.txt", "one\n");
     scratch.write("top.txt", "two\n");
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
@@ -553,9 +553,12 @@ fn locked_rule(name: &str, rule: &str, body: &str, tracked: bool) -> Option<(Scr
 #[test]
 fn unreadable_ignore_named() {
     for tracked in [false, true] {
-        let Some((scratch, _locked)) =
-            locked_rule("core-unreadable-ignore", ".gitignore", "*.log\n", tracked)
-        else {
+        let Some((scratch, _locked)) = locked_rule(
+            "core-unreadable-ignore",
+            "sub/.gitignore",
+            "*.log\n",
+            tracked,
+        ) else {
             return;
         };
         assert!(
@@ -575,7 +578,7 @@ fn unreadable_ignore_named() {
             "the tracked change is not listed"
         );
         assert_eq!(
-            worktree.unreadable_rules().to_vec(),
+            rule_names(&worktree),
             ["sub/.gitignore"],
             "the file is not named, tracked: {tracked}"
         );
@@ -604,7 +607,7 @@ fn unreadable_attributes_named() {
     for tracked in [false, true] {
         let Some((scratch, locked)) = locked_rule(
             "core-unreadable-rules",
-            ".gitattributes",
+            "sub/.gitattributes",
             "*.txt text\n",
             tracked,
         ) else {
@@ -614,7 +617,7 @@ fn unreadable_attributes_named() {
         let mut frame = worktree.frame();
         let _ = frame.advance();
         assert_eq!(
-            worktree.unreadable_rules().to_vec(),
+            rule_names(&worktree),
             ["sub/.gitattributes"],
             "the file is not named, tracked: {tracked}"
         );
@@ -687,7 +690,7 @@ fn unreadable_rule_past_cap() {
     frame
         .advance()
         .expect("an unreadable .gitignore takes the frame down");
-    assert_eq!(worktree.unreadable_rules().to_vec(), ["loose/.gitignore"]);
+    assert_eq!(rule_names(&worktree), ["loose/.gitignore"]);
     assert!(
         !worktree.rules_past_cap(),
         "a search that named the file says it stopped"
@@ -720,7 +723,7 @@ fn unreadable_global_attributes() {
         eprintln!("skipped: this gix reads past an unreadable global attributes file");
         return;
     }
-    assert_eq!(worktree.unreadable_rules().to_vec(), ["global.attributes"]);
+    assert_eq!(rule_names(&worktree), ["global.attributes"]);
 }
 
 /// A rule file is named when a folder that cannot be entered fails the walk
@@ -729,9 +732,12 @@ fn unreadable_global_attributes() {
 #[test]
 fn rule_beside_closed_folder() {
     use std::os::unix::fs::PermissionsExt;
-    let Some((scratch, mut locked)) =
-        locked_rule("core-rule-closed-folder", ".gitignore", "*.log\n", false)
-    else {
+    let Some((scratch, mut locked)) = locked_rule(
+        "core-rule-closed-folder",
+        "sub/.gitignore",
+        "*.log\n",
+        false,
+    ) else {
         return;
     };
     scratch.write("closed/kept.txt", "kept\n");
@@ -751,7 +757,7 @@ fn rule_beside_closed_folder() {
         "the folder is not named"
     );
     assert_eq!(
-        worktree.unreadable_rules().to_vec(),
+        rule_names(&worktree),
         ["sub/.gitignore"],
         "the folder hid the file"
     );
@@ -801,83 +807,105 @@ fn rule_under_raw_name() {
     );
 }
 
-/// What `git status` lists outside `sub/`, untracked files one by one.
-fn git_listing_outside_sub(scratch: &Scratch) -> Vec<String> {
+/// The rule files the pane names.
+fn rule_names(worktree: &vigia_core::Worktree) -> Vec<String> {
+    worktree
+        .unreadable_rules()
+        .into_iter()
+        .map(|rule| rule.name)
+        .collect()
+}
+
+/// The frame's paths, sorted.
+fn listed(frame: &vigia_core::Frame<'_>) -> Vec<String> {
+    let mut listed: Vec<String> = frame.files().iter().map(|c| c.path.clone()).collect();
+    listed.sort_unstable();
+    listed
+}
+
+/// What `git status -u<untracked>` lists, sorted.
+fn git_listing(scratch: &Scratch, untracked: &str) -> Vec<String> {
     let mut listed: Vec<String> = scratch
-        .git(&["status", "--porcelain=v1", "-z", "-uall"])
+        .git(&["status", "--porcelain=v1", "-z", &format!("-u{untracked}")])
         .split('\0')
         .filter(|entry| entry.len() > 3)
         .map(|entry| entry[3..].to_owned())
-        .filter(|path| !path.starts_with("sub/"))
         .collect();
     listed.sort_unstable();
     listed
 }
 
 /// An attributes file that cannot be read leaves its folder out, and the rest
-/// of the tree lists as git lists it: the walk no longer reads the file. An
-/// ignore file's tree lists its tracked changes only.
+/// of the tree lists as git lists it: the walk no longer reads the file.
 #[cfg(unix)]
 #[test]
-fn rule_folder_left_out() {
-    for (rule, body) in [
-        (".gitignore", "*.log\n"),
-        (".gitattributes", "*.txt text\n"),
-    ] {
-        for tracked in [false, true] {
-            let Some((scratch, _locked)) = locked_rule("core-rule-left-out", rule, body, tracked)
-            else {
-                return;
-            };
-            let worktree = scratch.worktree();
-            let mut frame = worktree.frame();
-            frame
-                .advance()
-                .unwrap_or_else(|e| panic!("{rule}, tracked {tracked}: the walk failed: {e}"));
-            let mut listed: Vec<String> = frame.files().iter().map(|c| c.path.clone()).collect();
-            listed.sort_unstable();
-            assert_eq!(
-                worktree.unreadable_rules().to_vec(),
-                [format!("sub/{rule}")],
-                "{rule}, tracked {tracked}: the file is not named"
-            );
-            if rule == ".gitattributes" {
-                assert_eq!(
-                    listed,
-                    git_listing_outside_sub(&scratch),
-                    "{rule}, tracked {tracked}: the listing is not git's without sub/"
-                );
-                assert_eq!(
-                    worktree.rules_left_out().to_vec(),
-                    ["sub"],
-                    "{rule}, tracked {tracked}: the folder is not said to be left out"
-                );
-            } else {
-                // `gix-dir` still reads the file inside a folder an exclude
-                // pathspec leaves out. A gix that skips it turns this red: list
-                // as git lists, and drop the workaround.
-                // Taken after the frame: `git status` refreshes the index.
-                let mut git: Vec<String> = scratch
-                    .git(&["status", "--porcelain=v1", "-z", "-uno"])
-                    .split('\0')
-                    .filter(|entry| entry.len() > 3)
-                    .map(|entry| entry[3..].to_owned())
-                    .collect();
-                git.sort_unstable();
-                assert_eq!(
-                    listed, git,
-                    "{rule}, tracked {tracked}: not git's tracked-only listing"
-                );
-                assert!(
-                    worktree.untracked_lost().is_some(),
-                    "{rule}, tracked {tracked}: untracked listed"
-                );
-                assert!(
-                    worktree.rules_left_out().is_empty(),
-                    "{rule}, tracked {tracked}: a folder was left out"
-                );
-            }
-        }
+fn attributes_folder_left_out() {
+    for tracked in [false, true] {
+        let Some((scratch, _locked)) = locked_rule(
+            "core-attributes-left-out",
+            "sub/.gitattributes",
+            "*.txt text\n",
+            tracked,
+        ) else {
+            return;
+        };
+        let worktree = scratch.worktree();
+        let mut frame = worktree.frame();
+        frame
+            .advance()
+            .unwrap_or_else(|e| panic!("tracked {tracked}: the walk failed: {e}"));
+        let git: Vec<String> = git_listing(&scratch, "all")
+            .into_iter()
+            .filter(|path| !path.starts_with("sub/"))
+            .collect();
+        assert_eq!(
+            listed(&frame),
+            git,
+            "tracked {tracked}: not git's listing without sub/"
+        );
+        assert_eq!(
+            worktree.unreadable_rules(),
+            [UnreadableRule {
+                name: "sub/.gitattributes".to_owned(),
+                cost: RuleCost::Folder("sub".to_owned()),
+            }],
+            "tracked {tracked}: the file or its folder is not named"
+        );
+    }
+}
+
+/// An ignore file that cannot be read leaves no folder out: `gix-dir` still
+/// reads it inside a folder an exclude pathspec leaves out. The tree lists its
+/// tracked changes only. A gix that skips the file turns this red: list as git
+/// lists, and drop the workaround.
+#[cfg(unix)]
+#[test]
+fn ignore_folder_listed() {
+    for tracked in [false, true] {
+        let Some((scratch, _locked)) =
+            locked_rule("core-ignore-listed", "sub/.gitignore", "*.log\n", tracked)
+        else {
+            return;
+        };
+        let worktree = scratch.worktree();
+        let mut frame = worktree.frame();
+        frame
+            .advance()
+            .unwrap_or_else(|e| panic!("tracked {tracked}: the walk failed: {e}"));
+        // Taken after the frame: `git status` refreshes the index.
+        assert_eq!(
+            listed(&frame),
+            git_listing(&scratch, "no"),
+            "tracked {tracked}: not git's tracked-only listing"
+        );
+        assert_eq!(
+            worktree.unreadable_rules(),
+            [UnreadableRule {
+                name: "sub/.gitignore".to_owned(),
+                cost: RuleCost::Untracked,
+            }],
+            "tracked {tracked}: the file or its cost is not named"
+        );
     }
 }
 
@@ -886,23 +914,13 @@ fn rule_folder_left_out() {
 #[cfg(unix)]
 #[test]
 fn root_rule_kept() {
-    use std::os::unix::fs::PermissionsExt;
-    for rule in [".gitignore", ".gitattributes"] {
-        let scratch = Scratch::new("core-root-rule");
-        scratch.write("top.txt", "two\n");
-        scratch.write("sub/a.txt", "one\n");
-        scratch.commit_all("initial");
-        scratch.write("top.txt", "two, longer\n");
-        scratch.write("sub/a.txt", "one\n");
-        scratch.write("new.txt", "new\n");
-        scratch.write(rule, "*.log\n");
-        let locked = Unreadable(vec![scratch.root().join(rule)]);
-        std::fs::set_permissions(&locked.0[0], std::fs::Permissions::from_mode(0o000))
-            .expect("chmod");
-        if std::fs::read(&locked.0[0]).is_ok() {
-            eprintln!("skipped: the file is still readable, as it is for root");
+    for (rule, cost) in [
+        (".gitignore", RuleCost::Untracked),
+        (".gitattributes", RuleCost::Walk),
+    ] {
+        let Some((scratch, _locked)) = locked_rule("core-root-rule", rule, "*.log\n", true) else {
             return;
-        }
+        };
         let worktree = scratch.worktree();
         let mut frame = worktree.frame();
         let walked = frame.advance();
@@ -914,61 +932,48 @@ fn root_rule_kept() {
             );
         }
         assert_eq!(
-            worktree.unreadable_rules().to_vec(),
-            [rule],
-            "{rule}: the file is not named"
-        );
-        assert!(
-            worktree.rules_left_out().is_empty(),
-            "{rule}: the whole tree was left out"
+            worktree.unreadable_rules(),
+            [UnreadableRule {
+                name: rule.to_owned(),
+                cost,
+            }],
+            "{rule}: not named with its cost"
         );
     }
 }
 
-/// Once the file can be read, the next moved entry lists its folder again,
-/// with no restart.
+/// Once an attributes file can be read, the next moved entry lists its folder
+/// again, with no restart.
 #[cfg(unix)]
 #[test]
 fn rule_folder_back() {
-    {
-        let rule = ".gitattributes";
-        let Some((scratch, locked)) = locked_rule("core-rule-back", rule, "*.log\n", true) else {
-            return;
-        };
-        let worktree = scratch.worktree();
-        let mut frame = worktree.frame();
-        frame.advance().expect("the walk failed");
-        assert!(
-            !worktree.rules_left_out().is_empty(),
-            "{rule}: nothing was left out"
-        );
-        drop(locked);
-        worktree.retry_untracked();
-        frame.advance().expect("a readable tree failed");
-        scratch.write("sub/b.txt", "inside\n");
-        worktree.retry_untracked();
-        frame.advance().expect("a readable tree failed");
-        let mut listed: Vec<String> = frame.files().iter().map(|c| c.path.clone()).collect();
-        listed.sort_unstable();
-        let mut git: Vec<String> = scratch
-            .git(&["status", "--porcelain=v1", "-z", "-uall"])
-            .split('\0')
-            .filter(|entry| entry.len() > 3)
-            .map(|entry| entry[3..].to_owned())
-            .collect();
-        git.sort_unstable();
-        assert!(
-            git.contains(&"sub/b.txt".to_owned()),
-            "the fixture wrote nothing in sub/"
-        );
-        assert_eq!(listed, git, "{rule}: the listing is not git's");
-        assert!(
-            worktree.unreadable_rules().is_empty(),
-            "{rule}: still named"
-        );
-        assert!(
-            worktree.rules_left_out().is_empty(),
-            "{rule}: still left out"
-        );
-    }
+    let Some((scratch, locked)) =
+        locked_rule("core-rule-back", "sub/.gitattributes", "*.log\n", true)
+    else {
+        return;
+    };
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("the walk failed");
+    assert!(
+        matches!(
+            worktree.unreadable_rules().as_slice(),
+            [UnreadableRule {
+                cost: RuleCost::Folder(_),
+                ..
+            }]
+        ),
+        "nothing was left out"
+    );
+    drop(locked);
+    scratch.write("sub/b.txt", "inside\n");
+    worktree.retry_untracked();
+    frame.advance().expect("a readable tree failed");
+    let git = git_listing(&scratch, "all");
+    assert!(
+        git.contains(&"sub/b.txt".to_owned()),
+        "the fixture wrote nothing in sub/"
+    );
+    assert_eq!(listed(&frame), git, "the listing is not git's");
+    assert!(worktree.unreadable_rules().is_empty(), "still named");
 }

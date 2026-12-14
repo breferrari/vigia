@@ -77,5 +77,6 @@ pub use timing::{FrameTiming, Samples};
 pub use watch::{Hider, Stop, Tick, WatchOptions, WatchStats, Watcher};
 pub use worktree::{
     ChangeOptions, Changes, Counted, INDEXED_EXTENSION, INDEXED_EXTENSIONS, INDEXED_PATH, Indexed,
-    Landmark, Page, SHORT_ID, Worktree, indexed_extensions, listing_walks,
+    Landmark, Page, RuleCost, SHORT_ID, UnreadableRule, Worktree, indexed_extensions,
+    listing_walks,
 };
