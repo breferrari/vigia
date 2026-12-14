@@ -1861,14 +1861,19 @@ fn worktree_opens() {
     let mut pane = Pane::open("menu-worktree-opens");
     pane.with(|app, frame, _, _| {
         app.set_listable(true);
-        app.set_worktree_rows(rows, now);
+        // As the shell does: the rows are emptied while the menu is closed and
+        // arrive after it opens.
+        app.set_worktree_rows(Vec::new(), now);
         apply(app, frame, area(), Action::ToggleWorktrees);
+        app.set_worktree_rows(rows.clone(), now);
         let caret = |app: &App| chrome(app).worktrees.map(|menu| menu.caret.at);
         assert_eq!(
             caret(app),
             Some(3),
             "the caret did not start on the first written worktree"
         );
+        app.set_worktree_rows(rows.clone(), now);
+        assert_eq!(caret(app), Some(3), "the next read moved the caret");
 
         for (at, what) in [(0, "the pane's own"), (2, "a missing worktree")] {
             apply(app, frame, area(), Action::WorktreesAt(at));

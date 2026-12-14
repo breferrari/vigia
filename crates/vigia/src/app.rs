@@ -284,6 +284,8 @@ pub struct App {
     worktree_unfolded: bool,
     /// The worktree the reader opened from the menu, until the shell takes it.
     switch: Option<std::path::PathBuf>,
+    /// Whether the menu opened and its first rows have not arrived.
+    caret_unplaced: bool,
     /// The places it draws, walked by the shell because history is a repository
     /// question. Kept here so one frame's rows and the caret over them are one
     /// answer.
@@ -380,6 +382,7 @@ impl Default for App {
             worktree_folded: Vec::new(),
             worktree_unfolded: false,
             switch: None,
+            caret_unplaced: false,
             positions_rows: 0,
             places: Places::default(),
             caret_owed: false,
@@ -946,6 +949,18 @@ impl App {
     ) {
         self.worktree_rows.1 = now;
         self.fold_worktrees(rows);
+        if self.caret_unplaced && !self.worktree_rows.0.is_empty() {
+            self.caret_unplaced = false;
+            // On the first worktree being written, else the pane's own.
+            let written = self
+                .worktree_rows
+                .0
+                .iter()
+                .position(|row| row.opens() && row.live(now));
+            if let Some(caret) = self.worktrees.as_mut() {
+                caret.at = written.unwrap_or(0);
+            }
+        }
     }
 
     /// The worktree the reader opened from the menu, once.
@@ -1506,18 +1521,9 @@ impl App {
                 };
                 if self.worktrees.is_some() {
                     self.worktree_unfolded = false;
+                    self.caret_unplaced = true;
                     let rows = self.worktree_all();
-                    self.fold_worktrees(rows);
-                    // On the first worktree being written, else the pane's own.
-                    let now = self.worktree_rows.1;
-                    let written = self
-                        .worktree_rows
-                        .0
-                        .iter()
-                        .position(|row| row.opens() && row.live(now));
-                    if let Some(caret) = self.worktrees.as_mut() {
-                        caret.at = written.unwrap_or(0);
-                    }
+                    self.set_worktree_rows(rows, self.worktree_rows.1);
                 }
             }
             Action::ToggleWorktrees | Action::CloseWorktrees => self.worktrees = None,
