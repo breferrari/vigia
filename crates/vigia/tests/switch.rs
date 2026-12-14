@@ -1,0 +1,120 @@
+//! Opening another worktree from the worktree menu, in the real binary.
+//! `SPEC.md` §11.1.
+#![cfg(unix)]
+
+#[path = "pty/mod.rs"]
+mod pty;
+#[path = "../../vigia-core/tests/support/mod.rs"]
+mod support;
+
+use std::fs::File;
+use std::io::{Read, Write};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use support::{Scratch, TempDir};
+
+/// A main worktree and a linked one beside it, each with a change of its own.
+fn fixture(name: &str) -> Scratch {
+    let scratch = Scratch::new(name);
+    scratch.write(".gitignore", "b/\n");
+    scratch.write("a.txt", "first\n");
+    scratch.commit_all("first");
+    scratch.git(&["worktree", "add", "-q", "-b", "b", "b"]);
+    scratch.write("a.txt", "alpha_edit\n");
+    scratch.write("b/a.txt", "beta_edit\n");
+    scratch.settled()
+}
+
+fn pane(scratch: &Scratch, home: &TempDir) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vigia"));
+    command
+        .arg(scratch.root())
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join("config"))
+        .env("XDG_STATE_HOME", home.path().join("state"))
+        .env("TERM", "xterm-256color")
+        .env("VIGIA_UPDATE", "off")
+        .env("VIGIA_PICTURES", "halfblocks")
+        .env_remove("TMUX");
+    command
+}
+
+/// Everything the terminal shows, read on a thread of its own.
+fn reader(mut master: File) -> Arc<Mutex<Vec<u8>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let into = Arc::clone(&seen);
+    std::thread::spawn(move || {
+        let mut buffer = [0u8; 65536];
+        while let Ok(read) = master.read(&mut buffer) {
+            if read == 0 {
+                return;
+            }
+            into.lock()
+                .expect("seen")
+                .extend_from_slice(&buffer[..read]);
+        }
+    });
+    seen
+}
+
+/// Wait until the pane writes `needle` after byte `from` of what it wrote.
+fn shown_after(seen: &Arc<Mutex<Vec<u8>>>, from: usize, needle: &str) {
+    let until = Instant::now() + support::ceiling(Duration::from_secs(10));
+    while Instant::now() < until {
+        let held = seen.lock().expect("seen");
+        if String::from_utf8_lossy(&held[from.min(held.len())..]).contains(needle) {
+            return;
+        }
+        drop(held);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let held = seen.lock().expect("seen");
+    let tail = String::from_utf8_lossy(&held[from.min(held.len())..]).into_owned();
+    panic!("the pane never wrote {needle:?}; after the keys it wrote {tail:?}");
+}
+
+fn written(seen: &Arc<Mutex<Vec<u8>>>) -> usize {
+    seen.lock().expect("seen").len()
+}
+
+/// The menu, the row under the pane's own, open. The own row is first, so
+/// `↓` lands on the other whichever row the caret started on.
+fn open_other(master: &mut File, seen: &Arc<Mutex<Vec<u8>>>) {
+    let from = written(seen);
+    master.write_all(b"W").expect("menu");
+    shown_after(seen, from, "esc close");
+    master.write_all(b"\x1b[B").expect("down");
+    std::thread::sleep(Duration::from_millis(100));
+    master.write_all(b" ").expect("open");
+}
+
+#[test]
+fn switch_round() {
+    let scratch = fixture("switch-round");
+    let home = TempDir::new("switch-round-home");
+    let script = pty::Script {
+        quiet: true,
+        size: Some((100, 30, 1000, 600)),
+        ..pty::Script::default()
+    };
+    let (mut child, master) = pty::start(pane(&scratch, &home), &script);
+    let mut keys = master.try_clone().expect("clone");
+    let seen = reader(master);
+    shown_after(&seen, 0, "alpha_edit");
+
+    let from = written(&seen);
+    open_other(&mut keys, &seen);
+    shown_after(&seen, from, "beta_edit");
+
+    let from = written(&seen);
+    open_other(&mut keys, &seen);
+    shown_after(&seen, from, "alpha_edit");
+
+    keys.write_all(b"q").expect("quit");
+    let status = child
+        .exited_unread(support::ceiling(Duration::from_secs(10)))
+        .expect("the pane did not quit");
+    assert!(status.success(), "the pane quit with {status}");
+}

@@ -1498,7 +1498,7 @@ impl App {
                         .worktree_rows
                         .0
                         .iter()
-                        .position(|row| !row.own && row.live(now));
+                        .position(|row| row.opens() && row.live(now));
                     if let Some(caret) = self.worktrees.as_mut() {
                         caret.at = written.unwrap_or(0);
                     }

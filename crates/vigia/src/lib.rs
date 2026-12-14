@@ -864,17 +864,8 @@ fn visit<'w>(
         // step applied above is one.
         let mut touched = repeat.is_some();
         for wake in batch.drain(..) {
-            let wake = match wake {
-                Wake::Tree(visited, wake) if visited == shell.visit => *wake,
-                // A late arrival from a worktree the pane left. A watch that
-                // started after the pane left it is stopped here.
-                Wake::Tree(_, wake) => {
-                    if let Wake::Watching(_, stop) = *wake {
-                        stop.stop();
-                    }
-                    continue;
-                }
-                wake => wake,
+            let Some(wake) = current(wake, shell.visit) else {
+                continue;
             };
             let untouched = !touched;
             touched = true;
@@ -1263,6 +1254,22 @@ impl TreeWakes {
     /// Whether the loop is still there to take it.
     fn send(&self, wake: Wake) -> bool {
         self.tx.send(Wake::Tree(self.visit, Box::new(wake))).is_ok()
+    }
+}
+
+/// `wake` as the loop takes it in visit `visit`, or `None` when it came from a
+/// worktree the pane has left. A watch that armed after the pane left is
+/// stopped here.
+fn current(wake: Wake, visit: u64) -> Option<Wake> {
+    match wake {
+        Wake::Tree(visited, wake) if visited == visit => Some(*wake),
+        Wake::Tree(_, wake) => {
+            if let Wake::Watching(_, stop) = *wake {
+                stop.stop();
+            }
+            None
+        }
+        wake => Some(wake),
     }
 }
 
@@ -3750,6 +3757,35 @@ mod tests {
     }
 
     /// The watch thread forwards every tick, not only the first.
+    #[test]
+    fn left_wakes_dropped() {
+        // A to B to A: the first A visit was 0, B was 1, the second A is 2.
+        let (tx, rx) = mpsc::channel();
+        for visit in 0..3 {
+            let wakes = TreeWakes::new(&tx, visit);
+            wakes.send(Wake::Tick(vec![format!("tick {visit}")]));
+            wakes.send(Wake::Notes);
+            wakes.send(Wake::Others);
+        }
+        tx.send(Wake::Config).expect("send");
+        let taken: Vec<String> = rx
+            .try_iter()
+            .filter_map(|wake| current(wake, 2))
+            .map(|wake| match wake {
+                Wake::Tick(paths) => paths.join(","),
+                Wake::Notes => "notes".to_owned(),
+                Wake::Others => "others".to_owned(),
+                Wake::Config => "config".to_owned(),
+                _ => "other".to_owned(),
+            })
+            .collect();
+        assert_eq!(
+            taken,
+            ["tick 2", "notes", "others", "config"],
+            "a wake from a worktree the pane left was taken"
+        );
+    }
+
     #[test]
     fn watch_forwards_ticks() {
         let stamp = std::time::SystemTime::now()

@@ -390,7 +390,7 @@ impl Regions {
         if let Some(menu) = self.worktrees
             && menu.covers(column, row)
         {
-            return None;
+            return menu.row_at(row).map(|_| Hovered::WorktreeRow(row));
         }
         if let Some(sheet) = self.sheet
             && sheet.covers(column, row)
@@ -539,6 +539,9 @@ pub enum Hovered {
     /// A row of the position list, by the screen row, for [`Hovered::MenuRow`]'s
     /// reason.
     PositionRow(u16),
+    /// A line of the worktree menu, by the screen row, for
+    /// [`Hovered::MenuRow`]'s reason.
+    WorktreeRow(u16),
     /// The header's position token. It carries no cell, because the one
     /// derivation that says where the token is drawn is what marks it.
     Position,

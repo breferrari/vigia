@@ -1318,6 +1318,7 @@ fn mouse_phrases() -> Vec<&'static str> {
         Hovered::MenuRow(0),
         Hovered::MenuTab(0),
         Hovered::PositionRow(0),
+        Hovered::WorktreeRow(0),
         Hovered::Position,
         Hovered::Name,
         Hovered::Gutter(0),
@@ -1333,6 +1334,7 @@ fn mouse_phrases() -> Vec<&'static str> {
             | Hovered::MenuRow(_)
             | Hovered::MenuTab(_)
             | Hovered::PositionRow(_)
+            | Hovered::WorktreeRow(_)
             | Hovered::Position
             | Hovered::Name
             | Hovered::Gutter(_)

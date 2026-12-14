@@ -5425,6 +5425,14 @@ impl Painter<'_> {
         (x, y, end): (u16, u16, u16),
     ) {
         let dim = self.theme.chrome_dim;
+        let hovered = self.hovered == Some(Hovered::WorktreeRow(y));
+        let pointed = |style: Style| {
+            if hovered {
+                style.add_modifier(Modifier::UNDERLINED)
+            } else {
+                style
+            }
+        };
         let at = |offset: usize| x.saturating_add(u16::try_from(offset).unwrap_or(u16::MAX));
         let agent = |painter: &mut Self, label: &str| {
             if let Some(agent) = columns.agent.map(at) {
@@ -5454,6 +5462,7 @@ impl Painter<'_> {
             MenuLine::Fold(at, folded) => {
                 let on = menu.caret.at == at;
                 let style = if on { self.theme.path_current } else { dim };
+                let style = pointed(style);
                 if on {
                     self.put(x.saturating_sub(2), y, CARET, 1, style);
                 }
@@ -5483,7 +5492,8 @@ impl Painter<'_> {
             self.put(x.saturating_sub(2), y, CARET, 1, self.theme.path_current);
         }
         let room = usize::from(end.saturating_sub(x));
-        self.put_marked(x, y, &item.name, columns.name.min(room), style);
+        let named = if item.opens() { pointed(style) } else { style };
+        self.put_marked(x, y, &item.name, columns.name.min(room), named);
         if let Some(label) = item.sessions.first() {
             agent(self, label);
         }

@@ -1825,3 +1825,69 @@ fn fold_caret_held() {
         );
     });
 }
+
+#[test]
+fn worktree_opens() {
+    // Space opens another readable worktree; the pane's own and a missing one
+    // stay put.
+    use std::path::PathBuf;
+    use std::time::Instant;
+    let now = Instant::now();
+    let row = |name: &str, last: Option<Instant>, reason: Option<&'static str>| {
+        vigia::worktrees::MenuRow {
+            key: PathBuf::from(name),
+            name: name.to_owned(),
+            reason,
+            sessions: Vec::new(),
+            activity: Some(vigia_core::Activity {
+                cells: [0; 8],
+                last,
+            }),
+            tally: Some(vigia_core::Tally {
+                added: 1,
+                removed: 0,
+                ahead: 0,
+                files: 1,
+            }),
+            own: name == "main",
+        }
+    };
+    let rows = vec![
+        row("main", Some(now), None),
+        row("a", None, None),
+        row("gone", Some(now), Some("missing")),
+        row("live", Some(now), None),
+    ];
+    let mut pane = Pane::open("menu-worktree-opens");
+    pane.with(|app, frame, _, _| {
+        app.set_listable(true);
+        app.set_worktree_rows(rows, now);
+        apply(app, frame, area(), Action::ToggleWorktrees);
+        let caret = |app: &App| chrome(app).worktrees.map(|menu| menu.caret.at);
+        assert_eq!(
+            caret(app),
+            Some(3),
+            "the caret did not start on the first written worktree"
+        );
+
+        for (at, what) in [(0, "the pane's own"), (2, "a missing worktree")] {
+            apply(app, frame, area(), Action::WorktreesAt(at));
+            assert_eq!(app.take_switch(), None, "{what} opened");
+            assert!(app.worktrees_open(), "{what} closed the menu");
+        }
+
+        apply(app, frame, area(), Action::WorktreesMove(-1));
+        apply(app, frame, area(), Action::WorktreesPick);
+        assert_eq!(
+            app.take_switch(),
+            Some(PathBuf::from("a")),
+            "Space did not open a"
+        );
+        assert!(!app.worktrees_open(), "the menu stayed open after a opened");
+        assert_eq!(
+            app.take_switch(),
+            None,
+            "the opened worktree was taken twice"
+        );
+    });
+}
