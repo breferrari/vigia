@@ -120,23 +120,44 @@ fn flips(row: Row) -> Option<Action> {
     match row {
         Row::Toggle(setting) => Some(setting.action()),
         Row::Reset => Some(Action::MenuReset),
-        Row::Protocol | Row::Updates => None,
+        Row::Protocol | Row::Glyphs | Row::Updates => None,
     }
 }
 
-/// The protocol and update values as the environment sets them.
-fn menu_env(lookup: impl Fn(&str) -> Option<String>) -> (usize, bool, bool, bool) {
+/// The value rows as the environment sets them.
+struct MenuEnv {
+    protocol: usize,
+    updates: bool,
+    glyphs: usize,
+    held: Held,
+}
+
+/// Which value rows an environment variable holds, read once.
+#[derive(Debug, Clone, Copy, Default)]
+struct Held {
+    pictures: bool,
+    updates: bool,
+    glyphs: bool,
+}
+
+fn menu_env(lookup: impl Fn(&str) -> Option<String>) -> MenuEnv {
     let pictures = crate::colour::override_of(&lookup, "VIGIA_PICTURES").map(|(_, v)| v);
     let protocol = pictures
         .as_deref()
         .and_then(|v| crate::config::PICTURES.iter().position(|w| *w == v));
     let update = crate::colour::override_of(&lookup, "VIGIA_UPDATE").map(|(_, v)| v);
-    (
-        protocol.unwrap_or(0),
-        protocol.is_some(),
-        update.as_deref() != Some("off"),
-        update.is_some(),
-    )
+    // An unreadable value was refused before the takeover.
+    let glyphs = crate::Glyphs::forced_index(&lookup).ok().flatten();
+    MenuEnv {
+        protocol: protocol.unwrap_or(0),
+        updates: update.as_deref() != Some("off"),
+        glyphs: glyphs.unwrap_or(0),
+        held: Held {
+            pictures: protocol.is_some(),
+            updates: update.is_some(),
+            glyphs: glyphs.is_some(),
+        },
+    }
 }
 
 /// The shell's state.
@@ -171,8 +192,11 @@ pub struct App {
     protocol: usize,
     /// The update row.
     updates: bool,
-    /// Whether `VIGIA_PICTURES` and `VIGIA_UPDATE` hold those two rows, read once.
-    held: (bool, bool),
+    held: Held,
+    /// The glyph row, as an index into [`crate::config::GLYPHS`].
+    glyphs: usize,
+    /// The rung `auto` stands for on this terminal.
+    glyphs_auto: crate::Glyphs,
     /// Whether `Reset to defaults` ran since the shell last asked.
     reset: bool,
     /// Whether the reader has asked for the list beside the diff. What the pane
@@ -301,9 +325,11 @@ impl Default for App {
             icons: false,
             // OSC 8 degrades silently, so it costs nothing where unsupported.
             links: true,
-            protocol: env.0,
-            updates: env.2,
-            held: (env.1, env.3),
+            protocol: env.protocol,
+            updates: env.updates,
+            held: env.held,
+            glyphs: env.glyphs,
+            glyphs_auto: crate::Glyphs::default(),
             reset: false,
             staged_files: 0,
             sheet: None,
@@ -345,13 +371,27 @@ impl App {
     /// [`App::configured`] with the environment read through `lookup`.
     #[doc(hidden)]
     pub fn configured_in(config: &crate::Config, lookup: impl Fn(&str) -> Option<String>) -> Self {
-        let env = menu_env(lookup);
+        let env = menu_env(&lookup);
         let shipped = Self::new();
+        let held = env.held;
         Self {
             // The environment holds a row over the file.
-            protocol: if env.1 { env.0 } else { config.pictures },
-            updates: if env.3 { env.2 } else { config.update },
-            held: (env.1, env.3),
+            protocol: if held.pictures {
+                env.protocol
+            } else {
+                config.pictures
+            },
+            updates: if held.updates {
+                env.updates
+            } else {
+                config.update
+            },
+            glyphs: if held.glyphs {
+                env.glyphs
+            } else {
+                config.glyphs
+            },
+            held,
             rail: config.rail,
             single: config.single,
             overview: config.overview,
@@ -702,6 +742,17 @@ impl App {
         }
     }
 
+    /// The rung the pane draws with: the row's choice, or what `auto` stands for.
+    #[must_use]
+    pub fn glyphs(&self) -> crate::Glyphs {
+        crate::Glyphs::named(self.glyphs).unwrap_or(self.glyphs_auto)
+    }
+
+    /// Tell the pane what `auto` stands for on this terminal.
+    pub fn detected_glyphs(&mut self, glyphs: crate::Glyphs) {
+        self.glyphs_auto = glyphs;
+    }
+
     /// Every toggle the config menu draws, as the pane stands.
     #[must_use]
     pub fn settings(&self) -> Settings {
@@ -716,9 +767,12 @@ impl App {
             icons: self.icons,
             links: self.links,
             protocol: self.protocol,
-            protocol_env: self.held.0,
+            protocol_env: self.held.pictures,
             updates: self.updates,
-            updates_env: self.held.1,
+            updates_env: self.held.updates,
+            glyphs: self.glyphs,
+            glyphs_env: self.held.glyphs,
+            glyphs_auto: self.glyphs_auto,
         }
     }
 
@@ -805,6 +859,7 @@ impl App {
             icons: it.icons,
             links: it.links,
             pictures: it.protocol,
+            glyphs: it.glyphs,
             update: it.updates,
             hide: None,
         }
@@ -837,6 +892,7 @@ impl App {
             icons,
             links,
             pictures,
+            glyphs,
             update,
             hide: _,
         } = *to;
@@ -854,10 +910,13 @@ impl App {
                 *field = value;
             }
         }
-        if named("pictures") && !self.held.0 {
+        if named("pictures") && !self.held.pictures {
             self.protocol = pictures;
         }
-        if named("update") && !self.held.1 {
+        if named("glyphs") && !self.held.glyphs {
+            self.glyphs = glyphs;
+        }
+        if named("update") && !self.held.updates {
             self.updates = update;
         }
         if named("staged") && self.staged != staged {
@@ -884,8 +943,9 @@ impl App {
             .iter()
             .chain(&crate::config::VALUES)
             .filter(|key| match **key {
-                "pictures" => !held.0,
-                "update" => !held.1,
+                "pictures" => !held.pictures,
+                "glyphs" => !held.glyphs,
+                "update" => !held.updates,
                 _ => true,
             })
             .filter_map(|key| Some((*key, crate::config::word_for(key, &now)?)))
@@ -916,11 +976,15 @@ impl App {
             return Ok(true);
         };
         match row {
-            Row::Protocol if !self.held.0 => {
+            Row::Protocol if !self.held.pictures => {
                 self.protocol =
                     (self.protocol + PROTOCOLS.len()).wrapping_add_signed(by) % PROTOCOLS.len();
             }
-            Row::Updates if !self.held.1 => self.updates = !self.updates,
+            Row::Glyphs if !self.held.glyphs => {
+                let words = crate::config::GLYPHS.len();
+                self.glyphs = (self.glyphs + words).wrapping_add_signed(by) % words;
+            }
+            Row::Updates if !self.held.updates => self.updates = !self.updates,
             _ => {}
         }
         match flips(row) {
