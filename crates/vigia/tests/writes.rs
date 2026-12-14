@@ -722,6 +722,19 @@ fn held_row_writes_nothing() {
         "a held row wrote the file"
     );
 
+    // And the glyph row, held by `VIGIA_GLYPHS` over a file that names another.
+    std::fs::write(&path, "glyphs = block\n").expect("seed the file");
+    let env = |key: &str| (key == "VIGIA_GLYPHS").then(|| "octant".to_owned());
+    let mut app = App::configured_in(&config::load(&path).expect("the seed parses"), env);
+    assert_eq!(app.config().glyphs, 2, "the file won over the environment");
+    app.apply(Action::ToggleMenu, &mut frame, 0).expect("open");
+    menu_change(&mut app, &mut frame, &path, Action::MenuReset);
+    assert_eq!(
+        read(&path),
+        "glyphs = block\n",
+        "a held glyph row wrote the file"
+    );
+
     // And the update row, held off over a file that says auto.
     std::fs::write(&path, "update = auto\n").expect("seed the file");
     let env = |key: &str| (key == "VIGIA_UPDATE").then(|| "off".to_owned());

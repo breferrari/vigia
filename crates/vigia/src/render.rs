@@ -3096,17 +3096,23 @@ const MENU_LABEL: usize = {
     most
 };
 
-/// Columns the value cell takes, the widest word a value row draws.
-pub const VALUE_WIDTH: usize = {
-    let (mut at, mut most) = (0, menu::OFF.len());
-    while at < menu::PROTOCOLS.len() {
-        if menu::PROTOCOLS[at].len() > most {
-            most = menu::PROTOCOLS[at].len();
+/// The longest of `words`, and no shorter than `least`.
+const fn widest(words: &[&str], least: usize) -> usize {
+    let (mut at, mut most) = (0, least);
+    while at < words.len() {
+        if words[at].len() > most {
+            most = words[at].len();
         }
         at += 1;
     }
     most
-};
+}
+
+/// Columns the value cell takes, the widest word a value row draws.
+pub const VALUE_WIDTH: usize = widest(
+    &menu::PROTOCOLS,
+    widest(&crate::config::GLYPHS, menu::OFF.len()),
+);
 
 /// Where a row's label starts and the gap that rung wants. Widest first.
 const MENU_INSETS: [(usize, usize); 2] = [(5, MENU_AIR), (4, MENU_GAP)];
@@ -3436,12 +3442,13 @@ fn spelled_age(when: i64, now: i64) -> String {
 #[must_use]
 pub fn menu_cell(area: Rect, chrome: &Chrome, files: usize) -> Option<Rect> {
     let menu = chrome.menu?;
-    let row = menu::rows(menu.caret.tab).get(menu.caret.at)?;
-    row.value(menu.settings)?;
+    let row = *menu::rows(menu.caret.tab).get(menu.caret.at)?;
+    let value = row.value(menu.settings)?;
     let footer = Footer::plan(area, chrome, files).height();
     let plan = menu_plan(area, footer, margins_of(area.width), menu)?;
     let window = menu.caret.window(plan.rows);
-    Some(plan.value_cell(menu.caret.at.checked_sub(window)?))
+    let offset = menu.caret.at.checked_sub(window)?;
+    Some(plan.drawn_value(offset, row, value.word, value.short).1)
 }
 
 /// How many rows the config menu's window has on this pane, and zero where it
@@ -3532,6 +3539,36 @@ impl MenuPlan {
         };
         sheet.overflow = self.overflow;
         sheet
+    }
+
+    /// The word a value row draws and the cells it takes. A wider value grows
+    /// left over the gap after its own label, and takes its short form where
+    /// the row has no room for it.
+    fn drawn_value(
+        &self,
+        offset: usize,
+        row: menu::Row,
+        word: &'static str,
+        short: Option<&'static str>,
+    ) -> (&'static str, Rect) {
+        let room = usize::from(self.area.width).saturating_sub(self.inset * 2 + VALUE_WIDTH);
+        let spare = room.saturating_sub(width_of(row.label()) + MENU_GAP);
+        let word = match short {
+            Some(short) if width_of(word) > VALUE_WIDTH + spare => short,
+            _ => word,
+        };
+        let cell = self.value_cell(offset);
+        let width = u16::try_from(width_of(word)).unwrap_or(0);
+        let end = cell.x + cell.width;
+        let x = end.saturating_sub(width);
+        (
+            word,
+            Rect {
+                x,
+                width: end - x,
+                ..cell
+            },
+        )
     }
 
     /// The value cell of the slot `offset` rows down the window.
@@ -4500,7 +4537,7 @@ impl Painter<'_> {
         let carets = at == menu.caret.at;
         let pointed = self.hovered == Some(Hovered::MenuRow(y));
         let value = row.value(menu.settings);
-        let held = value.is_some_and(|(_, _, held)| held);
+        let held = value.is_some_and(|value| value.held);
         let name = if held {
             self.theme.chrome_dim
         } else {
@@ -4513,21 +4550,26 @@ impl Painter<'_> {
         let room = usize::from(area.width).saturating_sub(plan.inset * 2 + VALUE_WIDTH);
         self.put(area.x + inset, y, row.label(), room, name);
 
-        let Some((word, on, held)) = value else {
+        let Some(menu::Value {
+            word,
+            short,
+            on,
+            held,
+        }) = value
+        else {
             return;
         };
         let ink = if held {
             self.theme.chrome_dim
-        } else if matches!(row, menu::Row::Protocol) {
+        } else if matches!(row, menu::Row::Protocol | menu::Row::Glyphs) {
             self.theme.chrome
         } else if on {
             self.theme.added
         } else {
             self.theme.removed
         };
-        let cell = plan.value_cell(offset);
-        let pad = u16::try_from(VALUE_WIDTH - width_of(word)).unwrap_or(0);
-        self.put(cell.x + pad, y, word, width_of(word), ink);
+        let (word, cell) = plan.drawn_value(offset, row, word, short);
+        self.put(cell.x, y, word, usize::from(cell.width), ink);
     }
 
     fn positions(&mut self, plan: &PositionsPlan, list: &Positions, reading: Reading, now: i64) {
@@ -5271,7 +5313,7 @@ impl Painter<'_> {
         }
     }
 
-    /// `M src/engine/watch.rs                ● ████████████ __▁▂▆▄▆█   +42    -7`
+    /// `M src/engine/watch.rs                ● ████████████ ▁▁▂▃▆▄▆█   +42    -7`
     fn file_row(
         &mut self,
         area: Rect,

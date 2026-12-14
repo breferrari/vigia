@@ -1,0 +1,17 @@
+---
+source: crates/vigia/tests/render.rs
+assertion_line: 7604
+expression: "cells.join(\"\\n\")"
+---
+▁ spark_track
+▁ spark_track
+▁ spark_track
+▁ spark_track
+▁ spark_track
+▁ spark_track
+▁ spark_track
+▁ spark_track
+▁ spark_track
+▁ spark_track
+▁ spark_track
+▁ spark_track

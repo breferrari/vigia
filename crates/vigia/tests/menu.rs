@@ -1200,3 +1200,101 @@ fn row_labels() {
         assert!(!labels.contains(&verb), "a row still reads {verb:?}");
     }
 }
+
+/// The receipt runs over the whole word the row draws, not the value column.
+#[test]
+fn receipt_cell() {
+    let mut pane = Pane::open("menu-receipt-cell");
+    pane.app = App::configured_in(&vigia::Config::default(), |_| None);
+    pane.app.detected_glyphs(Glyphs::Block);
+    pane.with(|app, frame, highlighter, history| {
+        apply(app, frame, area(), Action::ToggleMenu);
+        apply(app, frame, area(), Action::MenuTabTo(1));
+        for _ in 0..4 {
+            apply(app, frame, area(), Action::MenuMove(1));
+        }
+        let (buf, _) = paint(app, frame, highlighter, history, area());
+        let cell = menu_cell(area(), &chrome(app), FILES).expect("the Glyphs row has a value");
+        assert_eq!(
+            text_of(&buf, cell).trim(),
+            "auto (block)",
+            "the receipt cell is not the word the row drew"
+        );
+    });
+}
+
+#[test]
+fn glyph_row() {
+    let mut pane = Pane::open("menu-glyphs");
+    pane.app = App::configured_in(&vigia::Config::default(), |_| None);
+    pane.app.detected_glyphs(Glyphs::Block);
+    pane.with(|app, frame, highlighter, history| {
+        apply(app, frame, area(), Action::ToggleMenu);
+        apply(app, frame, area(), Action::MenuTabTo(1));
+        let look = |app: &mut App, frame: &mut Frame<'_>, highlighter: &mut Highlighter| {
+            let (buf, laid) = paint(app, frame, highlighter, history, area());
+            drawn(&buf, &laid).0
+        };
+        let text = look(app, frame, highlighter);
+        let order = [
+            "Left rail",
+            "File icons",
+            "Path links",
+            "Wrap lines",
+            "Glyphs",
+        ]
+        .map(|label| {
+            text.find(label)
+                .unwrap_or_else(|| panic!("no {label}:\n{text}"))
+        });
+        assert!(order.is_sorted(), "the Look tab is out of order:\n{text}");
+        let row = |text: &str| {
+            text.lines()
+                .find(|l| l.contains("Glyphs"))
+                .unwrap_or_default()
+                .to_owned()
+        };
+        assert!(
+            row(&text).contains("auto (block)"),
+            "auto does not name what it picked:\n{text}"
+        );
+        assert_eq!(app.glyphs(), Glyphs::Block);
+
+        for _ in 0..4 {
+            apply(app, frame, area(), Action::MenuMove(1));
+        }
+        apply(app, frame, area(), Action::MenuFlip);
+        assert_eq!(
+            app.glyphs(),
+            Glyphs::Braille,
+            "the row did not change the pane's glyphs"
+        );
+        let text = look(app, frame, highlighter);
+        assert_eq!(state_of(&text, "Glyphs"), "braille", "{text}");
+        assert_eq!(
+            app.config().glyphs,
+            1,
+            "the choice is not what the file is told"
+        );
+    });
+}
+
+#[test]
+fn glyph_row_held() {
+    let mut pane = Pane::open("menu-glyphs-held");
+    let env = |key: &str| (key == vigia::GLYPHS_VAR).then(|| "octant".to_owned());
+    pane.app = App::configured_in(&vigia::Config::default(), env);
+    pane.with(|app, frame, _, _| {
+        apply(app, frame, area(), Action::ToggleMenu);
+        apply(app, frame, area(), Action::MenuTabTo(1));
+        for _ in 0..4 {
+            apply(app, frame, area(), Action::MenuMove(1));
+        }
+        apply(app, frame, area(), Action::MenuFlip);
+        assert_eq!(
+            app.glyphs(),
+            Glyphs::Octant,
+            "VIGIA_GLYPHS did not hold the row"
+        );
+    });
+}
