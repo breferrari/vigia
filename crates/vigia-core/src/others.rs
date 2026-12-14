@@ -8,7 +8,7 @@ use std::time::{Instant, SystemTime};
 
 use notify::{RecursiveMode, Watcher as _};
 
-use crate::git::excludes_of;
+use crate::git::{self, excludes_of};
 use crate::pulse::{PULSE_CELLS, Pulse};
 use crate::watch::{IndexWatch, roots_of, within};
 
@@ -238,7 +238,7 @@ fn arm(
     });
     let mut left = budget();
     // Every worktree of one repository shares its object format.
-    let hash = gix::open(workdir).map_or(gix::hash::Kind::Sha1, |repo| repo.object_hash());
+    let hash = git::object_hash_at(workdir);
     let mut watches = Vec::new();
     let mut others = Vec::new();
     for (tree, git_dir) in found {
@@ -276,21 +276,8 @@ const COMMITS_UNITS: u64 = 2;
 
 /// Every worktree of `workdir`'s repository but its own, with its git dir.
 fn others_of(workdir: &Path) -> Vec<(PathBuf, PathBuf)> {
-    let Ok(repo) = gix::open(workdir) else {
-        return Vec::new();
-    };
     let own = canonical(workdir);
-    let mut found = Vec::new();
-    if let Ok(main) = repo.main_repo()
-        && let Some(tree) = main.workdir()
-    {
-        found.push((tree.to_path_buf(), main.git_dir().to_path_buf()));
-    }
-    for proxy in repo.worktrees().unwrap_or_default() {
-        if let Ok(tree) = proxy.base() {
-            found.push((tree, proxy.git_dir().to_path_buf()));
-        }
-    }
+    let mut found = git::worktrees_of(workdir);
     found.retain(|(tree, _)| canonical(tree) != own && tree.is_dir());
     found.sort();
     found.dedup_by(|a, b| canonical(&a.0) == canonical(&b.0));
@@ -354,7 +341,7 @@ fn files_watch(
     shared: &Arc<Mutex<Shared>>,
     wake: &Arc<dyn Fn() + Send + Sync>,
 ) -> Option<notify::RecommendedWatcher> {
-    let repo = gix::open(tree).ok()?;
+    let repo = git::open(tree).ok()?;
     let excludes = excludes_of(&repo).ok()?;
     let mut judge = Judge {
         roots: roots_of(tree),
@@ -477,11 +464,9 @@ impl Judge {
             Ok(_) => &[Mode::FILE],
             Err(_) => &[Mode::FILE, Mode::DIR],
         };
-        !modes.iter().any(|&mode| {
-            self.excludes
-                .at_path(rela, Some(mode), &self.repo.objects)
-                .is_ok_and(|platform| platform.is_excluded())
-        })
+        !modes
+            .iter()
+            .any(|&mode| git::excluded_path(&mut self.excludes, &self.repo, rela, mode))
     }
 
     /// Whether a folder above `rela` is excluded, which excludes everything under it.
@@ -498,14 +483,12 @@ impl Judge {
             let ignored = match self.ignored.get(&folder) {
                 Some(&ignored) => ignored,
                 None => {
-                    let ignored = self
-                        .excludes
-                        .at_path(
-                            folder.as_path(),
-                            Some(gix::index::entry::Mode::DIR),
-                            &self.repo.objects,
-                        )
-                        .is_ok_and(|platform| platform.is_excluded());
+                    let ignored = git::excluded_path(
+                        &mut self.excludes,
+                        &self.repo,
+                        &folder,
+                        gix::index::entry::Mode::DIR,
+                    );
                     self.ignored.insert(folder.clone(), ignored);
                     ignored
                 }
