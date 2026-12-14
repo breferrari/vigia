@@ -692,28 +692,10 @@ pub fn run(path: &Path) -> Result<(), Failure> {
     }
 
     // Armed only now.
-    spawn_watch(
-        path.to_path_buf(),
-        TreeWakes::new(&tx, shell.visit),
-        shell.hide.clone(),
-    );
-    shell.others = Some(watch_others(&worktree, &TreeWakes::new(&tx, shell.visit)));
-    if let Some(others) = &shell.others {
-        others.hide(shell.hide.clone());
-    }
-
-    // And the store's own, an event source beside the tree's: what the agent
-    // writes there is a wake, never a poll.
-    shell.watch_store(&tx, Instant::now());
+    shell.arm_watches(&worktree, &tx, Instant::now());
 
     // And the config file's, so an edit made outside the pane reaches it.
     shell.watch_config(Instant::now());
-
-    // What the tree is made of, which the changed set cannot say on a tree nobody has
-    // written to yet.
-    shell
-        .highlighter
-        .warm_repository(worktree.workdir().to_path_buf(), Some(warmed(&tx)));
 
     if shell.app.settings().updates {
         shell.ask_update();
@@ -738,18 +720,17 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         &mut shell, &worktree, &mut frame, &mut aside, &tx, &rx, &mut batch,
     )?;
     shell.opening(&leave, &mut frame, &worktree, &mut aside)?;
-    let launch = worktree.workdir().to_path_buf();
-    let mut here = launch.clone();
+    let mut here = vigia_core::worktree_key(worktree.workdir());
     drop(aside);
     drop(frame);
     drop(worktree);
     while let Leave::Switch(to) = leave {
         shell.leave_worktree(&here);
-        let (worktree, to) = match Worktree::discover(&to) {
+        let to = vigia_core::worktree_key(&to);
+        let (worktree, to) = match open_tree(&to) {
             Ok(found) => (found, to),
             Err(e) => {
-                let (wide, narrow) = open_alert(&short_name(&to), &e.to_string());
-                shell.app.warn_fitted(wide, narrow);
+                shell.cannot_open(&to, &e);
                 (Worktree::discover(&here)?, here.clone())
             }
         };
@@ -759,8 +740,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
             if to == here {
                 return Err(e.to_string().into());
             }
-            let (wide, narrow) = open_alert(&short_name(&to), &e.to_string());
-            shell.app.warn_fitted(wide, narrow);
+            shell.cannot_open(&to, &e.to_string());
             leave = Leave::Switch(here.clone());
             continue;
         }
@@ -1263,6 +1243,15 @@ fn current(wake: Wake, visit: u64) -> Option<Wake> {
         }
         wake => Some(wake),
     }
+}
+
+/// The worktree at `to`, and not the repository above a folder that is not one.
+fn open_tree(to: &Path) -> Result<Worktree, String> {
+    let found = Worktree::discover(to).map_err(|e| e.to_string())?;
+    if vigia_core::worktree_key(found.workdir()) != vigia_core::worktree_key(to) {
+        return Err("not a worktree".to_owned());
+    }
+    Ok(found)
 }
 
 /// Said when a worktree the reader opened cannot be: the wide form, then the
@@ -2900,6 +2889,12 @@ impl Shell {
         Ok(())
     }
 
+    /// Say that the worktree at `to` could not be opened, and why.
+    fn cannot_open(&mut self, to: &Path, reason: &str) {
+        let (wide, narrow) = open_alert(&short_name(to), reason);
+        self.app.warn_fitted(wide, narrow);
+    }
+
     /// The caret stop of the worktree menu's line `offset` rows down, for a click.
     fn worktree_stop(&mut self, frame: &vigia_core::Frame, offset: u16) -> Option<usize> {
         let area = self.area().ok()?;
@@ -2967,22 +2962,40 @@ impl Shell {
         frame.hide(self.hide.clone());
         frame.draw_svg(self.app.draws_pictures());
         frame.advance()?;
-        let kept = self.kept.get(workdir).unwrap_or(&self.fresh).clone();
+        let kept = self
+            .kept
+            .get(&vigia_core::worktree_key(workdir))
+            .unwrap_or(&self.fresh)
+            .clone();
         self.app.restore_asked(&kept);
         self.stand(frame, worktree);
         self.app.restore_place(&kept);
         let now = Instant::now();
         self.reload_notes(now);
+        self.arm_watches(worktree, tx, now);
+        self.request_warm(worktree, tx);
+        Ok(())
+    }
+
+    /// Watch `worktree`, the other worktrees beside it and its note store, and
+    /// warm what its tree is made of.
+    fn arm_watches(&mut self, worktree: &Worktree, tx: &Sender<Wake>, now: Instant) {
         let wakes = TreeWakes::new(tx, self.visit);
-        spawn_watch(workdir.to_path_buf(), wakes.clone(), self.hide.clone());
+        spawn_watch(
+            worktree.workdir().to_path_buf(),
+            wakes.clone(),
+            self.hide.clone(),
+        );
         let others = watch_others(worktree, &wakes);
         others.hide(self.hide.clone());
         self.others = Some(others);
+        // An event source beside the tree's: what the agent writes there is a
+        // wake, never a poll.
         self.watch_store(tx, now);
+        // What the tree is made of, which the changed set cannot say on a tree
+        // nobody has written to yet.
         self.highlighter
-            .warm_repository(workdir.to_path_buf(), Some(warmed(tx)));
-        self.request_warm(worktree, tx);
-        Ok(())
+            .warm_repository(worktree.workdir().to_path_buf(), Some(warmed(tx)));
     }
 
     /// Every mark the pointer stands on, so a move that changes none of them
@@ -3397,8 +3410,8 @@ fn spawn_watch(path: PathBuf, tx: TreeWakes, hide: Option<vigia_core::Hidden>) {
             }
         }
 
-        // Falling out of that loop should be unreachable: the only thing that ends it
-        // is a `Stop`, and nothing here holds one.
+        // A `Stop` from the pane opening another worktree ends it too, and then
+        // the loop drops this wake as one from a worktree it left.
         tx.send(Wake::WatchLost(
             "the watch ended; this diff is no longer live".to_owned(),
         ));
@@ -3755,7 +3768,31 @@ mod tests {
         );
     }
 
-    /// The watch thread forwards every tick, not only the first.
+    #[test]
+    fn open_tree_exact() {
+        // A folder inside a repository that is not itself a worktree.
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        let dir = std::env::temp_dir().join(format!("vigia-open-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(dir.join("b")).expect("dir");
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["init", "-q"])
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "git init");
+        let opened = open_tree(&dir.join("b"));
+        let whole = open_tree(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            opened.is_err(),
+            "a folder that is not a worktree opened the repository above it"
+        );
+        assert!(whole.is_ok(), "the repository's own worktree did not open");
+    }
+
     #[test]
     fn left_wakes_dropped() {
         // A to B to A: the first A visit was 0, B was 1, the second A is 2.
@@ -3785,6 +3822,7 @@ mod tests {
         );
     }
 
+    /// The watch thread forwards every tick, not only the first.
     #[test]
     fn watch_forwards_ticks() {
         let stamp = std::time::SystemTime::now()
@@ -4913,7 +4951,7 @@ mod tests {
             .find("shell.draw(&mut frame, &worktree, &mut aside, Instant::now())?")
             .expect("`run` no longer paints before the loop");
         let armed = code
-            .find("shell.watch_store(&tx, Instant::now())")
+            .find("shell.arm_watches(&worktree, &tx, Instant::now())")
             .expect("`run` no longer arms the store watch");
         let input = code
             .find("spawn_input(tx.clone())")

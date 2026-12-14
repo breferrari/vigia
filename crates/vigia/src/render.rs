@@ -2624,7 +2624,7 @@ const WORKTREES_HINT_RUNGS: [&str; 3] = [" ↑↓ move · esc close ", " ↑↓ 
 
 /// The bottom edge while the caret is on a line `Space` opens: another
 /// worktree, or the folded line.
-const WORKTREES_FOLD_RUNGS: [&str; 3] = [
+const WORKTREES_OPEN_RUNGS: [&str; 3] = [
     " ↑↓ move · space open · esc close ",
     " ↑↓ · space · esc ",
     "",
@@ -2788,9 +2788,8 @@ fn menu_lines(
 
 /// The first line drawn, so the cursor's worktree is whole on screen.
 fn menu_top(lines: &[MenuLine], caret: usize, room: usize) -> usize {
-    let row_of = |line: &MenuLine| line.stop();
-    let first = lines.iter().position(|line| row_of(line) == Some(caret));
-    let last = lines.iter().rposition(|line| row_of(line) == Some(caret));
+    let first = lines.iter().position(|line| line.stop() == Some(caret));
+    let last = lines.iter().rposition(|line| line.stop() == Some(caret));
     match (first, last) {
         (Some(first), Some(last)) if last >= room => (last + 1 - room).min(first),
         _ => 0,
@@ -5404,7 +5403,7 @@ impl Painter<'_> {
         };
         let hint = widest_fitting_or_last(
             if opens {
-                &WORKTREES_FOLD_RUNGS
+                &WORKTREES_OPEN_RUNGS
             } else {
                 &WORKTREES_HINT_RUNGS
             },

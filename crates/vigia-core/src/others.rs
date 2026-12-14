@@ -1497,9 +1497,10 @@ fn reach_of(tree: &Path) -> Reach {
 }
 
 /// `path` resolved, or for a folder that is gone its parent resolved and its
-/// name joined, so a worktree's key keeps one spelling: Windows resolves to a
+/// name joined, so a worktree's key keeps one spelling, as [`Other::key`]
+/// spells it: Windows resolves to a
 /// `\\?\` path, which sorts apart from git's `C:/` one.
-fn canonical(path: &Path) -> PathBuf {
+pub fn canonical(path: &Path) -> PathBuf {
     path.canonicalize()
         .ok()
         .or_else(|| {
