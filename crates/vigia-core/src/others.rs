@@ -230,6 +230,8 @@ struct Shared {
     watches: Vec<notify::RecommendedWatcher>,
     arms: u64,
     refreshes: u64,
+    /// Times the arming thread has woken.
+    passes: u64,
     /// Whether the rows are drawn, so a change to one wakes the pane.
     showing: bool,
     /// Watch units the last arm left, which the registry watches may take.
@@ -285,6 +287,7 @@ impl Others {
             watches: Vec::new(),
             arms: 0,
             refreshes: 0,
+            passes: 0,
             showing: false,
             left: 0,
             registry: None,
@@ -320,7 +323,11 @@ impl Others {
             move || {
                 let mut counting = Counting::new(&workdir, Arc::clone(&touched));
                 loop {
-                    let due = lock(&shared).stale.values().min().copied();
+                    let due = {
+                        let mut shared = lock(&shared);
+                        shared.passes += 1;
+                        shared.stale.values().min().copied()
+                    };
                     let first = match due {
                         None => match asked.recv() {
                             Ok(first) => Some(first),
@@ -542,6 +549,13 @@ impl Others {
     #[must_use]
     pub fn refreshes(&self) -> u64 {
         lock(&self.shared).refreshes
+    }
+
+    /// How many times the arming thread has woken.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn passes(&self) -> u64 {
+        lock(&self.shared).passes
     }
 }
 

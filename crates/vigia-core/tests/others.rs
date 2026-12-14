@@ -1080,3 +1080,27 @@ fn reopen_recounts() {
         others.tally(&key).is_some_and(|tally| tally.added == 1)
     });
 }
+
+/// A menu closed inside a write's step leaves the arming thread asleep.
+#[test]
+fn closed_menu_idle() {
+    let scratch = three_trees("others-closed-idle");
+    let (others, _) = started(&scratch);
+    let key = key_of(&others, "one");
+    others.show(true);
+    until("the worktrees were never counted", || {
+        others.tally(&key).is_some()
+    });
+    std::fs::write(scratch.path_of("one/a.txt"), "x\ny\n").expect("write");
+    // Inside the step: the write is heard, its count not yet due.
+    std::thread::sleep(Duration::from_millis(300));
+    others.show(false);
+    std::thread::sleep(IDLE * 2);
+    let passes = others.passes();
+    std::thread::sleep(IDLE);
+    assert_eq!(
+        others.passes(),
+        passes,
+        "the arming thread kept waking with the menu closed"
+    );
+}
