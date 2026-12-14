@@ -232,3 +232,32 @@ fn history_commit_keeps_walk() {
         Some("step 9")
     );
 }
+
+/// A resume from a commit HEAD's history does not hold stops walking HEAD's
+/// history once it is older than that commit, and carries on from the commit.
+#[test]
+fn history_foreign_resume() {
+    let dated = Dated::new("history-foreign", false);
+    for nth in 0..30 {
+        dated.commit(&format!("step {nth}"));
+    }
+    dated.branch("other", "main~29");
+    dated.commit("elsewhere");
+    let elsewhere = dated.scratch.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    dated.on("main");
+    let worktree = Worktree::discover(dated.scratch.root()).expect("discover");
+    let id = elsewhere.parse().expect("an id");
+    let page = worktree.commits_from(Some(id), 5).expect("a page");
+    assert!(
+        page.visited <= 2,
+        "a resume from a newer commit off HEAD's history walked {} commits",
+        page.visited
+    );
+    assert_eq!(
+        page.commits
+            .iter()
+            .map(|c| c.subject.as_str())
+            .collect::<Vec<_>>(),
+        ["step 0"]
+    );
+}

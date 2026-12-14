@@ -467,6 +467,19 @@ impl History {
         !self.queue.is_empty()
     }
 
+    /// The commit time of the next commit, or `None` when none is left.
+    pub(crate) fn next_time(&self) -> Option<i64> {
+        self.queue.peek().map(|queued| queued.time)
+    }
+
+    /// `id`'s commit time.
+    pub(crate) fn time_of(
+        repo: &gix::Repository,
+        id: gix::ObjectId,
+    ) -> std::result::Result<i64, Failure> {
+        Ok(repo.find_commit(id)?.time()?.seconds)
+    }
+
     fn push(
         &mut self,
         repo: &gix::Repository,
@@ -475,7 +488,7 @@ impl History {
         if !self.seen.insert(id) {
             return Ok(());
         }
-        let time = repo.find_commit(id)?.time()?.seconds;
+        let time = Self::time_of(repo, id)?;
         self.queued += 1;
         self.queue.push(Queued {
             time,

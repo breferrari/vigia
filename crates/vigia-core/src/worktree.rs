@@ -1772,8 +1772,8 @@ impl Worktree {
     /// page. A first page leaves it in place while HEAD is where it started, or
     /// within a page of commits straight on top of it: the list asks for one on every
     /// write, and a reader deep in the history would otherwise pay for the whole walk
-    /// back on the next page. Any other `after` walks again from HEAD up to it, or
-    /// from `after` itself when HEAD's history does not hold it.
+    /// back on the next page. Any other `after` walks again from HEAD up to it, or,
+    /// once the walk is older than `after`, from `after` itself.
     ///
     /// # Errors
     ///
@@ -1791,7 +1791,10 @@ impl Worktree {
                 .detach();
             let mut walk = git::History::from(&repo, head).map_err(Error::History)?;
             if let Some(after) = after {
-                while walk.last != Some(after) {
+                // Past `after`'s time, HEAD's walk cannot reach it: commits come
+                // newest first.
+                let at = git::History::time_of(&repo, after).map_err(Error::History)?;
+                while walk.last != Some(after) && walk.next_time().is_some_and(|time| time >= at) {
                     let Some(next) = walk.next(&repo) else {
                         break;
                     };
