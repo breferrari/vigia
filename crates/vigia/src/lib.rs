@@ -615,7 +615,6 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         alerts: Alerts::default(),
         effects_ran: false,
         visit: 0,
-        away: false,
         watch_stop: None,
         kept: std::collections::HashMap::new(),
         fresh: crate::app::Kept::default(),
@@ -743,15 +742,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
     drop(aside);
     drop(frame);
     drop(worktree);
-    loop {
-        let (to, said) = match leave {
-            Leave::Quit => break,
-            Leave::Switch(to) => (to, None),
-            Leave::Removed => (
-                launch.clone(),
-                Some(removed_alert(&short_name(&here), &short_name(&launch))),
-            ),
-        };
+    while let Leave::Switch(to) = leave {
         shell.leave_worktree(&here);
         let (worktree, to) = match Worktree::discover(&to) {
             Ok(found) => (found, to),
@@ -761,9 +752,6 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                 (Worktree::discover(&here)?, here.clone())
             }
         };
-        if let Some((wide, narrow)) = said {
-            shell.app.warn_fitted(wide, narrow);
-        }
         let mut frame = worktree.frame();
         let mut aside: Aside<'_> = None;
         if let Err(e) = shell.enter_worktree(&worktree, &mut frame, &tx) {
@@ -776,7 +764,6 @@ pub fn run(path: &Path) -> Result<(), Failure> {
             continue;
         }
         here = to;
-        shell.away = here != launch;
         shell.draw(&mut frame, &worktree, &mut aside, Instant::now())?;
         leave = visit(
             &mut shell, &worktree, &mut frame, &mut aside, &tx, &rx, &mut batch,
@@ -1140,9 +1127,6 @@ fn visit<'w>(
                                 shell.app.follow(path, frame);
                             }
                         }
-                        Err(_) if shell.away && !worktree.workdir().exists() => {
-                            break 'awake Leave::Removed;
-                        }
                         Err(e) => shell.walk_failed(frame, &e),
                     }
                 }
@@ -1150,9 +1134,6 @@ fn visit<'w>(
                 // durable and goes to the header; the message says which failure it was
                 // and goes to the footer, where a notice belongs.
                 Wake::WatchLost(message) => {
-                    if shell.away && !worktree.workdir().exists() {
-                        break 'awake Leave::Removed;
-                    }
                     shell.app.watch_lost();
                     shell.app.warn(message);
                 }
@@ -1234,8 +1215,6 @@ enum Leave {
     Quit,
     /// The reader opened this worktree from the menu.
     Switch(PathBuf),
-    /// The worktree the pane was in, not the one it was launched in, is gone.
-    Removed,
 }
 
 /// The wakes one worktree's sources send, tagged with its visit.
@@ -1281,14 +1260,6 @@ fn open_alert(name: &str, reason: &str) -> (String, String) {
     (
         format!("could not open {name}: {reason}"),
         format!("can't open {name}"),
-    )
-}
-
-/// Said when the worktree the pane was in is gone and the pane is back home.
-fn removed_alert(name: &str, home: &str) -> (String, String) {
-    (
-        format!("{name} was removed; back in {home}"),
-        format!("{name} gone; back in {home}"),
     )
 }
 
@@ -1675,9 +1646,6 @@ struct Shell {
     /// Which worktree the pane is in, counted from the first: a wake tagged
     /// with another came from a worktree it left.
     visit: u64,
-    /// Whether the pane is in a worktree other than the one it was launched in,
-    /// so that one going returns it home.
-    away: bool,
     /// Ends the tree watch's thread when the pane leaves the worktree.
     watch_stop: Option<vigia_core::Stop>,
     /// Where the reader stood and read in each worktree the pane left.

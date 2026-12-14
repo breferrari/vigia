@@ -8273,16 +8273,10 @@ fn worktree_hover_underline() {
 fn worktree_alerts_fit() {
     // Each alert has a short form, drawn where the whole one does not fit.
     let view = a_list_of(3, 3, 0);
-    for (wide, narrow) in [
-        (
-            "could not open feat/checkout: not a git repository",
-            "can't open feat/checkout",
-        ),
-        (
-            "feat/checkout was removed; back in main",
-            "feat/checkout gone; back in main",
-        ),
-    ] {
+    for (wide, narrow) in [(
+        "could not open feat/checkout: not a git repository",
+        "can't open feat/checkout",
+    )] {
         let mut chrome = pulsed("⣤⣶⣿⣤", true);
         chrome.notice = Some(wide.to_owned());
         chrome.notice_narrow = Some(narrow.to_owned());

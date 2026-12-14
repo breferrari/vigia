@@ -119,8 +119,24 @@ fn switch_round() {
     assert!(status.success(), "the pane quit with {status}");
 }
 
+/// Wait until the pane writes any of `needles` after byte `from`.
+fn any_after(seen: &Arc<Mutex<Vec<u8>>>, from: usize, needles: &[&str]) {
+    let until = Instant::now() + support::ceiling(Duration::from_secs(10));
+    while Instant::now() < until {
+        let held = seen.lock().expect("seen");
+        let text = String::from_utf8_lossy(&held[from.min(held.len())..]).into_owned();
+        drop(held);
+        if needles.iter().any(|needle| text.contains(needle)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("the pane never wrote any of {needles:?}");
+}
+
 #[test]
-fn removed_returns() {
+fn removed_stays() {
+    // The worktree the pane opened is removed: it keeps running and says why.
     let scratch = fixture("switch-removed");
     let home = TempDir::new("switch-removed-home");
     let script = pty::Script {
@@ -139,8 +155,11 @@ fn removed_returns() {
 
     let from = written(&seen);
     scratch.git(&["worktree", "remove", "--force", "b"]);
-    shown_after(&seen, from, "b was removed; back in");
-    shown_after(&seen, from, "alpha_edit");
+    any_after(&seen, from, &["could not read", "not watching"]);
+    assert!(
+        child.exited_unread(Duration::from_millis(500)).is_none(),
+        "the pane ended when the worktree it was in was removed"
+    );
 
     keys.write_all(b"q").expect("quit");
     let status = child
