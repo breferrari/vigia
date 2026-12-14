@@ -70,9 +70,9 @@ pub use notes::{
     First, LineRef, Listing, NEAR, Note, Placement, Side, Status, Store, StoreWatch, first_of, key,
     names_a_record, resolve, run_of,
 };
-pub use others::{Coverage, Other, Others};
+pub use others::{Activity, Coverage, Head, Other, Others, Reach};
 pub use picture::{Format, ImageSide, Picture, Source, Sources};
-pub use pulse::PULSE_CELLS;
+pub use pulse::{PULSE_CELLS, ROW_CELLS};
 pub use rename::{Candidate, PairKey, Rest, SideSizes, candidate_score, pair_score, pairs};
 pub use session::{Place, Registration, Registry, Whereabouts};
 pub use standing::{Reading, Standing};

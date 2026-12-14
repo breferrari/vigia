@@ -1,4 +1,4 @@
-//! How recently the repository's other worktrees were written, as four cells.
+//! How recently the repository's other worktrees were written, as a row of cells.
 
 use std::time::{Duration, Instant};
 
@@ -6,8 +6,10 @@ use std::time::{Duration, Instant};
 pub(crate) const PULSE_BIN: Duration = Duration::from_secs(4);
 /// Writes inside one step count once, so a burst does not fill a cell.
 pub(crate) const PULSE_STEP: Duration = Duration::from_millis(700);
-/// Cells drawn.
+/// Cells the header draws.
 pub const PULSE_CELLS: usize = 4;
+/// Cells one worktree's row keeps.
+pub const ROW_CELLS: usize = 8;
 /// How long after a write the pulse draws hot.
 pub(crate) const PULSE_HOT: Duration = Duration::from_secs(12);
 /// The tallest a cell gets, in [`PULSE_RISE`] steps from flat.
@@ -15,9 +17,9 @@ pub(crate) const PULSE_TOP: u8 = 6;
 /// What one written step adds to its cell.
 const PULSE_RISE: u8 = 2;
 
-/// The steps that saw a write, over the last [`PULSE_CELLS`] bins.
+/// The steps that saw a write, over the last `N` bins.
 #[derive(Debug, Clone)]
-pub struct Pulse {
+pub struct Pulse<const N: usize = PULSE_CELLS> {
     start: Instant,
     /// Each written step and the bin its first write fell in, oldest first. A
     /// bin is not a whole number of steps, so the bin is the write's own.
@@ -26,7 +28,7 @@ pub struct Pulse {
     last: Option<Instant>,
 }
 
-impl Pulse {
+impl<const N: usize> Pulse<N> {
     /// A flat pulse whose bins count from `start`.
     #[must_use]
     pub fn new(start: Instant) -> Self {
@@ -45,7 +47,7 @@ impl Pulse {
         let drawn = (self.cells(now), self.hot(now));
         self.steps.push((self.step_of(now), self.bin_of(now)));
         self.last = Some(now);
-        let oldest = self.bin_of(now).saturating_sub(PULSE_CELLS as u64 - 1);
+        let oldest = self.bin_of(now).saturating_sub(N as u64 - 1);
         self.steps.retain(|&(_, bin)| bin >= oldest);
         (self.cells(now), self.hot(now)) != drawn
     }
@@ -58,14 +60,14 @@ impl Pulse {
 
     /// Each cell's height, oldest first, from `0` (flat) to [`PULSE_TOP`].
     #[must_use]
-    pub fn cells(&self, now: Instant) -> [u8; PULSE_CELLS] {
+    pub fn cells(&self, now: Instant) -> [u8; N] {
         let last = self.bin_of(now);
-        let mut cells = [0u8; PULSE_CELLS];
+        let mut cells = [0u8; N];
         for &(_, bin) in &self.steps {
             let Some(back) = last.checked_sub(bin) else {
                 continue;
             };
-            if let Some(cell) = (PULSE_CELLS as u64)
+            if let Some(cell) = (N as u64)
                 .checked_sub(back + 1)
                 .and_then(|at| cells.get_mut(at as usize))
             {
@@ -88,7 +90,7 @@ impl Pulse {
     pub fn due(&self, now: Instant) -> Option<Instant> {
         let last = self.last_write()?;
         let cool = last + PULSE_HOT;
-        let flat = self.bin_start(self.bin_of(last) + PULSE_CELLS as u64);
+        let flat = self.bin_start(self.bin_of(last) + N as u64);
         let turn = self.bin_start(self.bin_of(now) + 1);
         [cool, turn.min(flat)]
             .into_iter()
@@ -96,7 +98,9 @@ impl Pulse {
             .min()
     }
 
-    fn last_write(&self) -> Option<Instant> {
+    /// The last write counted, if any.
+    #[must_use]
+    pub fn last_write(&self) -> Option<Instant> {
         self.last
     }
 
@@ -124,7 +128,7 @@ mod tests {
     #[test]
     fn pulse_levels() {
         let start = Instant::now();
-        let mut pulse = Pulse::new(start);
+        let mut pulse = Pulse::<PULSE_CELLS>::new(start);
         assert_eq!(pulse.cells(start), [0; 4], "a new pulse is not flat");
         assert!(pulse.hit(at(start, 100)), "the first write changed nothing");
         assert!(
@@ -153,7 +157,7 @@ mod tests {
     fn pulse_bin_edge() {
         // 4100 ms is in the second bin, though its 700 ms step began in the first.
         let start = Instant::now();
-        let mut pulse = Pulse::new(start);
+        let mut pulse = Pulse::<PULSE_CELLS>::new(start);
         pulse.hit(at(start, 4100));
         assert_eq!(
             pulse.cells(at(start, 4100)),
@@ -176,7 +180,7 @@ mod tests {
     #[test]
     fn pulse_heat() {
         let start = Instant::now();
-        let mut pulse = Pulse::new(start);
+        let mut pulse = Pulse::<PULSE_CELLS>::new(start);
         assert!(!pulse.hot(start), "a pulse with no write is hot");
         pulse.hit(at(start, 1000));
         assert!(
@@ -192,7 +196,7 @@ mod tests {
     #[test]
     fn pulse_due() {
         let start = Instant::now();
-        let mut pulse = Pulse::new(start);
+        let mut pulse = Pulse::<PULSE_CELLS>::new(start);
         assert_eq!(pulse.due(start), None, "a flat pulse asks for a wake");
         pulse.hit(at(start, 1000));
         // The next bin boundary, while a cell stands.

@@ -17,6 +17,7 @@ use gix::status::plumbing::index_as_worktree::traits::{CompareBlobs, FastEq, Rea
 use gix::status::plumbing::index_as_worktree_with_renames::{Entry, VisitEntry};
 
 use crate::error::{Error, Result};
+use crate::others::{Head, Reach};
 
 pub(crate) mod filter;
 use filter::Filter;
@@ -63,12 +64,27 @@ pub(crate) fn object_hash_at(workdir: &Path) -> gix::hash::Kind {
     gix::open(workdir).map_or(gix::hash::Kind::Sha1, |repo| repo.object_hash())
 }
 
-/// The main worktree and every linked one of `workdir`'s repository, each with
-/// its git dir, `workdir` itself included. Empty when it cannot be opened.
+/// One worktree of a repository, as its git dir describes it.
+pub(crate) struct Checkout {
+    /// Its working tree, or its git dir when the `gitdir` file naming the tree
+    /// cannot be read.
+    pub tree: PathBuf,
+    pub git_dir: PathBuf,
+    pub head: Head,
+    pub reach: Reach,
+    /// The lock's reason, empty when it gives none; `None` when not locked.
+    pub locked: Option<String>,
+}
+
+/// The main worktree and every linked one of `workdir`'s repository, `workdir`
+/// itself included, none left out for being missing, locked or unreadable.
+/// Empty when it cannot be opened.
 ///
-/// Depends on: `main_repo` opening the main worktree from a linked one, and
-/// `worktrees` listing the linked ones from either.
-pub(crate) fn worktrees_of(workdir: &Path) -> Vec<(PathBuf, PathBuf)> {
+/// Depends on: `main_repo` opening the main worktree from a linked one,
+/// `worktrees` listing the linked ones from either, and a worktree's `HEAD`
+/// reading through `into_repo_with_possibly_inaccessible_worktree` when its
+/// tree is gone.
+pub(crate) fn worktrees_of(workdir: &Path) -> Vec<Checkout> {
     let Ok(repo) = gix::open(workdir) else {
         return Vec::new();
     };
@@ -76,14 +92,61 @@ pub(crate) fn worktrees_of(workdir: &Path) -> Vec<(PathBuf, PathBuf)> {
     if let Ok(main) = repo.main_repo()
         && let Some(tree) = main.workdir()
     {
-        found.push((tree.to_path_buf(), main.git_dir().to_path_buf()));
+        found.push(Checkout {
+            tree: tree.to_path_buf(),
+            git_dir: main.git_dir().to_path_buf(),
+            head: head_of(&main),
+            reach: reach_of(tree),
+            locked: None,
+        });
     }
     for proxy in repo.worktrees().unwrap_or_default() {
-        if let Ok(tree) = proxy.base() {
-            found.push((tree, proxy.git_dir().to_path_buf()));
-        }
+        let git_dir = proxy.git_dir().to_path_buf();
+        let locked = proxy
+            .lock_reason()
+            .map(|reason| reason.to_str_lossy().into_owned());
+        let tree = proxy.base().ok();
+        let head = proxy
+            .into_repo_with_possibly_inaccessible_worktree()
+            .map_or(Head::Unknown, |repo| head_of(&repo));
+        found.push(match tree {
+            Some(tree) => Checkout {
+                reach: reach_of(&tree),
+                tree,
+                git_dir,
+                head,
+                locked,
+            },
+            None => Checkout {
+                tree: git_dir.clone(),
+                git_dir,
+                head,
+                reach: Reach::Unreadable,
+                locked,
+            },
+        });
     }
     found
+}
+
+/// What `repo`'s `HEAD` names.
+fn head_of(repo: &gix::Repository) -> Head {
+    match repo.head_name() {
+        Ok(Some(name)) => Head::Branch(name.shorten().to_str_lossy().into_owned()),
+        Ok(None) => Head::Detached,
+        Err(_) => Head::Unknown,
+    }
+}
+
+/// Whether the tree at `tree` is there to be read.
+fn reach_of(tree: &Path) -> Reach {
+    if !tree.is_dir() {
+        Reach::Missing
+    } else if std::fs::read_dir(tree).is_err() {
+        Reach::Unreadable
+    } else {
+        Reach::Open
+    }
 }
 
 /// The working tree against the index: the status walk the frame streams.
