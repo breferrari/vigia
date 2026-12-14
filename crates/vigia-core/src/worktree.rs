@@ -913,19 +913,20 @@ impl Worktree {
                     .map(|config| config.join("git").join("attributes"))
             });
         let globals = [
-            (exclude, true),
-            (excludes_file, true),
-            (Some(info_attributes.clone()), false),
-            (attributes_file, false),
+            exclude,
+            excludes_file,
+            Some(info_attributes.clone()),
+            attributes_file,
         ];
+        // Each fails the whole walk, so none costs only untracked files.
         let mut named: Vec<RuleFile> = globals
             .into_iter()
-            .filter_map(|(path, ignore)| Some((path?, ignore)))
-            .filter(|(path, _)| denied_open(path))
-            .map(|(path, ignore)| {
+            .flatten()
+            .filter(|path| denied_open(path))
+            .map(|path| {
                 let shown = path.strip_prefix(&self.workdir).unwrap_or(&path);
                 let shown = shown.to_string_lossy().into_owned();
-                RuleFile::new(path, shown, None, ignore)
+                RuleFile::new(path, shown, None, false)
             })
             .collect();
         if let Ok(index) = repo.index_or_empty()

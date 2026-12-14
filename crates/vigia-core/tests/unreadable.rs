@@ -977,3 +977,38 @@ fn rule_folder_back() {
     assert_eq!(listed(&frame), git, "the listing is not git's");
     assert!(worktree.unreadable_rules().is_empty(), "still named");
 }
+
+/// The ignore file `core.excludesFile` names fails the whole walk, and is
+/// named.
+#[cfg(unix)]
+#[test]
+fn global_ignore_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("core-global-ignore");
+    scratch.write("top.txt", "two\n");
+    scratch.commit_all("initial");
+    scratch.write("top.txt", "two, longer\n");
+    scratch.write("new.txt", "new\n");
+    let global = scratch.root().join("global.ignore");
+    std::fs::write(&global, "*.log\n").expect("write");
+    scratch.git(&["config", "core.excludesFile", &global.to_string_lossy()]);
+    let locked = Unreadable(vec![global]);
+    std::fs::set_permissions(&locked.0[0], std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    if std::fs::read(&locked.0[0]).is_ok() {
+        eprintln!("skipped: the file is still readable, as it is for root");
+        return;
+    }
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    if frame.advance().is_ok() {
+        eprintln!("skipped: this gix reads past an unreadable excludes file");
+        return;
+    }
+    assert_eq!(
+        worktree.unreadable_rules(),
+        [UnreadableRule {
+            name: "global.ignore".to_owned(),
+            cost: RuleCost::Walk,
+        }]
+    );
+}
