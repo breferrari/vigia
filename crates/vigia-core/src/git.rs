@@ -1,6 +1,7 @@
 //! Every call `vigia-core` makes into `gix` for opening a repository, walking
-//! its status, reading objects, and reading ignore rules and attributes. Each function states what this crate depends on in the
-//! call, so a `gix` upgrade is read against this file.
+//! its status, reading objects, and reading ignore rules and attributes. Each
+//! function states what this crate depends on in the call, so a `gix` upgrade
+//! is read against this module.
 
 use std::path::{Path, PathBuf};
 
