@@ -115,12 +115,12 @@ impl Glyphs {
 
     /// The rung [`GLYPHS_VAR`] names, or `None` for `auto` or unset.
     pub fn forced(lookup: &impl Fn(&str) -> Option<String>) -> Result<Option<Self>, GlyphsError> {
-        Ok(Self::forced_at(lookup)?.and_then(Self::named))
+        Ok(Self::forced_index(lookup)?.and_then(Self::named))
     }
 
     /// The word [`GLYPHS_VAR`] names, as an index into [`WORDS`], or `None`
     /// while it is unset.
-    pub fn forced_at(
+    pub fn forced_index(
         lookup: &impl Fn(&str) -> Option<String>,
     ) -> Result<Option<usize>, GlyphsError> {
         // Through [`override_of`], which owns the set-but-empty rule for both

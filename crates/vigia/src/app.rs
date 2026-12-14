@@ -147,7 +147,7 @@ fn menu_env(lookup: impl Fn(&str) -> Option<String>) -> MenuEnv {
         .and_then(|v| crate::config::PICTURES.iter().position(|w| *w == v));
     let update = crate::colour::override_of(&lookup, "VIGIA_UPDATE").map(|(_, v)| v);
     // An unreadable value was refused before the takeover.
-    let glyphs = crate::Glyphs::forced_at(&lookup).ok().flatten();
+    let glyphs = crate::Glyphs::forced_index(&lookup).ok().flatten();
     MenuEnv {
         protocol: protocol.unwrap_or(0),
         updates: update.as_deref() != Some("off"),
