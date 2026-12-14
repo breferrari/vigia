@@ -1,10 +1,10 @@
 ---
 source: crates/vigia/tests/render.rs
-assertion_line: 2241
+assertion_line: 2293
 expression: backend
 ---
 " vigia · current ▾ · 1 changed                     watching "
-" M Makefile                       ____________    +1    -0  "
+" M Makefile                       ▁▁▁▁▁▁▁▁▁▁▁▁    +1    -0  "
 " 1 +     cargo build a   b                                  "
 "────────────────────────────────────────────────────────────"
 " q quit · f follow · m config · ? keys                  1/1 "

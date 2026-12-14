@@ -28,10 +28,10 @@ const HEAT_SLICE: char = '■';
 
 /// The eighth-blocks a sparkline is drawn from, restated for [`HEAT_SLICE`]'s
 /// reason.
-const RAMP: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+const RAMP: [char; 7] = ['▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 /// What a sparkline bucket nothing was written in draws.
-const TRACK: char = '_';
+const TRACK: char = '▁';
 
 /// The narrowest a path may be drawn, restated from `render.rs`'s private
 /// `MIN_PATH_WIDTH`.

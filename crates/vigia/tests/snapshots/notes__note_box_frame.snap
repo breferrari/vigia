@@ -1,12 +1,13 @@
 ---
 source: crates/vigia/tests/notes.rs
+assertion_line: 7778
 expression: "typed.rows().join(\"\\n\")"
 ---
   fixture · current ▾ · 1 changed                                     +1    -1  
                                                                                 
-▸ M src/watch.rs                         ■■■■■■■■■■■■ ____________    +1    -1  
+▸ M src/watch.rs                         ■■■■■■■■■■■■ ▁▁▁▁▁▁▁▁▁▁▁▁    +1    -1  
 ────────────────────────────────────────────────────────────────────────────────
-  M src/watch.rs                         ■■■■■■■■■■■■ ____________    +1    -1  
+  M src/watch.rs                         ■■■■■■■■■■■■ ▁▁▁▁▁▁▁▁▁▁▁▁    +1    -1  
   @@ -2,7 +2,7 @@                                                               
   2   line 2                                                                    
   3   line 3                                                                    

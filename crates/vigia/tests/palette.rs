@@ -21,7 +21,7 @@ const HEAT_SLICE: &str = "■";
 /// The sparkline's ramp, shortest first, restated for [`HEAT_SLICE`]'s reason
 /// and declared once for `tests/render.rs`'s: two copies in one binary check
 /// each other rather than the renderer, and they drift independently.
-const RAMP: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+const RAMP: [&str; 7] = ["▂", "▃", "▄", "▅", "▆", "▇", "█"];
 
 /// Every stop of the sparkline's ramp, quietest first, with the key it came from.
 fn spark_stops(theme: &Theme) -> [(&'static str, Style); 3] {
@@ -1016,21 +1016,9 @@ fn a_sparkline_track_is_told_from_a_bucket_with_no_colour_at_all() {
     let row: Vec<&str> = (0..buffer.area.width)
         .map(|x| buffer[(x, HEADING)].symbol())
         .collect();
-    // Guard the fixture, the way `a_row_missing_a_glance_element_keeps_its_column` does
-    // for digits: at this depth colour is gone, so `_` is counted by symbol alone
-    // across the whole row, and an underscore in the path would be counted as a track
-    // cell.
-    let path_has_underscore = view.rows.iter().any(|row| match row {
-        Row::File(entry) => entry.path.contains('_'),
-        _ => false,
-    });
-    assert!(
-        !path_has_underscore,
-        "the fixture's path carries an underscore, which this gate counts as a \n         track cell"
-    );
-
+    // At this depth colour is gone, so the track is counted by symbol alone.
     let bars = row.iter().filter(|s| RAMP.contains(s)).count();
-    let track = row.iter().filter(|s| **s == "_").count();
+    let track = row.iter().filter(|s| **s == "▁").count();
 
     assert_eq!(
         bars, 1,

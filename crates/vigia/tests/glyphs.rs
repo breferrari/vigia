@@ -232,15 +232,23 @@ fn the_rungs_are_two_densities() {
     // Three above the baseline, not four, and the number is the whole price of the
     // track rule.
     assert_eq!(Glyphs::Braille.levels(), 3);
-    assert_eq!(Glyphs::Block.levels(), 8);
+    assert_eq!(Glyphs::Block.levels(), 7);
 }
 
 #[test]
 fn the_block_rung_answers_from_the_eighth_blocks() {
     // Total at the block rung too, which is what lets the drawer have no branch in it.
-    assert_eq!(Glyphs::Block.glyph(0, 0), '_');
-    assert_eq!(Glyphs::Block.glyph(1, 0), '▁');
-    assert_eq!(Glyphs::Block.glyph(8, 0), '█');
+    assert_eq!(
+        Glyphs::Block.glyph(0, 0),
+        '▁',
+        "an empty bucket draws the floor"
+    );
+    assert_eq!(
+        Glyphs::Block.glyph(1, 0),
+        '▂',
+        "one write draws above the floor"
+    );
+    assert_eq!(Glyphs::Block.glyph(7, 0), '█');
     // `right` is ignored rather than packed, since a block cell holds one.
     assert_eq!(Glyphs::Block.glyph(4, 3), Glyphs::Block.glyph(4, 0));
 }
@@ -524,7 +532,7 @@ fn the_band_follows_the_rung_the_pane_detects() {
         assert_eq!(
             pane.density() * pane.levels(),
             match pane {
-                Glyphs::Block => 8,
+                Glyphs::Block => 7,
                 Glyphs::Braille | Glyphs::Octant => 6,
             },
             "{pane:?} changed what a cell carries, so every sparkline gate that \

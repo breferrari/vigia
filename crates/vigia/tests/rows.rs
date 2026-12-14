@@ -541,7 +541,7 @@ fn a_recorded_tick_reaches_the_drawn_sparkline() {
         .flat_map(|y| (0..buffer.area.width).map(move |x| (x, y)))
         .filter(|&at| {
             let cell = &buffer[at];
-            "▁▂▃▄▅▆▇█".contains(cell.symbol())
+            "▂▃▄▅▆▇█".contains(cell.symbol())
                 && [theme.spark.fg, theme.spark_warm.fg, theme.spark_hot.fg]
                     .contains(&cell.style().fg)
         })
@@ -576,7 +576,7 @@ fn every_rung_draws_from_the_stores_own_figures() {
     frame.advance().expect("advance");
     let mut highlighter = Highlighter::eager();
     let theme = Theme::default();
-    let ramp = "▁▂▃▄▅▆▇█";
+    let ramp = "▂▃▄▅▆▇█";
     let ink = [theme.spark.fg, theme.spark_warm.fg, theme.spark_hot.fg];
 
     for (pane, rung) in RUNGS {
@@ -614,7 +614,7 @@ fn every_rung_draws_from_the_stores_own_figures() {
             ramp.contains(cell.symbol()) && ink.contains(&cell.style().fg)
         };
         let slot = |cell: &ratatui::buffer::Cell| {
-            bar(cell) || (cell.symbol() == "_" && cell.style().fg == theme.spark_track.fg)
+            bar(cell) || (cell.symbol() == "▁" && cell.style().fg == theme.spark_track.fg)
         };
         let count = |y: u16, want: &dyn Fn(&ratatui::buffer::Cell) -> bool| {
             (0..buffer.area.width)

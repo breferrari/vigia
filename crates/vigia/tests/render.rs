@@ -44,7 +44,7 @@ const FACT_JOIN: &str = " · ";
 const OPENS: &str = " ▾";
 
 /// The sparkline's ramp, tallest last.
-const RAMP: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+const RAMP: [&str; 7] = ["▂", "▃", "▄", "▅", "▆", "▇", "█"];
 
 /// Every glyph a scrollbar's own column can carry: the track, the thumb, and the
 /// step button at each end.
@@ -63,7 +63,7 @@ fn is_bar_glyph(symbol: &str) -> bool {
 }
 
 /// What a sparkline bucket nothing was written in draws.
-const SPARK_TRACK: &str = "_";
+const SPARK_TRACK: &str = "▁";
 
 /// Every foreground a written sparkline bucket can take.
 fn spark_colours(theme: &Theme) -> Vec<Option<Color>> {
@@ -2918,7 +2918,7 @@ fn blocks_of(backend: &TestBackend, y: u16, colours: &[Option<Color>]) -> Vec<ch
         .map(|x| &buffer[(x, y)])
         .filter(|cell| colours.contains(&cell.style().fg))
         .filter_map(|cell| cell.symbol().chars().next())
-        .filter(|glyph| "▁▂▃▄▅▆▇█".contains(*glyph))
+        .filter(|glyph| "▂▃▄▅▆▇█".contains(*glyph))
         .collect()
 }
 
@@ -3159,11 +3159,11 @@ fn the_track_is_never_the_shape_of_a_written_bucket() {
          rung of the ramp, so the height channel no longer separates 'nothing \
          happened' from 'a little did'"
     );
-    // Non-vacuity from the other side: row 2 really does draw the ramp's floor
+    // Non-vacuity from the other side: row 2 really does draw the ramp's lowest rung
     // somewhere, or "not a rung" is being asserted about a row with no rungs.
     assert!(
-        blocks_of(&backend, 2, &spark_colours(&theme)).contains(&'▁'),
-        "the fixture no longer draws the ramp's floor, so the comparison above \
+        blocks_of(&backend, 2, &spark_colours(&theme)).contains(&'▂'),
+        "the fixture no longer draws the ramp's lowest rung, so the comparison above \
          is not against the glyph the ruling is about"
     );
 }
@@ -3321,7 +3321,7 @@ fn a_sparkline_scales_against_the_busiest_file_not_itself() {
          {quieter:?}"
     );
     assert!(
-        quieter.contains(&'▁'),
+        quieter.contains(&'▂'),
         "the quieter file drew no bucket at all, so a bucket with something in \
          it is rounding down to nothing: {quieter:?}"
     );
