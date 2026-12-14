@@ -3197,10 +3197,6 @@ fn release_attested() {
 #[allow(dead_code)]
 mod frames;
 
-/// Each frame picture under `assets/` is exactly what the generator draws from
-/// its snapshot today, every picture there is one the generator knows, and every
-/// docs page that shows one names it with its label. A failure is fixed by
-/// `cargo run -p xtask --bin frames`.
 /// Each picture draws a braille twin of a pinned scene, so a scene that changes
 /// on the default rung has a twin that changes with it.
 #[test]
@@ -3224,34 +3220,20 @@ fn frame_twins_exist() {
     }
 }
 
-/// What a picture may leave as text past ASCII: Consolas lists code pages 437
-/// and 1252, which carry all of these, and Menlo, SF Mono and `DejaVu Sans Mono`
-/// carry them too. Every other glyph is drawn as a shape.
-const FRAME_TEXT: &str = "·…←↑→↓─│┌┐└┘├┤█■▲▼";
-
+/// Every glyph a picture leaves as text is ASCII or one of [`frames::TEXT`]:
+/// every other glyph is drawn as a shape.
 #[test]
 fn frame_text_glyphs() {
     for frame in frames::FRAMES {
-        // The generator's output, which `frame_svgs_match` holds equal to the file.
         let snapshot = repo_file(&format!("{}/{}", frames::SNAPSHOTS, frame.snapshot));
-        let svg = frames::draw(frame, &snapshot);
-        let mut text = String::new();
-        for chunk in svg.split("<text").skip(1) {
-            let body = &chunk[chunk.find('>').map_or(0, |at| at + 1)..];
-            let body = &body[..body.find("</text>").unwrap_or(body.len())];
-            let mut inside = false;
-            for c in body.chars() {
-                match c {
-                    '<' => inside = true,
-                    '>' => inside = false,
-                    _ if !inside => text.push(c),
-                    _ => {}
-                }
-            }
-        }
-        for c in text.chars() {
+        let rows = frames::drawn_rows(frame, &snapshot);
+        let text = rows
+            .iter()
+            .flat_map(|row| frames::drawn_out(row).0)
+            .chain(frame.labels.iter().flat_map(|label| label.name.chars()));
+        for c in text {
             assert!(
-                c.is_ascii() || FRAME_TEXT.contains(c),
+                c.is_ascii() || frames::TEXT.contains(c),
                 "{} leaves {c:?} (U+{:04X}) as text, which a viewer's font may lack",
                 frame.file,
                 u32::from(c)
@@ -3260,6 +3242,10 @@ fn frame_text_glyphs() {
     }
 }
 
+/// Each frame picture under `assets/` is exactly what the generator draws from
+/// its snapshot today, every picture there is one the generator knows, and every
+/// docs page that shows one names it with its label. A failure is fixed by
+/// `cargo run -p xtask --bin frames`.
 #[test]
 fn frame_svgs_match() {
     for frame in frames::FRAMES {

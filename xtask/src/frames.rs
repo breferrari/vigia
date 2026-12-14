@@ -227,19 +227,20 @@ pub fn draw(frame: &Frame, snapshot: &str) -> String {
     for (k, row) in rows.iter().enumerate() {
         let tones = tones(row, k == 0, k == last);
         // Some glyphs are drawn as shapes, not text: a viewer's font may not carry them.
-        let (chars, cells) = drawn_out(row);
-        let drawn: Vec<char> = row.chars().collect();
+        let (blanked, cells) = drawn_out(row);
+        let whole: Vec<char> = row.chars().collect();
+        let halves = header_halves(&whole);
         let (y, inner) = if k == 0 {
-            (36, header(&grid, &drawn, &chars, &tones))
+            (36, header(&grid, halves, &blanked, &tones))
         } else if k == last {
             (
                 status + 20,
-                runs(&grid, &chars, &tones, 0, chars.len(), 0.0),
+                runs(&grid, &blanked, &tones, 0, blanked.len(), 0.0),
             )
         } else {
             (
                 8 + TITLE + 8 + (k - 1) * PITCH + 14,
-                runs(&grid, &chars, &tones, 0, chars.len(), 0.0),
+                runs(&grid, &blanked, &tones, 0, blanked.len(), 0.0),
             )
         };
         ys.push(y);
@@ -262,7 +263,7 @@ pub fn draw(frame: &Frame, snapshot: &str) -> String {
         );
         for (col, glyph) in cells {
             let shift = if k == 0 {
-                header_shift(&grid, &drawn, col).unwrap_or(0.0)
+                header_shift(&grid, halves, whole.len(), col).unwrap_or(0.0)
             } else {
                 0.0
             };
@@ -342,10 +343,10 @@ fn is_rule(row: &str) -> bool {
 const HEADER_X: f64 = 102.0;
 
 /// The header beside the window controls, its right half at its real column.
-fn header(grid: &Grid, row: &[char], chars: &[char], tones: &[&'static str]) -> String {
-    let (lead, gap) = header_halves(row);
+fn header(grid: &Grid, halves: Halves, chars: &[char], tones: &[&'static str]) -> String {
+    let (lead, gap) = halves;
     let end = gap.map_or(chars.len(), |(end, _)| end);
-    let shift = header_shift(grid, row, 0).unwrap_or(0.0);
+    let shift = header_shift(grid, halves, chars.len(), 0).unwrap_or(0.0);
     let left = runs(grid, chars, tones, lead, end, shift);
     match gap {
         Some((end, start)) => {
@@ -403,10 +404,15 @@ fn runs(
 
 /// Glyphs drawn as shapes: braille, and every other one outside code pages 437
 /// and 1252, which are the ones Consolas lists. SF Mono lacks `↳` and `✕` too.
-pub const DRAWN: &str = "╭╮╰╯↳✕▶▸▾●";
+const DRAWN: &str = "╭╮╰╯↳✕▶▸▾●";
+
+/// What a picture may leave as text past ASCII: Consolas lists code pages 437
+/// and 1252, which carry all of these, and Menlo, SF Mono and `DejaVu Sans Mono`
+/// carry them too.
+pub const TEXT: &str = "·…←↑→↓─│┌┐└┘├┤█■▲▼";
 
 /// The row with its drawn glyphs blanked, and each one's column and glyph.
-fn drawn_out(row: &str) -> (Vec<char>, Vec<(usize, char)>) {
+pub fn drawn_out(row: &str) -> (Vec<char>, Vec<(usize, char)>) {
     let mut cells = Vec::new();
     let chars = row
         .chars()
@@ -423,7 +429,7 @@ fn drawn_out(row: &str) -> (Vec<char>, Vec<(usize, char)>) {
     (chars, cells)
 }
 
-pub fn is_braille(c: char) -> bool {
+fn is_braille(c: char) -> bool {
     ('\u{2800}'..='\u{28FF}').contains(&c)
 }
 
@@ -500,9 +506,12 @@ fn shape(x: f64, y: usize, glyph: char, tone: &str) -> String {
     }
 }
 
+/// The header's first column, and where its left half ends and its right half starts.
+type Halves = (usize, Option<(usize, usize)>);
+
 /// Where the header's left half ends and its right half starts, read from the
 /// row as drawn, before any glyph is blanked.
-fn header_halves(row: &[char]) -> (usize, Option<(usize, usize)>) {
+fn header_halves(row: &[char]) -> Halves {
     let lead = row.iter().take_while(|c| **c == ' ').count();
     let mut run = 0;
     for (i, c) in row.iter().enumerate().skip(lead) {
@@ -520,9 +529,8 @@ fn header_halves(row: &[char]) -> (usize, Option<(usize, usize)>) {
 
 /// How far the header moves column `col`: the left half moves to `HEADER_X`, so
 /// every cell in it moves by the same amount. `None` for the right half.
-fn header_shift(grid: &Grid, row: &[char], col: usize) -> Option<f64> {
-    let (lead, gap) = header_halves(row);
-    (col < gap.map_or(row.len(), |(end, _)| end)).then(|| HEADER_X - grid.x(lead))
+fn header_shift(grid: &Grid, (lead, gap): Halves, len: usize, col: usize) -> Option<f64> {
+    (col < gap.map_or(len, |(end, _)| end)).then(|| HEADER_X - grid.x(lead))
 }
 
 /// One braille cell as circles, at its column's left edge `x` on the baseline `y`.
@@ -627,7 +635,7 @@ fn tones(row: &str, first: bool, last: bool) -> Vec<&'static str> {
             '■' => tones[i] = "dim",
             // The empty sparkline bucket, in the track's ink, on either rung.
             '▁' | '⣀' => tones[i] = "faint",
-            '\u{2801}'..='\u{28FF}' => tones[i] = "cyn",
+            c if is_braille(*c) && *c != '\u{2800}' => tones[i] = "cyn",
             '▂' | '▃' | '▄' | '▅' | '▆' | '▇' | '█' | '▸' | '▾' | '↳' | '✕' | '▲' | '▼' | '●'
             | '▶' | '←' => tones[i] = "cyn",
             _ => {}

@@ -1169,14 +1169,12 @@ fn menu_frame_braille() {
 }
 
 fn menu(glyphs: Glyphs) -> String {
-    let mut drawn = String::new();
     let mut pane = Pane::open("menu-frame");
     pane.with(|app, frame, highlighter, history| {
         apply(app, frame, area(), Action::ToggleMenu);
         let (buf, _) = paint_on(app, frame, highlighter, history, area(), glyphs);
-        drawn = text_of(&buf, area());
-    });
-    drawn
+        text_of(&buf, area())
+    })
 }
 
 #[test]
