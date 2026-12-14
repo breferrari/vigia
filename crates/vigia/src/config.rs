@@ -80,12 +80,9 @@ pub const PICTURES: [&str; 5] = ["auto", "kitty", "sixel", "iterm2", "halfblocks
 /// The words `update` takes, which are `VIGIA_UPDATE`'s.
 pub const UPDATE: [&str; 2] = ["auto", "off"];
 
-/// A key that is skipped wherever it is set.
-const RETIRED: &str = "persist";
-
 impl Config {
     /// Set `key`, which [`parse`] has already checked is one of [`KEYS`].
-    fn set(&mut self, key: &str, on: bool) -> bool {
+    fn set(&mut self, key: &str, on: bool) {
         match key {
             "follow" => self.follow = on,
             "rail" => self.rail = on,
@@ -96,9 +93,8 @@ impl Config {
             "notes" => self.notes = on,
             "icons" => self.icons = on,
             "links" => self.links = on,
-            _ => return false,
+            _ => {}
         }
-        true
     }
 }
 
@@ -120,13 +116,6 @@ pub enum ConfigError {
         /// What the filesystem said.
         why: String,
     },
-    /// A key this file does not have.
-    UnknownKey {
-        /// 1-based, as a reader's editor counts.
-        line: usize,
-        /// What they wrote.
-        key: String,
-    },
     /// A `hide` value that is not a regular expression.
     BadPattern {
         /// 1-based.
@@ -134,26 +123,6 @@ pub enum ConfigError {
         /// The engine's own words, with no sentence around them: the message
         /// below is the sentence.
         why: String,
-    },
-    /// A valued key given a word it does not take.
-    UnknownChoice {
-        /// 1-based.
-        line: usize,
-        /// The key.
-        key: String,
-        /// What they wrote.
-        value: String,
-        /// The words it takes.
-        choices: &'static [&'static str],
-    },
-    /// A value that is neither `on` nor `off`.
-    UnknownValue {
-        /// 1-based.
-        line: usize,
-        /// The key it was given to, so the message can name both.
-        key: String,
-        /// What they wrote.
-        value: String,
     },
     /// A key with nothing after its `=`, or nothing but a comment.
     MissingValue {
@@ -185,33 +154,9 @@ impl fmt::Display for ConfigError {
             // The footer cuts a notice's tail and a path is the long half, so at I6's
             // forty columns the reason is what a refused write has to say first.
             Self::Unwritable { path, why } => write!(f, "{why}: {}", path.display()),
-            Self::UnknownKey { line, key } => write!(
-                f,
-                "line {line}: {key:?} is not a view setting. There are {}: {}",
-                KEYS.len() + VALUES.len(),
-                KEYS.iter()
-                    .chain(VALUES.iter())
-                    .copied()
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
             Self::BadPattern { line, why } => {
                 write!(f, "line {line}: hide is not a pattern: {why}")
             }
-            Self::UnknownChoice {
-                line,
-                key,
-                value,
-                choices,
-            } => write!(
-                f,
-                "line {line}: {key} is {value:?}, which is not one of {}",
-                choices.join(", ")
-            ),
-            Self::UnknownValue { line, key, value } => write!(
-                f,
-                "line {line}: {key} is {value:?}, which is neither `on` nor `off`"
-            ),
             Self::MissingValue { line } => write!(
                 f,
                 "line {line}: this key has nothing after its `=`. Write `on` or `off`"
@@ -261,9 +206,9 @@ fn value_of(after: &str) -> &str {
 /// here: a repeated key ([`ConfigError::RepeatedKey`]) and a value that is
 /// nothing but a comment ([`ConfigError::MissingValue`]).
 ///
-/// An unknown key is refused rather than ignored: a silently dropped key is a
-/// setting that does nothing, which is the one explanation a reader cannot reach
-/// by looking at their screen.
+/// A key this version does not know is skipped, and so is a word it does not know,
+/// which leaves that key's default: a file saved by a newer version must not stop
+/// this one starting. A mistyped key or word is silent for the same reason.
 ///
 /// A byte order mark is stripped. U+FEFF is `Cf` rather than `White_Space`, so it
 /// survives every trim and lands inside the first key, and a file saved by Notepad
@@ -271,8 +216,8 @@ fn value_of(after: &str) -> &str {
 ///
 /// # Errors
 ///
-/// A line is not `key = on`: an unknown key or value, a missing value or separator, a
-/// repeated key, or a value carrying a trailing token.
+/// A line is not `key = value`: a missing value or separator, a repeated key, or a
+/// `hide` that is not a pattern.
 pub fn parse(source: &str) -> Result<Config, ConfigError> {
     let source = source.strip_prefix('\u{FEFF}').unwrap_or(source);
 
@@ -296,17 +241,9 @@ pub fn parse(source: &str) -> Result<Config, ConfigError> {
             });
         };
         let key = key.trim();
-        if key == RETIRED {
-            continue;
-        }
-
-        // The key is judged before its value, which is the theme parser's order and was
-        // not this one's.
+        // Skipped, not refused: a newer version's key must not stop this one starting.
         if !KEYS.contains(&key) && !VALUES.contains(&key) {
-            return Err(ConfigError::UnknownKey {
-                line,
-                key: key.to_owned(),
-            });
+            continue;
         }
 
         // And a repeat is judged before the value too, so `rail = on` followed
@@ -335,20 +272,19 @@ pub fn parse(source: &str) -> Result<Config, ConfigError> {
 /// Set `key` to `value`, as the file on `line` spells them.
 fn assign(config: &mut Config, key: &str, value: &str, line: usize) -> Result<(), ConfigError> {
     if VALUES.contains(&key) {
-        let choice = |choices: &'static [&'static str]| {
-            choices
-                .iter()
-                .position(|word| *word == value)
-                .ok_or_else(|| ConfigError::UnknownChoice {
-                    line,
-                    key: key.to_owned(),
-                    value: value.to_owned(),
-                    choices,
-                })
-        };
+        // A word this version lacks keeps the default, as a key it lacks does.
+        let choice = |choices: &[&str]| choices.iter().position(|word| *word == value);
         match key {
-            "pictures" => config.pictures = choice(&PICTURES)?,
-            "update" => config.update = choice(&UPDATE)? == 0,
+            "pictures" => {
+                if let Some(at) = choice(&PICTURES) {
+                    config.pictures = at;
+                }
+            }
+            "update" => {
+                if let Some(at) = choice(&UPDATE) {
+                    config.update = at == 0;
+                }
+            }
             _ => {
                 config.hide = Some(Hidden::new(value).map_err(|why| ConfigError::BadPattern {
                     line,
@@ -359,23 +295,10 @@ fn assign(config: &mut Config, key: &str, value: &str, line: usize) -> Result<()
         return Ok(());
     }
 
-    let on = match value {
-        "on" => true,
-        "off" => false,
-        other => {
-            return Err(ConfigError::UnknownValue {
-                line,
-                key: key.to_owned(),
-                value: other.to_owned(),
-            });
-        }
-    };
-
-    if !config.set(key, on) {
-        return Err(ConfigError::UnknownKey {
-            line,
-            key: key.to_owned(),
-        });
+    match value {
+        "on" => config.set(key, true),
+        "off" => config.set(key, false),
+        _ => {}
     }
     Ok(())
 }
