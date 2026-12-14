@@ -1,0 +1,13 @@
+---
+source: crates/vigia/tests/render.rs
+assertion_line: 1916
+expression: "a_file_with_no_line_diff_says_why_on(Glyphs::Braille)"
+---
+" vigia · current ▾ · 3 changed                     watching "
+" M assets/banner.jpg                    ⣀⣀⣀⣀⣀⣀              "
+"   binary                                                   "
+" U src/merge.rs                         ⣀⣀⣀⣀⣀⣀              "
+"   unresolved conflict                                      "
+" R …vigia/src/shell.rs                  ⣀⣀⣀⣀⣀⣀    +0    -0  "
+"────────────────────────────────────────────────────────────"
+" q quit · f follow · m config · ? keys                  1/3 "

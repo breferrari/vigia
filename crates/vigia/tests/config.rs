@@ -90,6 +90,7 @@ fn each_key_sets_the_state_the_pane_starts_in() {
             Config {
                 follow: true,
                 pictures: 0,
+                glyphs: 0,
                 update: true,
                 rail: true,
                 ..Config::default()
@@ -100,6 +101,7 @@ fn each_key_sets_the_state_the_pane_starts_in() {
             Config {
                 follow: true,
                 pictures: 0,
+                glyphs: 0,
                 update: true,
                 single: true,
                 ..Config::default()
@@ -110,6 +112,7 @@ fn each_key_sets_the_state_the_pane_starts_in() {
             Config {
                 follow: true,
                 pictures: 0,
+                glyphs: 0,
                 update: true,
                 overview: true,
                 ..Config::default()
@@ -128,6 +131,7 @@ fn each_key_sets_the_state_the_pane_starts_in() {
         Config {
             follow: true,
             pictures: 0,
+            glyphs: 0,
             update: true,
             rail: true,
             single: true,
@@ -158,6 +162,7 @@ fn the_key_still_toggles_from_the_configured_state() {
     let config = Config {
         follow: true,
         pictures: 0,
+        glyphs: 0,
         update: true,
         rail: true,
         single: true,
@@ -217,7 +222,7 @@ icons = off
 links = on
 pictures = auto
 update = auto
-glyphs = braille
+sparks = dense
 ";
 
 #[test]
@@ -269,11 +274,11 @@ fn unknown_line_kept() {
     // A save by this version keeps a newer version's lines as they were.
     let home = support::Scratch::new("config-unknown-kept");
     let path = home.root().join("config");
-    std::fs::write(&path, "glyphs = braille\nrail = off\nfuture=  3 # mine\n").expect("seed");
+    std::fs::write(&path, "sparks = dense\nrail = off\nfuture=  3 # mine\n").expect("seed");
     config::write_keys(&path, &[("rail", "on"), ("wrap", "on")], true).expect("the save");
     assert_eq!(
         std::fs::read_to_string(&path).expect("read back"),
-        "glyphs = braille\nrail = on\nfuture=  3 # mine\nwrap = on\n",
+        "sparks = dense\nrail = on\nfuture=  3 # mine\nwrap = on\n",
         "a line this version does not know was changed or dropped"
     );
 }
@@ -394,6 +399,7 @@ fn comments_and_blank_lines_and_a_byte_order_mark_are_all_survivable() {
         Config {
             follow: true,
             pictures: 0,
+            glyphs: 0,
             update: true,
             rail: true,
             single: true,
@@ -415,6 +421,7 @@ fn comments_and_blank_lines_and_a_byte_order_mark_are_all_survivable() {
         Config {
             follow: true,
             pictures: 0,
+            glyphs: 0,
             update: true,
             rail: true,
             ..Config::default()
@@ -436,6 +443,7 @@ fn an_empty_home_falls_through_rather_than_being_taken_as_one() {
         Config {
             follow: true,
             pictures: 0,
+            glyphs: 0,
             update: true,
             single: true,
             ..Config::default()
@@ -500,6 +508,7 @@ fn a_railed_default_below_the_arrival_width_keeps_the_request() {
     let app = App::configured(&Config {
         follow: true,
         pictures: 0,
+        glyphs: 0,
         update: true,
         rail: true,
         ..Config::default()
@@ -547,6 +556,7 @@ fn the_configured_pane_is_the_pane_the_keys_would_have_made() {
     let mut configured = App::configured(&Config {
         follow: true,
         pictures: 0,
+        glyphs: 0,
         update: true,
         rail: true,
         single: true,
@@ -621,6 +631,7 @@ fn every_key_is_a_field_and_every_field_is_a_key() {
         Config {
             follow: true,
             pictures: 0,
+            glyphs: 0,
             update: true,
             rail: true,
             single: true,
@@ -685,6 +696,7 @@ fn a_configured_staged_run_is_walked_on_the_first_frame() {
     let config = Config {
         follow: true,
         pictures: 0,
+        glyphs: 0,
         update: true,
         staged: true,
         ..Config::default()
@@ -815,6 +827,7 @@ fn every_key_the_file_accepts_is_a_gesture_or_is_config_only() {
         let word = match (key, config::word_for(key, &shipped)) {
             ("hide", _) => "^x",
             ("pictures", _) => "kitty",
+            ("glyphs", _) => "braille",
             ("update", _) => "off",
             (_, Some("on")) => "off",
             _ => "on",
@@ -1581,5 +1594,87 @@ fn watch_alert_once() {
     assert!(
         file.armed(Err("gone".to_owned())).is_some(),
         "a cause after a watch that armed was not said"
+    );
+}
+
+/// The lines this version does not use: a key it does not know, and a known key
+/// with a word it does not read. Comments, blank lines, `hide`, every `update`
+/// word (read as off) and every word a key takes are in use.
+const MIXED: &str = "\u{FEFF}# my pane\r\n\
+    rail = on   # wide\r\n\
+    sparks = dense\r\n\
+    \r\n\
+    wrapp = on\r\n\
+    wrap = maybe\r\n\
+    pictures = kitty\r\n\
+    pictures2 = x\r\n\
+    update = later\r\n\
+    hide = ^target/\r\n\
+    icons = off";
+
+#[test]
+fn unused_lines_counted() {
+    assert_eq!(config::unused(MIXED), 4);
+    assert_eq!(
+        config::unused("rail = on\npictures = sixel\nupdate = off\n"),
+        0
+    );
+    assert_eq!(config::unused(""), 0);
+    assert_eq!(config::unused("sparks =\nglow = # later\n"), 2);
+}
+
+#[test]
+fn unused_lines_removed() {
+    assert_eq!(
+        config::without_unused(MIXED),
+        "\u{FEFF}# my pane\r\n\
+         rail = on   # wide\r\n\
+         \r\n\
+         pictures = kitty\r\n\
+         update = later\r\n\
+         hide = ^target/\r\n\
+         icons = off",
+        "a line in use changed, or one not in use stayed"
+    );
+    assert_eq!(config::without_unused("sparks = dense"), "");
+    assert_eq!(
+        config::without_unused("\u{FEFF}sparks = dense\n"),
+        "\u{FEFF}"
+    );
+}
+
+#[test]
+fn unused_file_cleaned() {
+    let home = home_with("cleanup", Some(MIXED));
+    let path = home.join(".config").join("vigia").join("config");
+    assert_eq!(config::remove_unused(&path).expect("the cleanup"), 4);
+    let left = std::fs::read_to_string(&path).expect("the file");
+    assert_eq!(left, config::without_unused(MIXED));
+    assert_eq!(
+        config::from_env(home_env(&home)).expect("the file still parses"),
+        config::parse(MIXED).expect("the old file parsed"),
+        "removing unused lines changed a setting"
+    );
+    assert_eq!(config::remove_unused(&path).expect("a second cleanup"), 0);
+
+    let absent = home_with("cleanup-absent", None);
+    let path = absent.join(".config").join("vigia").join("config");
+    assert_eq!(config::remove_unused(&path).expect("no file"), 0);
+    assert!(
+        !path.exists(),
+        "a cleanup with nothing to remove made a file"
+    );
+
+    let broken = "sparks = dense\nrail\n";
+    let home = home_with("cleanup-broken", Some(broken));
+    let path = home.join(".config").join("vigia").join("config");
+    assert!(
+        config::remove_unused(&path).is_err(),
+        "a file that does not parse was cleaned"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the file"),
+        broken,
+        "a file that does not parse was rewritten"
     );
 }

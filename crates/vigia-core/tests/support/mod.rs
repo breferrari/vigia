@@ -1038,6 +1038,23 @@ impl Scratch {
         self.path.join(rela)
     }
 
+    /// Run a git command with its author and committer dates set to `date`,
+    /// asserting it succeeded.
+    pub fn git_at(&self, date: &str, args: &[&str]) {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&self.path)
+            .env("GIT_AUTHOR_DATE", date)
+            .env("GIT_COMMITTER_DATE", date)
+            .output()
+            .unwrap_or_else(|e| panic!("failed to run git {args:?}: {e}"));
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
     /// Run a git command, asserting it succeeded.
     pub fn git(&self, args: &[&str]) -> String {
         let out = Command::new("git")

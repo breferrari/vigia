@@ -44,7 +44,7 @@ const FACT_JOIN: &str = " · ";
 const OPENS: &str = " ▾";
 
 /// The sparkline's ramp, tallest last.
-const RAMP: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+const RAMP: [&str; 7] = ["▂", "▃", "▄", "▅", "▆", "▇", "█"];
 
 /// Every glyph a scrollbar's own column can carry: the track, the thumb, and the
 /// step button at each end.
@@ -63,7 +63,7 @@ fn is_bar_glyph(symbol: &str) -> bool {
 }
 
 /// What a sparkline bucket nothing was written in draws.
-const SPARK_TRACK: &str = "_";
+const SPARK_TRACK: &str = "▁";
 
 /// Every foreground a written sparkline bucket can take.
 fn spark_colours(theme: &Theme) -> Vec<Option<Color>> {
@@ -132,19 +132,17 @@ fn content(row: &str, width: u16) -> &str {
 
 /// Draw a view at `width` by `height` and hand back the backend to snapshot.
 fn screen(width: u16, height: u16, view: &View, chrome: &Chrome) -> TestBackend {
+    screen_on(Glyphs::default(), width, height, view, chrome)
+}
+
+/// [`screen`] on one glyph rung.
+fn screen_on(glyphs: Glyphs, width: u16, height: u16, view: &View, chrome: &Chrome) -> TestBackend {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
     let theme = Theme::default();
     terminal
         .draw(|f| {
             let area = f.area();
-            render(
-                f.buffer_mut(),
-                area,
-                view,
-                &theme,
-                Glyphs::default(),
-                chrome,
-            );
+            render(f.buffer_mut(), area, view, &theme, glyphs, chrome);
         })
         .expect("draw");
     terminal.backend().clone()
@@ -1909,6 +1907,16 @@ fn a_detached_head_names_no_branch_anywhere() {
 
 #[test]
 fn a_file_with_no_line_diff_says_why() {
+    insta::assert_snapshot!(a_file_with_no_line_diff_says_why_on(Glyphs::default()));
+}
+
+/// [`a_file_with_no_line_diff_says_why`] on the braille rung, which the docs picture draws.
+#[test]
+fn a_file_with_no_line_diff_says_why_braille() {
+    insta::assert_snapshot!(a_file_with_no_line_diff_says_why_on(Glyphs::Braille));
+}
+
+fn a_file_with_no_line_diff_says_why_on(glyphs: Glyphs) -> TestBackend {
     let view = {
         let mut view = View::default();
         view.hidden = 0;
@@ -1973,7 +1981,7 @@ fn a_file_with_no_line_diff_says_why() {
         view.notes = Default::default();
         view
     };
-    insta::assert_snapshot!(screen(60, 8, &view, &chrome()));
+    screen_on(glyphs, 60, 8, &view, &chrome())
 }
 
 #[test]
@@ -2918,7 +2926,7 @@ fn blocks_of(backend: &TestBackend, y: u16, colours: &[Option<Color>]) -> Vec<ch
         .map(|x| &buffer[(x, y)])
         .filter(|cell| colours.contains(&cell.style().fg))
         .filter_map(|cell| cell.symbol().chars().next())
-        .filter(|glyph| "▁▂▃▄▅▆▇█".contains(*glyph))
+        .filter(|glyph| RAMP.iter().any(|rung| rung.starts_with(*glyph)))
         .collect()
 }
 
@@ -3159,11 +3167,11 @@ fn the_track_is_never_the_shape_of_a_written_bucket() {
          rung of the ramp, so the height channel no longer separates 'nothing \
          happened' from 'a little did'"
     );
-    // Non-vacuity from the other side: row 2 really does draw the ramp's floor
+    // Non-vacuity from the other side: row 2 really does draw the ramp's lowest rung
     // somewhere, or "not a rung" is being asserted about a row with no rungs.
     assert!(
-        blocks_of(&backend, 2, &spark_colours(&theme)).contains(&'▁'),
-        "the fixture no longer draws the ramp's floor, so the comparison above \
+        blocks_of(&backend, 2, &spark_colours(&theme)).contains(&'▂'),
+        "the fixture no longer draws the ramp's lowest rung, so the comparison above \
          is not against the glyph the ruling is about"
     );
 }
@@ -3321,7 +3329,7 @@ fn a_sparkline_scales_against_the_busiest_file_not_itself() {
          {quieter:?}"
     );
     assert!(
-        quieter.contains(&'▁'),
+        quieter.contains(&'▂'),
         "the quieter file drew no bucket at all, so a bucket with something in \
          it is rounding down to nothing: {quieter:?}"
     );
@@ -6487,7 +6495,18 @@ fn an_empty_view_with_nothing_anywhere_says_only_that() {
 
 #[test]
 fn the_staged_run_at_eighty_columns() {
-    insta::assert_snapshot!(screen(
+    insta::assert_snapshot!(the_staged_run_at_eighty_columns_on(Glyphs::default()));
+}
+
+/// [`the_staged_run_at_eighty_columns`] on the braille rung, which the docs picture draws.
+#[test]
+fn the_staged_run_at_eighty_columns_braille() {
+    insta::assert_snapshot!(the_staged_run_at_eighty_columns_on(Glyphs::Braille));
+}
+
+fn the_staged_run_at_eighty_columns_on(glyphs: Glyphs) -> TestBackend {
+    screen_on(
+        glyphs,
         80,
         12,
         &both_runs(),
@@ -6495,8 +6514,8 @@ fn the_staged_run_at_eighty_columns() {
             menu: None,
             staged: Some(2),
             ..chrome()
-        }
-    ));
+        },
+    )
 }
 
 #[test]
@@ -7532,6 +7551,16 @@ fn caret_weight_themed() {
 /// `docs/READING.md`.
 #[test]
 fn rename_frame() {
+    insta::assert_snapshot!(rename_frame_on(Glyphs::default()));
+}
+
+/// [`rename_frame`] on the braille rung, which the docs picture draws.
+#[test]
+fn rename_frame_braille() {
+    insta::assert_snapshot!(rename_frame_on(Glyphs::Braille));
+}
+
+fn rename_frame_on(glyphs: Glyphs) -> TestBackend {
     let renamed = FileEntry {
         from: Some("crates/vigia/src/main.rs".to_owned()),
         kind: 'R',
@@ -7541,13 +7570,23 @@ fn rename_frame() {
     view.list_span = 1;
     view.list = vec![renamed.clone().into()];
     view.rows[0] = Row::file(renamed);
-    insta::assert_snapshot!(screen(100, 14, &view, &chrome()));
+    screen_on(glyphs, 100, 14, &view, &chrome())
 }
 
 /// The pane as the README's "What you see" draws it: three files in the list,
 /// the newest one's diff below, and the status bar's readouts.
 #[test]
 fn glance_frame() {
+    insta::assert_snapshot!(glance_frame_on(Glyphs::default()));
+}
+
+/// [`glance_frame`] on the braille rung, which the docs picture draws.
+#[test]
+fn glance_frame_braille() {
+    insta::assert_snapshot!(glance_frame_on(Glyphs::Braille));
+}
+
+fn glance_frame_on(glyphs: Glyphs) -> TestBackend {
     let glance = glancing();
     let scale = glance.scale;
     let mut entries: Vec<FileEntry> = glance
@@ -7572,5 +7611,34 @@ fn glance_frame() {
         memory: Some(19 * 1024 * 1024),
         ..chrome()
     };
-    insta::assert_snapshot!(screen(80, 16, &view, &chrome));
+    screen_on(glyphs, 80, 16, &view, &chrome)
+}
+
+/// The sparkline cells of a row with no writes yet, with the theme field each
+/// cell's ink comes from, so the snapshot pins the track's style as well as its glyph.
+#[test]
+fn quiet_track_style() {
+    let theme = Theme::default();
+    let backend = screen(80, 6, &launched(), &chrome());
+    let buffer = backend.buffer();
+    let inks = [
+        ("spark_track", theme.spark_track.fg),
+        ("spark", theme.spark.fg),
+        ("spark_warm", theme.spark_warm.fg),
+        ("spark_hot", theme.spark_hot.fg),
+    ];
+    let slot = track_at(&backend, 1, &theme);
+    assert!(!slot.is_empty(), "the launch fixture drew no track to pin");
+    let (first, last) = (slot[0], slot[slot.len() - 1]);
+    let cells: Vec<String> = (first..=last)
+        .map(|x| {
+            let cell = &buffer[(x, 1)];
+            let ink = inks
+                .iter()
+                .find(|(_, fg)| *fg == cell.style().fg)
+                .map_or("other", |(name, _)| name);
+            format!("{} {ink}", cell.symbol())
+        })
+        .collect();
+    insta::assert_snapshot!(cells.join("\n"));
 }

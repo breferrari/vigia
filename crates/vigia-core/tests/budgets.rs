@@ -205,10 +205,14 @@ fn rename_tracking_costs_nothing_when_nothing_was_deleted() {
 
     // Interleaved, so a machine that slows down slows both sides.
     let (mut on, mut off) = (Duration::MAX, Duration::MAX);
-    for _ in 0..7 {
+    for _ in 0..15 {
         on = on.min(time(|| drop(walk(true))));
         off = off.min(time(|| drop(walk(false))));
     }
+    eprintln!(
+        "rename tracking with nothing deleted: {on:?} tracking, {off:?} without, ratio {:.2}",
+        on.div_duration_f64(off)
+    );
     assert!(
         on <= off * 3,
         "with nothing deleted, the walk took {on:?} tracking renames and {off:?} without, \
