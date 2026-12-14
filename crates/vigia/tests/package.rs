@@ -2370,6 +2370,23 @@ fn the_config_doc_teaches_a_config_file_that_parses_and_names_every_key() {
         unknown.is_empty(),
         "docs/CONFIG.md teaches {unknown:?}, which the binary skips:\n{block}"
     );
+    // And each word, which the parser also skips when it does not know it.
+    for line in block
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+    {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let (key, word) = (key.trim(), value.split('#').next().unwrap_or("").trim());
+        if key != "hide" {
+            assert_eq!(
+                vigia::config::word_for(key, &parsed),
+                Some(word),
+                "docs/CONFIG.md teaches `{key} = {word}`, which the binary skips"
+            );
+        }
+    }
 
     let missing: Vec<&str> = vigia::config::KEYS
         .into_iter()

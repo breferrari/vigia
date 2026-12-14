@@ -243,7 +243,6 @@ fn unknown_value_defaults() {
     // A newer version may add a value to a key this one has.
     for source in [
         "pictures = hologram\n",
-        "update = weekly\n",
         "rail = yes\n",
         "rail = on off\n",
         "single = on true\n",
@@ -253,6 +252,15 @@ fn unknown_value_defaults() {
             Ok(Config::default()),
             "{source:?} did not fall back to the default"
         );
+    }
+}
+
+#[test]
+fn update_typo_off() {
+    // The one key whose default sends a request: a word it lacks turns it off.
+    for word in ["of", "no", "never"] {
+        let read = config::parse(&format!("update = {word}\n")).expect("it parses");
+        assert!(!read.update, "update = {word} left the check on");
     }
 }
 
@@ -799,17 +807,22 @@ fn every_key_the_file_accepts_is_a_gesture_or_is_config_only() {
     );
 
     // And the parser reads exactly the union of the two lists: a key on one of
-    // them the parser refuses is a list that has drifted, and a key on neither
-    // that sets anything is a setting no gate here can see.
+    // them the parser does not set is a list that has drifted, and a key on neither
+    // that sets anything is a setting no gate here can see. Each key is set away
+    // from its default, since an unread key reads as the default.
+    let shipped = Config::default();
     for key in config::KEYS.into_iter().chain(config::VALUES) {
-        let source = match key {
-            "hide" => format!("{key} = ^x\n"),
-            "pictures" | "update" => format!("{key} = auto\n"),
-            _ => format!("{key} = on\n"),
+        let word = match (key, config::word_for(key, &shipped)) {
+            ("hide", _) => "^x",
+            ("pictures", _) => "kitty",
+            ("update", _) => "off",
+            (_, Some("on")) => "off",
+            _ => "on",
         };
+        let parsed = config::parse(&format!("{key} = {word}\n")).expect("it parses");
         assert!(
-            config::parse(&source).is_ok(),
-            "{key:?} is on a list and the parser refuses it"
+            parsed != shipped,
+            "{key:?} is on a list and the parser does not set it"
         );
     }
     assert_eq!(

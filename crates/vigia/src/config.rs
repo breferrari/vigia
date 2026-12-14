@@ -339,11 +339,8 @@ fn assign(config: &mut Config, key: &str, value: &str, line: usize) -> Result<()
                     config.pictures = at;
                 }
             }
-            "update" => {
-                if let Some(at) = choice(&UPDATE) {
-                    config.update = at == 0;
-                }
-            }
+            // Any word but `auto` is off: a mistyped opt-out must not send a request.
+            "update" => config.update = value == UPDATE[0],
             _ => {
                 config.hide = Some(Hidden::new(value).map_err(|why| ConfigError::BadPattern {
                     line,
