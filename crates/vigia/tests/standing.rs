@@ -2583,3 +2583,48 @@ fn only_a_position_that_will_not_resolve_brings_the_pane_home() {
         }
     }
 }
+
+/// A closed list is kept while the pane stands on a commit three pages down, so it
+/// reopens with the caret on that commit; back on the current state it empties.
+#[test]
+fn closed_list_kept() {
+    let scratch = deep("standing-closed", 12);
+    let worktree = scratch.worktree();
+    let first = worktree.commits_from(None, 3).expect("a page");
+    let mut places = vigia::Places {
+        commits: first.commits.clone(),
+        more: first.more,
+        current: None,
+        point: None,
+    };
+    for _ in 0..2 {
+        let from = places.commits.last().expect("commits").id;
+        places.extend(worktree.commits_from(Some(from), 3).expect("a page"));
+    }
+    let commit = places.commits[7].clone();
+
+    let mut app = App::new();
+    let mut frame = worktree.frame();
+    stand_at(&mut app, &mut frame, &commit, Reading::Since);
+    app.set_places(places);
+    assert!(
+        !app.places().frees(frame.standing()),
+        "a list closed while the pane stands on one of its commits was emptied"
+    );
+    app.apply(Action::TogglePositions, &mut frame, 0)
+        .expect("open the list");
+    let at = app.positions_caret().expect("the list is open").at;
+    let row = app.places().row_at(at, Reading::Since).expect("a row");
+    assert_eq!(
+        app.places().commit_at(row).map(|landmark| landmark.id),
+        Some(commit.id),
+        "the list reopened without its caret on the commit the pane stands on"
+    );
+
+    frame.stand(Standing::Current);
+    frame.advance().expect("advance");
+    assert!(
+        app.places().frees(frame.standing()),
+        "a list closed with the pane back on the current state kept its rows"
+    );
+}
