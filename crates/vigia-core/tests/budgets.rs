@@ -90,6 +90,7 @@ fn cost_of_a_one_line_edit(scratch: &Scratch, files: usize) -> FrameStats {
     delta(before, frame.stats())
 }
 
+/// Of `gix`: nothing. Every count here is this crate's own.
 #[test]
 fn a_frame_recomputes_only_what_changed() {
     // I2a, and the counts are exact rather than ratios, so this gate is
@@ -164,6 +165,9 @@ fn a_frame_recomputes_only_what_changed() {
 /// rename candidate would be most of a walk.
 const UNTRACKED: usize = 2_000;
 
+/// Of `gix`: a walk with rename tracking weighs every untracked file as a
+/// candidate, so this crate walks without it while nothing is deleted, and with
+/// nothing deleted tracking costs at most three walks without it.
 #[test]
 fn rename_tracking_costs_nothing_when_nothing_was_deleted() {
     let scratch = Scratch::new("budget-renames-untracked");
@@ -221,6 +225,8 @@ const TRACKED: usize = 300;
 /// Ticks counted in a row once the first has seen the deletion.
 const TICKS: usize = 5;
 
+/// Of `gix`: one walk with rename tracking reports a deletion that pairs with
+/// nothing, so no second walk is needed to find it.
 #[test]
 fn a_lasting_deletion_costs_one_walk_a_tick_not_two() {
     let scratch = Scratch::new("budget-renames-deleted");
@@ -266,6 +272,8 @@ fn a_lasting_deletion_costs_one_walk_a_tick_not_two() {
     }
 }
 
+/// Of `gix`: reading and diffing one file's blobs costs the same however many
+/// other files changed.
 #[test]
 fn diffing_one_file_costs_the_same_however_much_else_changed() {
     // Comparing one call against the sum of all calls would prove nothing: if `diff`
@@ -332,6 +340,9 @@ fn diffing_one_file_costs_the_same_however_much_else_changed() {
     );
 }
 
+/// Of `gix`: the status walk hands back its first change within the first-paint
+/// budget; opening, that change and its diff fit the startup budget; and one
+/// walk and one diff fit the frame budget.
 #[test]
 fn absolute_budgets_hold_on_a_100k_line_diff() {
     let scratch = Scratch::large_diff("budget-absolute", FILES, LINES);
@@ -437,6 +448,9 @@ fn wide_frame_budget() {
 }
 
 /// I9 over a frame of `files` changed files, one of them edited each frame.
+///
+/// Of `gix`: a status walk over `files` changed files, and the diff of the one
+/// edited, fit in the frame budget.
 fn real_frame(name: &str, files: usize) {
     if !absolute_gates_apply("cargo test --release -p vigia-core --test budgets") {
         return;
@@ -575,6 +589,7 @@ fn cost_of_rehighlighting_a_one_line_edit(scratch: &Scratch) -> Rehighlight {
     }
 }
 
+/// Of `gix`: nothing. Every count here is the highlighter's.
 #[test]
 fn only_the_hunk_that_changed_is_reparsed() {
     // I2b, and the counts are exact rather than ratios, so this gate is
@@ -615,6 +630,7 @@ fn only_the_hunk_that_changed_is_reparsed() {
     );
 }
 
+/// Of `gix`: nothing. Every count here is the highlighter's.
 #[test]
 fn reparsing_after_an_edit_costs_the_same_however_large_the_file() {
     // I2b's budget: re-parse follows the edit, not the file.
@@ -669,6 +685,7 @@ fn reparsing_after_an_edit_costs_the_same_however_large_the_file() {
     );
 }
 
+/// Of `gix`: nothing. Every count here is the highlighter's.
 #[test]
 fn a_redraw_inside_the_settle_margin_reparses_nothing() {
     // The gate that decides how a hunk is identified, and the reason the cache
@@ -714,6 +731,7 @@ fn a_redraw_inside_the_settle_margin_reparses_nothing() {
     );
 }
 
+/// Of `gix`: nothing. Every count here is the highlighter's.
 #[test]
 fn the_highlight_cache_is_bounded_by_the_viewport() {
     // I3's shape, held against the one structure this change adds.
@@ -759,6 +777,7 @@ fn the_highlight_cache_is_bounded_by_the_viewport() {
     );
 }
 
+/// Of `gix`: nothing. Every count here is the highlighter's.
 #[test]
 fn a_hunk_scrolled_back_to_is_not_re_parsed() {
     // The invariant `RETAINED_HUNKS` exists for, and the one the viewport bound
@@ -869,6 +888,7 @@ fn frame_time_distribution() {
     println!("over {I9_FRAME:?}: {over_budget}/{SAMPLED_FRAMES} warm frames");
 }
 
+/// Of `gix`: nothing. Every count here is the highlighter's.
 #[test]
 fn a_hunk_edited_while_off_screen_is_re_parsed_when_it_comes_back() {
     // The other half of `a_hunk_scrolled_back_to_is_not_re_parsed`, and the one
@@ -1321,6 +1341,9 @@ fn deletion_repo(name: &str, deleted: bool) -> Scratch {
 /// I9 over a steady frame while a deletion stands, so every tick takes the
 /// rename walk over the untracked files, interleaved with the same frame where
 /// nothing was deleted.
+///
+/// Of `gix`: a walk with rename tracking over the untracked files fits in the
+/// frame budget.
 #[test]
 fn deletion_frame() {
     let deleted = deletion_repo("budget-deletion", true);
@@ -1397,6 +1420,9 @@ fn deletion_frame() {
 
 /// I9 over a cold frame that compares one 16 MiB LFS file with its object,
 /// interleaved with the same frame where nothing has to be compared.
+///
+/// Of `gix`: a cold status walk with the comparison fits the frame budget. The
+/// comparison itself hashes the file against the LFS store without `gix`.
 #[test]
 fn lfs_compare_frame() {
     let compared = lfs_compare_repo("budget-lfs-compare", true);
@@ -1463,6 +1489,8 @@ fn rename_repo(name: &str, moved: bool) -> Scratch {
 
 /// I9 over a cold frame that scores a binary rename with the frame's whole
 /// budget, interleaved with the same frame where nothing is scored.
+///
+/// Of `gix`: reading each side's header and blob fits in the frame budget.
 #[test]
 fn rename_frame_score() {
     let moved = rename_repo("budget-rename", true);
@@ -1528,6 +1556,8 @@ fn many_small_repo(name: &str, moved: bool) -> Scratch {
 /// I9 over each frame a burst of 1,600 small pairs brings, from a cold
 /// worktree until no side is left to weigh, timed by its slowest frame and
 /// interleaved with the same burst where nothing is weighed.
+///
+/// Of `gix`: reading each side's header and blob fits in the frame budget.
 #[test]
 fn rename_frame_many_small() {
     let moved = many_small_repo("budget-rename-many", true);
@@ -1618,6 +1648,8 @@ fn refactor_repo(name: &str, moved: bool) -> Scratch {
 
 /// I9 over each frame of a hundred-file move until every pair is scored, by
 /// its slowest frame, against the same files where nothing moved.
+///
+/// Of `gix`: reading each side's header and blob fits in the frame budget.
 #[test]
 #[ignore = "scheduled budget"]
 fn rename_frame_refactor() {
@@ -1693,6 +1725,7 @@ fn fenced(edit: usize) -> String {
     text
 }
 
+/// Of `gix`: nothing. It times the highlighter.
 #[test]
 fn fenced_markdown_budget() {
     // I9 for the parse a fenced block costs, beside the same bytes in a file no
@@ -1782,6 +1815,9 @@ fn unpaired_frame(scratch: &Scratch, binary: bool) {
 /// same number of binary files, which every release has weighed. At this size
 /// neither holds I9; that absolute gate is the open issue on weighing rename
 /// candidates without the full matrix every walk.
+///
+/// Of `gix`: nothing. Both sides read the same blobs; the ratchet is on this
+/// crate's weighing.
 #[test]
 fn unpaired_text_ratchet() {
     let (text, binary) = (

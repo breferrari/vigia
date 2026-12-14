@@ -108,7 +108,7 @@ impl FileChange {
 
     /// Where the file is under `workdir`.
     pub(crate) fn disk_path(&self, workdir: &std::path::Path) -> std::path::PathBuf {
-        workdir.join(gix::path::from_byte_slice(self.key()).unwrap_or(self.path.as_ref()))
+        workdir.join(crate::git::path_of(self.key()).unwrap_or(self.path.as_ref()))
     }
 
     /// Every path this change answers to: its own, then the one a rename or a

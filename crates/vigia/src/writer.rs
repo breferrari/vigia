@@ -949,6 +949,13 @@ mod tests {
         }
     }
 
+    /// The byte offset two bytes into the chunk after chunk `n`. The writer
+    /// takes a job only between chunks, so once those bytes are taken it is
+    /// inside that chunk.
+    fn inside_next(upload: &Upload, n: usize) -> usize {
+        upload.ends[n] + 2
+    }
+
     /// Wait up to 5 s for what `out` took to satisfy `done`.
     fn wait_for(out: &Taken, done: impl Fn(&str) -> bool) {
         let until = Instant::now() + Duration::from_secs(5);
@@ -1010,15 +1017,15 @@ mod tests {
             ticket,
             ..three_chunks(7)
         };
-        let first = upload.ends[0];
+        let into_second = inside_next(&upload, 0);
         // The frame queued first: a chunk the writer has begun is written
         // whole, so a frame queued after it waits for it.
         sink.write_all(b"<frame1>").expect("write");
         sink.flush().expect("flush");
         sink.upload(upload).expect("upload");
-        // Room for the frame and the first chunk, then none: the second chunk waits.
-        out.room.store(8 + first, Ordering::Release);
-        taken_len(&out, 8 + first);
+        // Room for the frame and two bytes of the second chunk: the rest waits.
+        out.room.store(8 + into_second, Ordering::Release);
+        taken_len(&out, 8 + into_second);
         // Once the image is open: the delete waits for its last chunk.
         sink.delete(8, b"<delete>".to_vec()).expect("delete");
         sink.write_all(b"<frame2>").expect("write");
@@ -1063,10 +1070,10 @@ mod tests {
         );
         let mut sink = writer.sink();
         let upload = three_chunks(9);
-        let first = upload.ends[0];
+        let into_second = inside_next(&upload, 0);
         sink.upload(upload).expect("upload");
-        out.room.store(first, Ordering::Release);
-        taken_len(&out, first);
+        out.room.store(into_second, Ordering::Release);
+        taken_len(&out, into_second);
         sink.delete(9, b"<delete>".to_vec()).expect("delete");
         std::thread::sleep(Duration::from_millis(20));
         out.room.store(usize::MAX, Ordering::Release);
@@ -1132,7 +1139,7 @@ mod tests {
         let mut sink = writer.sink();
         let upload = three_chunks(13);
         let data = upload.data.to_string();
-        let into_last = upload.ends[1] + 2;
+        let into_last = inside_next(&upload, 1);
         sink.upload(upload).expect("upload");
         out.room.store(into_last, Ordering::Release);
         taken_len(&out, into_last);
