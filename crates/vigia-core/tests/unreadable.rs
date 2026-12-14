@@ -1029,3 +1029,39 @@ fn global_ignore_named() {
         );
     }
 }
+
+/// A folder's attributes file does not say its folder is left out when the
+/// walk still fails on one at the top.
+#[cfg(unix)]
+#[test]
+fn attributes_folder_and_top() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some((scratch, mut locked)) = locked_rule(
+        "core-attributes-and-top",
+        "sub/.gitattributes",
+        "*.txt text\n",
+        true,
+    ) else {
+        return;
+    };
+    let top = scratch.root().join(".gitattributes");
+    std::fs::write(&top, "*.md text\n").expect("write");
+    // Its committed bytes again: the walk compares it, and reads the top file.
+    scratch.write("top.txt", "two\n");
+    std::fs::set_permissions(&top, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    locked.0.push(top);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    assert!(
+        frame.advance().is_err(),
+        "the walk read past the top attributes file"
+    );
+    let rule = |name: &str| UnreadableRule {
+        name: name.to_owned(),
+        cost: RuleCost::WalkFails,
+    };
+    assert_eq!(
+        worktree.unreadable_rules(),
+        [rule(".gitattributes"), rule("sub/.gitattributes")]
+    );
+}
