@@ -1,0 +1,10 @@
+---
+source: crates/vigia/tests/render.rs
+assertion_line: 7908
+expression: "worktrees_frame(Glyphs::Braille, 40)"
+---
+app ▴ · main · 3 changed        watching
+╭──────────────────────────────────────╮
+│   worktree   agent   activity        │
+│                                      │
+╰ ↑↓ move · esc close ─────────────────╯

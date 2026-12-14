@@ -1144,6 +1144,11 @@ fn refresh_over_overlays() {
                 |c: &Chrome| c.positions.is_some(),
                 Action::ClosePositions,
             ),
+            (
+                Action::ToggleWorktrees,
+                |c: &Chrome| c.worktrees.is_some(),
+                Action::CloseWorktrees,
+            ),
         ] {
             apply(app, frame, area(), open);
             assert!(shown(&chrome(app)), "{open:?} opened nothing");
@@ -1494,5 +1499,60 @@ fn cleanup_row() {
             "Space on the row did not ask for a cleanup"
         );
         assert!(!app.take_cleanup(), "one press asked for two cleanups");
+    });
+}
+
+/// An overlay's opening action, whether it is drawn, and its closing action.
+type Overlay = (Action, fn(&Chrome) -> bool, Action);
+
+#[test]
+fn one_overlay_at_a_time() {
+    // Opening any of the four closes the other three.
+    let mut pane = Pane::open("menu-one-overlay");
+    pane.with(|app, frame, _, _| {
+        let overlays: [Overlay; 4] = [
+            (Action::ToggleMenu, |c| c.menu.is_some(), Action::CloseMenu),
+            (
+                Action::ToggleSheet,
+                |c| c.sheet.is_some(),
+                Action::CloseSheet,
+            ),
+            (
+                Action::TogglePositions,
+                |c| c.positions.is_some(),
+                Action::ClosePositions,
+            ),
+            (
+                Action::ToggleWorktrees,
+                |c| c.worktrees.is_some(),
+                Action::CloseWorktrees,
+            ),
+        ];
+        for (first, _, _) in overlays {
+            for (second, shown, close) in overlays {
+                if first == second {
+                    continue;
+                }
+                apply(app, frame, area(), first);
+                apply(app, frame, area(), second);
+                let open = overlays
+                    .iter()
+                    .filter(|(_, shown, _)| shown(&chrome(app)))
+                    .count();
+                assert!(
+                    shown(&chrome(app)),
+                    "{second:?} after {first:?} opened nothing"
+                );
+                assert_eq!(
+                    open, 1,
+                    "{second:?} after {first:?} left {open} overlays open"
+                );
+                apply(app, frame, area(), close);
+                assert!(
+                    overlays.iter().all(|(_, shown, _)| !shown(&chrome(app))),
+                    "{close:?} left an overlay open"
+                );
+            }
+        }
     });
 }

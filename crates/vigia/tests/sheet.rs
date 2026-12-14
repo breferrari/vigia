@@ -25,7 +25,7 @@ use support::{Scratch, materialise};
 const WIDE: u16 = 80;
 
 /// The pane height at which the sheet draws every gesture on one page.
-const WHOLE_TABLE: u16 = 37;
+const WHOLE_TABLE: u16 = 38;
 
 /// Keyboard gestures the sheet's table holds, as a reader counts them on screen.
 const KEYBOARD_ROWS: u16 = 19;
@@ -303,7 +303,7 @@ fn the_sheet_moves_no_content() {
 }
 
 /// The shortest pane the roomy rung fits on, at the width it needs.
-const ROOMY_PANE: Rect = Rect::new(0, 0, 120, 49);
+const ROOMY_PANE: Rect = Rect::new(0, 0, 120, 50);
 
 #[test]
 fn the_sheet_is_opaque() {
@@ -1007,7 +1007,7 @@ fn every_gesture_the_readme_teaches_is_named_on_the_sheet() {
 }
 
 /// One value of every [`Action`] variant, for the two gates that walk them.
-const ALL_ACTIONS: [Action; 41] = [
+const ALL_ACTIONS: [Action; 44] = [
     Action::Quit,
     Action::Escape,
     Action::Scroll(1),
@@ -1031,6 +1031,9 @@ const ALL_ACTIONS: [Action; 41] = [
     Action::PositionsMove(1),
     Action::PositionsPick,
     Action::PositionsRow(0),
+    Action::ToggleWorktrees,
+    Action::CloseWorktrees,
+    Action::WorktreesMove(1),
     Action::ToggleSheet,
     Action::CloseSheet,
     Action::ToggleIcons,
@@ -1095,6 +1098,11 @@ fn reach_of(action: &Action) -> Reach {
         }
         Action::PositionsRow(_) => {
             Reach::Mode("a press inside the box, which only the box ever sees")
+        }
+        // `W`, and a press on the header's name.
+        Action::ToggleWorktrees => Reach::Both,
+        Action::CloseWorktrees | Action::WorktreesMove(_) => {
+            Reach::Mode("the menu writes its keys on its own bottom edge")
         }
         // `j`/`k`/arrows, and the wheel and the step buttons.
         Action::Scroll(_) => Reach::Both,
@@ -1255,6 +1263,7 @@ fn mouse_phrases() -> Vec<&'static str> {
             Action::ListTo(_) | Action::DiffTo(_) => vec!["click a track"],
             Action::ListRow(_) => vec!["click a listed file"],
             Action::TogglePositions => vec!["click the position"],
+            Action::ToggleWorktrees => vec!["click the name"],
             Action::CloseSheet => vec!["click  ✕"],
             Action::Quit
             | Action::Page(_)
@@ -1287,6 +1296,8 @@ fn mouse_phrases() -> Vec<&'static str> {
             | Action::PositionsMove(_)
             | Action::PositionsPick
             | Action::PositionsRow(_)
+            | Action::CloseWorktrees
+            | Action::WorktreesMove(_)
             | Action::Escape
             | Action::Redraw
             | Action::Refresh => Vec::new(),
@@ -1302,6 +1313,7 @@ fn mouse_phrases() -> Vec<&'static str> {
         Hovered::MenuTab(0),
         Hovered::PositionRow(0),
         Hovered::Position,
+        Hovered::Name,
         Hovered::Gutter(0),
         Hovered::NoteEdge(0),
     ] {
@@ -1316,6 +1328,7 @@ fn mouse_phrases() -> Vec<&'static str> {
             | Hovered::MenuTab(_)
             | Hovered::PositionRow(_)
             | Hovered::Position
+            | Hovered::Name
             | Hovered::Gutter(_)
             | Hovered::NoteEdge(_) => "just point",
         });
@@ -1452,7 +1465,7 @@ fn counter(range: &str) -> String {
 }
 
 /// Every gesture the sheet can draw, as the token a reader would look for.
-const GESTURES: [&str; 31] = [
+const GESTURES: [&str; 32] = [
     "scroll a row",
     "Space  PgDn",
     "half a page",
@@ -1480,7 +1493,9 @@ const GESTURES: [&str; 31] = [
     "send the note",
     // B22's door, between the notes group and the sheet's own row because that is
     // where the reader's order puts it: the two ways out of the pane sit together.
-    "config menu",
+    // The worktree menu's `W` shares it, so the token is the half both spellings
+    // keep.
+    "menus",
     "this sheet",
     "quit",
     "wheel",
@@ -1492,6 +1507,10 @@ const GESTURES: [&str; 31] = [
     // with. The verb is the token because it is the half that keeps one spelling,
     // which the keys cell cannot: `position` does not fit the narrow one.
     "where it stands",
+    // The worktree menu's click, after the position's. Its verb's two spellings
+    // share nothing a token could take alone, so the token is the keys cell's
+    // shared half.
+    "name",
     // B20's row, after the click it shares a region with. The keys cell is the
     // token because it is the half that keeps one spelling at both rungs.
     "drag the diff",
@@ -1673,13 +1692,13 @@ fn the_sheet_spends_width_before_it_spends_gestures() {
         // And a pane tall enough for one column is untouched: the widening rung
         // sits *below* the full one-column rung, which is what makes it
         // additive rather than a relayout.
-        let tall = Rect::new(0, 0, 120, 37);
+        let tall = Rect::new(0, 0, 120, 38);
         let (buf, laid) = paint(tall);
         let (count, sheet) = read_sheet(&buf, &laid);
         assert_eq!(
             sheet.lines().count(),
-            34,
-            "a tall pane stopped drawing the thirty-four-row one-column \
+            35,
+            "a tall pane stopped drawing the thirty-five-row one-column \
              sheet:\n{sheet}"
         );
         assert!(
@@ -1953,9 +1972,9 @@ fn roomy_shape() -> Vec<RoomyRow> {
         // B21's two, which are what the reader does about a note rather than what the
         // body is made of.
         ("notes", &GESTURES[14..16]),
-        // Eleven, the close control, the hover mark and the terminal's modifier
+        // Thirteen, the close control, the hover mark and the terminal's modifier
         // included.
-        ("mouse", &GESTURES[19..31]),
+        ("mouse", &GESTURES[19..32]),
         ("leaving", &GESTURES[16..19]),
     ] {
         rows.push(RoomyRow::Heading(label));
@@ -1979,7 +1998,7 @@ fn the_roomy_rung_is_the_size_the_ruling_states() {
         );
         assert_eq!(
             (sheet.width, sheet.height),
-            (68u16, 46u16),
+            (68u16, 47u16),
             "the roomy rung is not the size this gate holds it to:\n{drawn}"
         );
         assert_eq!(
@@ -2009,7 +2028,7 @@ fn the_roomy_rung_arrives_at_the_width_the_ruling_states() {
     // 70, and it is not the sheet's own 68.
     let arrival;
     sweep!("sheet-roomy-arrival", |paint| {
-        arrival = arrival_of(&mut paint, "moving", 64..=80, 49);
+        arrival = arrival_of(&mut paint, "moving", 64..=80, 50);
     });
     assert_eq!(
         arrival,
@@ -2027,8 +2046,8 @@ fn the_roomy_rung_arrives_at_the_height_the_ruling_states() {
     });
     assert_eq!(
         arrival,
-        Some(49),
-        "the roomy rung does not arrive at the pane height a body of forty-six \
+        Some(50),
+        "the roomy rung does not arrive at the pane height a body of forty-seven \
          rows implies on this fixture"
     );
 }
@@ -2043,8 +2062,8 @@ fn the_roomy_rung_places_its_cells_where_the_plan_says() {
         let rows: Vec<Vec<char>> = sheet.lines().map(|r| r.chars().collect()).collect();
         assert_eq!(
             rows.len(),
-            46,
-            "the roomy rung is not forty-six rows tall:\n{sheet}"
+            47,
+            "the roomy rung is not forty-seven rows tall:\n{sheet}"
         );
 
         // Interior rows only: the title bar and the bottom border are the frame's.
@@ -2244,7 +2263,7 @@ fn the_display_order_is_the_readers_and_the_narrow_floor_keeps_the_unguessable()
                 "branch point",
                 "wrap",
                 "note rows",
-                "config menu",
+                "menus",
                 "this sheet",
             ],
         ),
@@ -2264,7 +2283,7 @@ fn the_display_order_is_the_readers_and_the_narrow_floor_keeps_the_unguessable()
                 "branch point",
                 "wrap",
                 "note rows",
-                "config menu",
+                "menus",
                 "this sheet",
             ],
         ),
@@ -2289,7 +2308,7 @@ fn the_display_order_is_the_readers_and_the_narrow_floor_keeps_the_unguessable()
                 "wrap",
                 "note rows",
                 "send the note",
-                "config menu",
+                "menus",
                 "this sheet",
                 "quit",
             ],
@@ -2427,11 +2446,11 @@ fn the_sheet_is_centred_and_clears_the_footer_at_every_rung() {
     // gate that reconstructed that would be reconstructing the layout.
     sweep!("sheet-origin", |paint| {
         for (w, h, want) in [
-            (120u16, 37u16, (32u16, 1u16, 56u16, 34u16)),
+            (120u16, 38u16, (32u16, 1u16, 56u16, 35u16)),
             // The roomy rung, at the head of the ladder. A pane this tall would take
             // the one-column sheet without it, and the rows it loses to air it has
             // spare.
-            (100, 49, (16, 1, 68, 46)),
+            (100, 50, (16, 1, 68, 47)),
             (120, 25, (8, 1, 104, 22)),
             // The tight two-column rung, five columns narrower for the shortened tight
             // mouse verbs and a row taller for each of `r`, `s`, `o`, `w` and `c`.
@@ -2444,9 +2463,9 @@ fn the_sheet_is_centred_and_clears_the_footer_at_every_rung() {
             (81, 28, (5, 2, 71, 23)),
             // The whole table in one column reaches this width, so this is the sheet
             // that draws every gesture rather than a rung that has given rows up.
-            (43, 37, (3, 1, 38, 34)),
+            (43, 38, (3, 1, 38, 35)),
             // The level probe's own boundary.
-            (58, 37, (1, 1, 56, 34)),
+            (58, 38, (1, 1, 56, 35)),
         ] {
             let at = Rect::new(0, 0, w, h);
             let (_, laid) = paint(at);
@@ -2571,11 +2590,11 @@ fn the_height_ladder_pages_rather_than_dropping_and_fills_every_page_it_can() {
     // The worst regression available in this element, and nothing could see it.
     let expected = [
         (8u16, 3usize, 11usize),
-        (9, 4, 8),
+        (9, 4, 9),
         (10, 5, 7),
         (11, 6, 6),
         (12, 7, 5),
-        (13, 8, 4),
+        (13, 8, 5),
         (14, 9, 4),
         (15, 10, 4),
         (16, 11, 3),
@@ -2583,7 +2602,7 @@ fn the_height_ladder_pages_rather_than_dropping_and_fills_every_page_it_can() {
         (18, 13, 3),
         (19, 14, 3),
         (20, 15, 3),
-        (21, 16, 2),
+        (21, 16, 3),
         (22, 17, 2),
         (23, 18, 2),
         (24, 19, 2),
@@ -2654,7 +2673,7 @@ fn the_keys_cell_is_lit_and_the_verb_is_dim() {
         // first gesture is a row lower than the one-column rung's, which at this
         // height has dropped the line to keep its shape.
         (120u16, 25u16, 2u16, 26u16, 3u16, "two columns"),
-        (120, 37, 2, 26, 2, "one column"),
+        (120, 38, 2, 26, 2, "one column"),
         // The roomy rung's own columns, which are its own: keys five in and verbs
         // thirty-five in, against two and twenty-six at every other rung.
         (ROOMY_PANE.width, ROOMY_PANE.height, 5, 36, 3, "roomy"),
@@ -2961,7 +2980,7 @@ fn the_roomy_rung_swallows_what_lands_on_it() {
     let sheet = laid.sheet.expect("the roomy pane draws no sheet");
     assert_eq!(
         (sheet.width, sheet.height),
-        (68, 46),
+        (68, 47),
         "this gate is not looking at the roomy rung"
     );
 
@@ -3422,7 +3441,7 @@ fn a_resize_clamps_the_page_rather_than_closing_the_sheet() {
     let (count, drawn) = read_sheet(&buf, &laid);
     assert_eq!(
         counter_of(&drawn).unwrap_or_default().trim(),
-        counter("27-31"),
+        counter("27-32"),
         "the clamped page is not the pane's last one:\n{drawn}"
     );
     assert!(count > 0, "the clamped page draws nothing:\n{drawn}");
@@ -3550,9 +3569,9 @@ fn the_counter_is_right_where_a_page_spans_the_mouse_heading() {
             counter("21-23"),
             counter("24-26"),
             counter("27-29"),
-            // Thirty-one lines over pages of three leave one gesture over, and the
-            // ordinal the heading takes is what puts it on a page of its own.
-            counter("30-31"),
+            // Thirty-two lines over pages of three leave three over, the last page
+            // full again now the heading's row is paid for above.
+            counter("30-32"),
         ],
         "the ordinals do not step over the mouse group's heading"
     );
@@ -3811,7 +3830,7 @@ fn the_sheet_opens_on_what_the_pane_is() {
             (ROOMY_PANE, "roomy"),
             // Tall enough for the whole table in one column and the line over it,
             // which is the third drawer and the only one that pages.
-            (Rect::new(0, 0, WIDE, 39), "one column"),
+            (Rect::new(0, 0, WIDE, 40), "one column"),
         ] {
             let (buf, laid) = paint(at);
             let (count, sheet) = read_sheet(&buf, &laid);

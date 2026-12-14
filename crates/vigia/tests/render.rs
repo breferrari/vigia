@@ -200,6 +200,7 @@ fn chrome() -> Chrome {
         frame: None,
         memory: None,
         pulse: None,
+        worktrees: None,
         notes: Default::default(),
     }
 }
@@ -214,6 +215,7 @@ fn diagnostics_chrome() -> Chrome {
         frame: Some(Duration::from_micros(800)),
         memory: Some(19 * 1024 * 1024),
         pulse: None,
+        worktrees: None,
         notes: Default::default(),
         ..following_chrome()
     }
@@ -5659,6 +5661,7 @@ fn an_over_magnitude_readout_is_tinted_whole_and_terminates() {
                 scrolling: None,
                 memory: Some(2 * 1024 * 1024 * 1024),
                 pulse: None,
+                worktrees: None,
                 notes: Default::default(),
                 ..diagnostics_chrome()
             },
@@ -7727,8 +7730,8 @@ fn pulse_header() {
     assert!(
         header
             .trim_start()
-            .starts_with("app ⣀⣤⣶⣤ · main · current ▾"),
-        "the pulse does not follow the name: {header:?}"
+            .starts_with("app ⣀⣤⣶⣤ ▾ · main · current ▾"),
+        "the pulse and the worktree chevron do not follow the name: {header:?}"
     );
     let theme = Theme::default();
     let x = column_of(&backend, 0, "⣀");
@@ -7792,4 +7795,120 @@ fn pulse_drops_first() {
         dropped,
         "no width dropped the pulse while keeping the token"
     );
+}
+
+/// The header's words, spaces collapsed.
+fn words(row: &str) -> Vec<&str> {
+    row.split_whitespace().collect()
+}
+
+#[test]
+fn worktree_chevron_ladder() {
+    // The pulse goes first, the chevron stays while the name does, and one
+    // worktree's header is today's.
+    let view = a_list_of(3, 3, 0);
+    let (mut pulse_seen, mut chevron_only) = (false, false);
+    for w in 30u16..=100 {
+        let mut alone = pulsed("⣤⣶⣿⣤", true);
+        alone.pulse = None;
+        let today = row_text(&screen(w, 12, &view, &alone), 0);
+        assert!(
+            !today.contains("app ▾"),
+            "a pane with one worktree draws the chevron at {w}: {today:?}"
+        );
+        let header = row_text(&screen(w, 12, &view, &pulsed("⣤⣶⣿⣤", true)), 0);
+        let pulse = header.contains("app ⣤⣶⣿⣤ ▾");
+        let chevron = header.contains("app ▾");
+        assert!(
+            pulse || chevron,
+            "the name is drawn without its chevron at {w}: {header:?}"
+        );
+        if pulse {
+            // Every fact today's header draws is still there.
+            let shown = header.replacen(" ⣤⣶⣿⣤ ▾", "", 1);
+            assert_eq!(
+                words(&shown),
+                words(&today),
+                "the pulse is drawn at {w} where a fact had to drop"
+            );
+        }
+        pulse_seen |= pulse;
+        chevron_only |= chevron;
+    }
+    assert!(
+        pulse_seen && chevron_only,
+        "the sweep never reached both rungs"
+    );
+}
+
+#[test]
+fn worktree_name_token() {
+    // The published span is the inked one, at every rung that keeps the name.
+    let view = a_list_of(3, 3, 0);
+    for (w, token) in [(80u16, "app ⣤⣶⣿⣤ ▾"), (40, "app ▾")] {
+        let chrome = pulsed("⣤⣶⣿⣤", true);
+        let header = row_text(&screen(w, 12, &view, &chrome), 0);
+        let at = header.find(token).expect("the header draws no name token");
+        let left = u16::try_from(header[..at].chars().count()).expect("a narrow pane");
+        let width = u16::try_from(token.chars().count()).expect("a narrow pane");
+        let published = regions(Rect::new(0, 0, w, 12), &chrome, &view)
+            .name
+            .expect("the header publishes no name token");
+        assert_eq!(
+            (published.left, published.row, published.width),
+            (left, 0, width),
+            "the name token is published off the cells it is drawn on at {w}"
+        );
+        let click =
+            ratatui::crossterm::event::Event::Mouse(ratatui::crossterm::event::MouseEvent {
+                kind: ratatui::crossterm::event::MouseEventKind::Down(
+                    ratatui::crossterm::event::MouseButton::Left,
+                ),
+                column: left,
+                row: 0,
+                modifiers: ratatui::crossterm::event::KeyModifiers::NONE,
+            });
+        assert_eq!(
+            vigia::action_for(&click, regions(Rect::new(0, 0, w, 12), &chrome, &view)),
+            Some(vigia::Action::ToggleWorktrees),
+            "a press on the name does not open the worktree menu at {w}"
+        );
+    }
+    let mut alone = pulsed("⣤⣶⣿⣤", true);
+    alone.pulse = None;
+    assert!(
+        regions(Rect::new(0, 0, 80, 12), &alone, &view)
+            .name
+            .is_none(),
+        "a pane with one worktree publishes a name token"
+    );
+}
+
+/// The open frame, the header through its bottom edge.
+fn worktrees_frame(glyphs: Glyphs, width: u16) -> String {
+    let view = a_list_of(3, 3, 0);
+    let mut chrome = pulsed("⣤⣶⣿⣤", true);
+    chrome.worktrees = Some(vigia::WorktreeMenu {
+        caret: Default::default(),
+    });
+    let backend = screen_on(glyphs, width, 12, &view, &chrome);
+    (0..5)
+        .map(|y| row_text(&backend, y))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn worktrees_frame_wide() {
+    insta::assert_snapshot!(worktrees_frame(Glyphs::default(), 80));
+}
+
+#[test]
+fn worktrees_frame_braille() {
+    insta::assert_snapshot!(worktrees_frame(Glyphs::Braille, 80));
+}
+
+#[test]
+fn worktrees_frame_narrow() {
+    insta::assert_snapshot!(worktrees_frame(Glyphs::Braille, 40));
 }

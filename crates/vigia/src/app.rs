@@ -255,6 +255,8 @@ pub struct App {
     positions: Option<positions::Caret>,
     /// Rows that list's window has on this pane, from [`Body::positions_rows`].
     positions_rows: usize,
+    /// Where the reader is inside the worktree menu, or `None` while it is away.
+    worktrees: Option<positions::Caret>,
     /// The places it draws, walked by the shell because history is a repository
     /// question. Kept here so one frame's rows and the caret over them are one
     /// answer.
@@ -343,6 +345,7 @@ impl Default for App {
             menu: None,
             menu_rows: 0,
             positions: None,
+            worktrees: None,
             positions_rows: 0,
             places: Places::default(),
             caret_owed: false,
@@ -749,6 +752,9 @@ impl App {
                 settings: self.settings(),
                 refused: self.unused.as_ref().err().cloned(),
             }),
+            worktrees: self
+                .worktrees
+                .map(|caret| crate::worktrees::WorktreeMenu { caret }),
             frame: self.frames.percentile(0.99),
             memory: self.memory,
             pulse: None,
@@ -835,6 +841,12 @@ impl App {
     #[must_use]
     pub const fn positions_open(&self) -> bool {
         self.positions.is_some()
+    }
+
+    /// Whether the worktree menu is drawn.
+    #[must_use]
+    pub const fn worktrees_open(&self) -> bool {
+        self.worktrees.is_some()
     }
 
     /// Where its caret is, for the shell to resolve a pick against.
@@ -1137,6 +1149,7 @@ impl App {
             // a real pane: a reader pressed `Esc` to put the help away and the monitor
             // exited.
             Action::Escape if self.menu.is_some() => self.menu = None,
+            Action::Escape if self.worktrees.is_some() => self.worktrees = None,
             Action::Escape if self.sheet.is_some() => self.sheet = None,
             Action::Escape => return Ok(false),
             Action::Redraw | Action::Refresh => {}
@@ -1219,6 +1232,7 @@ impl App {
                 // One overlay at a time, from this side too. B22.
                 self.menu = None;
                 self.positions = None;
+                self.worktrees = None;
                 self.sheet = match self.sheet {
                     None => Some(0),
                     Some(page) if page + 1 < self.sheet_pages => Some(page + 1),
@@ -1242,6 +1256,7 @@ impl App {
             Action::ToggleMenu => {
                 self.sheet = None;
                 self.positions = None;
+                self.worktrees = None;
                 self.menu = match self.menu {
                     None => Some(Caret::default()),
                     Some(_) => None,
@@ -1280,6 +1295,7 @@ impl App {
             Action::TogglePositions => {
                 self.sheet = None;
                 self.menu = None;
+                self.worktrees = None;
                 self.positions = match self.positions {
                     // Opened on the row the pane is standing on, so a list of
                     // destinations says where you are in no ink at all.
@@ -1296,6 +1312,21 @@ impl App {
                 self.settle_positions();
             }
             Action::ClosePositions => self.positions = None,
+            Action::ToggleWorktrees => {
+                self.sheet = None;
+                self.menu = None;
+                self.positions = None;
+                self.worktrees = match self.worktrees {
+                    None => Some(positions::Caret::default()),
+                    Some(_) => None,
+                };
+            }
+            Action::CloseWorktrees => self.worktrees = None,
+            Action::WorktreesMove(rows) => {
+                if let Some(caret) = self.worktrees.as_mut() {
+                    caret.at = caret.stepped(rows, 0);
+                }
+            }
             Action::PositionsMove(rows) => {
                 let of = self.places.rows(self.reading());
                 // The reader has moved it, so it is no longer owed a row: landing it
