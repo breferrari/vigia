@@ -39,7 +39,9 @@ mod highlight;
 mod history;
 mod hunk;
 mod notes;
+mod others;
 mod picture;
+mod pulse;
 mod rename;
 mod session;
 mod standing;
@@ -69,7 +71,9 @@ pub use notes::{
     First, LineRef, Listing, NEAR, Note, Placement, Side, Status, Store, StoreWatch, first_of, key,
     names_a_record, resolve, run_of,
 };
+pub use others::{Coverage, Other, Others};
 pub use picture::{Format, ImageSide, Picture, Source, Sources};
+pub use pulse::{PULSE_BIN, PULSE_CELLS, PULSE_HOT, PULSE_STEP, PULSE_TOP, Pulse};
 pub use rename::{Candidate, PairKey, Rest, SideSizes, candidate_score, pair_score, pairs};
 pub use session::{Place, Registration, Registry, Whereabouts};
 pub use standing::{Reading, Standing};

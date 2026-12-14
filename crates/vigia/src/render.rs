@@ -571,6 +571,17 @@ pub struct Chrome {
     pub frame: Option<Duration>,
     /// Resident set size in bytes, as of the last change.
     pub memory: Option<u64>,
+    /// What is being written in the repository's other worktrees, when it has any.
+    pub pulse: Option<Beat>,
+}
+
+/// The header's pulse, as drawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Beat {
+    /// One glyph a cell, oldest first.
+    pub cells: String,
+    /// Whether something was written recently enough to draw it bright.
+    pub hot: bool,
 }
 
 /// `N/M`, or nothing at all when there is no diff to be positioned within.
@@ -906,7 +917,41 @@ fn header_left(chrome: &Chrome, view: &View) -> Vec<(String, Option<usize>)> {
         }
     }
     rungs.push((worktree.to_owned(), None));
+    // The pulse drops first: its one rung is the widest, ahead of the whole ladder.
+    if let (Some(beat), Some(name)) = (&chrome.pulse, name)
+        && let Some((text, at)) = rungs.first()
+        && let Some(rest) = text.strip_prefix(name)
+    {
+        let shift = width_of(&beat.cells) + 1;
+        let pulsed = format!("{name} {}{rest}", beat.cells);
+        rungs.insert(0, (pulsed, at.map(|at| at + shift)));
+    }
     rungs
+}
+
+/// Where the pulse's cells land, when the drawn rung carries them.
+fn pulse_at(
+    area: Rect,
+    chrome: &Chrome,
+    view: &View,
+    margins: (u16, u16),
+    rungs: &[(String, Option<usize>)],
+) -> Option<u16> {
+    let beat = chrome.pulse.as_ref()?;
+    let header = Rect { height: 1, ..area };
+    let text = text_within(header, margins);
+    let edge = counts_edge(area.width, margins.1);
+    let room = usize::from(text.width);
+    let right = Right::of(view, chrome, room, edge).width(chrome, edge);
+    let taken = flush_right(text, right).map_or(0, |_| right + 1);
+    let at = fitting_at(
+        rungs.len(),
+        |at| width_of(&rungs[at].0),
+        room.saturating_sub(taken),
+    );
+    let name = worktree_name(&chrome.worktree);
+    let drawn = &rungs.first()?.0;
+    (at == 0 && drawn.contains(&beat.cells)).then(|| text.x + width_of(&name) as u16 + 1)
 }
 
 /// Where the header's position token lands, or `None` on a rung that dropped it. **The
@@ -4012,6 +4057,16 @@ impl Painter<'_> {
         let rungs = header_left(chrome, view);
         let texts: Vec<&str> = rungs.iter().map(|(text, _)| text.as_str()).collect();
         self.status_line(area, &texts, self.theme.chrome, &right);
+        if let Some(beat) = &chrome.pulse
+            && let Some(x) = pulse_at(area, chrome, view, (self.inset, self.trailing), &rungs)
+        {
+            let ink = if beat.hot {
+                self.theme.spark_hot
+            } else {
+                self.theme.chrome_dim
+            };
+            self.put(x, area.y, &beat.cells, width_of(&beat.cells), ink);
+        }
         // Over the rung that was just drawn, so a pointer resting on the token lifts
         // the same cells the pointer was told about. B10's ladder minus its top rung,
         // which is the close control's rule: a hover says clickable, nothing more.

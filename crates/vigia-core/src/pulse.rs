@@ -1,0 +1,175 @@
+//! How recently the repository's other worktrees were written, as four cells.
+
+use std::time::{Duration, Instant};
+
+/// How long one cell covers.
+pub const PULSE_BIN: Duration = Duration::from_secs(4);
+/// Writes inside one step count once, so a burst does not fill a cell.
+pub const PULSE_STEP: Duration = Duration::from_millis(700);
+/// Cells drawn.
+pub const PULSE_CELLS: usize = 4;
+/// How long after a write the pulse draws hot.
+pub const PULSE_HOT: Duration = Duration::from_secs(12);
+/// The tallest a cell gets, in [`PULSE_RISE`] steps from flat.
+pub const PULSE_TOP: u8 = 6;
+/// What one written step adds to its cell.
+const PULSE_RISE: u8 = 2;
+
+/// The steps that saw a write, over the last [`PULSE_CELLS`] bins.
+#[derive(Debug, Clone)]
+pub struct Pulse {
+    start: Instant,
+    /// Step indices, oldest first, each once.
+    steps: Vec<u64>,
+}
+
+impl Pulse {
+    /// A flat pulse whose bins count from `start`.
+    #[must_use]
+    pub fn new(start: Instant) -> Self {
+        Self {
+            start,
+            steps: Vec::new(),
+        }
+    }
+
+    /// Record a write at `now`. True when a cell changed, so the pane redraws.
+    pub fn hit(&mut self, now: Instant) -> bool {
+        let step = self.step_of(now);
+        if self.steps.last() == Some(&step) {
+            return false;
+        }
+        self.steps.push(step);
+        let oldest = self.oldest_step(now);
+        self.steps.retain(|&kept| kept >= oldest);
+        true
+    }
+
+    /// Each cell's height, oldest first, from `0` (flat) to [`PULSE_TOP`].
+    #[must_use]
+    pub fn cells(&self, now: Instant) -> [u8; PULSE_CELLS] {
+        let last = self.bin_of(now);
+        let mut cells = [0u8; PULSE_CELLS];
+        for &step in &self.steps {
+            let bin = self.bin_of_step(step);
+            let Some(back) = last.checked_sub(bin) else {
+                continue;
+            };
+            if let Some(cell) = (PULSE_CELLS as u64)
+                .checked_sub(back + 1)
+                .and_then(|at| cells.get_mut(at as usize))
+            {
+                *cell = cell.saturating_add(PULSE_RISE).min(PULSE_TOP);
+            }
+        }
+        cells
+    }
+
+    /// Whether something was written in the last [`PULSE_HOT`].
+    #[must_use]
+    pub fn hot(&self, now: Instant) -> bool {
+        self.last_write()
+            .is_some_and(|at| now.saturating_duration_since(at) < PULSE_HOT)
+    }
+
+    /// When the drawing next changes with no write: a bin turning over while
+    /// any cell stands, or the pulse cooling. `None` once flat and cool.
+    #[must_use]
+    pub fn due(&self, now: Instant) -> Option<Instant> {
+        let last = self.last_write()?;
+        let cool = last + PULSE_HOT;
+        let flat = self.bin_start(self.bin_of(last) + PULSE_CELLS as u64);
+        let turn = self.bin_start(self.bin_of(now) + 1);
+        [cool, turn.min(flat)]
+            .into_iter()
+            .filter(|&at| at > now)
+            .min()
+    }
+
+    fn last_write(&self) -> Option<Instant> {
+        let step = *self.steps.last()?;
+        Some(self.start + PULSE_STEP * u32::try_from(step).unwrap_or(u32::MAX))
+    }
+
+    fn step_of(&self, now: Instant) -> u64 {
+        (now.saturating_duration_since(self.start).as_millis() / PULSE_STEP.as_millis()) as u64
+    }
+
+    fn bin_of(&self, at: Instant) -> u64 {
+        (at.saturating_duration_since(self.start).as_millis() / PULSE_BIN.as_millis()) as u64
+    }
+
+    fn bin_of_step(&self, step: u64) -> u64 {
+        (u128::from(step) * PULSE_STEP.as_millis() / PULSE_BIN.as_millis()) as u64
+    }
+
+    fn bin_start(&self, bin: u64) -> Instant {
+        self.start + PULSE_BIN * u32::try_from(bin).unwrap_or(u32::MAX)
+    }
+
+    fn oldest_step(&self, now: Instant) -> u64 {
+        let first_bin = self.bin_of(now).saturating_sub(PULSE_CELLS as u64 - 1);
+        (u128::from(first_bin) * PULSE_BIN.as_millis() / PULSE_STEP.as_millis()) as u64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(start: Instant, millis: u64) -> Instant {
+        start + Duration::from_millis(millis)
+    }
+
+    #[test]
+    fn pulse_levels() {
+        let start = Instant::now();
+        let mut pulse = Pulse::new(start);
+        assert_eq!(pulse.cells(start), [0; 4], "a new pulse is not flat");
+        assert!(pulse.hit(at(start, 100)), "the first write changed nothing");
+        assert!(
+            !pulse.hit(at(start, 600)),
+            "a second write in the same step redrew"
+        );
+        assert_eq!(pulse.cells(at(start, 650)), [0, 0, 0, 2]);
+        assert!(pulse.hit(at(start, 800)));
+        assert!(pulse.hit(at(start, 1500)));
+        assert!(pulse.hit(at(start, 2200)));
+        assert_eq!(
+            pulse.cells(at(start, 2300)),
+            [0, 0, 0, PULSE_TOP],
+            "four written steps in one bin do not stop at the top"
+        );
+        // One bin on, the writes have moved one cell left.
+        assert_eq!(pulse.cells(at(start, 4100)), [0, 0, PULSE_TOP, 0]);
+        // Four bins on, they have left the pulse.
+        assert_eq!(pulse.cells(at(start, 16_100)), [0; 4]);
+    }
+
+    #[test]
+    fn pulse_heat() {
+        let start = Instant::now();
+        let mut pulse = Pulse::new(start);
+        assert!(!pulse.hot(start), "a pulse with no write is hot");
+        pulse.hit(at(start, 1000));
+        assert!(pulse.hot(at(start, 12_000)));
+        assert!(
+            !pulse.hot(at(start, 13_500)),
+            "a write {PULSE_HOT:?} ago still draws hot"
+        );
+    }
+
+    #[test]
+    fn pulse_due() {
+        let start = Instant::now();
+        let mut pulse = Pulse::new(start);
+        assert_eq!(pulse.due(start), None, "a flat pulse asks for a wake");
+        pulse.hit(at(start, 1000));
+        // The next bin boundary, while a cell stands.
+        assert_eq!(pulse.due(at(start, 1000)), Some(at(start, 4000)));
+        assert_eq!(pulse.due(at(start, 12_000)), Some(at(start, 12_700)));
+        // Cool and flat: nothing left to redraw.
+        assert_eq!(pulse.due(at(start, 16_000)), None);
+        assert_eq!(pulse.cells(at(start, 16_000)), [0; 4]);
+    }
+}

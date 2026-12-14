@@ -11,8 +11,9 @@ use ratatui::layout::Rect;
 use ratatui::style::Color;
 use ratatui::style::{Modifier, Style};
 use vigia::{
-    Chrome, FileEntry, FileNotes, Glyphs, Grabbed, HEAT_BUCKETS, HeatBucket, Hovered, ListRow,
-    Mode, Position, Region, Row, Scale, Theme, View, body_layout, diff_height, regions, render,
+    Beat, Chrome, FileEntry, FileNotes, Glyphs, Grabbed, HEAT_BUCKETS, HeatBucket, Hovered,
+    ListRow, Mode, Position, Region, Row, Scale, Theme, View, body_layout, diff_height, regions,
+    render,
 };
 use vigia_core::{
     Churn, Class, Counted, HISTORY_BUCKETS, LineKind, Origin, Reading, Recency, Span,
@@ -200,6 +201,7 @@ fn chrome() -> Chrome {
         // The first paint's chrome: no frame has completed, so there is no p99 to draw.
         frame: None,
         memory: None,
+        pulse: None,
         notes: Default::default(),
     }
 }
@@ -213,6 +215,7 @@ fn diagnostics_chrome() -> Chrome {
         scrolling: None,
         frame: Some(Duration::from_micros(800)),
         memory: Some(19 * 1024 * 1024),
+        pulse: None,
         notes: Default::default(),
         ..following_chrome()
     }
@@ -5640,6 +5643,7 @@ fn an_over_magnitude_readout_is_tinted_whole_and_terminates() {
                 gripped: None,
                 scrolling: None,
                 memory: Some(2 * 1024 * 1024 * 1024),
+                pulse: None,
                 notes: Default::default(),
                 ..diagnostics_chrome()
             },
@@ -7624,4 +7628,78 @@ fn glance_frame() {
         ..chrome()
     };
     insta::assert_snapshot!(screen(80, 16, &view, &chrome));
+}
+
+/// A header on `app` at `main`, with the pulse given.
+fn pulsed(cells: &str, hot: bool) -> Chrome {
+    Chrome {
+        menu: None,
+        worktree: "app".to_owned(),
+        branch: Some("main".to_owned()),
+        pulse: Some(Beat {
+            cells: cells.to_owned(),
+            hot,
+        }),
+        ..chrome()
+    }
+}
+
+#[test]
+fn pulse_header() {
+    let view = a_list_of(3, 3, 0);
+    let backend = screen(80, 24, &view, &pulsed("⣀⣤⣶⣤", true));
+    let header = row_text(&backend, 0);
+    assert!(
+        header
+            .trim_start()
+            .starts_with("app ⣀⣤⣶⣤ · main · current ▾"),
+        "the pulse does not follow the name: {header:?}"
+    );
+    let theme = Theme::default();
+    let x = column_of(&backend, 0, "⣀");
+    assert_eq!(
+        backend.buffer()[(x, 0)].style().fg,
+        theme.spark_hot.fg,
+        "a hot pulse drew in another colour"
+    );
+    let quiet = screen(80, 24, &view, &pulsed("⣀⣀⣀⣀", false));
+    let x = column_of(&quiet, 0, "⣀");
+    assert_eq!(
+        quiet.buffer()[(x, 0)].style().fg,
+        theme.chrome_dim.fg,
+        "a quiet pulse drew bright"
+    );
+    // The position token's cells moved right with it, so a click still lands on it.
+    let header: Vec<char> = row_text(&backend, 0).chars().collect();
+    let drawn = (0..header.len())
+        .find(|&at| header[at..].starts_with(&['c', 'u', 'r', 'r', 'e', 'n', 't']))
+        .expect("the token is drawn") as u16;
+    let token = vigia::regions(Rect::new(0, 0, 80, 24), &pulsed("⣀⣤⣶⣤", true), &view)
+        .position
+        .expect("the token's cells");
+    assert_eq!(
+        token.left, drawn,
+        "the token's cells and its drawing disagree"
+    );
+}
+
+#[test]
+fn pulse_drops_first() {
+    let view = a_list_of(3, 3, 0);
+    let chrome = pulsed("⣀⣤⣶⣤", false);
+    let mut dropped = false;
+    for width in 20..=100u16 {
+        let header = row_text(&screen(width, 24, &view, &chrome), 0);
+        let pulse = header.contains("⣀⣤⣶⣤");
+        let token = header.contains("current ▾");
+        assert!(
+            !pulse || token,
+            "at {width} columns the pulse outlived the position token: {header:?}"
+        );
+        dropped |= token && !pulse;
+    }
+    assert!(
+        dropped,
+        "no width dropped the pulse while keeping the token"
+    );
 }

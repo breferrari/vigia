@@ -158,6 +158,17 @@ impl Glyphs {
         table[usize::from(Self::column(left, 0) | Self::column(right, 1))]
     }
 
+    /// The glyph one cell of the worktree pulse draws at `level`, from 0 (flat)
+    /// to [`vigia_core::PULSE_TOP`], which climbs in steps of two.
+    pub fn pulse(self, level: u8) -> char {
+        const DENSE: [char; 7] = ['⣀', '⣠', '⣤', '⣴', '⣶', '⣷', '⣿'];
+        const BLOCK: [char; 4] = ['▁', '▂', '▄', '█'];
+        match self {
+            Self::Block => BLOCK[usize::from(level / 2).min(BLOCK.len() - 1)],
+            Self::Braille | Self::Octant => DENSE[usize::from(level).min(DENSE.len() - 1)],
+        }
+    }
+
     /// One column of a dense cell: the baseline, plus `level` rows climbing it.
     const fn column(level: usize, col: u8) -> u8 {
         /// Left column, emptiest first: baseline, then rows 2, 1 and 0.

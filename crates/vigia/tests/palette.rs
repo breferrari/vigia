@@ -61,6 +61,7 @@ fn chrome() -> Chrome {
         root: String::new(),
         frame: None,
         memory: None,
+        pulse: None,
         notes: Default::default(),
     }
 }

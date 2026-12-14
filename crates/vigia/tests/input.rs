@@ -2453,3 +2453,27 @@ fn ctrl_l_through_box() {
         BoxRoute::Edit(_)
     );
 }
+
+#[test]
+fn pulse_deadline() {
+    let now = Instant::now();
+    let lapsed = Deadlines {
+        pulse: Some(now - Duration::from_millis(5)),
+        ..Deadlines::default()
+    };
+    assert_eq!(
+        patience(lapsed, now),
+        Some(Duration::ZERO),
+        "a pulse whose bin has turned did not ask for a frame"
+    );
+    let ahead = Deadlines {
+        pulse: Some(now + Duration::from_secs(4)),
+        ..Deadlines::default()
+    };
+    assert_eq!(patience(ahead, now), Some(Duration::from_secs(4)));
+    assert_eq!(
+        patience(Deadlines::default(), now),
+        None,
+        "a flat pulse armed a wake"
+    );
+}
