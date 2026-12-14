@@ -386,18 +386,17 @@ impl Others {
                     // arm cannot swallow it.
                     let batch: Vec<Asked> = first.into_iter().chain(asked.try_iter()).collect();
                     if batch.contains(&Asked::Stop) {
-                        // The watches' handlers hold `shared`, so they go first.
+                        // Dropped outside the lock, for `arm`'s reason.
                         let mut held = lock(&shared);
-                        held.watches.clear();
-                        held.registry = None;
+                        let gone = (std::mem::take(&mut held.watches), held.registry.take());
+                        drop(held);
+                        drop(gone);
                         break;
                     }
                     let agents = batch.contains(&Asked::Agents);
                     let wanted = batch
                         .into_iter()
-                        .filter(|asked| {
-                            !matches!(asked, Asked::Agents | Asked::Tally | Asked::Stop)
-                        })
+                        .filter(|asked| !matches!(asked, Asked::Agents | Asked::Tally))
                         .max();
                     if wanted == Some(Asked::Relist) {
                         watch_listing(&mut listing, &folder);
