@@ -118,3 +118,33 @@ fn switch_round() {
         .expect("the pane did not quit");
     assert!(status.success(), "the pane quit with {status}");
 }
+
+#[test]
+fn removed_returns() {
+    let scratch = fixture("switch-removed");
+    let home = TempDir::new("switch-removed-home");
+    let script = pty::Script {
+        quiet: true,
+        size: Some((100, 30, 1000, 600)),
+        ..pty::Script::default()
+    };
+    let (mut child, master) = pty::start(pane(&scratch, &home), &script);
+    let mut keys = master.try_clone().expect("clone");
+    let seen = reader(master);
+    shown_after(&seen, 0, "alpha_edit");
+
+    let from = written(&seen);
+    open_other(&mut keys, &seen);
+    shown_after(&seen, from, "beta_edit");
+
+    let from = written(&seen);
+    scratch.git(&["worktree", "remove", "--force", "b"]);
+    shown_after(&seen, from, "b was removed; back in");
+    shown_after(&seen, from, "alpha_edit");
+
+    keys.write_all(b"q").expect("quit");
+    let status = child
+        .exited_unread(support::ceiling(Duration::from_secs(10)))
+        .expect("the pane did not quit");
+    assert!(status.success(), "the pane quit with {status}");
+}

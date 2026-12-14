@@ -337,6 +337,7 @@ fn chrome() -> Chrome {
         branch: None,
         mode: Mode::Watching,
         notice: None,
+        notice_narrow: None,
         voice: None,
         following: false,
         rail: false,

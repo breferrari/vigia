@@ -180,6 +180,8 @@ pub struct App {
     position: Position,
     /// What the footer should say instead of the key hints.
     notice: Option<String>,
+    /// The notice's short form, for a footer too narrow for it.
+    notice_narrow: Option<String>,
     /// Shown over `notice` rather than into it: a confirmation must not be erased
     /// by the next tick, nor bury a warning with no expiry. Deadline and voice ride along.
     flash: Option<(String, Instant, Voice)>,
@@ -333,6 +335,7 @@ impl Default for App {
             picture_cell: crate::pictures::BEFORE_CELL,
             position: Position::default(),
             notice: None,
+            notice_narrow: None,
             flash: None,
             sending: None,
             selecting: None,
@@ -532,6 +535,13 @@ impl App {
     /// measured in days makes every transient failure a certainty.
     pub fn warn(&mut self, message: impl Into<String>) {
         self.notice = Some(message.into());
+        self.notice_narrow = None;
+    }
+
+    /// [`App::warn`], with a short form for a narrow footer.
+    pub fn warn_fitted(&mut self, wide: String, narrow: String) {
+        self.notice = Some(wide);
+        self.notice_narrow = Some(narrow);
     }
 
     /// Which rows the next collect resolves, from the loop that holds the pointer.
@@ -565,6 +575,7 @@ impl App {
     /// Drop the current message, because the frame it described has passed.
     pub fn clear_notice(&mut self) {
         self.notice = None;
+        self.notice_narrow = None;
     }
 
     /// Tell the menu what `auto` picked.
@@ -762,6 +773,11 @@ impl App {
             reading,
             mode: self.mode,
             notice: self.notice().map(str::to_owned),
+            notice_narrow: self
+                .flash
+                .is_none()
+                .then(|| self.notice_narrow.clone())
+                .flatten(),
             voice: self.voice(),
             // The flag is kept and the word is not drawn: `f` reaches nothing while
             // the pane stands at a commit, so the indicator would name a mode that is

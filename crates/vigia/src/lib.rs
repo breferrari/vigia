@@ -756,12 +756,13 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         let (worktree, to) = match Worktree::discover(&to) {
             Ok(found) => (found, to),
             Err(e) => {
-                shell.app.warn(open_alert(&short_name(&to), &e.to_string()));
+                let (wide, narrow) = open_alert(&short_name(&to), &e.to_string());
+                shell.app.warn_fitted(wide, narrow);
                 (Worktree::discover(&here)?, here.clone())
             }
         };
-        if let Some(said) = said {
-            shell.app.warn(said);
+        if let Some((wide, narrow)) = said {
+            shell.app.warn_fitted(wide, narrow);
         }
         let mut frame = worktree.frame();
         let mut aside: Aside<'_> = None;
@@ -769,7 +770,8 @@ pub fn run(path: &Path) -> Result<(), Failure> {
             if to == here {
                 return Err(e.to_string().into());
             }
-            shell.app.warn(open_alert(&short_name(&to), &e.to_string()));
+            let (wide, narrow) = open_alert(&short_name(&to), &e.to_string());
+            shell.app.warn_fitted(wide, narrow);
             leave = Leave::Switch(here.clone());
             continue;
         }
@@ -1275,13 +1277,19 @@ fn current(wake: Wake, visit: u64) -> Option<Wake> {
 
 /// Said when a worktree the reader opened cannot be: the wide form, then the
 /// narrow.
-fn open_alert(name: &str, reason: &str) -> String {
-    format!("could not open {name}: {reason}")
+fn open_alert(name: &str, reason: &str) -> (String, String) {
+    (
+        format!("could not open {name}: {reason}"),
+        format!("can't open {name}"),
+    )
 }
 
 /// Said when the worktree the pane was in is gone and the pane is back home.
-fn removed_alert(name: &str, home: &str) -> String {
-    format!("{name} was removed; back in {home}")
+fn removed_alert(name: &str, home: &str) -> (String, String) {
+    (
+        format!("{name} was removed; back in {home}"),
+        format!("{name} gone; back in {home}"),
+    )
 }
 
 /// What each path in one wake's burst now holds, for [`vigia_core::History::record_sized`].

@@ -539,6 +539,8 @@ pub struct Chrome {
     pub notes: NoteCount,
     /// Something the reader should see instead of the key hints.
     pub notice: Option<String>,
+    /// The notice's short form, drawn where the whole one does not fit.
+    pub notice_narrow: Option<String>,
     /// What that message is, which the string cannot say.
     pub voice: Option<Voice>,
     /// Whether the viewport is moving itself to what just changed.
@@ -1809,9 +1811,12 @@ impl<'a> Footer<'a> {
         // A notice is one token: it takes whatever room the line gives it and
         // marks the cut. The hints are a list, so they drop whole rungs instead.
         let hints = widest_fitting(&HINT_RUNGS, room);
-        let (left, voice) = match &chrome.notice {
-            Some(notice) => (notice.as_str(), chrome.voice),
-            None => (hints, None),
+        let (left, voice) = match (&chrome.notice, &chrome.notice_narrow) {
+            (Some(notice), Some(narrow)) if width_of(notice) > room => {
+                (narrow.as_str(), chrome.voice)
+            }
+            (Some(notice), _) => (notice.as_str(), chrome.voice),
+            (None, _) => (hints, None),
         };
 
         // Last, and out of what is left over, which is the whole design.
@@ -1866,7 +1871,7 @@ fn footer_right(footer: &Footer<'_>, chrome: &Chrome, view: &View) -> String {
 /// same columns. Both footer rungs draw it on the pane's bottom row.
 #[must_use]
 pub fn notice_area(area: Rect, chrome: &Chrome, view: &View) -> Option<Rect> {
-    let notice = chrome.notice.as_deref()?;
+    chrome.notice.as_deref()?;
     if area.width == 0 || area.height == 0 {
         return None;
     }
@@ -1889,7 +1894,7 @@ pub fn notice_area(area: Rect, chrome: &Chrome, view: &View) -> Option<Rect> {
     let width = text
         .width
         .saturating_sub(u16::try_from(taken).unwrap_or(u16::MAX))
-        .min(u16::try_from(width_of(notice)).unwrap_or(u16::MAX));
+        .min(u16::try_from(width_of(footer.left)).unwrap_or(u16::MAX));
     (width > 0).then_some(Rect { width, ..text })
 }
 
