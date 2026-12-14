@@ -152,6 +152,9 @@ pub struct App {
     /// Whether a changed image may draw its pictures, which the shell sets once
     /// from the terminal's colour depth.
     pictures: bool,
+    /// What `auto` picked, as an index into [`crate::menu::AUTO_PROTOCOLS`], once
+    /// the terminal has answered.
+    protocol_auto: Option<usize>,
     /// The device cell pictures are sized at, which the shell sets once the
     /// terminal's is known.
     picture_cell: crate::pictures::Cell,
@@ -289,6 +292,7 @@ impl Default for App {
         let glyphs = glyphs_env(|key| std::env::var(key).ok());
         Self {
             pictures: false,
+            protocol_auto: None,
             picture_cell: crate::pictures::BEFORE_CELL,
             position: Position::default(),
             notice: None,
@@ -505,6 +509,12 @@ impl App {
     /// Drop the current message, because the frame it described has passed.
     pub fn clear_notice(&mut self) {
         self.notice = None;
+    }
+
+    /// Tell the menu what `auto` picked, as an index into
+    /// [`crate::menu::AUTO_PROTOCOLS`].
+    pub fn auto_protocol(&mut self, at: usize) {
+        self.protocol_auto = Some(at);
     }
 
     /// Let a changed image draw its pictures, or stop it.
@@ -748,6 +758,7 @@ impl App {
             links: self.links,
             protocol: self.protocol,
             protocol_env: self.held.0,
+            protocol_auto: self.protocol_auto,
             updates: self.updates,
             updates_env: self.held.1,
             glyphs: self.glyphs,

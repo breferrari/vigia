@@ -2188,6 +2188,9 @@ impl Shell {
     ) -> ratatui_image::picker::ProtocolType {
         let protocol = protocol_at(self.app.settings().protocol, self.answer);
         let drawn = pictures::drawn(self.truecolour, protocol);
+        let auto = pictures::detected(self.answer, &|key: &str| std::env::var(key).ok());
+        self.app
+            .auto_protocol(pictures::auto_word(self.truecolour, auto));
         self.app.draw_pictures(drawn);
         frame.draw_svg(drawn);
         protocol

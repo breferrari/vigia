@@ -495,6 +495,21 @@ pub fn drawn(truecolour: bool, protocol: ProtocolType) -> bool {
     truecolour || protocol != ProtocolType::Halfblocks
 }
 
+/// What the Protocol row names on `auto`, as an index into
+/// [`crate::menu::AUTO_PROTOCOLS`]: the protocol, or none when it draws nothing.
+#[must_use]
+pub fn auto_word(truecolour: bool, protocol: ProtocolType) -> usize {
+    if !drawn(truecolour, protocol) {
+        return crate::menu::AUTO_NONE;
+    }
+    match protocol {
+        ProtocolType::Kitty => 0,
+        ProtocolType::Sixel => 1,
+        ProtocolType::Iterm2 => 2,
+        ProtocolType::Halfblocks => 3,
+    }
+}
+
 /// Whether the terminal can be sent `o=z`: Ghostty up to 1.3 inflates with
 /// Zig 0.15's flate, which crashes on valid streams. A Ghostty that gives no
 /// version is not trusted with it.

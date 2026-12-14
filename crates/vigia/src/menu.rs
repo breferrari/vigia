@@ -133,6 +133,8 @@ pub struct Settings {
     pub protocol: usize,
     /// Whether `VIGIA_PICTURES` holds it.
     pub protocol_env: bool,
+    /// What `auto` picked, as an index into [`AUTO_PROTOCOLS`], once known.
+    pub protocol_auto: Option<usize>,
     /// Whether the update check runs.
     pub updates: bool,
     /// Whether `VIGIA_UPDATE` holds it.
@@ -157,6 +159,18 @@ pub const OUTSIDE_CLOSES: bool = true;
 /// The words the protocol row steps through.
 pub const PROTOCOLS: [&str; crate::config::PICTURES.len()] =
     ["auto", "kitty", "sixel", "iterm2", "blocks"];
+
+/// The Protocol row's value on `auto`, once the terminal has answered.
+pub const AUTO_PROTOCOLS: [&str; 5] = [
+    "auto (kitty)",
+    "auto (sixel)",
+    "auto (iterm2)",
+    "auto (halfblocks)",
+    "auto (none)",
+];
+
+/// [`AUTO_PROTOCOLS`]' entry for a terminal that cannot draw a picture.
+pub const AUTO_NONE: usize = 4;
 
 /// One row of a tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,6 +256,11 @@ impl Row {
                 "Held by VIGIA_PICTURES. Unset it to choose here."
             }
             Self::Glyphs if settings.glyphs_env => "Held by VIGIA_GLYPHS. Unset it to choose here.",
+            Self::Protocol
+                if settings.protocol == 0 && matches!(settings.protocol_auto, Some(AUTO_NONE)) =>
+            {
+                "Nothing this terminal can draw. Pictures show as text."
+            }
             Self::Glyphs => match crate::Glyphs::named(settings.glyphs) {
                 None => "Picked from the terminal. Space to choose.",
                 Some(crate::Glyphs::Braille) => "Two-column dots. Most terminals draw these.",
@@ -277,7 +296,10 @@ impl Row {
                 Some((if on { ON } else { OFF }, on, false))
             }
             Self::Protocol => Some((
-                PROTOCOLS[settings.protocol % PROTOCOLS.len()],
+                match (settings.protocol % PROTOCOLS.len(), settings.protocol_auto) {
+                    (0, Some(auto)) => AUTO_PROTOCOLS[auto % AUTO_PROTOCOLS.len()],
+                    (at, _) => PROTOCOLS[at],
+                },
                 true,
                 settings.protocol_env,
             )),
