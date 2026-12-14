@@ -110,7 +110,7 @@ ratatui-textarea = { version = "0.9.2", default-features = false, features = [
 # Native filesystem events, which I1 requires instead of a timer. The
 # companion debouncer crate is deliberately not taken: coalesce policy lives in
 # vigia-core, which is the only place I1 is testable.
-notify = { version = "8.2", default-features = false, features = [
+notify = { version = "9.0", default-features = false, features = [
     "macos_fsevent",
 ] }
 # Incremental re-highlighting, which is I2b. `default-features = false` is not
