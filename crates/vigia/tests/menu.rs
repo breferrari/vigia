@@ -1201,6 +1201,28 @@ fn row_labels() {
     }
 }
 
+/// The receipt runs over the whole word the row draws, not the value column.
+#[test]
+fn receipt_cell() {
+    let mut pane = Pane::open("menu-receipt-cell");
+    pane.app = App::configured_in(&vigia::Config::default(), |_| None);
+    pane.app.detected_glyphs(Glyphs::Block);
+    pane.with(|app, frame, highlighter, history| {
+        apply(app, frame, area(), Action::ToggleMenu);
+        apply(app, frame, area(), Action::MenuTabTo(1));
+        for _ in 0..4 {
+            apply(app, frame, area(), Action::MenuMove(1));
+        }
+        let (buf, _) = paint(app, frame, highlighter, history, area());
+        let cell = menu_cell(area(), &chrome(app), FILES).expect("the Glyphs row has a value");
+        assert_eq!(
+            text_of(&buf, cell).trim(),
+            "auto (block)",
+            "the receipt cell is not the word the row drew"
+        );
+    });
+}
+
 #[test]
 fn glyph_row() {
     let mut pane = Pane::open("menu-glyphs");
