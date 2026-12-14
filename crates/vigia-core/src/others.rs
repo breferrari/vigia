@@ -94,8 +94,11 @@ pub struct Others {
 struct Shared {
     /// The watch on the common dir, and on `worktrees` and its folders once they exist.
     list: Option<notify::RecommendedWatcher>,
-    /// The folders `list` watches beyond the common dir.
+    /// `worktrees` and its folders, which `list` watches.
     listed: Vec<PathBuf>,
+    /// The folders holding the worktrees, which `list` watches. Kept apart from
+    /// `listed` because a relist replaces that without an arm.
+    held: Vec<PathBuf>,
     /// Every spelling of each listed worktree's folder. The folders holding
     /// them are watched, so a folder going or coming back is seen; a watch on
     /// the folder itself does not see it go on Windows.
@@ -129,6 +132,7 @@ impl Others {
         let shared = Arc::new(Mutex::new(Shared {
             list: None,
             listed: Vec::new(),
+            held: Vec::new(),
             beside: Arc::clone(&beside),
             others: Vec::new(),
             pulse: Pulse::new(Instant::now()),
@@ -418,11 +422,14 @@ fn arm(
     others.sort_by(|a, b| a.key.cmp(&b.key));
     {
         let mut shared = lock(shared);
-        let Shared { list, listed, .. } = &mut *shared;
+        let Shared { list, held, .. } = &mut *shared;
         if let Some(list) = list.as_mut() {
+            for old in held.drain(..) {
+                let _ = list.unwatch(&old);
+            }
             for holder in holders {
                 if holder.is_dir() && list.watch(&holder, RecursiveMode::NonRecursive).is_ok() {
-                    listed.push(holder);
+                    held.push(holder);
                 }
             }
         }

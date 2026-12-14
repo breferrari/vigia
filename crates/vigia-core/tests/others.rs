@@ -476,6 +476,25 @@ fn folder_moved() {
     });
 }
 
+/// A listing read again that changed nothing keeps the folders holding the
+/// worktrees watched.
+#[test]
+fn moved_after_relist() {
+    let scratch = three_trees("others-moved-relist");
+    let (others, _) = started(&scratch);
+    let refreshes = others.refreshes();
+    std::fs::create_dir(scratch.path_of(".git/worktrees/empty")).expect("mkdir");
+    until("an empty folder in worktrees read nothing again", || {
+        others.refreshes() > refreshes
+    });
+    let away = scratch.path_of("one-away");
+    std::fs::rename(scratch.path_of("one"), &away).expect("move away");
+    until(
+        "a folder moved away after a relist still lists as open",
+        || reaches(&others)[0] == ("one".to_owned(), Reach::Missing, Coverage::Unwatched),
+    );
+}
+
 /// Entries written, renamed and removed beside the worktrees, in the folder
 /// that holds them, read nothing again, arm nothing and wake nothing.
 #[test]
