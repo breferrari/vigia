@@ -122,13 +122,26 @@ fn paint_with(
     at: Rect,
     theme: &Theme,
 ) -> (Buffer, Regions) {
+    paint_on(app, frame, highlighter, history, at, theme, Glyphs::default())
+}
+
+/// [`paint_with`] on one glyph rung.
+fn paint_on(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    highlighter: &mut Highlighter,
+    history: &History,
+    at: Rect,
+    theme: &Theme,
+    glyphs: Glyphs,
+) -> (Buffer, Regions) {
     let chrome = chrome(app);
     let body = body_layout(at, &chrome, FILES, FILES);
     let view = app
         .view(frame, highlighter, history, body)
         .expect("collect a view");
     let mut buf = Buffer::empty(at);
-    render(&mut buf, at, &view, theme, Glyphs::default(), &chrome);
+    render(&mut buf, at, &view, theme, glyphs, &chrome);
     let laid = regions(at, &chrome, &view);
     (buf, laid)
 }
@@ -4009,6 +4022,16 @@ fn ctrl_l_on_sheet_row() {
 /// The sheet's first page on a tall pane, for `docs/KEYS.md`.
 #[test]
 fn sheet_frame() {
+    insta::assert_snapshot!(sheet(Glyphs::default()));
+}
+
+/// [`sheet_frame`] on the braille rung, which the docs picture draws.
+#[test]
+fn sheet_frame_braille() {
+    insta::assert_snapshot!(sheet(Glyphs::Braille));
+}
+
+fn sheet(glyphs: Glyphs) -> String {
     let scratch = Scratch::large_diff("sheet-frame", FILES, 40);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
@@ -4018,6 +4041,15 @@ fn sheet_frame() {
     let history = History::new();
     let at = Rect::new(0, 0, 100, 34);
     toggle_at(&mut app, &mut frame, at);
-    let (buf, _) = paint(&mut app, &mut frame, &mut highlighter, &history, at);
-    insta::assert_snapshot!(text_of(&buf, at));
+    let theme = Theme::default();
+    let (buf, _) = paint_on(
+        &mut app,
+        &mut frame,
+        &mut highlighter,
+        &history,
+        at,
+        &theme,
+        glyphs,
+    );
+    text_of(&buf, at)
 }

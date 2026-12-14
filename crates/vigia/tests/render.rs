@@ -132,19 +132,17 @@ fn content(row: &str, width: u16) -> &str {
 
 /// Draw a view at `width` by `height` and hand back the backend to snapshot.
 fn screen(width: u16, height: u16, view: &View, chrome: &Chrome) -> TestBackend {
+    screen_on(Glyphs::default(), width, height, view, chrome)
+}
+
+/// [`screen`] on one glyph rung.
+fn screen_on(glyphs: Glyphs, width: u16, height: u16, view: &View, chrome: &Chrome) -> TestBackend {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
     let theme = Theme::default();
     terminal
         .draw(|f| {
             let area = f.area();
-            render(
-                f.buffer_mut(),
-                area,
-                view,
-                &theme,
-                Glyphs::default(),
-                chrome,
-            );
+            render(f.buffer_mut(), area, view, &theme, glyphs, chrome);
         })
         .expect("draw");
     terminal.backend().clone()
@@ -7548,6 +7546,18 @@ fn rename_frame() {
 /// the newest one's diff below, and the status bar's readouts.
 #[test]
 fn glance_frame() {
+    let (view, chrome) = glance_scene();
+    insta::assert_snapshot!(screen(80, 16, &view, &chrome));
+}
+
+/// [`glance_frame`] on the braille rung, which the README's picture draws.
+#[test]
+fn glance_frame_braille() {
+    let (view, chrome) = glance_scene();
+    insta::assert_snapshot!(screen_on(Glyphs::Braille, 80, 16, &view, &chrome));
+}
+
+fn glance_scene() -> (View, Chrome) {
     let glance = glancing();
     let scale = glance.scale;
     let mut entries: Vec<FileEntry> = glance
@@ -7572,7 +7582,7 @@ fn glance_frame() {
         memory: Some(19 * 1024 * 1024),
         ..chrome()
     };
-    insta::assert_snapshot!(screen(80, 16, &view, &chrome));
+    (view, chrome)
 }
 
 /// The sparkline cells of a row with no writes yet, with the theme field each

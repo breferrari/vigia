@@ -32,7 +32,7 @@ pub const SNAPSHOTS: &str = "crates/vigia/tests/snapshots";
 
 pub const FRAMES: &[Frame] = &[
     Frame {
-        snapshot: "render__glance_frame.snap",
+        snapshot: "render__glance_frame_braille.snap",
         size: "80x16",
         rows: &[(0, 16)],
         file: "frame-glance.svg",
@@ -226,7 +226,8 @@ pub fn draw(frame: &Frame, snapshot: &str) -> String {
     let mut ys = Vec::with_capacity(rows.len());
     for (k, row) in rows.iter().enumerate() {
         let tones = tones(row, k == 0, k == last);
-        let chars: Vec<char> = row.chars().collect();
+        // Braille cells are drawn as dots, not text: a viewer's font may not carry them.
+        let (chars, cells) = braille_out(row);
         let (y, inner) = if k == 0 {
             (36, header(&grid, &chars, &tones))
         } else if k == last {
@@ -258,6 +259,9 @@ pub fn draw(frame: &Frame, snapshot: &str) -> String {
             out,
             "    <text class=\"m row\" y=\"{y}\" font-size=\"13.5\" xml:space=\"preserve\">{inner}</text>"
         );
+        for (col, bits) in cells {
+            out.push_str(&dots(grid.x(col), y, bits, tones[col]));
+        }
     }
     let _ = writeln!(
         out,
@@ -405,6 +409,50 @@ fn runs(
     out
 }
 
+/// The row with its braille cells blanked, and each cell's column and dot bits.
+fn braille_out(row: &str) -> (Vec<char>, Vec<(usize, u8)>) {
+    let mut cells = Vec::new();
+    let chars = row
+        .chars()
+        .enumerate()
+        .map(|(col, c)| match u32::from(c) {
+            code @ 0x2800..=0x28FF => {
+                cells.push((col, (code - 0x2800) as u8));
+                ' '
+            }
+            _ => c,
+        })
+        .collect();
+    (chars, cells)
+}
+
+/// One braille cell as circles, at its column's left edge `x` on the baseline `y`.
+fn dots(x: f64, y: usize, bits: u8, tone: &str) -> String {
+    // Unicode's dot numbering: bit 0-2 and 6 are the left column, top down; 3-5 and 7 the right.
+    const AT: [(usize, usize); 8] = [
+        (0, 0),
+        (0, 1),
+        (0, 2),
+        (1, 0),
+        (1, 1),
+        (1, 2),
+        (0, 3),
+        (1, 3),
+    ];
+    let mut out = String::new();
+    for (bit, &(col, row)) in AT.iter().enumerate() {
+        if bits & (1 << bit) != 0 {
+            let _ = writeln!(
+                out,
+                "    <circle class=\"{tone}\" cx=\"{:.1}\" cy=\"{:.1}\" r=\"1.1\"/>",
+                x + CELL * if col == 0 { 0.3 } else { 0.7 },
+                y as f64 - 10.5 + row as f64 * 3.6,
+            );
+        }
+    }
+    out
+}
+
 /// The first text run that ends past the window's inner right edge, if any.
 /// A run's end is its x plus a cell per character.
 pub fn overflow(svg: &str) -> Option<String> {
@@ -472,8 +520,9 @@ fn tones(row: &str, first: bool, last: bool) -> Vec<&'static str> {
         match c {
             '┌' | '┐' | '└' | '┘' | '│' | '─' | '├' | '┤' => tones[i] = "faint",
             '■' => tones[i] = "dim",
-            // The empty sparkline bucket, in the track's ink.
-            '▁' => tones[i] = "faint",
+            // The empty sparkline bucket, in the track's ink, on either rung.
+            '▁' | '⣀' => tones[i] = "faint",
+            '\u{2801}'..='\u{28FF}' => tones[i] = "cyn",
             '▂' | '▃' | '▄' | '▅' | '▆' | '▇' | '█' | '▸' | '▾' | '↳' | '✕' | '▲' | '▼' | '●'
             | '▶' | '←' => tones[i] = "cyn",
             _ => {}

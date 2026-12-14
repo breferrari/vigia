@@ -81,6 +81,18 @@ fn paint(
     history: &History,
     at: Rect,
 ) -> (Buffer, Regions) {
+    paint_on(app, frame, highlighter, history, at, Glyphs::default())
+}
+
+/// [`paint`] on one glyph rung.
+fn paint_on(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    highlighter: &mut Highlighter,
+    history: &History,
+    at: Rect,
+    glyphs: Glyphs,
+) -> (Buffer, Regions) {
     let chrome = chrome(app);
     let body = body_layout(at, &chrome, FILES, FILES);
     let view = app
@@ -92,7 +104,7 @@ fn paint(
         at,
         &view,
         &Theme::default(),
-        Glyphs::default(),
+        glyphs,
         &chrome,
     );
     let laid = regions(at, &chrome, &view);
@@ -1154,12 +1166,24 @@ fn refresh_over_overlays() {
 /// The menu as a reader first sees it, for `docs/CONFIG.md`.
 #[test]
 fn menu_frame() {
+    insta::assert_snapshot!(menu(Glyphs::default()));
+}
+
+/// [`menu_frame`] on the braille rung, which the docs picture draws.
+#[test]
+fn menu_frame_braille() {
+    insta::assert_snapshot!(menu(Glyphs::Braille));
+}
+
+fn menu(glyphs: Glyphs) -> String {
+    let mut drawn = String::new();
     let mut pane = Pane::open("menu-frame");
     pane.with(|app, frame, highlighter, history| {
         apply(app, frame, area(), Action::ToggleMenu);
-        let (buf, _) = paint(app, frame, highlighter, history, area());
-        insta::assert_snapshot!(text_of(&buf, area()));
+        let (buf, _) = paint_on(app, frame, highlighter, history, area(), glyphs);
+        drawn = text_of(&buf, area());
     });
+    drawn
 }
 
 #[test]
