@@ -1298,3 +1298,69 @@ fn glyph_row_held() {
         );
     });
 }
+
+#[test]
+fn protocol_auto_row() {
+    use ratatui_image::picker::ProtocolType;
+    use vigia::pictures::Picked;
+    let mut pane = Pane::open("menu-protocol-auto");
+    pane.with(|app, frame, highlighter, history| {
+        let row_at =
+            |app: &mut App, frame: &mut Frame<'_>, highlighter: &mut Highlighter, at: Rect| {
+                let (buf, laid) = paint(app, frame, highlighter, history, at);
+                let text = drawn(&buf, &laid).0;
+                let row = text
+                    .lines()
+                    .find(|line| line.contains("Protocol"))
+                    .unwrap_or_default()
+                    .to_owned();
+                (row, text)
+            };
+        apply(app, frame, area(), Action::ToggleMenu);
+        apply(app, frame, area(), Action::MenuTabTo(2));
+        let (row, text) = row_at(app, frame, highlighter, area());
+        assert!(
+            row.trim_end_matches(['│', ' ']).ends_with(" auto"),
+            "before the terminal answers the row is bare auto:\n{text}"
+        );
+
+        // The answer arrives, and the next paint names it.
+        app.detected_protocol(Picked::Drawn(ProtocolType::Kitty));
+        let (row, text) = row_at(app, frame, highlighter, area());
+        assert!(
+            row.contains("auto (kitty)"),
+            "the answer did not redraw the row:\n{text}"
+        );
+
+        app.detected_protocol(Picked::Nothing);
+        let (row, text) = row_at(app, frame, highlighter, area());
+        assert!(row.contains("auto (none)"), "{text}");
+        assert!(
+            text.contains("Nothing this terminal can draw."),
+            "auto (none) does not say why:\n{text}"
+        );
+
+        // The widest value fits whole at the menu's narrowest width.
+        app.detected_protocol(Picked::Drawn(ProtocolType::Halfblocks));
+        let narrow = Rect::new(0, 0, 40, TALL);
+        let (row, text) = row_at(app, frame, highlighter, narrow);
+        assert!(
+            row.contains("auto (halfblocks)"),
+            "cut at forty columns:\n{text}"
+        );
+    });
+}
+
+#[test]
+fn protocol_auto_words() {
+    use ratatui_image::picker::ProtocolType;
+    use vigia::pictures::Picked;
+    let word = |truecolour, protocol| Picked::of(truecolour, protocol).auto_word();
+    assert_eq!(word(false, ProtocolType::Sixel), "auto (sixel)");
+    assert_eq!(word(true, ProtocolType::Halfblocks), "auto (halfblocks)");
+    assert_eq!(
+        word(false, ProtocolType::Halfblocks),
+        "auto (none)",
+        "half-blocks below truecolour draw nothing"
+    );
+}

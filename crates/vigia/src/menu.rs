@@ -133,6 +133,8 @@ pub struct Settings {
     pub protocol: usize,
     /// Whether `VIGIA_PICTURES` holds it.
     pub protocol_env: bool,
+    /// What `auto` picked, once the terminal has answered.
+    pub protocol_auto: Option<crate::pictures::Picked>,
     /// Whether the update check runs.
     pub updates: bool,
     /// Whether `VIGIA_UPDATE` holds it.
@@ -154,9 +156,8 @@ pub const BOX_HEIGHT: u16 = 16;
 /// note box closes it, rather than doing nothing.
 pub const OUTSIDE_CLOSES: bool = true;
 
-/// The words the protocol row steps through.
-pub const PROTOCOLS: [&str; crate::config::PICTURES.len()] =
-    ["auto", "kitty", "sixel", "iterm2", "blocks"];
+/// The words the protocol row steps through, which are the config file's.
+pub const PROTOCOLS: [&str; crate::config::PICTURES.len()] = crate::config::PICTURES;
 
 /// What a value row draws in its column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,6 +256,15 @@ impl Row {
                 "Held by VIGIA_PICTURES. Unset it to choose here."
             }
             Self::Glyphs if settings.glyphs_env => "Held by VIGIA_GLYPHS. Unset it to choose here.",
+            Self::Protocol
+                if settings.protocol == 0
+                    && matches!(
+                        settings.protocol_auto,
+                        Some(crate::pictures::Picked::Nothing)
+                    ) =>
+            {
+                "Nothing this terminal can draw. Pictures show as text."
+            }
             Self::Glyphs => match crate::Glyphs::named(settings.glyphs) {
                 None => "Picked from the terminal. Space to choose.",
                 Some(crate::Glyphs::Braille) => "Two-column dots. Most terminals draw these.",
@@ -295,11 +305,15 @@ impl Row {
                 let on = setting.of(settings);
                 Some(value(if on { ON } else { OFF }, on, false))
             }
-            Self::Protocol => Some(value(
-                PROTOCOLS[settings.protocol % PROTOCOLS.len()],
-                true,
-                settings.protocol_env,
-            )),
+            Self::Protocol => Some(
+                match (settings.protocol % PROTOCOLS.len(), settings.protocol_auto) {
+                    (0, Some(picked)) => Value {
+                        short: Some(PROTOCOLS[0]),
+                        ..value(picked.auto_word(), true, settings.protocol_env)
+                    },
+                    (at, _) => value(PROTOCOLS[at], true, settings.protocol_env),
+                },
+            ),
             Self::Glyphs => Some(match crate::Glyphs::named(settings.glyphs) {
                 Some(chosen) => value(chosen.word(), true, settings.glyphs_env),
                 None => Value {

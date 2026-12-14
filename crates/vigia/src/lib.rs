@@ -121,12 +121,6 @@ pub type Failure = Box<dyn std::error::Error>;
 /// rebuilt so its re-diff is incremental through I2a's machinery. §3's I4 carries it.
 type Aside<'w> = Option<(vigia_core::Standing, vigia_core::Frame<'w>)>;
 
-/// The protocol the menu's row `at` draws with, `auto` found from `answer`.
-fn protocol_at(at: usize, answer: pictures::Answer) -> ratatui_image::picker::ProtocolType {
-    pictures::named(at)
-        .unwrap_or_else(|| pictures::detected(answer, &|key: &str| std::env::var(key).ok()))
-}
-
 /// Why the shell woke up.
 enum Wake {
     /// The terminal reported something.
@@ -2241,8 +2235,11 @@ impl Shell {
         &mut self,
         frame: &mut vigia_core::Frame,
     ) -> ratatui_image::picker::ProtocolType {
-        let protocol = protocol_at(self.app.settings().protocol, self.answer);
+        let auto = pictures::detected(self.answer, &|key: &str| std::env::var(key).ok());
+        let protocol = pictures::named(self.app.settings().protocol).unwrap_or(auto);
         let drawn = pictures::drawn(self.truecolour, protocol);
+        self.app
+            .detected_protocol(pictures::Picked::of(self.truecolour, auto));
         self.app.draw_pictures(drawn);
         frame.draw_svg(drawn);
         protocol
