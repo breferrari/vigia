@@ -615,8 +615,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         alerts: Alerts::default(),
         effects_ran: false,
         visit: 0,
-        home: PathBuf::new(),
-        away: false,
+        home: vigia_core::worktree_key(worktree.workdir()),
         home_said: false,
         carried: Vec::new(),
         watch_stop: None,
@@ -727,30 +726,32 @@ pub fn run(path: &Path) -> Result<(), Failure> {
     drop(aside);
     drop(frame);
     drop(worktree);
-    shell.home = here.clone();
     loop {
-        let (to, removed) = match leave {
-            Leave::Quit => break,
-            Leave::Switch(to) => (vigia_core::worktree_key(&to), false),
-            Leave::Removed => (shell.home.clone(), true),
-        };
         shell.leave_worktree(&here);
-        let (worktree, to) = match open_tree(&to) {
-            Ok(found) => (found, to),
-            // `Shell::gone` opened home a moment ago, so only a race reaches
-            // this with the worktree removed.
-            Err(e) => {
-                shell.cannot_open(&to, &e);
-                (Worktree::discover(&here)?, here.clone())
+        let (worktree, to) = match leave {
+            Leave::Quit => break,
+            Leave::Switch(to) => {
+                let to = vigia_core::worktree_key(&to);
+                match open_tree(&to) {
+                    Ok(found) => (found, to),
+                    Err(e) => {
+                        shell.cannot_open(&to, &e);
+                        (Worktree::discover(&here)?, here.clone())
+                    }
+                }
+            }
+            Leave::Removed(home) => {
+                shell.kept.remove(&here);
+                let (wide, narrow) = removed_alert(&short_name(&here), &short_name(&shell.home));
+                shell.app.warn_fitted(wide, narrow);
+                (*home, shell.home.clone())
             }
         };
-        if removed {
-            let (wide, narrow) = removed_alert(&short_name(&here), &short_name(&to));
-            shell.app.warn_fitted(wide, narrow);
-        }
         let mut frame = worktree.frame();
         let mut aside: Aside<'_> = None;
-        if let Err(e) = shell.enter_worktree(&worktree, &mut frame, &tx) {
+        // A worktree the reader asked for goes back on a failed first walk; home
+        // after a removal has nowhere to go back to, so it opens with the alert.
+        if let Err(e) = shell.enter_worktree(&worktree, &mut frame, &tx, to != shell.home) {
             if to == here {
                 return Err(e.to_string().into());
             }
@@ -759,7 +760,6 @@ pub fn run(path: &Path) -> Result<(), Failure> {
             continue;
         }
         here = to;
-        shell.away = here != shell.home;
         shell.home_said = false;
         shell.draw(&mut frame, &worktree, &mut aside, Instant::now())?;
         leave = visit(
@@ -1093,10 +1093,6 @@ fn visit<'w>(
                 }
                 Wake::Moved => worktree.retry_untracked(),
                 Wake::Tick(paths) => {
-                    // First, so a pane standing at a commit notices too.
-                    if shell.gone(worktree) {
-                        break 'awake Leave::Removed;
-                    }
                     // Before anything reads the burst, because a hidden path is
                     // not a change this pane is having: it must reach neither the
                     // arrival marks below nor the history store under them.
@@ -1122,6 +1118,11 @@ fn visit<'w>(
                         if let Some(said) = arrival_line(paths.len()) {
                             shell.say(said, Voice::Arrived, began);
                         }
+                        // No walk here to fail, so the folder is looked at.
+                        if let Some(home) = shell.gone(worktree) {
+                            shell.carried.extend(wakes);
+                            break 'awake Leave::Removed(Box::new(home));
+                        }
                         continue;
                     }
                     shell.app.clear_notice();
@@ -1138,18 +1139,25 @@ fn visit<'w>(
                                 shell.app.follow(path, frame);
                             }
                         }
-                        Err(e) => shell.walk_failed(frame, &e),
+                        Err(e) => {
+                            shell.walk_failed(frame, &e);
+                            if let Some(home) = shell.gone(worktree) {
+                                shell.carried.extend(wakes);
+                                break 'awake Leave::Removed(Box::new(home));
+                            }
+                        }
                     }
                 }
                 // Both halves, and they are not the same half twice. The mode is
                 // durable and goes to the header; the message says which failure it was
                 // and goes to the footer, where a notice belongs.
                 Wake::WatchLost(message) => {
-                    if shell.gone(worktree) {
-                        break 'awake Leave::Removed;
-                    }
                     shell.app.watch_lost();
                     shell.app.warn(message);
+                    if let Some(home) = shell.gone(worktree) {
+                        shell.carried.extend(wakes);
+                        break 'awake Leave::Removed(Box::new(home));
+                    }
                 }
                 // Deliberately nothing.
                 Wake::Warmed | Wake::Pictured | Wake::Cells | Wake::Others => {}
@@ -1229,8 +1237,8 @@ enum Leave {
     Quit,
     /// The reader opened this worktree from the menu.
     Switch(PathBuf),
-    /// The worktree the pane opened from the menu is gone.
-    Removed,
+    /// The worktree the pane opened from the menu is gone; home, opened.
+    Removed(Box<Worktree>),
 }
 
 /// The wakes one worktree's sources send, tagged with its visit.
@@ -1682,8 +1690,6 @@ struct Shell {
     visit: u64,
     /// The worktree the pane was launched in, where it goes back to.
     home: PathBuf,
-    /// Whether the pane is in a worktree other than `home`.
-    away: bool,
     /// Whether the pane said that `home` could not be opened, since the pane's
     /// worktree went.
     home_said: bool,
@@ -2930,22 +2936,23 @@ impl Shell {
         Ok(())
     }
 
-    /// Whether the worktree the pane opened is gone and home can be opened,
-    /// read only after a walk or a watch reports trouble. Home that cannot be
-    /// opened is said once, and the pane stays.
-    fn gone(&mut self, worktree: &Worktree) -> bool {
-        if !self.away || worktree.workdir().exists() {
-            return false;
+    /// Home, opened, when the worktree the pane opened is gone. Asked after a
+    /// walk fails, the watch ends, or a tick reaches a pane at a commit. Home
+    /// that cannot be opened is said once, and the pane stays.
+    fn gone(&mut self, worktree: &Worktree) -> Option<Worktree> {
+        if self.home_said
+            || worktree.workdir().exists()
+            || vigia_core::worktree_key(worktree.workdir()) == self.home
+        {
+            return None;
         }
         match open_tree(&self.home) {
-            Ok(_) => true,
+            Ok(home) => Some(home),
             Err(e) => {
-                if !self.home_said {
-                    self.home_said = true;
-                    let home = self.home.clone();
-                    self.cannot_open(&home, &e);
-                }
-                false
+                self.home_said = true;
+                let home = self.home.clone();
+                self.cannot_open(&home, &e);
+                None
             }
         }
     }
@@ -2998,6 +3005,7 @@ impl Shell {
         worktree: &'w Worktree,
         frame: &mut vigia_core::Frame<'w>,
         tx: &Sender<Wake>,
+        strict: bool,
     ) -> Result<(), vigia_core::Error> {
         let workdir = worktree.workdir();
         let env = |key: &str| std::env::var(key).ok();
@@ -3022,7 +3030,12 @@ impl Shell {
         frame.show_staged(self.app.staged());
         frame.hide(self.hide.clone());
         frame.draw_svg(self.app.draws_pictures());
-        frame.advance()?;
+        if let Err(e) = frame.advance() {
+            if strict {
+                return Err(e);
+            }
+            self.app.warn(e.to_string());
+        }
         let kept = self
             .kept
             .get(&vigia_core::worktree_key(workdir))
