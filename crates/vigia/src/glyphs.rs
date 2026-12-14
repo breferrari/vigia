@@ -30,11 +30,11 @@ use crate::colour::{names, override_of};
 /// Environment variable that overrides detection outright.
 pub const GLYPHS_VAR: &str = "VIGIA_GLYPHS";
 
-/// A churn bucket's height, emptiest first.
-pub(crate) const SPARK_RAMP: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+/// A churn bucket's height above the floor, lowest first.
+pub(crate) const SPARK_RAMP: [char; 7] = ['▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
-/// A bucket nothing happened in.
-const SPARK_TRACK: char = '_';
+/// A bucket nothing happened in: the floor, one eighth below the ramp's lowest.
+const SPARK_TRACK: char = '▁';
 
 /// Rows of dots a 2x4 cell has.
 const DENSE_ROWS: usize = 4;
@@ -42,7 +42,7 @@ const DENSE_ROWS: usize = 4;
 /// Which glyphs the sparkline may be drawn from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Glyphs {
-    /// The eighth-blocks `▁▂▃▄▅▆▇█`, one bucket per cell at eight levels.
+    /// The eighth-blocks `▁▂▃▄▅▆▇█`, one bucket per cell: the floor and seven levels.
     #[default]
     Block,
     /// The braille patterns U+2800..U+28FF, two buckets per cell.
@@ -70,34 +70,83 @@ impl fmt::Display for GlyphsError {
 
 impl std::error::Error for GlyphsError {}
 
+/// The words the `glyphs` key and [`GLYPHS_VAR`] take, `auto` first.
+pub const WORDS: [&str; 4] = ["auto", "braille", "octant", "block"];
+
 impl Glyphs {
+    /// The rung a word of [`crate::config::GLYPHS`] names, or `None` for `auto`.
+    #[must_use]
+    pub const fn named(at: usize) -> Option<Self> {
+        match at {
+            1 => Some(Self::Braille),
+            2 => Some(Self::Octant),
+            3 => Some(Self::Block),
+            _ => None,
+        }
+    }
+
+    /// The word [`crate::config::GLYPHS`] spells it with.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Braille => WORDS[1],
+            Self::Octant => WORDS[2],
+            Self::Block => WORDS[3],
+        }
+    }
+
+    /// The glyph row's word on `auto`, naming the rung it stands for.
+    #[must_use]
+    pub const fn auto_word(self) -> &'static str {
+        match self {
+            Self::Braille => "auto (braille)",
+            Self::Octant => "auto (octant)",
+            Self::Block => "auto (block)",
+        }
+    }
+
     /// Decide the rung from the environment.
     pub fn from_env(
         windows: bool,
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Result<Self, GlyphsError> {
+        Ok(Self::forced(&lookup)?.unwrap_or_else(|| Self::detected(windows, &lookup)))
+    }
+
+    /// The rung [`GLYPHS_VAR`] names, or `None` for `auto` or unset.
+    pub fn forced(lookup: &impl Fn(&str) -> Option<String>) -> Result<Option<Self>, GlyphsError> {
+        Ok(Self::forced_index(lookup)?.and_then(Self::named))
+    }
+
+    /// The word [`GLYPHS_VAR`] names, as an index into [`crate::config::GLYPHS`], or `None`
+    /// while it is unset.
+    pub fn forced_index(
+        lookup: &impl Fn(&str) -> Option<String>,
+    ) -> Result<Option<usize>, GlyphsError> {
         // Through [`override_of`], which owns the set-but-empty rule for both
         // ladders: it is a discovered PowerShell gotcha rather than a choice, and
         // a copy here would be a second place for a later correction to miss.
-        if let Some((raw, value)) = override_of(&lookup, GLYPHS_VAR) {
-            match value.as_str() {
-                "block" => return Ok(Self::Block),
-                "braille" => return Ok(Self::Braille),
-                "octant" => return Ok(Self::Octant),
-                "auto" => {}
-                _ => return Err(GlyphsError { value: raw }),
-            }
-        }
+        let Some((raw, value)) = override_of(lookup, GLYPHS_VAR) else {
+            return Ok(None);
+        };
+        WORDS
+            .iter()
+            .position(|word| *word == value)
+            .map(Some)
+            .ok_or(GlyphsError { value: raw })
+    }
 
+    /// The rung the terminal is taken to draw, with no variable set.
+    pub fn detected(windows: bool, lookup: &impl Fn(&str) -> Option<String>) -> Self {
         // `NO_COLOR` is not consulted: it asks for no *colour*, and a glyph is
         // not colour. Same reading that keeps `Depth::None` carrying bold.
         let term = lookup("TERM").unwrap_or_default().to_ascii_lowercase();
         if term == "dumb" || term == "linux" {
-            return Ok(Self::Block);
+            return Self::Block;
         }
 
-        if let Some(glyphs) = octant_of(&lookup, &term) {
-            return Ok(glyphs);
+        if let Some(glyphs) = octant_of(lookup, &term) {
+            return glyphs;
         }
 
         if let Some(glyphs) = lookup("TERM_PROGRAM")
@@ -105,23 +154,18 @@ impl Glyphs {
             .map(str::trim)
             .and_then(program_glyphs)
         {
-            return Ok(glyphs);
+            return glyphs;
         }
         if windows && lookup("WT_SESSION").is_some() {
-            return Ok(Self::Braille);
+            return Self::Braille;
         }
         if BRAILLE_TERMS.iter().any(|name| names(&term, name)) {
-            return Ok(Self::Braille);
+            return Self::Braille;
         }
         if windows {
-            return Ok(Self::Block);
+            return Self::Block;
         }
-        Ok(Self::Braille)
-    }
-
-    /// [`Glyphs::from_env`] against this process.
-    pub fn detect() -> Result<Self, GlyphsError> {
-        Self::from_env(cfg!(windows), |key| std::env::var(key).ok())
+        Self::Braille
     }
 
     /// Buckets one drawn cell carries.
@@ -135,7 +179,7 @@ impl Glyphs {
     /// Ramp levels a bucket may take, the baseline excluded.
     pub const fn levels(self) -> usize {
         match self {
-            Self::Block => 8,
+            Self::Block => SPARK_RAMP.len(),
             Self::Braille | Self::Octant => DENSE_ROWS - 1,
         }
     }
@@ -144,9 +188,6 @@ impl Glyphs {
     pub fn glyph(self, left: usize, right: usize) -> char {
         let table: &[char; 256] = match self {
             Self::Block => {
-                // The ramp has no rung for "nothing happened", by
-                // [`SPARK_TRACK`]'s own ruling, so the floor is a different
-                // glyph rather than the ramp's lowest.
                 return match left.min(self.levels()) {
                     0 => SPARK_TRACK,
                     level => SPARK_RAMP[level - 1],

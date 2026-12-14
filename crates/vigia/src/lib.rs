@@ -15,6 +15,7 @@ pub mod icons;
 mod input;
 /// The Kitty images [`pictures`] builds, public because its panels hold them.
 pub mod kitty;
+pub mod limits;
 /// The agent's side of `SPEC.md` §11.2 B21: `vigia mcp`, the stdio server
 /// over the notes store. Public because the suite drives it as the loop does.
 pub mod mcp;
@@ -120,12 +121,6 @@ pub type Failure = Box<dyn std::error::Error>;
 /// rebuilt so its re-diff is incremental through I2a's machinery. §3's I4 carries it.
 type Aside<'w> = Option<(vigia_core::Standing, vigia_core::Frame<'w>)>;
 
-/// The protocol the menu's row `at` draws with, `auto` found from `answer`.
-fn protocol_at(at: usize, answer: pictures::Answer) -> ratatui_image::picker::ProtocolType {
-    pictures::named(at)
-        .unwrap_or_else(|| pictures::detected(answer, &|key: &str| std::env::var(key).ok()))
-}
-
 /// Why the shell woke up.
 enum Wake {
     /// The terminal reported something.
@@ -178,11 +173,69 @@ const STALE: std::time::Duration = std::time::Duration::from_millis(500);
 /// How long the first frame has to reach the terminal before the picture query.
 const QUERY_DRAIN: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// The alert for a folder the walk left out because it could not be entered,
-/// worded as git warns of it.
-fn unreadable_alert(folder: &str) -> String {
-    format!("'{folder}/' could not be read: permission denied")
+/// The alert for what the walk could not read, worded as git warns of it: a
+/// folder it left out because it could not be entered, shown with its slash,
+/// or an ignore or attributes file.
+fn unreadable_alert(name: &str) -> String {
+    format!("'{name}' could not be read: permission denied")
 }
+
+/// The entries of `now` not in `said`, which becomes `now`. `said` is not
+/// replaced while the two agree, which is every paint but the one that
+/// changes them.
+fn newly_said<T: Clone + PartialEq>(now: &[T], said: &mut Vec<T>) -> Vec<T> {
+    if now == said.as_slice() {
+        return Vec::new();
+    }
+    let before = std::mem::replace(said, now.to_vec());
+    now.iter()
+        .filter(|name| !before.contains(name))
+        .cloned()
+        .collect()
+}
+
+/// Said when the walk lists no untracked files.
+const UNTRACKED_NOT_LISTED: &str = "untracked files not listed";
+
+/// The alert for a rule file that cannot be read: what the pane leaves out
+/// because of it.
+fn rule_alert(rule: &vigia_core::UnreadableRule) -> String {
+    let name = &rule.name;
+    match &rule.cost {
+        vigia_core::RuleCost::Folder(folder) => {
+            format!("'{name}' could not be read: '{folder}/' is left out")
+        }
+        vigia_core::RuleCost::Untracked => {
+            format!("'{name}' could not be read: {UNTRACKED_NOT_LISTED}")
+        }
+        vigia_core::RuleCost::Denied => unreadable_alert(name),
+    }
+}
+
+/// The alert for untracked files the walk lost, unless a named rule file
+/// lost them and says so in its own line.
+fn untracked_line(why: &str, rules: &[vigia_core::UnreadableRule]) -> Option<String> {
+    let caused = rules
+        .iter()
+        .any(|rule| rule.cost == vigia_core::RuleCost::Untracked);
+    (!caused).then(|| format!("{UNTRACKED_NOT_LISTED}: {why}"))
+}
+
+/// A failed first walk's message, followed by the alerts for the rule files
+/// it could not read.
+fn with_rules(failed: String, named: &[vigia_core::UnreadableRule], past_cap: bool) -> String {
+    let mut said = failed;
+    for rule in named {
+        said = format!("{said}\n{}", rule_alert(rule));
+    }
+    if past_cap {
+        said = format!("{said}\n{RULES_PAST_CAP}");
+    }
+    said
+}
+
+/// The alert for a rule file the search stopped before finding.
+const RULES_PAST_CAP: &str = "unreadable ignore file: run git status";
 
 /// The alert for folders a walk could not read that the search did not name.
 fn more_alert(more: usize) -> String {
@@ -416,7 +469,9 @@ pub fn run(path: &Path) -> Result<(), Failure> {
 
     // Resolved once before the screen is taken, so the frame path never asks the
     // environment anything. An unrecognised value is refused, not defaulted.
-    let glyphs = Glyphs::detect()?;
+    let lookup = |key: &str| std::env::var(key).ok();
+    Glyphs::forced(&lookup)?;
+    let glyphs = Glyphs::detected(cfg!(windows), &lookup);
 
     // Only the override is read here, so a value it refuses is reported on a
     // terminal the reader can still read. The query itself waits for the first
@@ -452,7 +507,15 @@ pub fn run(path: &Path) -> Result<(), Failure> {
     // shell. `staged` is the only key that decides what the frame *walks* rather
     // than how the rows it already holds are arranged, so it must be honoured here.
     arm_frame(&mut frame, &config);
-    frame.advance()?;
+    // No pane yet to raise an alert in, so the failure carries it.
+    if let Err(failed) = frame.advance() {
+        let said = with_rules(
+            failed.to_string(),
+            &worktree.unreadable_rules(),
+            worktree.rules_past_cap(),
+        );
+        return Err(said.into());
+    }
 
     // Inert until something sends, so I1 never sees it. Built here because the
     // handler on it is armed on the next line, before the terminal is taken.
@@ -475,7 +538,11 @@ pub fn run(path: &Path) -> Result<(), Failure> {
     let mut shell = Shell {
         pictures,
         session: Session::enter(writer_wakes(&tx))?,
-        app: App::configured(&config),
+        app: {
+            let mut app = App::configured(&config);
+            app.detected_glyphs(glyphs);
+            app
+        },
         hide: config.hide.clone(),
         config_path,
         file: config::Watched::new(config.clone()),
@@ -485,6 +552,8 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         config_armed: false,
         untracked_said: None,
         unreadable_said: Vec::new(),
+        rules_said: Vec::new(),
+        past_cap_said: false,
         more_said: 0,
         config_stale: false,
         hider: None,
@@ -504,7 +573,6 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         // something writes to it.
         history: History::new(),
         theme,
-        glyphs,
         name: short_name(worktree.workdir()),
         root: worktree.workdir().to_string_lossy().into_owned(),
         branch: None,
@@ -1298,8 +1366,6 @@ struct Shell {
     /// and the pulse.
     history: History,
     theme: Theme,
-    /// Which glyphs the sparkline may draw from, resolved once at startup.
-    glyphs: Glyphs,
     /// What the header calls the working tree.
     name: String,
     /// The worktree's absolute path, spelled once for the links' `file://`
@@ -1334,9 +1400,13 @@ struct Shell {
     /// A wake said the file changed, so the next paint reads it first.
     config_stale: bool,
     /// Why untracked files were last left out, as last said.
-    untracked_said: Option<std::sync::Arc<str>>,
+    untracked_said: Option<String>,
     /// The folders last said to be left out because they could not be entered.
     unreadable_said: Vec<String>,
+    /// The ignore and attribute files last said to be unreadable.
+    rules_said: Vec<vigia_core::UnreadableRule>,
+    /// Whether [`RULES_PAST_CAP`] was the last thing said of them.
+    past_cap_said: bool,
     /// How many unnamed unreadable folders the last alert counted.
     more_said: usize,
     /// What tells the tree's watch the `hide` pattern changed, once it is armed.
@@ -1691,9 +1761,13 @@ impl Shell {
             self.noting = None;
         }
         let opened = self.app.positions_open();
+        let menu_was_open = self.app.menu_open();
         let stood = frame.standing().clone();
         let carried = self.app.apply(action, frame, height)?;
         self.stand(frame, worktree);
+        if !menu_was_open && self.app.menu_open() {
+            self.count_unused();
+        }
         // Owed where the list opened or the pane moved and on no other keystroke: the
         // facts are a walk, and a caret crossing a row re-measures nothing.
         self.places_stale |= opened != self.app.positions_open() || &stood != frame.standing();
@@ -1956,6 +2030,12 @@ impl Shell {
             // looking at.
             *aside = None;
             self.places_stale = false;
+            if self.app.places().frees(frame.standing()) {
+                worktree.drop_history();
+                let mut places = self.app.places().clone();
+                places.restart(vigia_core::Page::default());
+                self.app.set_places(places);
+            }
             return;
         }
         // One gate and not two: deriving *never walked* from the collection's emptiness
@@ -1964,11 +2044,15 @@ impl Shell {
             return;
         }
         let mut places = self.app.places().clone();
-        // Re-anchored rather than only filled: a checkout moves HEAD, and a list walked
-        // from one branch would name its commits for the life of the process.
-        match worktree.commits_from(None, self.positions_page()) {
-            Ok(page) => {
-                if places.re_anchor(page) {
+        // Re-anchored rather than only filled: a list walked before HEAD moved would
+        // name the old history's commits for the life of the process.
+        match worktree.head_page(self.positions_page()) {
+            Ok(head) => {
+                let page = head.page;
+                if head.restarted {
+                    places.restart(page);
+                    self.app.owe_caret();
+                } else if places.re_anchor(page) {
                     self.app.owe_caret();
                 }
             }
@@ -2064,11 +2148,14 @@ impl Shell {
         let before = self.app.settings();
         let was = self.app.config();
         self.apply_menu(action, frame, worktree);
-        let after = self.app.settings();
         let (wanted, append) = self.app.menu_writes(&was);
         if !wanted.is_empty() {
             self.save(&wanted, append);
         }
+        if self.app.take_cleanup() {
+            self.clean_config();
+        }
+        let after = self.app.settings();
         self.settings_moved(before, frame);
         // A pointer can land on the rule and the air around it, and a receipt over a
         // cell that did not change is a receipt for nothing.
@@ -2079,6 +2166,44 @@ impl Shell {
             motion::coalescing(SAID_ARRIVING),
             Instant::now(),
         ));
+    }
+
+    /// Count the lines of the reader's file this version does not use, for the
+    /// cleanup row. A file that is missing or will not read has none.
+    fn count_unused(&mut self) {
+        let source = self
+            .config_path
+            .as_ref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .unwrap_or_default();
+        self.app
+            .set_unused(config::unused_in(&source).map_err(|why| why.to_string()));
+    }
+
+    /// Remove the lines of the reader's file this version does not use, and say
+    /// how many went.
+    fn clean_config(&mut self) {
+        let removed = match &self.config_path {
+            Some(path) => self.file.clean(path),
+            None => Ok(0),
+        };
+        match removed {
+            Ok(removed) => {
+                let said = if removed == 0 {
+                    "nothing to remove".to_owned()
+                } else {
+                    format!("removed {} from config", menu::lines(removed))
+                };
+                self.say(said, Voice::Said, Instant::now());
+                self.app.set_unused(Ok(0));
+            }
+            Err(alert) => {
+                if let Some(alert) = alert {
+                    self.app.warn(alert);
+                }
+                self.count_unused();
+            }
+        }
     }
 
     /// Write `wanted` into the reader's own file, on the change rather than on exit:
@@ -2101,6 +2226,9 @@ impl Shell {
         if let Some(alert) = alert {
             self.app.warn(alert);
         }
+        // A write replaces a word the file had, which can be one this version
+        // does not read.
+        self.count_unused();
         // The first write made the folder, so there is something to watch.
         if landed && (!self.config_armed || self.config_rearm()) {
             self.watch_config(Instant::now());
@@ -2176,6 +2304,10 @@ impl Shell {
             config::Reread::Alert(alert) => self.app.warn(alert),
             config::Reread::Adopt { to, keys } => self.adopt_file(&to, &keys, frame),
         }
+        // An edit that adds or removes an unused line changes no setting.
+        if self.app.menu_open() {
+            self.count_unused();
+        }
     }
 
     /// Take `to`'s value for each of `keys`, as the file now says it.
@@ -2216,8 +2348,11 @@ impl Shell {
         &mut self,
         frame: &mut vigia_core::Frame,
     ) -> ratatui_image::picker::ProtocolType {
-        let protocol = protocol_at(self.app.settings().protocol, self.answer);
+        let auto = pictures::detected(self.answer, &|key: &str| std::env::var(key).ok());
+        let protocol = pictures::named(self.app.settings().protocol).unwrap_or(auto);
         let drawn = pictures::drawn(self.truecolour, protocol);
+        self.app
+            .detected_protocol(pictures::Picked::of(self.truecolour, auto));
         self.app.draw_pictures(drawn);
         frame.draw_svg(drawn);
         protocol
@@ -2561,22 +2696,28 @@ impl Shell {
         // The window is rolled here because this is where every frame passes.
         self.history.record_sized([], now);
         let lost = worktree.untracked_lost();
-        if lost != self.untracked_said {
-            if let Some(why) = &lost {
-                self.say(
-                    format!("untracked files not listed: {why}"),
-                    Voice::Alert,
-                    now,
-                );
+        // Again when the named files change, which can change the cause.
+        let line = lost
+            .as_deref()
+            .and_then(|why| untracked_line(why, &worktree.unreadable_rules()));
+        if line != self.untracked_said {
+            if let Some(line) = &line {
+                self.say(line.clone(), Voice::Alert, now);
             }
-            self.untracked_said = lost;
+            self.untracked_said = line;
         }
-        if *worktree.unreadable() != *self.unreadable_said {
-            let unreadable = worktree.unreadable().to_vec();
-            let said = std::mem::replace(&mut self.unreadable_said, unreadable.clone());
-            for folder in unreadable.iter().filter(|f| !said.contains(f)) {
-                self.say(unreadable_alert(folder), Voice::Alert, now);
+        for folder in newly_said(&worktree.unreadable(), &mut self.unreadable_said) {
+            self.say(unreadable_alert(&format!("{folder}/")), Voice::Alert, now);
+        }
+        for rule in newly_said(&worktree.unreadable_rules(), &mut self.rules_said) {
+            self.say(rule_alert(&rule), Voice::Alert, now);
+        }
+        let past_cap = worktree.rules_past_cap();
+        if past_cap != self.past_cap_said {
+            if past_cap {
+                self.say(RULES_PAST_CAP.to_owned(), Voice::Alert, now);
             }
+            self.past_cap_said = past_cap;
         }
         let more = worktree.unreadable_more();
         if more != self.more_said {
@@ -2693,7 +2834,7 @@ impl Shell {
         // Borrowed out of `self` before the draw, not for style: the closure would
         // otherwise hold `&self` while `self.session` is borrowed mutably to reach
         // the terminal.
-        let (theme, screen, glyphs) = (&self.theme, &self.screen, self.glyphs);
+        let (theme, screen, glyphs) = (&self.theme, &self.screen, self.app.glyphs());
         // What an effect is told passed. Taken before the draw so it and the frame
         // agree on the interval.
         let since = effect_interval(
@@ -2747,7 +2888,7 @@ impl Shell {
                 armed.draw(since, f.buffer_mut(), over);
             }
             // The menu's flipped cell, drawn after the overlay it sits on and
-            // clipped to the three columns the word takes.
+            // clipped to the columns the word takes.
             if let Some(armed) = menu_effect.as_mut()
                 && let Some(over) = render::menu_cell(area, &chrome, screen.files)
             {
@@ -3590,6 +3731,10 @@ mod tests {
             "if !std::mem::take(&mut self.places_stale) {",
             // Re-anchored, or a checkout leaves every commit row on the old branch.
             "if places.re_anchor(page)",
+            // Started again, or a merge on top leaves rows a resume would skip past.
+            "if head.restarted {",
+            // Closed, the walk and its rows go, and the list reopens at the top.
+            "worktree.drop_history();",
         ] {
             assert!(
                 refresh.contains(rule),
@@ -3848,10 +3993,55 @@ mod tests {
     #[test]
     fn unreadable_words() {
         assert_eq!(
-            super::unreadable_alert("deep/a"),
+            super::unreadable_alert("deep/a/"),
             "'deep/a/' could not be read: permission denied"
         );
+        assert_eq!(
+            super::unreadable_alert("sub/.gitignore"),
+            "'sub/.gitignore' could not be read: permission denied"
+        );
         assert_eq!(super::more_alert(1), "1 more folder could not be read");
+        use vigia_core::{RuleCost, UnreadableRule};
+        let rule = |name: &str, cost| UnreadableRule {
+            name: name.to_owned(),
+            cost,
+        };
+        assert_eq!(
+            super::with_rules(
+                "walk failed".to_owned(),
+                &[rule("sub/.gitattributes", RuleCost::Denied)],
+                false
+            ),
+            "walk failed\n'sub/.gitattributes' could not be read: permission denied"
+        );
+        assert_eq!(
+            super::with_rules("walk failed".to_owned(), &[], true),
+            "walk failed\nunreadable ignore file: run git status"
+        );
+        assert_eq!(
+            super::with_rules("walk failed".to_owned(), &[], false),
+            "walk failed"
+        );
+        let left_out = rule("sub/.gitattributes", RuleCost::Folder("sub".to_owned()));
+        assert_eq!(
+            super::rule_alert(&left_out),
+            "'sub/.gitattributes' could not be read: 'sub/' is left out"
+        );
+        let ignore = rule("sub/.gitignore", RuleCost::Untracked);
+        assert_eq!(
+            super::rule_alert(&ignore),
+            "'sub/.gitignore' could not be read: untracked files not listed"
+        );
+        assert_eq!(
+            super::rule_alert(&rule(".gitattributes", RuleCost::Denied)),
+            "'.gitattributes' could not be read: permission denied"
+        );
+        // The generic line goes only when a named file is the cause.
+        assert_eq!(super::untracked_line("why", &[ignore]), None);
+        assert_eq!(
+            super::untracked_line("why", &[left_out]),
+            Some("untracked files not listed: why".to_owned())
+        );
         assert_eq!(super::more_alert(3), "3 more folders could not be read");
     }
 
@@ -3920,7 +4110,7 @@ mod tests {
             "Worktree::discover(",
             "frame.advance()",
             "theme::from_env(",
-            "Glyphs::detect(",
+            "Glyphs::forced(",
             "config::from_env(",
             "update::wanted(",
         ] {

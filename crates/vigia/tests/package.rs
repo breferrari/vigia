@@ -2335,11 +2335,9 @@ fn the_spec_names_every_key_the_config_file_accepts() {
 
 /// The config doc's block is a config file, and it teaches every key.
 ///
-/// The block is handed to the parser rather than scanned, which is the whole
-/// strength of this gate: a scan of a documented example is a scan of prose
-/// unless it parses, and the parser refuses an unknown key, so a block teaching
-/// a key the binary does not have fails here without a second list to keep.
-/// Only the other direction, a key the block never names, needs reading.
+/// The block is handed to the parser rather than scanned: a scan of a documented
+/// example is a scan of prose unless it parses. The parser skips an unknown key,
+/// so each key the block names is also checked against the two lists.
 #[test]
 fn the_config_doc_teaches_a_config_file_that_parses_and_names_every_key() {
     let readme = repo_file("docs/CONFIG.md");
@@ -2360,6 +2358,35 @@ fn the_config_doc_teaches_a_config_file_that_parses_and_names_every_key() {
         "README.md's config block parses to the pane a reader already has, so no \
          line of it was read as a setting:\n{block}"
     );
+
+    let unknown: Vec<&str> = block
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .filter_map(|line| line.split_once('='))
+        .map(|(named, _)| named.trim())
+        .filter(|key| !vigia::config::KEYS.contains(key) && !vigia::config::VALUES.contains(key))
+        .collect();
+    assert!(
+        unknown.is_empty(),
+        "docs/CONFIG.md teaches {unknown:?}, which the binary skips:\n{block}"
+    );
+    // And each word, which the parser also skips when it does not know it.
+    for line in block
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+    {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let (key, word) = (key.trim(), value.split('#').next().unwrap_or("").trim());
+        if key != "hide" {
+            assert_eq!(
+                vigia::config::word_for(key, &parsed),
+                Some(word),
+                "docs/CONFIG.md teaches `{key} = {word}`, which the binary skips"
+            );
+        }
+    }
 
     let missing: Vec<&str> = vigia::config::KEYS
         .into_iter()
@@ -3169,6 +3196,62 @@ fn release_attested() {
 #[path = "../../../xtask/src/frames.rs"]
 #[allow(dead_code)]
 mod frames;
+
+/// Each picture draws a braille twin, and the pinned scene it twins and both their tests are still there.
+#[test]
+fn frame_twins_exist() {
+    for frame in frames::FRAMES {
+        let scene = frame
+            .snapshot
+            .strip_suffix("_braille.snap")
+            .unwrap_or_else(|| {
+                panic!(
+                    "{} draws {}, which is not a braille twin",
+                    frame.file, frame.snapshot
+                )
+            });
+        let pinned = format!("{}/{scene}.snap", frames::SNAPSHOTS);
+        assert!(
+            repo_root().join(&pinned).exists(),
+            "{} has no pinned scene at {pinned}",
+            frame.snapshot
+        );
+        // insta keeps a snapshot whose test is gone, so the test is looked for too.
+        let (file, test) = scene
+            .split_once("__")
+            .expect("insta names `<file>__<test>`");
+        let source = repo_file(&format!("crates/vigia/tests/{file}.rs"));
+        for name in [test.to_owned(), format!("{test}_braille")] {
+            assert!(
+                source.contains(&format!("fn {name}() {{")),
+                "{} has no test `{name}` in {file}.rs",
+                frame.file
+            );
+        }
+    }
+}
+
+/// Every glyph a picture leaves as text is ASCII or one of [`frames::TEXT`]:
+/// every other glyph is drawn as a shape.
+#[test]
+fn frame_text_glyphs() {
+    for frame in frames::FRAMES {
+        let snapshot = repo_file(&format!("{}/{}", frames::SNAPSHOTS, frame.snapshot));
+        let rows = frames::drawn_rows(frame, &snapshot);
+        let text = rows
+            .iter()
+            .flat_map(|row| frames::drawn_out(row).0)
+            .chain(frame.labels.iter().flat_map(|label| label.name.chars()));
+        for c in text {
+            assert!(
+                c.is_ascii() || frames::TEXT.contains(c),
+                "{} leaves {c:?} (U+{:04X}) as text, which a viewer's font may lack",
+                frame.file,
+                u32::from(c)
+            );
+        }
+    }
+}
 
 /// Each frame picture under `assets/` is exactly what the generator draws from
 /// its snapshot today, every picture there is one the generator knows, and every

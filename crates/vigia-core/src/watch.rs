@@ -17,6 +17,7 @@ use notify::{EventKind, RecursiveMode, Watcher as _};
 use crate::Hidden;
 use crate::error::{Error, Result};
 use crate::frame::{Fingerprint, config_moved, followed_print};
+use crate::git;
 use crate::history::HISTORY_PATHS;
 use crate::worktree::lfs_store_of;
 
@@ -135,6 +136,8 @@ enum Message {
     Stop,
     /// Sent by a [`Hider`] handle: the `hide` pattern from now on.
     Hide(Option<Hidden>),
+    /// A folder the recursive watch could not enter, so it is not watched.
+    Unentered(PathBuf),
     /// A store watch the arming thread finished.
     Armed {
         path: PathBuf,
@@ -231,7 +234,7 @@ pub struct Watcher<'repo> {
     rx: Receiver<Message>,
     tx: Sender<Message>,
     /// Dropping this stops the OS watch, so it must outlive the receiver.
-    _backend: notify::RecommendedWatcher,
+    backend: notify::RecommendedWatcher,
     arm: Arm,
     /// Owned rather than borrowed, so a config write can reload it.
     repo: gix::Repository,
@@ -288,6 +291,8 @@ pub struct Watcher<'repo> {
     delivered: Arc<AtomicU64>,
     /// The reader's `hide` pattern, which keeps a path from waking the watch.
     hidden: Option<Hidden>,
+    /// Folders the recursive watch could not enter.
+    unentered: Vec<PathBuf>,
 }
 
 impl<'repo> Watcher<'repo> {
@@ -321,9 +326,9 @@ impl<'repo> Watcher<'repo> {
         // Everything that reads the repository happens before the watch is armed, so
         // the watcher never observes its own construction.
         // Stated before the stack reads them, so a write in between is seen.
-        let rule_files = rule_files_of(repo);
+        let rule_files = git::rule_files_of(repo);
         let rule_prints = prints_of(&rule_files);
-        let excludes = excludes_of(repo)?;
+        let excludes = git::excludes_of(repo)?;
 
         let roots = roots_of(workdir);
         // A linked worktree's common dir comes back as `<git dir>/../..`, which would
@@ -387,7 +392,7 @@ impl<'repo> Watcher<'repo> {
         let mut watcher = Self {
             rx,
             tx,
-            _backend: backend,
+            backend,
             arm,
             repo: repo.clone(),
             excludes,
@@ -415,6 +420,7 @@ impl<'repo> Watcher<'repo> {
             stats: WatchStats::default(),
             delivered,
             hidden: None,
+            unentered: Vec::new(),
         };
         // Inside the worktree, the recursive watch above already covers it.
         if outside {
@@ -615,6 +621,14 @@ impl<'repo> Watcher<'repo> {
                 return Some(Accepted::default());
             }
             Message::Event(event) => event,
+            Message::Unentered(path) => {
+                // Other watches share the handler; the re-watch walks only the worktree.
+                if path.starts_with(&self.roots[0]) && !self.unentered.contains(&path) {
+                    self.unentered.push(path);
+                }
+                self.stats.filtered += 1;
+                return Some(Accepted::default());
+            }
             Message::Armed { path, mode, result } => {
                 let relevant = self.armed(path, mode, result);
                 if !relevant {
@@ -643,14 +657,36 @@ impl<'repo> Watcher<'repo> {
             self.stats.filtered += 1;
             return Some(Accepted::default());
         }
-        let moved = matches!(
+        // A folder the watch left out may be readable now. Watching the root
+        // again walks the tree and adds what it could not enter; one still
+        // closed comes back as `Unentered`.
+        let metadata = matches!(
             event.kind,
-            EventKind::Create(_)
-                | EventKind::Remove(_)
-                | EventKind::Modify(
-                    notify::event::ModifyKind::Name(_) | notify::event::ModifyKind::Metadata(_)
-                )
+            EventKind::Modify(notify::event::ModifyKind::Metadata(_))
         );
+        if metadata
+            && self
+                .unentered
+                .iter()
+                .any(|folder| event.paths.iter().any(|path| folder.starts_with(path)))
+        {
+            let kept = std::mem::take(&mut self.unentered);
+            // A walk that failed reported nothing, so the next chmod tries again.
+            if self
+                .backend
+                .watch(&self.roots[0], RecursiveMode::Recursive)
+                .is_err()
+            {
+                self.unentered = kept;
+            }
+        }
+        let moved = metadata
+            || matches!(
+                event.kind,
+                EventKind::Create(_)
+                    | EventKind::Remove(_)
+                    | EventKind::Modify(notify::event::ModifyKind::Name(_))
+            );
 
         // An ignored or hidden `.gitattributes` is not one git reads here.
         if self.store_deferred
@@ -762,7 +798,7 @@ impl<'repo> Watcher<'repo> {
             return;
         }
         if self.repo.reload().is_ok() {
-            self.rule_files = rule_files_of(&self.repo);
+            self.rule_files = git::rule_files_of(&self.repo);
             self.stack_stale = true;
             self.loaded_config = now;
             self.reload_due = false;
@@ -790,7 +826,7 @@ impl<'repo> Watcher<'repo> {
             self.stack_stale = true;
         }
         if self.stack_stale
-            && let Ok(excludes) = excludes_of(&self.repo)
+            && let Ok(excludes) = git::excludes_of(&self.repo)
         {
             self.excludes = excludes;
             self.stack_stale = false;
@@ -798,12 +834,7 @@ impl<'repo> Watcher<'repo> {
     }
 
     fn is_ignored(&mut self, rela: &Path, mode: gix::index::entry::Mode) -> bool {
-        match self.excludes.at_path(rela, Some(mode), &self.repo.objects) {
-            Ok(platform) => platform.is_excluded(),
-            // If the rules cannot be consulted, do not filter. A wasted sweep
-            // is cheaper than a change the monitor never showed.
-            Err(_) => false,
-        }
+        git::excluded_path(&mut self.excludes, &self.repo, rela, mode)
     }
 }
 
@@ -812,46 +843,11 @@ impl<'repo> Watcher<'repo> {
 /// decides whether an idle pane wakes: a burst that holds the edit ticks anyway.
 const RULES_EVERY: Duration = Duration::from_millis(100);
 
-/// `info/exclude` in the common dir, and the file `core.excludesFile` names or,
-/// unset, the default gix falls back to.
-fn rule_files_of(repo: &gix::Repository) -> [Option<PathBuf>; 2] {
-    let excludes_file = repo
-        .config_snapshot()
-        .trusted_path("core.excludesFile")
-        .ok()
-        .flatten()
-        .or_else(|| {
-            std::env::var_os("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                .or_else(|| gix::path::env::home_dir().map(|home| home.join(".config")))
-                .map(|config| config.join("git").join("ignore"))
-        });
-    [
-        Some(repo.common_dir().join("info").join("exclude")),
-        excludes_file,
-    ]
-}
-
 fn prints_of(files: &[Option<PathBuf>; 2]) -> [Option<Fingerprint>; 2] {
     // Followed, as gix follows it when it reads the file.
     files
         .each_ref()
         .map(|file| file.as_deref().and_then(followed_print))
-}
-
-/// The ignore rules the repository's config and index name, detached from it.
-pub(crate) fn excludes_of(repo: &gix::Repository) -> Result<gix::worktree::Stack> {
-    let index = repo
-        .index_or_empty()
-        .map_err(|e| Error::Watch(Box::new(e)))?;
-    Ok(repo
-        .excludes(
-            &index,
-            None,
-            gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped,
-        )
-        .map_err(|e| Error::Watch(Box::new(e)))?
-        .detach())
 }
 
 /// The worktree's own index, and what it held when an event was last judged.
@@ -957,11 +953,26 @@ fn event_backend(
         counter.fetch_add(1, Ordering::Relaxed);
         // A watch error is not worth killing a monitor over. Dropping
         // it costs at most one missed frame, and the next real event
-        // resynchronises us.
-        if let Ok(event) = res {
-            let _ = tx.send(Message::Event(Box::new(event)));
+        // resynchronises us. A folder the walk could not enter is kept, so it
+        // can be watched once it can be read.
+        match res {
+            Ok(event) => {
+                let _ = tx.send(Message::Event(Box::new(event)));
+            }
+            Err(error) if skipped_folder(&error) => {
+                for path in error.paths {
+                    let _ = tx.send(Message::Unentered(path));
+                }
+            }
+            Err(_) => {}
         }
     })
+}
+
+/// Whether `error` is a folder the recursive walk could not enter, which only
+/// inotify reports: macOS and Windows watch the whole tree.
+fn skipped_folder(error: &notify::Error) -> bool {
+    matches!(&error.kind, notify::ErrorKind::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied)
 }
 
 /// Whether an attributes file git reads names the LFS filter: every tracked
@@ -1225,6 +1236,94 @@ mod tests {
             .expect("run git");
         assert!(out.status.success(), "git init");
         (base, tree)
+    }
+
+    /// Only a refused folder is one the walk skipped.
+    #[test]
+    fn skipped_folder_error() {
+        let error =
+            |kind| notify::Error::io(std::io::Error::from(kind)).add_path(PathBuf::from("secret"));
+        assert!(skipped_folder(&error(std::io::ErrorKind::PermissionDenied)));
+        assert!(!skipped_folder(&error(std::io::ErrorKind::NotFound)));
+    }
+
+    /// A folder the watch could not enter is kept until a metadata event names
+    /// it, which watches the root again.
+    #[test]
+    fn unentered_rewatched() {
+        let (_base, tree) = fresh_repo("unentered");
+        let repo = gix::open(&tree).expect("open");
+        let mut watcher = watch_with(&tree, &repo, |backend, path, mode| {
+            backend.watch(path, mode)
+        });
+        let secret = tree.join("secret");
+        let other = tree.join("other");
+        watcher
+            .accept(Message::Unentered(secret.clone()))
+            .expect("not a stop");
+        let chmod = |path: &Path| {
+            Message::Event(Box::new(
+                notify::Event::new(EventKind::Modify(notify::event::ModifyKind::Metadata(
+                    notify::event::MetadataKind::Permissions,
+                )))
+                .add_path(path.to_path_buf()),
+            ))
+        };
+        watcher.accept(chmod(&other)).expect("not a stop");
+        assert_eq!(
+            watcher.unentered,
+            std::slice::from_ref(&secret),
+            "another folder's change took the left-out folder off the list"
+        );
+        watcher.accept(chmod(&secret)).expect("not a stop");
+        assert!(
+            watcher.unentered.is_empty(),
+            "the left-out folder's own change did not watch it again"
+        );
+    }
+
+    /// A change on a parent of a kept folder watches it again: a folder that
+    /// lists but cannot be entered reports its children, not itself.
+    #[test]
+    fn unentered_parent_opens() {
+        let (_base, tree) = fresh_repo("unentered-parent");
+        let repo = gix::open(&tree).expect("open");
+        let mut watcher = watch_with(&tree, &repo, |backend, path, mode| {
+            backend.watch(path, mode)
+        });
+        let child = tree.join("secret").join("sub");
+        watcher
+            .accept(Message::Unentered(child))
+            .expect("not a stop");
+        let chmod = Message::Event(Box::new(
+            notify::Event::new(EventKind::Modify(notify::event::ModifyKind::Metadata(
+                notify::event::MetadataKind::Permissions,
+            )))
+            .add_path(tree.join("secret")),
+        ));
+        watcher.accept(chmod).expect("not a stop");
+        assert!(
+            watcher.unentered.is_empty(),
+            "the parent's change was missed"
+        );
+    }
+
+    /// A folder another watch skipped, outside the worktree, is not kept: the
+    /// re-watch walks only the worktree.
+    #[test]
+    fn unentered_outside_root() {
+        let (_base, tree) = fresh_repo("unentered-outside");
+        let repo = gix::open(&tree).expect("open");
+        let mut watcher = watch_with(&tree, &repo, |backend, path, mode| {
+            backend.watch(path, mode)
+        });
+        watcher
+            .accept(Message::Unentered(std::env::temp_dir().join("elsewhere")))
+            .expect("not a stop");
+        assert!(
+            watcher.unentered.is_empty(),
+            "a folder outside the worktree was kept"
+        );
     }
 
     /// A store inside the git dir, appearing whole in one burst: inotify

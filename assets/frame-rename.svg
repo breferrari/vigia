@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 843 348" width="843" height="348" role="img"
      aria-label="The vigia pane listing a renamed and edited file as its new path, an arrow and its old path, above its diff.">
-  <!-- source: crates/vigia/tests/snapshots/render__rename_frame.snap rows=1-14, rendered at 100x14. Drawn by the xtask frames binary; package.rs::frame_svgs_match holds it to the snapshot. -->
+  <!-- source: crates/vigia/tests/snapshots/render__rename_frame_braille.snap rows=1-14, rendered at 100x14. Drawn by the xtask frames binary; package.rs::frame_svgs_match holds it to the snapshot. -->
   <defs>
     <clipPath id="win"><rect x="8" y="8" width="827" height="332" rx="12"/></clipPath>
     <style>
@@ -8,6 +8,8 @@
       .fg { fill: #e6edf3 } .dim { fill: #7d8590 } .faint { fill: #6e7681 }
       .grn { fill: #3fb950 } .red { fill: #f85149 } .cyn { fill: #39c5cf }
       .con { fill: #e3b341 }
+      .ln { fill: none; stroke-width: 1.1; stroke-linecap: square } .ln.fg { stroke: #e6edf3 } .ln.dim { stroke: #7d8590 }
+      .ln.faint { stroke: #6e7681 } .ln.grn { stroke: #3fb950 } .ln.red { stroke: #f85149 } .ln.cyn { stroke: #39c5cf } .ln.con { stroke: #e3b341 }
     </style>
   </defs>
   <rect x="8" y="8" width="827" height="332" rx="12" fill="#0d1117"/>
@@ -18,11 +20,37 @@
     <circle cx="74" cy="31" r="6" fill="#3fb950"/>
     <rect x="8" y="310" width="827" height="30" fill="#161b22"/>
     <line x1="8" y1="310" x2="835" y2="310" stroke="#21262d" stroke-width="1"/>
-    <text class="m row" y="36" font-size="13.5" xml:space="preserve"><tspan x="102.0" class="fg">vigia · current </tspan><tspan x="231.6" class="cyn">▾</tspan><tspan x="239.7" class="fg"> · 1 changed</tspan> <tspan x="753.2" class="fg">watching</tspan></text>
+    <text class="m row" y="36" font-size="13.5" xml:space="preserve"><tspan x="102.0" class="fg">vigia · current </tspan><tspan x="239.7" class="fg"> · 1 changed</tspan> <tspan x="753.2" class="fg">watching</tspan></text>
+    <polygon class="cyn" points="233.1,28.5 238.1,28.5 235.6,32.5"/>
     <text class="m row" y="76" font-size="13.5" xml:space="preserve"></text>
-    <text class="m row" y="96" font-size="13.5" xml:space="preserve"><tspan x="24.2" class="cyn">▸</tspan><tspan x="40.4" class="dim">R</tspan><tspan x="48.5" class="fg"> crates/vigia/src/shell.rs </tspan><tspan x="267.2" class="cyn">←</tspan><tspan x="275.3" class="fg"> crates/vigia/src/main.rs                 </tspan><tspan x="623.6" class="faint">____________</tspan><tspan x="753.2" class="grn">+3</tspan><tspan x="801.8" class="red">-1</tspan></text>
+    <text class="m row" y="96" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">R</tspan><tspan x="48.5" class="fg"> crates/vigia/src/shell.rs </tspan><tspan x="267.2" class="cyn">←</tspan><tspan x="275.3" class="fg"> crates/vigia/src/main.rs                        </tspan><tspan x="753.2" class="grn">+3</tspan><tspan x="801.8" class="red">-1</tspan></text>
+    <polygon class="cyn" points="26.7,87.5 26.7,93.5 30.7,90.5"/>
+    <circle class="faint" cx="674.6" cy="96.3" r="1.1"/>
+    <circle class="faint" cx="677.9" cy="96.3" r="1.1"/>
+    <circle class="faint" cx="682.7" cy="96.3" r="1.1"/>
+    <circle class="faint" cx="686.0" cy="96.3" r="1.1"/>
+    <circle class="faint" cx="690.8" cy="96.3" r="1.1"/>
+    <circle class="faint" cx="694.1" cy="96.3" r="1.1"/>
+    <circle class="faint" cx="698.9" cy="96.3" r="1.1"/>
+    <circle class="faint" cx="702.2" cy="96.3" r="1.1"/>
+    <circle class="faint" cx="707.0" cy="96.3" r="1.1"/>
+    <circle class="faint" cx="710.3" cy="96.3" r="1.1"/>
+    <circle class="faint" cx="715.1" cy="96.3" r="1.1"/>
+    <circle class="faint" cx="718.4" cy="96.3" r="1.1"/>
     <line class="rule" x1="24.2" y1="111" x2="818.0" y2="111" stroke="#30363d" stroke-width="1"/>
-    <text class="m row" y="136" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">R</tspan><tspan x="48.5" class="fg"> crates/vigia/src/shell.rs </tspan><tspan x="267.2" class="cyn">←</tspan><tspan x="275.3" class="fg"> crates/vigia/src/main.rs                 </tspan><tspan x="623.6" class="faint">____________</tspan><tspan x="753.2" class="grn">+3</tspan><tspan x="801.8" class="red">-1</tspan></text>
+    <text class="m row" y="136" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">R</tspan><tspan x="48.5" class="fg"> crates/vigia/src/shell.rs </tspan><tspan x="267.2" class="cyn">←</tspan><tspan x="275.3" class="fg"> crates/vigia/src/main.rs                        </tspan><tspan x="753.2" class="grn">+3</tspan><tspan x="801.8" class="red">-1</tspan></text>
+    <circle class="faint" cx="674.6" cy="136.3" r="1.1"/>
+    <circle class="faint" cx="677.9" cy="136.3" r="1.1"/>
+    <circle class="faint" cx="682.7" cy="136.3" r="1.1"/>
+    <circle class="faint" cx="686.0" cy="136.3" r="1.1"/>
+    <circle class="faint" cx="690.8" cy="136.3" r="1.1"/>
+    <circle class="faint" cx="694.1" cy="136.3" r="1.1"/>
+    <circle class="faint" cx="698.9" cy="136.3" r="1.1"/>
+    <circle class="faint" cx="702.2" cy="136.3" r="1.1"/>
+    <circle class="faint" cx="707.0" cy="136.3" r="1.1"/>
+    <circle class="faint" cx="710.3" cy="136.3" r="1.1"/>
+    <circle class="faint" cx="715.1" cy="136.3" r="1.1"/>
+    <circle class="faint" cx="718.4" cy="136.3" r="1.1"/>
     <text class="m row" y="156" font-size="13.5" xml:space="preserve"><tspan x="24.2" class="cyn">  @@ -258,7 +258,9 @@</tspan></text>
     <text class="m row" y="176" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">258</tspan><tspan x="113.3" class="fg"> pub fn advance(&amp;mut self) {</tspan></text>
     <text class="m row" y="196" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">259</tspan><tspan x="145.7" class="fg"> let mut files = Vec::new();</tspan></text>

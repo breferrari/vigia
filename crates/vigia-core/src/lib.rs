@@ -31,7 +31,6 @@ mod change;
 mod emphasis;
 mod error;
 mod filewatch;
-mod filter;
 mod frame;
 mod git;
 mod hidden;
@@ -80,6 +79,7 @@ pub use standing::{Reading, Standing};
 pub use timing::{FrameTiming, Samples};
 pub use watch::{Hider, Stop, Tick, WatchOptions, WatchStats, Watcher};
 pub use worktree::{
-    ChangeOptions, Changes, Counted, INDEXED_EXTENSION, INDEXED_EXTENSIONS, INDEXED_PATH, Indexed,
-    Landmark, Page, SHORT_ID, Worktree, indexed_extensions, listing_walks,
+    ChangeOptions, Changes, Counted, HeadPage, INDEXED_EXTENSION, INDEXED_EXTENSIONS, INDEXED_PATH,
+    Indexed, Landmark, Page, RuleCost, SHORT_ID, UnreadableRule, Worktree, indexed_extensions,
+    listing_walks,
 };

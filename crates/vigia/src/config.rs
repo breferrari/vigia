@@ -35,6 +35,8 @@ pub struct Config {
     pub links: bool,
     /// The picture protocol, as an index into [`PICTURES`]. `0` is `auto`.
     pub pictures: usize,
+    /// The glyph style, as an index into [`GLYPHS`]. `0` is `auto`.
+    pub glyphs: usize,
     /// Whether the pane asks the registry for a newer version.
     pub update: bool,
     /// Paths to keep out of the pane entirely. No gesture: a pattern is a
@@ -56,6 +58,7 @@ impl Default for Config {
             icons: false,
             links: true,
             pictures: 0,
+            glyphs: 0,
             update: true,
             hide: None,
         }
@@ -72,7 +75,10 @@ pub const KEYS: [&str; 9] = [
 /// Apart from [`KEYS`] because a toggle is a pane some key could reach and a
 /// valued setting is reachable by no gesture, so a keymap sweep accounts for the
 /// first list and never the second.
-pub const VALUES: [&str; 3] = ["hide", "pictures", "update"];
+pub const VALUES: [&str; 4] = ["hide", "pictures", "glyphs", "update"];
+
+/// The words `glyphs` takes, which are `VIGIA_GLYPHS`'s.
+pub const GLYPHS: [&str; 4] = crate::glyphs::WORDS;
 
 /// The words `pictures` takes, which are `VIGIA_PICTURES`'s.
 pub const PICTURES: [&str; 5] = ["auto", "kitty", "sixel", "iterm2", "halfblocks"];
@@ -80,12 +86,9 @@ pub const PICTURES: [&str; 5] = ["auto", "kitty", "sixel", "iterm2", "halfblocks
 /// The words `update` takes, which are `VIGIA_UPDATE`'s.
 pub const UPDATE: [&str; 2] = ["auto", "off"];
 
-/// A key that is skipped wherever it is set.
-const RETIRED: &str = "persist";
-
 impl Config {
-    /// Set `key`, which [`parse`] has already checked is one of [`KEYS`].
-    fn set(&mut self, key: &str, on: bool) -> bool {
+    /// Set `key`, one of [`KEYS`]; any other key sets nothing.
+    fn set(&mut self, key: &str, on: bool) {
         match key {
             "follow" => self.follow = on,
             "rail" => self.rail = on,
@@ -96,9 +99,8 @@ impl Config {
             "notes" => self.notes = on,
             "icons" => self.icons = on,
             "links" => self.links = on,
-            _ => return false,
+            _ => {}
         }
-        true
     }
 }
 
@@ -121,6 +123,7 @@ pub enum ConfigError {
         why: String,
     },
     /// A key this file does not have.
+    #[deprecated(since = "1.3.1", note = "never returned: an unknown key is skipped")]
     UnknownKey {
         /// 1-based, as a reader's editor counts.
         line: usize,
@@ -136,6 +139,10 @@ pub enum ConfigError {
         why: String,
     },
     /// A valued key given a word it does not take.
+    #[deprecated(
+        since = "1.3.1",
+        note = "never returned: an unknown value keeps the default"
+    )]
     UnknownChoice {
         /// 1-based.
         line: usize,
@@ -147,6 +154,10 @@ pub enum ConfigError {
         choices: &'static [&'static str],
     },
     /// A value that is neither `on` nor `off`.
+    #[deprecated(
+        since = "1.3.1",
+        note = "never returned: an unknown value keeps the default"
+    )]
     UnknownValue {
         /// 1-based.
         line: usize,
@@ -178,6 +189,8 @@ pub enum ConfigError {
     },
 }
 
+// The deprecated variants still have to print.
+#[allow(deprecated)]
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -261,18 +274,18 @@ fn value_of(after: &str) -> &str {
 /// here: a repeated key ([`ConfigError::RepeatedKey`]) and a value that is
 /// nothing but a comment ([`ConfigError::MissingValue`]).
 ///
-/// An unknown key is refused rather than ignored: a silently dropped key is a
-/// setting that does nothing, which is the one explanation a reader cannot reach
-/// by looking at their screen.
+/// A key this version does not know is skipped, and so is a word it does not know,
+/// which leaves that key's default: a file saved by a newer version must not stop
+/// this one starting. A mistyped key or word is silent for the same reason.
 ///
 /// A byte order mark is stripped. U+FEFF is `Cf` rather than `White_Space`, so it
 /// survives every trim and lands inside the first key, and a file saved by Notepad
-/// would otherwise stop the shell with an error naming an invisible byte.
+/// would otherwise lose its first setting without a word.
 ///
 /// # Errors
 ///
-/// A line is not `key = on`: an unknown key or value, a missing value or separator, a
-/// repeated key, or a value carrying a trailing token.
+/// A line is not `key = value`: a missing value or separator, a repeated key, or a
+/// `hide` that is not a pattern.
 pub fn parse(source: &str) -> Result<Config, ConfigError> {
     let source = source.strip_prefix('\u{FEFF}').unwrap_or(source);
 
@@ -296,22 +309,11 @@ pub fn parse(source: &str) -> Result<Config, ConfigError> {
             });
         };
         let key = key.trim();
-        if key == RETIRED {
+        if !KEYS.contains(&key) && !VALUES.contains(&key) {
             continue;
         }
 
-        // The key is judged before its value, which is the theme parser's order and was
-        // not this one's.
-        if !KEYS.contains(&key) && !VALUES.contains(&key) {
-            return Err(ConfigError::UnknownKey {
-                line,
-                key: key.to_owned(),
-            });
-        }
-
-        // And a repeat is judged before the value too, so `rail = on` followed
-        // by `rail = yes` reports the repeat rather than the typo: the repeat is
-        // the reason the line should not be there at all.
+        // Before the value, so a repeat is refused even when its value is empty.
         if let Some((_, first)) = seen.iter().find(|(name, _)| name == key) {
             return Err(ConfigError::RepeatedKey {
                 line,
@@ -335,20 +337,21 @@ pub fn parse(source: &str) -> Result<Config, ConfigError> {
 /// Set `key` to `value`, as the file on `line` spells them.
 fn assign(config: &mut Config, key: &str, value: &str, line: usize) -> Result<(), ConfigError> {
     if VALUES.contains(&key) {
-        let choice = |choices: &'static [&'static str]| {
-            choices
-                .iter()
-                .position(|word| *word == value)
-                .ok_or_else(|| ConfigError::UnknownChoice {
-                    line,
-                    key: key.to_owned(),
-                    value: value.to_owned(),
-                    choices,
-                })
-        };
+        // A word this version lacks keeps the default, as a key it lacks does.
+        let choice = |choices: &[&str]| choices.iter().position(|word| *word == value);
         match key {
-            "pictures" => config.pictures = choice(&PICTURES)?,
-            "update" => config.update = choice(&UPDATE)? == 0,
+            "pictures" => {
+                if let Some(at) = choice(&PICTURES) {
+                    config.pictures = at;
+                }
+            }
+            "glyphs" => {
+                if let Some(at) = choice(&GLYPHS) {
+                    config.glyphs = at;
+                }
+            }
+            // Any word but `auto` is off: a mistyped opt-out must not send a request.
+            "update" => config.update = value == UPDATE[0],
             _ => {
                 config.hide = Some(Hidden::new(value).map_err(|why| ConfigError::BadPattern {
                     line,
@@ -359,23 +362,12 @@ fn assign(config: &mut Config, key: &str, value: &str, line: usize) -> Result<()
         return Ok(());
     }
 
-    let on = match value {
-        "on" => true,
-        "off" => false,
-        other => {
-            return Err(ConfigError::UnknownValue {
-                line,
-                key: key.to_owned(),
-                value: other.to_owned(),
-            });
-        }
-    };
-
-    if !config.set(key, on) {
-        return Err(ConfigError::UnknownKey {
-            line,
-            key: key.to_owned(),
-        });
+    if let Some(on) = match value {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    } {
+        config.set(key, on);
     }
     Ok(())
 }
@@ -500,6 +492,7 @@ pub fn word_for(key: &str, config: &Config) -> Option<&'static str> {
         "icons" => config.icons,
         "links" => config.links,
         "pictures" => return PICTURES.get(config.pictures).copied(),
+        "glyphs" => return GLYPHS.get(config.glyphs).copied(),
         "update" => return Some(UPDATE[usize::from(!config.update)]),
         _ => return None,
     };
@@ -553,20 +546,113 @@ fn landing(path: &Path) -> PathBuf {
 /// The directory cannot be made, the file cannot be read or no longer parses, or
 /// the write cannot land.
 pub fn write_keys(path: &Path, wanted: &[(&str, &str)], append: bool) -> Result<(), ConfigError> {
-    let refuse = |why: std::io::Error| ConfigError::Unwritable {
-        path: path.to_owned(),
-        why: why.to_string(),
-    };
-    let source = match std::fs::read_to_string(path) {
-        Ok(source) => source,
-        Err(why) if why.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(why) => return Err(refuse(why)),
-    };
-    parse(&source)?;
+    let source = read_fresh(path)?;
     let out = rewrite(&source, wanted, append);
     if out == source {
         return Ok(());
     }
+    land(path, out)
+}
+
+/// The file at `path` as it is now, empty when it is missing, refused when it no
+/// longer parses.
+fn read_fresh(path: &Path) -> Result<String, ConfigError> {
+    let source = match std::fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(why) => {
+            return Err(ConfigError::Unwritable {
+                path: path.to_owned(),
+                why: why.to_string(),
+            });
+        }
+    };
+    parse(&source)?;
+    Ok(source)
+}
+
+/// Whether the line `raw` is one this version does not use: a key it does not
+/// know, or a known key with a word it does not read.
+fn unused_line(raw: &str) -> bool {
+    let text = raw.trim();
+    if text.is_empty() || text.starts_with('#') {
+        return false;
+    }
+    let Some((key, value)) = text.split_once('=') else {
+        return false;
+    };
+    let (key, value) = (key.trim(), value_of(value));
+    let known = KEYS.contains(&key) || VALUES.contains(&key);
+    // A known key with no value fails `parse`, which refuses the whole file.
+    if known && value.is_empty() {
+        return false;
+    }
+    match key {
+        "pictures" => !PICTURES.contains(&value),
+        // Every other valued key reads any word: `update` reads one it lacks as
+        // off, so removing it would turn the check on.
+        _ if VALUES.contains(&key) => false,
+        _ if KEYS.contains(&key) => !matches!(value, "on" | "off"),
+        _ => true,
+    }
+}
+
+/// How many lines of `source` this version does not use.
+#[must_use]
+pub fn unused(source: &str) -> usize {
+    let source = source.strip_prefix('\u{FEFF}').unwrap_or(source);
+    source.lines().filter(|raw| unused_line(raw)).count()
+}
+
+/// [`unused`], or why `source` does not parse, which the cleanup would refuse.
+///
+/// # Errors
+///
+/// The [`ConfigError`] [`parse`] gives.
+pub fn unused_in(source: &str) -> Result<usize, ConfigError> {
+    parse(source).map(|_| unused(source))
+}
+
+/// `source` without the lines this version does not use. Every other line,
+/// comments and blank lines included, is kept byte for byte.
+#[must_use]
+pub fn without_unused(source: &str) -> String {
+    let (mark, body) = source
+        .strip_prefix('\u{FEFF}')
+        .map_or(("", source), |body| ("\u{FEFF}", body));
+    let mut out = String::with_capacity(source.len());
+    out.push_str(mark);
+    for piece in body.split_inclusive('\n') {
+        if !unused_line(piece) {
+            out.push_str(piece);
+        }
+    }
+    out
+}
+
+/// Remove the lines of the file at `path` this version does not use, and say
+/// how many went. A file that is missing has none.
+///
+/// # Errors
+///
+/// As [`write_keys`]: the file cannot be read or no longer parses, or the write
+/// cannot land.
+pub fn remove_unused(path: &Path) -> Result<usize, ConfigError> {
+    let source = read_fresh(path)?;
+    let removed = unused(&source);
+    if removed > 0 {
+        land(path, without_unused(&source))?;
+    }
+    Ok(removed)
+}
+
+/// Put `out` at `path` through a temp file and a rename, so a reader who quits
+/// mid-write has a whole file either way.
+fn land(path: &Path, out: String) -> Result<(), ConfigError> {
+    let refuse = |why: std::io::Error| ConfigError::Unwritable {
+        path: path.to_owned(),
+        why: why.to_string(),
+    };
     let target = landing(path);
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(refuse)?;
@@ -695,6 +781,18 @@ impl Watched {
             }
         }
         alert(&mut self.said, result)
+    }
+
+    /// Remove the unused lines of `path`, as [`remove_unused`] does: how many went,
+    /// or the alert [`alert`] decides.
+    pub fn clean(&mut self, path: &Path) -> Result<usize, Option<String>> {
+        match remove_unused(path) {
+            Ok(removed) => {
+                self.said.clear();
+                Ok(removed)
+            }
+            Err(why) => Err(alert(&mut self.said, Err(why))),
+        }
     }
 
     /// Write `wanted` into `path`, as [`write_keys`] does. A file the write makes

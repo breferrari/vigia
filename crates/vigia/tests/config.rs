@@ -90,6 +90,7 @@ fn each_key_sets_the_state_the_pane_starts_in() {
             Config {
                 follow: true,
                 pictures: 0,
+                glyphs: 0,
                 update: true,
                 rail: true,
                 ..Config::default()
@@ -100,6 +101,7 @@ fn each_key_sets_the_state_the_pane_starts_in() {
             Config {
                 follow: true,
                 pictures: 0,
+                glyphs: 0,
                 update: true,
                 single: true,
                 ..Config::default()
@@ -110,6 +112,7 @@ fn each_key_sets_the_state_the_pane_starts_in() {
             Config {
                 follow: true,
                 pictures: 0,
+                glyphs: 0,
                 update: true,
                 overview: true,
                 ..Config::default()
@@ -128,6 +131,7 @@ fn each_key_sets_the_state_the_pane_starts_in() {
         Config {
             follow: true,
             pictures: 0,
+            glyphs: 0,
             update: true,
             rail: true,
             single: true,
@@ -158,6 +162,7 @@ fn the_key_still_toggles_from_the_configured_state() {
     let config = Config {
         follow: true,
         pictures: 0,
+        glyphs: 0,
         update: true,
         rail: true,
         single: true,
@@ -205,56 +210,77 @@ mod screen;
 use screen::{Place, actions_keys_reach, place_of};
 use vigia_core::Standing;
 
+/// The file as 1.3.0 saves it once Protocol and Update check have been touched.
+const NEWER_FILE: &str = "follow = on
+rail = on
+single = off
+overview = off
+staged = off
+wrap = off
+notes = on
+icons = off
+links = on
+pictures = auto
+update = auto
+sparks = dense
+";
+
 #[test]
-fn a_key_this_file_does_not_have_names_its_line_and_refuses() {
-    // Refused rather than ignored, which is the theme parser's rule for the
-    // theme parser's reason: a silently dropped key is a setting that does
-    // nothing, and "it was discarded" is the one explanation a reader cannot
-    // arrive at by looking at their screen.
-    let err = config::parse("rail = on\nsidebar = on\n").expect_err("an unknown key");
+fn unknown_key_skipped() {
+    // A newer version's key: an older one has to start, not refuse.
+    let read = config::parse(NEWER_FILE).expect("a newer version's key refused the file");
     assert_eq!(
-        err,
-        ConfigError::UnknownKey {
-            line: 2,
-            key: "sidebar".to_owned()
-        }
+        read,
+        Config {
+            rail: true,
+            ..Config::default()
+        },
+        "the keys this version knows were not read"
     );
-    // The line is the reader's, 1-based, and the message says which key.
-    let said = err.to_string();
-    assert!(
-        said.contains("line 2"),
-        "the error does not name the line: {said}"
-    );
-    assert!(
-        said.contains("sidebar"),
-        "the error does not name the key: {said}"
-    );
+    // Twice is no repeat: only a key this version reads can be set twice.
+    let read = config::parse("persist = on\nrail = on\npersist = maybe\n")
+        .expect("an unknown key refused");
+    assert!(read.rail, "the line after an unknown key was not read");
 }
 
 #[test]
-fn a_value_that_is_neither_on_nor_off_names_its_line_and_its_key() {
-    let err = config::parse("rail = yes\n").expect_err("an unknown value");
-    assert_eq!(
-        err,
-        ConfigError::UnknownValue {
-            line: 1,
-            key: "rail".to_owned(),
-            value: "yes".to_owned()
-        }
-    );
-    let said = err.to_string();
-    assert!(said.contains("rail") && said.contains("yes"), "{said}");
-
-    // A trailing token is a typo, not a value with something after it, and the first
-    // version of this parser took the first word and dropped the rest: `rail = on off`
-    // set the rail and said nothing.
-    for source in ["rail = on off\n", "rail=on=off\n", "single = on true\n"] {
-        let err = config::parse(source).expect_err("a trailing token");
-        assert_matches!(
-            &err, ConfigError::UnknownValue { value, .. } if value.contains(' ') || value.contains('='),
-            "{source:?} was accepted, or refused without quoting what it read: {err:?}"
+fn unknown_value_defaults() {
+    // A newer version may add a value to a key this one has.
+    for source in [
+        "pictures = hologram\n",
+        "rail = yes\n",
+        "rail = on off\n",
+        "single = on true\n",
+    ] {
+        assert_eq!(
+            config::parse(source),
+            Ok(Config::default()),
+            "{source:?} did not fall back to the default"
         );
     }
+}
+
+#[test]
+fn update_typo_off() {
+    // The one key whose default sends a request: a word it lacks turns it off.
+    for word in ["of", "no", "never"] {
+        let read = config::parse(&format!("update = {word}\n")).expect("it parses");
+        assert!(!read.update, "update = {word} left the check on");
+    }
+}
+
+#[test]
+fn unknown_line_kept() {
+    // A save by this version keeps a newer version's lines as they were.
+    let home = support::Scratch::new("config-unknown-kept");
+    let path = home.root().join("config");
+    std::fs::write(&path, "sparks = dense\nrail = off\nfuture=  3 # mine\n").expect("seed");
+    config::write_keys(&path, &[("rail", "on"), ("wrap", "on")], true).expect("the save");
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("read back"),
+        "sparks = dense\nrail = on\nfuture=  3 # mine\nwrap = on\n",
+        "a line this version does not know was changed or dropped"
+    );
 }
 
 #[test]
@@ -273,7 +299,7 @@ fn a_missing_separator_and_a_missing_value_each_name_their_line() {
     // A comment is not a value, which is the case a token-wise strip gets
     // right and a line-wise one does not: cutting at the first `#` would leave an
     // empty value that reports the same way, but accepting the `#` as the value
-    // would report an unknown value naming a character rather than a missing one.
+    // would skip the line as an unknown value rather than report a missing one.
     assert_eq!(
         config::parse("rail = # oops\n").expect_err("only a comment after `=`"),
         ConfigError::MissingValue { line: 1 }
@@ -305,6 +331,7 @@ fn the_same_key_twice_is_refused_rather_than_last_wins() {
 /// Every variant is named, so a new one fails to compile until it is listed here.
 /// Listing it does not add a sample to the list below; that has to be done by hand.
 #[test]
+#[allow(deprecated)]
 fn config_error_spacing() {
     let path = std::path::PathBuf::from("/tmp/config");
     let errors = [
@@ -372,6 +399,7 @@ fn comments_and_blank_lines_and_a_byte_order_mark_are_all_survivable() {
         Config {
             follow: true,
             pictures: 0,
+            glyphs: 0,
             update: true,
             rail: true,
             single: true,
@@ -393,6 +421,7 @@ fn comments_and_blank_lines_and_a_byte_order_mark_are_all_survivable() {
         Config {
             follow: true,
             pictures: 0,
+            glyphs: 0,
             update: true,
             rail: true,
             ..Config::default()
@@ -414,6 +443,7 @@ fn an_empty_home_falls_through_rather_than_being_taken_as_one() {
         Config {
             follow: true,
             pictures: 0,
+            glyphs: 0,
             update: true,
             single: true,
             ..Config::default()
@@ -478,6 +508,7 @@ fn a_railed_default_below_the_arrival_width_keeps_the_request() {
     let app = App::configured(&Config {
         follow: true,
         pictures: 0,
+        glyphs: 0,
         update: true,
         rail: true,
         ..Config::default()
@@ -525,6 +556,7 @@ fn the_configured_pane_is_the_pane_the_keys_would_have_made() {
     let mut configured = App::configured(&Config {
         follow: true,
         pictures: 0,
+        glyphs: 0,
         update: true,
         rail: true,
         single: true,
@@ -599,6 +631,7 @@ fn every_key_is_a_field_and_every_field_is_a_key() {
         Config {
             follow: true,
             pictures: 0,
+            glyphs: 0,
             update: true,
             rail: true,
             single: true,
@@ -663,6 +696,7 @@ fn a_configured_staged_run_is_walked_on_the_first_frame() {
     let config = Config {
         follow: true,
         pictures: 0,
+        glyphs: 0,
         update: true,
         staged: true,
         ..Config::default()
@@ -784,23 +818,30 @@ fn every_key_the_file_accepts_is_a_gesture_or_is_config_only() {
          and not here is one no gesture and no ruling accounts for"
     );
 
-    // And the parser accepts exactly the union of the two lists: a key on one of
-    // them the parser refuses is a list that has drifted, and a key on neither
-    // that the parser takes is a setting no gate here can see.
+    // And the parser reads exactly the union of the two lists: a key on one of
+    // them the parser does not set is a list that has drifted, and a key on neither
+    // that sets anything is a setting no gate here can see. Each key is set away
+    // from its default, since an unread key reads as the default.
+    let shipped = Config::default();
     for key in config::KEYS.into_iter().chain(config::VALUES) {
-        let source = match key {
-            "hide" => format!("{key} = ^x\n"),
-            "pictures" | "update" => format!("{key} = auto\n"),
-            _ => format!("{key} = on\n"),
+        let word = match (key, config::word_for(key, &shipped)) {
+            ("hide", _) => "^x",
+            ("pictures", _) => "kitty",
+            ("glyphs", _) => "braille",
+            ("update", _) => "off",
+            (_, Some("on")) => "off",
+            _ => "on",
         };
+        let parsed = config::parse(&format!("{key} = {word}\n")).expect("it parses");
         assert!(
-            config::parse(&source).is_ok(),
-            "{key:?} is on a list and the parser refuses it"
+            parsed != shipped,
+            "{key:?} is on a list and the parser does not set it"
         );
     }
-    assert!(
-        config::parse("sidebar = on\n").is_err(),
-        "a key on neither list was accepted, so the union above is not what \
+    assert_eq!(
+        config::parse("sidebar = on\n"),
+        Ok(Config::default()),
+        "a key on neither list set something, so the union above is not what \
          the parser reads"
     );
 }
@@ -1331,18 +1372,6 @@ fn a_save_through_a_link_with_nothing_behind_it_makes_what_it_names() {
 }
 
 #[test]
-fn persist_line_ignored() {
-    // A file with `persist` lines opens, whatever they say.
-    assert_eq!(
-        config::parse("persist = on\nrail = on\npersist = maybe\n").expect("it parses"),
-        Config {
-            rail: true,
-            ..Config::default()
-        }
-    );
-}
-
-#[test]
 fn pictures_and_update_keys() {
     let read = config::parse("pictures = halfblocks\nupdate = off\n").expect("it parses");
     assert_eq!(config::PICTURES[read.pictures], "halfblocks");
@@ -1355,14 +1384,6 @@ fn pictures_and_update_keys() {
         let one = config::parse(&format!("{key} = {word}\n")).expect("it parses");
         assert_eq!(config::word_for(key, &one), Some(word), "{key} = {word}");
     }
-    assert_matches!(
-        config::parse("pictures = blocks\n"),
-        Err(ConfigError::UnknownChoice { line: 1, ref key, .. }) if key == "pictures"
-    );
-    assert_matches!(
-        config::parse("update = on\n"),
-        Err(ConfigError::UnknownChoice { line: 1, ref key, .. }) if key == "update"
-    );
 }
 
 #[test]
@@ -1462,7 +1483,8 @@ fn reload_mid_save() {
     let (_home, path) = reread_file("reload-mid-save", "rail = off\n");
     let mut file = config::Watched::new(config::load(&path).expect("parses"));
     let start = std::time::Instant::now();
-    std::fs::write(&path, "rail = o").expect("half a save");
+    // Cut inside the key. A cut inside the value reads as an unknown word, which is valid.
+    std::fs::write(&path, "rai").expect("half a save");
     assert_eq!(file.read(&path, start), config::Reread::Quiet);
     assert_eq!(file.due(), Some(start + config::REREAD));
     std::fs::write(&path, "rail = on\n").expect("the rest of it");
@@ -1470,7 +1492,7 @@ fn reload_mid_save() {
     assert_eq!(keys_of(file.read(&path, later)), ["rail"]);
     assert_eq!(file.due(), None, "a good read left the re-read armed");
 
-    std::fs::write(&path, "rail = o").expect("a bad save");
+    std::fs::write(&path, "rai").expect("a bad save");
     assert_eq!(file.read(&path, start), config::Reread::Quiet);
     let due = file.due().expect("armed");
     assert!(
@@ -1572,5 +1594,87 @@ fn watch_alert_once() {
     assert!(
         file.armed(Err("gone".to_owned())).is_some(),
         "a cause after a watch that armed was not said"
+    );
+}
+
+/// The lines this version does not use: a key it does not know, and a known key
+/// with a word it does not read. Comments, blank lines, `hide`, every `update`
+/// word (read as off) and every word a key takes are in use.
+const MIXED: &str = "\u{FEFF}# my pane\r\n\
+    rail = on   # wide\r\n\
+    sparks = dense\r\n\
+    \r\n\
+    wrapp = on\r\n\
+    wrap = maybe\r\n\
+    pictures = kitty\r\n\
+    pictures2 = x\r\n\
+    update = later\r\n\
+    hide = ^target/\r\n\
+    icons = off";
+
+#[test]
+fn unused_lines_counted() {
+    assert_eq!(config::unused(MIXED), 4);
+    assert_eq!(
+        config::unused("rail = on\npictures = sixel\nupdate = off\n"),
+        0
+    );
+    assert_eq!(config::unused(""), 0);
+    assert_eq!(config::unused("sparks =\nglow = # later\n"), 2);
+}
+
+#[test]
+fn unused_lines_removed() {
+    assert_eq!(
+        config::without_unused(MIXED),
+        "\u{FEFF}# my pane\r\n\
+         rail = on   # wide\r\n\
+         \r\n\
+         pictures = kitty\r\n\
+         update = later\r\n\
+         hide = ^target/\r\n\
+         icons = off",
+        "a line in use changed, or one not in use stayed"
+    );
+    assert_eq!(config::without_unused("sparks = dense"), "");
+    assert_eq!(
+        config::without_unused("\u{FEFF}sparks = dense\n"),
+        "\u{FEFF}"
+    );
+}
+
+#[test]
+fn unused_file_cleaned() {
+    let home = home_with("cleanup", Some(MIXED));
+    let path = home.join(".config").join("vigia").join("config");
+    assert_eq!(config::remove_unused(&path).expect("the cleanup"), 4);
+    let left = std::fs::read_to_string(&path).expect("the file");
+    assert_eq!(left, config::without_unused(MIXED));
+    assert_eq!(
+        config::from_env(home_env(&home)).expect("the file still parses"),
+        config::parse(MIXED).expect("the old file parsed"),
+        "removing unused lines changed a setting"
+    );
+    assert_eq!(config::remove_unused(&path).expect("a second cleanup"), 0);
+
+    let absent = home_with("cleanup-absent", None);
+    let path = absent.join(".config").join("vigia").join("config");
+    assert_eq!(config::remove_unused(&path).expect("no file"), 0);
+    assert!(
+        !path.exists(),
+        "a cleanup with nothing to remove made a file"
+    );
+
+    let broken = "sparks = dense\nrail\n";
+    let home = home_with("cleanup-broken", Some(broken));
+    let path = home.join(".config").join("vigia").join("config");
+    assert!(
+        config::remove_unused(&path).is_err(),
+        "a file that does not parse was cleaned"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the file"),
+        broken,
+        "a file that does not parse was rewritten"
     );
 }

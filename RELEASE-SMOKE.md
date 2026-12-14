@@ -49,8 +49,7 @@ Linux URL names the **musl** archive. The `target_triple` helper of the formula 
 
 - [ ] `cargo install --path <unpacked crate>` (or the dist artifact) on Windows,
 macOS, Linux: the binary lands on PATH, and `vigia --version` prints the release version. That flag exists as of #12. SPEC.md §11 B6 records why a version query is not the kind of flag it forbids.
-- [ ] The binary size is within the documented budget (SPEC.md §6 records 6,102,528 bytes
-with 217 syntaxes). A surprise here is a packaging change, not drift.
+- [ ] Each target's binary is within 1% of the previous release's. Past that, name the change that explains it before releasing. From 1.2.1 to 1.2.3 no target moved by 0.2%. The 1.3.0 minor release grew by 8 to 11%, with the dependencies that draw pictures. The v1.3.0 archives, measured 2026-12-14, hold binaries of 28,763,040 bytes (`aarch64-apple-darwin`), 31,414,144 (`x86_64-apple-darwin`), 34,824,672 (`x86_64-unknown-linux-musl`) and 29,370,880 (`x86_64-pc-windows-msvc`). A surprise here is a packaging change, not drift. A binary from `cargo install vigia` is larger, about 32 MB on macOS, because it builds without the workspace's release profile (#918).
 - [ ] musl artifact: `ldd` reports no shared libraries. CI enforces the static claim,
 and you check it here again because this is the artifact, not the build.
 - [ ] `cargo audit bin` on the unpacked macOS and Linux binaries reports `cargo auditable` data, not a fallback scan.
