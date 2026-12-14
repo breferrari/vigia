@@ -621,7 +621,8 @@ impl<'repo> Watcher<'repo> {
             }
             Message::Event(event) => event,
             Message::Unentered(path) => {
-                if !self.unentered.contains(&path) {
+                // Other watches share the handler; the re-watch walks only the worktree.
+                if path.starts_with(&self.roots[0]) && !self.unentered.contains(&path) {
                     self.unentered.push(path);
                 }
                 self.stats.filtered += 1;
@@ -666,7 +667,7 @@ impl<'repo> Watcher<'repo> {
             && self
                 .unentered
                 .iter()
-                .any(|folder| event.paths.contains(folder))
+                .any(|folder| event.paths.iter().any(|path| folder.starts_with(path)))
         {
             let kept = std::mem::take(&mut self.unentered);
             // A walk that failed reported nothing, so the next chmod tries again.
