@@ -1,0 +1,215 @@
+//! The position list: paged or whole, the same list `git log` gives.
+
+mod support;
+
+use std::cell::Cell;
+use std::process::Command;
+
+use support::Scratch;
+use vigia_core::Worktree;
+
+/// The page sizes a pane asks for, from one row up past the whole history.
+const PAGES: [usize; 6] = [1, 2, 3, 4, 7, 1000];
+
+/// A repository whose commits are dated one minute apart, or all at once when
+/// `same_time` holds.
+struct Dated {
+    scratch: Scratch,
+    minute: Cell<i64>,
+    same_time: bool,
+}
+
+impl Dated {
+    fn new(name: &str, same_time: bool) -> Self {
+        let scratch = Scratch::new(name);
+        scratch.git(&["checkout", "-q", "-b", "main"]);
+        Self {
+            scratch,
+            minute: Cell::new(0),
+            same_time,
+        }
+    }
+
+    /// `git` with the next date, for anything that writes a commit.
+    fn git(&self, args: &[&str]) {
+        if !self.same_time {
+            self.minute.set(self.minute.get() + 1);
+        }
+        let date = format!("{} +0000", 1_700_000_000 + 60 * self.minute.get());
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(self.scratch.root())
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn commit(&self, name: &str) {
+        self.scratch
+            .write(&format!("{name}.txt"), format!("{name}\n"));
+        self.scratch.git(&["add", "-A"]);
+        self.git(&["commit", "-q", "-m", name]);
+    }
+
+    fn branch(&self, name: &str, from: &str) {
+        self.scratch.git(&["checkout", "-q", "-b", name, from]);
+    }
+
+    fn on(&self, name: &str) {
+        self.scratch.git(&["checkout", "-q", name]);
+    }
+
+    fn merge(&self, name: &str, branches: &[&str]) {
+        let mut args = vec!["merge", "-q", "--no-ff", "-m", name];
+        args.extend_from_slice(branches);
+        self.git(&args);
+    }
+}
+
+/// `git log`'s subjects, newest first.
+fn logged(scratch: &Scratch) -> Vec<String> {
+    scratch
+        .git(&["log", "--format=%s"])
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The subjects `commits_from` hands out, a page of `size` at a time.
+fn paged(worktree: &Worktree, size: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut after = None;
+    for _ in 0..1000 {
+        let page = worktree.commits_from(after, size).expect("a page");
+        out.extend(page.commits.iter().map(|commit| commit.subject.clone()));
+        match page.commits.last() {
+            Some(last) if page.more => after = Some(last.id),
+            _ => return out,
+        }
+    }
+    panic!("paging by {size} never ended");
+}
+
+/// Every page size reads `shape` as `git log` does, at distinct times and at
+/// one time for every commit.
+fn reads_as_logged(name: &str, shape: impl Fn(&Dated)) {
+    for same_time in [false, true] {
+        let dated = Dated::new(&format!("{name}-{same_time}"), same_time);
+        shape(&dated);
+        let logged = logged(&dated.scratch);
+        let worktree = Worktree::discover(dated.scratch.root()).expect("discover");
+        for size in PAGES {
+            assert_eq!(
+                paged(&worktree, size),
+                logged,
+                "{name}, same time {same_time}: pages of {size} are not `git log`"
+            );
+        }
+    }
+}
+
+#[test]
+fn history_merge() {
+    reads_as_logged("history-merge", |d| {
+        d.commit("A");
+        d.branch("side", "main");
+        d.commit("C1");
+        d.commit("C2");
+        d.on("main");
+        d.commit("B1");
+        d.commit("B2");
+        d.commit("B3");
+        d.merge("M", &["side"]);
+        d.commit("D");
+    });
+}
+
+#[test]
+fn history_two_merges() {
+    reads_as_logged("history-two-merges", |d| {
+        d.commit("A");
+        d.branch("one", "main");
+        d.commit("X1");
+        d.branch("two", "main");
+        d.commit("Y1");
+        d.commit("Y2");
+        d.on("main");
+        d.commit("B");
+        d.merge("M1", &["one"]);
+        d.merge("M2", &["two"]);
+    });
+}
+
+#[test]
+fn history_octopus() {
+    reads_as_logged("history-octopus", |d| {
+        d.commit("A");
+        d.branch("p", "main");
+        d.commit("P");
+        d.branch("q", "main");
+        d.commit("Q1");
+        d.commit("Q2");
+        d.branch("r", "main");
+        d.commit("R");
+        d.on("main");
+        d.commit("B");
+        d.merge("O", &["p", "q", "r"]);
+    });
+}
+
+#[test]
+fn history_criss_cross() {
+    reads_as_logged("history-criss-cross", |d| {
+        d.commit("A");
+        d.branch("x", "main");
+        d.commit("X1");
+        d.branch("y", "main");
+        d.commit("Y1");
+        d.on("x");
+        d.merge("X2", &["y"]);
+        d.on("y");
+        d.merge("Y2", &["x~1"]);
+        d.on("x");
+        d.commit("X3");
+        d.on("y");
+        d.commit("Y3");
+        d.on("main");
+        d.merge("M", &["x", "y"]);
+    });
+}
+
+/// A first page asked for again, as the list does on every write, leaves a walk
+/// deep in the history where it was: the next page still costs a page.
+#[test]
+fn history_refresh_keeps_walk() {
+    let dated = Dated::new("history-refresh", false);
+    for nth in 0..30 {
+        dated.commit(&format!("step {nth}"));
+    }
+    let worktree = Worktree::discover(dated.scratch.root()).expect("discover");
+    let mut page = worktree.commits_from(None, 5).expect("a page");
+    for _ in 0..3 {
+        let last = page.commits.last().expect("a commit").id;
+        page = worktree.commits_from(Some(last), 5).expect("a page");
+    }
+    let last = page.commits.last().expect("a commit").id;
+    worktree
+        .commits_from(None, 5)
+        .expect("the first page again");
+    let next = worktree.commits_from(Some(last), 5).expect("the next page");
+    assert_eq!(
+        next.visited, 5,
+        "the page after a refresh walked {} commits to hand back 5",
+        next.visited
+    );
+    assert_eq!(
+        next.commits.first().map(|c| c.subject.as_str()),
+        Some("step 9")
+    );
+}
