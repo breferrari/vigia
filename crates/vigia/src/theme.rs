@@ -865,6 +865,7 @@ impl Default for Theme {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThemeError {
     /// A key that is not one of [`Theme::KEYS`].
+    #[deprecated(since = "1.3.1", note = "never returned: an unknown key is skipped")]
     UnknownKey {
         /// Where.
         line: usize,
@@ -872,6 +873,10 @@ pub enum ThemeError {
         key: String,
     },
     /// A colour that is not a hex triple, an index, a name, or `default`.
+    #[deprecated(
+        since = "1.3.1",
+        note = "never returned: an unknown colour keeps the base"
+    )]
     UnknownColour {
         /// Where.
         line: usize,
@@ -879,6 +884,10 @@ pub enum ThemeError {
         value: String,
     },
     /// A trailing word that is not a modifier.
+    #[deprecated(
+        since = "1.3.1",
+        note = "never returned: an unknown modifier keeps the base"
+    )]
     UnknownModifier {
         /// Where.
         line: usize,
@@ -898,6 +907,10 @@ pub enum ThemeError {
         text: String,
     },
     /// A `base` naming a palette that does not exist.
+    #[deprecated(
+        since = "1.3.1",
+        note = "never returned: an unknown base keeps the default"
+    )]
     UnknownBase {
         /// Where.
         line: usize,
@@ -923,6 +936,8 @@ pub enum ThemeError {
     },
 }
 
+// The deprecated variants still have to print.
+#[allow(deprecated)]
 impl fmt::Display for ThemeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -1111,26 +1126,21 @@ pub fn parse(source: &str) -> Result<Theme, ThemeError> {
             based = true;
             // Through `words_of` like every other value, so the documented comment
             // idiom works on the one line every theme file starts with.
+            // A palette this version lacks leaves the default base.
             let name = words_of(value).first().copied().unwrap_or_default();
-            theme = Theme::named(name).ok_or_else(|| ThemeError::UnknownBase {
-                line,
-                name: name.to_owned(),
-            })?;
+            if let Some(named) = Theme::named(name) {
+                theme = named;
+            }
             continue;
         }
 
+        // A key or a word this version lacks is skipped: a newer version's theme
+        // must not stop this one starting.
         let Some(current) = theme.get(key) else {
-            return Err(ThemeError::UnknownKey {
-                line,
-                key: key.to_owned(),
-            });
+            continue;
         };
-        let style = style_of(value, line, current)?;
-        if !theme.set(key, style) {
-            return Err(ThemeError::UnknownKey {
-                line,
-                key: key.to_owned(),
-            });
+        if let Some(style) = style_of(value, line, current)? {
+            theme.set(key, style);
         }
         touched = true;
     }
@@ -1157,8 +1167,9 @@ fn is_hex(word: &str) -> bool {
         && word.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
 }
 
-/// `[<colour>] [on <colour>] [<modifier>...]`.
-fn style_of(value: &str, line: usize, current: Style) -> Result<Style, ThemeError> {
+/// `[<colour>] [on <colour>] [<modifier>...]`, or `None` with a word this version
+/// cannot read.
+fn style_of(value: &str, line: usize, current: Style) -> Result<Option<Style>, ThemeError> {
     // Seeded from the key's current value, not from nothing. `added = bold` reads as
     // "make additions bold"; built from `Style::new()`, where `set` replaces the whole
     // thing, it means "make additions bold and colourless".
@@ -1174,10 +1185,7 @@ fn style_of(value: &str, line: usize, current: Style) -> Result<Style, ThemeErro
         if let Some(colour) = colour_of(word) {
             style = style.fg(colour);
         } else if !is_modifier(word) {
-            return Err(ThemeError::UnknownColour {
-                line,
-                value: word.to_owned(),
-            });
+            return Ok(None);
         } else {
             // It was a modifier all along, so put it back by applying it here.
             style = apply_modifier(style, word);
@@ -1187,23 +1195,19 @@ fn style_of(value: &str, line: usize, current: Style) -> Result<Style, ThemeErro
     if words.peek() == Some(&"on") {
         words.next();
         let word = words.next().unwrap_or_default();
-        let colour = colour_of(word).ok_or_else(|| ThemeError::UnknownColour {
-            line,
-            value: word.to_owned(),
-        })?;
+        let Some(colour) = colour_of(word) else {
+            return Ok(None);
+        };
         style = style.bg(colour);
     }
 
     for word in words {
         if !is_modifier(word) {
-            return Err(ThemeError::UnknownModifier {
-                line,
-                value: word.to_owned(),
-            });
+            return Ok(None);
         }
         style = apply_modifier(style, word);
     }
-    Ok(style)
+    Ok(Some(style))
 }
 
 fn is_modifier(word: &str) -> bool {
