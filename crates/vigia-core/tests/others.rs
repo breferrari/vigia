@@ -505,7 +505,9 @@ fn unreadable_listed() {
         return;
     }
     let (others, _) = started(&scratch);
-    let listed = reaches(&others);
+    let mut listed = reaches(&others);
+    // The second is named by its git dir, which sorts apart from the trees.
+    listed.sort_by(|a, b| a.0.cmp(&b.0));
     set_mode(&tree, 0o755);
     set_mode(&gitdir, 0o644);
     assert_eq!(

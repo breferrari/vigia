@@ -392,7 +392,7 @@ fn arm(
             key: found.key,
         });
     }
-    others.sort_by(|a, b| a.workdir.cmp(&b.workdir));
+    others.sort_by(|a, b| a.key.cmp(&b.key));
     {
         let mut shared = lock(shared);
         let Shared { list, listed, .. } = &mut *shared;
