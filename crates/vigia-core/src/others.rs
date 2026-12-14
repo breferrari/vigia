@@ -1,7 +1,7 @@
 //! The repository's other worktrees, watched for writes off the frame path.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::ops::{Deref, DerefMut};
 use std::path::{Component, Path, PathBuf};
@@ -102,6 +102,35 @@ pub struct Others {
     shared: Arc<Mutex<Shared>>,
     /// The pane's own worktree, in the spelling [`Other::key`] uses.
     own: PathBuf,
+    heard: Arc<Heard>,
+}
+
+/// How many of the listing watcher's events [`Heard`] keeps.
+const HEARD_CAP: usize = 32;
+
+/// The listing watcher's last events and failed watches, for a test that fails
+/// to say what the watcher saw. Its own lock: a frame never reads it.
+#[derive(Default)]
+struct Heard(Mutex<VecDeque<(Instant, Result<notify::Event, String>)>>);
+
+impl Heard {
+    fn record(&self, res: &notify::Result<notify::Event>) {
+        let line = match res {
+            // Every git read opens a file here, and would push the rest out.
+            Ok(event) if event.kind.is_access() => return,
+            Ok(event) => Ok(event.clone()),
+            Err(error) => Err(error.to_string()),
+        };
+        self.push(line);
+    }
+
+    fn push(&self, line: Result<notify::Event, String>) {
+        let mut events = lock(&self.0);
+        if events.len() == HEARD_CAP {
+            events.pop_front();
+        }
+        events.push_back((Instant::now(), line));
+    }
 }
 
 /// The watch on the listing. The arming thread owns it, so it is never changed
@@ -116,6 +145,7 @@ struct Listing {
     held: Vec<PathBuf>,
     /// The arming thread's own requests.
     requests: Sender<Asked>,
+    heard: Arc<Heard>,
 }
 
 impl Listing {
@@ -131,6 +161,10 @@ impl Listing {
             .chain(wanted.iter().map(notify::PathOp::watch_non_recursive))
             .collect();
         let failed = change_paths(list, ops);
+        for path in &failed {
+            self.heard
+                .push(Err(format!("watch failed {}", path.display())));
+        }
         // A watch is down while it is changed, and FSEvents drops every event
         // while it restarts: a worktree made then is found by a refresh.
         let _ = self.requests.send(Asked::Refresh);
@@ -183,11 +217,13 @@ impl Others {
             showing: false,
         }));
         let (requests, asked) = mpsc::channel::<Asked>();
+        let heard = Arc::new(Heard::default());
         let mut listing = Listing {
-            list: list_watch(common_dir, beside, requests.clone()),
+            list: list_watch(common_dir, beside, requests.clone(), Arc::clone(&heard)),
             listed: Vec::new(),
             held: Vec::new(),
             requests: requests.clone(),
+            heard: Arc::clone(&heard),
         };
         let armer = {
             let shared = Arc::clone(&shared);
@@ -215,6 +251,7 @@ impl Others {
         Self {
             shared,
             own: canonical(workdir),
+            heard,
         }
     }
 
@@ -286,6 +323,25 @@ impl Others {
     #[must_use]
     pub fn watched_under_lock() -> u64 {
         UNDER_LOCK.load(Ordering::Relaxed)
+    }
+
+    /// The listing watcher's last events and failed watches, oldest first,
+    /// each with how long ago it was. Diagnostic only: outside the crate's
+    /// semver promise.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn heard(&self) -> Vec<String> {
+        let now = Instant::now();
+        lock(&self.heard.0)
+            .iter()
+            .map(|(at, heard)| {
+                let ago = now.duration_since(*at).as_secs_f64() * 1000.0;
+                match heard {
+                    Ok(event) => format!("{ago:>8.1}ms ago {:?} {:?}", event.kind, event.paths),
+                    Err(error) => format!("{ago:>8.1}ms ago {error}"),
+                }
+            })
+            .collect()
     }
 
     /// How many times the worktrees have been listed and armed.
@@ -397,6 +453,7 @@ fn list_watch(
     common_dir: &Path,
     beside: Arc<Mutex<Vec<PathBuf>>>,
     requests: Sender<Asked>,
+    heard: Arc<Heard>,
 ) -> Option<notify::RecommendedWatcher> {
     // Every spelling: FSEvents reports `/private/var` for a watch armed on `/var`.
     let commons = roots_of(common_dir);
@@ -405,6 +462,7 @@ fn list_watch(
         .map(|common| common.join("worktrees"))
         .collect();
     let mut backend = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        heard.record(&res);
         let Some(event) = written(res) else {
             return;
         };
@@ -1055,10 +1113,16 @@ mod tests {
         std::fs::create_dir_all(&folder).expect("mkdir");
         let (requests, asked) = mpsc::channel();
         let mut listing = Listing {
-            list: list_watch(&common, Arc::new(Mutex::new(Vec::new())), requests.clone()),
+            list: list_watch(
+                &common,
+                Arc::new(Mutex::new(Vec::new())),
+                requests.clone(),
+                Arc::new(Heard::default()),
+            ),
             listed: Vec::new(),
             held: Vec::new(),
             requests,
+            heard: Arc::default(),
         };
         watch_listing(&mut listing, &folder);
         std::thread::sleep(Duration::from_millis(300));

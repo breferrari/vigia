@@ -209,6 +209,43 @@ fn lone_worktree() {
     assert!(!others.any(), "a repository with one worktree has others");
 }
 
+/// What `others` and git each saw, for a listing that never arrived. It cannot
+/// panic, so the failure it explains keeps its own message.
+fn explain(others: &Others, scratch: &Scratch) -> String {
+    let heard = others.heard().join("\n");
+    let folder = scratch.root().join(".git").join("worktrees");
+    let mut on_disk: Vec<String> = std::fs::read_dir(&folder)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    on_disk.sort();
+    let git = std::process::Command::new("git")
+        .args(["worktree", "list"])
+        .current_dir(scratch.root())
+        .output()
+        .map_or_else(
+            |error| error.to_string(),
+            |out| {
+                String::from_utf8_lossy(&out.stdout).into_owned()
+                    + &String::from_utf8_lossy(&out.stderr)
+            },
+        );
+    let listed: Vec<_> = others
+        .list()
+        .iter()
+        .map(|other| other.key().to_path_buf())
+        .collect();
+    format!(
+        "\nlisted: {listed:?}\narms {}, refreshes {}\nin worktrees: {on_disk:?}\ngit:\n{git}\nheard:\n{heard}",
+        others.arms(),
+        others.refreshes(),
+    )
+}
+
 #[test]
 fn first_worktree_added() {
     let scratch = Scratch::new("others-first");
@@ -221,7 +258,8 @@ fn first_worktree_added() {
     while !others.any() {
         assert!(
             Instant::now() < deadline,
-            "the first linked worktree added while the pane ran was never listed"
+            "the first linked worktree added while the pane ran was never listed{}",
+            explain(&others, &scratch)
         );
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -229,7 +267,8 @@ fn first_worktree_added() {
     while others.list().len() < 2 {
         assert!(
             Instant::now() < deadline,
-            "a second worktree, added once `worktrees` existed, was never listed"
+            "a second worktree, added once `worktrees` existed, was never listed{}",
+            explain(&others, &scratch)
         );
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -246,7 +285,11 @@ fn worktrees_remade() {
     let deadline = Instant::now() + support::ceiling(SETTLE);
     let listed = |count: usize, what: &str| {
         while others.list().len() != count {
-            assert!(Instant::now() < deadline, "{what}");
+            assert!(
+                Instant::now() < deadline,
+                "{what}{}",
+                explain(&others, &scratch)
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
     };
