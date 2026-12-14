@@ -796,6 +796,7 @@ struct RegistryWatch {
     /// The registries it covers.
     dirs: Vec<PathBuf>,
     /// The folders it watches: each registry, or the nearest folder above one.
+    /// One that failed to arm is left out, so the next read arms it again.
     targets: Vec<PathBuf>,
     /// Watch units it takes.
     units: u64,
@@ -848,12 +849,15 @@ fn registry_watch(
         .iter()
         .map(notify::PathOp::watch_non_recursive)
         .collect();
-    let armed = targets.len() - change_paths(&mut watcher, ops).len();
+    let failed = change_paths(&mut watcher, ops);
+    let mut targets = targets;
+    targets.retain(|target| !failed.contains(target));
+    let units = targets.len() as u64;
     Some(RegistryWatch {
         _watcher: watcher,
         dirs,
         targets,
-        units: armed as u64,
+        units,
     })
 }
 
@@ -1389,5 +1393,24 @@ mod tests {
             "{} of {ROUNDS} folders went unseen: {lost:?}",
             lost.len()
         );
+    }
+
+    /// A target that fails to arm is not recorded as watched, so the next read
+    /// arms it again.
+    #[test]
+    fn failed_target_unkept() {
+        let base = std::env::temp_dir().join(format!("vigia-failed-{}", std::process::id()));
+        std::fs::create_dir_all(&base).expect("mkdir");
+        let gone = base.join("gone");
+        let (requests, _asked) = mpsc::channel();
+        let watch = registry_watch(
+            vec![base.clone(), gone.clone()],
+            vec![base.clone(), gone],
+            &requests,
+        )
+        .expect("a watcher");
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(watch.targets, vec![base], "a failed target was kept");
+        assert_eq!(watch.units, 1);
     }
 }
