@@ -96,8 +96,9 @@ struct Shared {
     list: Option<notify::RecommendedWatcher>,
     /// The folders `list` watches beyond the common dir.
     listed: Vec<PathBuf>,
-    /// Every spelling of the folder holding each missing worktree, watched so
-    /// the worktree coming back is seen.
+    /// Every spelling of each listed worktree's folder. The folders holding
+    /// them are watched, so a folder going or coming back is seen; a watch on
+    /// the folder itself does not see it go on Windows.
     beside: Arc<Mutex<Vec<PathBuf>>>,
     others: Vec<Other>,
     pulse: Pulse,
@@ -140,7 +141,6 @@ impl Others {
             let shared = Arc::clone(&shared);
             let workdir = workdir.to_path_buf();
             let folder = common_dir.join("worktrees");
-            let requests = requests.clone();
             move || {
                 while let Ok(first) = asked.recv() {
                     // Requests that piled up while arming are one more.
@@ -149,7 +149,7 @@ impl Others {
                         continue;
                     }
                     watch_listing(&shared, &folder);
-                    arm(&workdir, &session, &shared, &wake, &requests);
+                    arm(&workdir, &session, &shared, &wake);
                 }
             }
         };
@@ -207,13 +207,14 @@ impl Others {
     }
 }
 
-/// What a change asks of the arming thread. An arm lists everything again, so
-/// it outranks a refresh.
+/// What the arming thread is asked for. An arm lists everything again, so it
+/// outranks a refresh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Asked {
-    /// A head, a lock or a tree's presence may have changed.
+    /// Something listed may have changed. Arms when the worktrees, or whether
+    /// one can be read, did.
     Refresh,
-    /// A worktree may have been added or removed.
+    /// The first listing.
     Arm,
 }
 
@@ -222,8 +223,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Watch `<common>/worktrees` for a worktree added or removed, `<common>` for
-/// that folder being made, and the folders in `beside` for a missing worktree
-/// coming back.
+/// that folder being made, and the folders holding the worktrees in `beside`
+/// for one going or coming back. Windows reports a change inside a worktree's
+/// git dir as a change to that folder too, so every such event asks for a
+/// refresh, which arms only when the listing changed.
 fn list_watch(
     common_dir: &Path,
     beside: Arc<Mutex<Vec<PathBuf>>>,
@@ -239,17 +242,10 @@ fn list_watch(
         let Some(event) = written(res) else {
             return;
         };
-        let paths = &event.paths;
-        if paths
-            .iter()
-            .any(|path| folders.iter().any(|folder| lists(folder, path)))
-        {
-            let _ = requests.send(Asked::Arm);
-        } else if paths.iter().any(|path| {
-            refreshes(&commons, &folders, path)
-                || path
-                    .parent()
-                    .is_some_and(|parent| lock(&beside).iter().any(|it| it == parent))
+        if event.paths.iter().any(|path| {
+            folders.iter().any(|folder| lists(folder, path))
+                || refreshes(&commons, &folders, path)
+                || lock(&beside).iter().any(|tree| tree == path)
         }) {
             let _ = requests.send(Asked::Refresh);
         }
@@ -335,7 +331,6 @@ fn arm(
     session: &impl Fn(&Path) -> bool,
     shared: &Arc<Mutex<Shared>>,
     wake: &Arc<dyn Fn() + Send + Sync>,
-    requests: &Sender<Asked>,
 ) {
     // Dropped first and outside the lock: a watcher's drop waits for its event
     // thread, which can be waiting on the lock in `pulse`. On Linux the old watches
@@ -358,19 +353,24 @@ fn arm(
     let mut watches = Vec::new();
     let mut others = Vec::new();
     let mut beside = Vec::new();
+    let mut holders = Vec::new();
     for found in found {
+        if let (Some(holder), Some(name)) = (found.workdir.parent(), found.workdir.file_name()) {
+            for spelling in roots_of(holder) {
+                beside.push(spelling.join(name));
+                if !holders.contains(&spelling) {
+                    holders.push(spelling);
+                }
+            }
+        }
         let row = rows
             .remove(&found.key)
             .unwrap_or_else(|| Arc::new(Mutex::new(Pulse::new(Instant::now()))));
         let mut coverage = Coverage::Unwatched;
-        if found.reach == Reach::Missing {
-            if let Some(parent) = found.workdir.parent() {
-                beside.extend(roots_of(parent));
-            }
-        } else if found.reach != Reach::Open {
+        if found.reach != Reach::Open {
             // Listed, not watched.
         } else if let Some(units) = files_units(&found.workdir, left)
-            && let Some(watch) = files_watch(&found.workdir, &row, shared, wake, requests)
+            && let Some(watch) = files_watch(&found.workdir, &row, shared, wake)
         {
             left -= units;
             watches.push(watch);
@@ -397,9 +397,9 @@ fn arm(
         let mut shared = lock(shared);
         let Shared { list, listed, .. } = &mut *shared;
         if let Some(list) = list.as_mut() {
-            for folder in &beside {
-                if folder.is_dir() && list.watch(folder, RecursiveMode::NonRecursive).is_ok() {
-                    listed.push(folder.clone());
+            for holder in holders {
+                if holder.is_dir() && list.watch(&holder, RecursiveMode::NonRecursive).is_ok() {
+                    listed.push(holder);
                 }
             }
         }
@@ -542,13 +542,12 @@ fn files_units(tree: &Path, room: u64) -> Option<u64> {
 }
 
 /// A recursive watch on `tree` that counts a write the pane would list into
-/// `row`, and asks for a refresh when the tree itself goes.
+/// `row`.
 fn files_watch(
     tree: &Path,
     row: &Row,
     shared: &Arc<Mutex<Shared>>,
     wake: &Arc<dyn Fn() + Send + Sync>,
-    requests: &Sender<Asked>,
 ) -> Option<notify::RecommendedWatcher> {
     let repo = git::open(tree).ok()?;
     let excludes = excludes_of(&repo).ok()?;
@@ -562,16 +561,12 @@ fn files_watch(
     let row = Arc::clone(row);
     let shared = Arc::clone(shared);
     let wake = Arc::clone(wake);
-    let requests = requests.clone();
     // Links are not followed, as git does not follow them and the count above does
     // not: inotify would otherwise take a watch for every folder behind one.
     let handler = move |res: notify::Result<notify::Event>| {
         let Some(event) = written(res) else {
             return;
         };
-        if event.paths.iter().any(|path| judge.roots.contains(path)) {
-            let _ = requests.send(Asked::Refresh);
-        }
         // A step this worktree already counted takes no judging: a build writes
         // thousands of paths.
         if lock(&row).counted(Instant::now()) {
