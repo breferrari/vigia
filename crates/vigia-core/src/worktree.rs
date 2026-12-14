@@ -623,6 +623,7 @@ impl Worktree {
         drop(kept);
         let mut left_out = LeftOut::default();
         let mut folders = false;
+        let mut rules = false;
         let (changes, lost) = fall_back(|untracked| {
             loop {
                 let failed = match self.walk_without(walk, untracked, &left_out) {
@@ -630,13 +631,16 @@ impl Worktree {
                     walked => return walked,
                 };
                 let mut found = false;
-                if !folders && denied(&failed) {
+                let refused = denied(&failed);
+                if !folders && refused {
                     folders = true;
                     left_out.folders = self.unenterable();
                     found |= !left_out.folders.is_empty();
-                    if !found {
-                        self.find_rule_files();
-                    }
+                }
+                // Also after the folders were left out and the walk failed again.
+                if !found && !rules && refused {
+                    rules = true;
+                    self.find_rule_files();
                 }
                 if !found && walk != Walk::Renames {
                     return Err(failed);
@@ -850,11 +854,11 @@ impl Worktree {
     /// Search for the rule files a refused walk could not read, unless every
     /// file the last search named is still refused. Moved entries do not count.
     fn find_rule_files(&self) {
-        let holds = self.rule_files.borrow().as_ref().is_some_and(|kept| {
-            kept.named
-                .iter()
-                .all(|name| denied_open(&self.workdir.join(name)))
-        });
+        let holds = self
+            .rule_files
+            .borrow()
+            .as_ref()
+            .is_some_and(|kept| kept.paths.iter().all(|path| denied_open(path)));
         if !holds {
             *self.rule_files.borrow_mut() = Some(self.unreadable_rule_files());
         }
@@ -885,15 +889,14 @@ impl Worktree {
             Some(info_attributes.clone()),
             attributes_file,
         ];
-        let mut named: Vec<String> = globals
+        let mut named: Vec<(PathBuf, String)> = globals
             .into_iter()
             .flatten()
             .filter(|path| denied_open(path))
             .map(|path| {
-                path.strip_prefix(&self.workdir)
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .into_owned()
+                let shown = path.strip_prefix(&self.workdir).unwrap_or(&path);
+                let shown = shown.to_string_lossy().into_owned();
+                (path, shown)
             })
             .collect();
         if let Ok(index) = repo.index_or_empty()
@@ -914,8 +917,13 @@ impl Worktree {
                 ControlFlow::Continue(())
             });
         }
-        named.sort_unstable();
-        RuleFiles { named, capped }
+        named.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+        let (paths, named) = named.into_iter().unzip();
+        RuleFiles {
+            named,
+            paths,
+            capped,
+        }
     }
 
     /// `folder`'s ignore and attribute files that cannot be read, as git shows
@@ -923,7 +931,7 @@ impl Worktree {
     fn rule_files_in<'a>(
         &'a self,
         folder: &'a gix::bstr::BStr,
-    ) -> impl Iterator<Item = String> + 'a {
+    ) -> impl Iterator<Item = (PathBuf, String)> + 'a {
         [".gitattributes", ".gitignore"]
             .into_iter()
             .filter_map(move |rule| {
@@ -932,8 +940,8 @@ impl Worktree {
                     shown.push(b'/');
                 }
                 shown.extend_from_slice(rule.as_bytes());
-                let path = gix::path::from_byte_slice(&shown).ok()?;
-                denied_open(&self.workdir.join(path)).then(|| shown.to_str_lossy().into_owned())
+                let path = self.workdir.join(gix::path::from_byte_slice(&shown).ok()?);
+                denied_open(&path).then(|| (path, shown.to_str_lossy().into_owned()))
             })
     }
 
@@ -2981,14 +2989,20 @@ enum Met<'a> {
 /// The ignore and attribute files a failed walk could not read.
 #[derive(Clone, Default)]
 struct RuleFiles {
+    /// As git shows them.
     named: Vec<String>,
+    /// As opened, since a shown name may have lost bytes that are not UTF-8.
+    paths: Vec<PathBuf>,
     /// The search stopped at its cap, so a file may be left unnamed.
     capped: bool,
 }
 
-/// Whether opening `path` is refused.
+/// Whether opening `path` is refused by its own permissions: it can be
+/// seen, which a file inside a folder that cannot be entered cannot.
 fn denied_open(path: &std::path::Path) -> bool {
-    std::fs::File::open(path).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+    std::fs::symlink_metadata(path).is_ok()
+        && std::fs::File::open(path)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
 }
 
 /// Whether `failed` came of the system refusing access to a path.
