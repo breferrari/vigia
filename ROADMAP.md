@@ -446,7 +446,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | | Task | Issue |
 |---|---|---|
 | ✅ | Choose the default view: unstaged only, or staged beside it **Ruled 2026-10-20, reader: unstaged only** | [#50](https://github.com/breferrari/vigia/issues/50) |
-| ⬜ | Choose how the header draws a worktree name with invisible characters **Ruled 2026-10-20, reader: the name draws as a content row does; the build is still to do** | [#89](https://github.com/breferrari/vigia/issues/89) |
+| ✅ | Choose how the header draws a worktree name with invisible characters **Ruled 2026-10-20, reader: the name draws as a content row does; built** | [#89](https://github.com/breferrari/vigia/issues/89) |
 | ✅ | Rule on a CP437 fallback for the caret, pulse and elision marks **Ruled 2026-10-20, reader: substitutes accepted, no second ladder** | [#237](https://github.com/breferrari/vigia/issues/237) |
 | ⬜ | Catch a write that restores the modification time | [#16](https://github.com/breferrari/vigia/issues/16) |
 | ⬜ | Key the frame cache on raw path bytes, not a lossy string | [#17](https://github.com/breferrari/vigia/issues/17) |
@@ -558,7 +558,7 @@ Milestone: [Shelf](https://github.com/breferrari/vigia/milestone/5), closed.
 | ⬜ | The rail's arrival width is derived at the block rung, and a dense rung climbs earlier. **Moved to Phase 13, 2026-10-19** | [#284](https://github.com/breferrari/vigia/issues/284) |
 | ✅ | `take-next` sorts milestones by a field that is null on every one of them | [#83](https://github.com/breferrari/vigia/issues/83) |
 | ✅ | A repeated `base` reports itself with eighteen spaces mid-sentence | [#88](https://github.com/breferrari/vigia/issues/88) |
-| ⬜ | The worktree name skips the control-character transformation content rows get. **Moved to Phase 12, 2026-10-19** | [#89](https://github.com/breferrari/vigia/issues/89) |
+| ✅ | The worktree name skips the control-character transformation content rows get. **Moved to Phase 12, 2026-10-19** | [#89](https://github.com/breferrari/vigia/issues/89) |
 | ✅ | `render` promises any area is legal, and an area taller than its buffer panics | [#91](https://github.com/breferrari/vigia/issues/91) |
 | ✅ | The diff's total height is taken from the cache by presence, not by validity | [#84](https://github.com/breferrari/vigia/issues/84) |
 | ✅ | `FrameStats::bytes` conflates bytes counted with bytes diffed | [#85](https://github.com/breferrari/vigia/issues/85) |

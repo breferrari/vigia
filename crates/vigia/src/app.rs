@@ -751,6 +751,7 @@ impl App {
             }),
             frame: self.frames.percentile(0.99),
             memory: self.memory,
+            pulse: None,
         }
     }
 

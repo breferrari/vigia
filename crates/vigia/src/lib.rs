@@ -79,8 +79,8 @@ pub use post::Posted;
 pub use quote::{CodeRow, Run};
 pub use ratatui_textarea::{Input, Key};
 pub use render::{
-    Areas, Band, Body, COUNT_CELL, Chrome, HINT_SEPARATOR, Heat, LIST_SETTLED, MENU_SPLICE, Mode,
-    NoteCells, NoteCount, PaintStats, SHEET_PURPOSE, SHEET_SPLICE, WORD_INSET, body_layout,
+    Areas, Band, Beat, Body, COUNT_CELL, Chrome, HINT_SEPARATOR, Heat, LIST_SETTLED, MENU_SPLICE,
+    Mode, NoteCells, NoteCount, PaintStats, SHEET_PURPOSE, SHEET_SPLICE, WORD_INSET, body_layout,
     box_cells, count_cell, diff_height, menu_cell, note_cells, notice_area, positions_gap, regions,
     render, voice_style,
 };
@@ -156,6 +156,8 @@ enum Wake {
     Cells,
     /// A write to the terminal failed, so nothing drawn reaches it any more.
     OutputLost,
+    /// The repository's other worktrees, or what is written in them, changed.
+    Others,
 }
 
 /// The backlog below which a frame is always drawn, so a small frame never
@@ -545,6 +547,8 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         config_path,
         file: config::Watched::new(config.clone()),
         config_watch: None,
+        others: None,
+        pulse_due: std::cell::Cell::new(None),
         config_armed: false,
         untracked_said: None,
         unreadable_said: Vec::new(),
@@ -676,6 +680,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
 
     // Armed only now.
     spawn_watch(path.to_path_buf(), tx.clone(), shell.hide.clone());
+    shell.others = Some(watch_others(&worktree, &tx));
 
     // And the store's own, an event source beside the tree's: what the agent
     // writes there is a wake, never a poll.
@@ -1029,7 +1034,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                     shell.app.warn(message);
                 }
                 // Deliberately nothing.
-                Wake::Warmed | Wake::Pictured | Wake::Cells => {}
+                Wake::Warmed | Wake::Pictured | Wake::Cells | Wake::Others => {}
                 Wake::OutputLost => {
                     return Err(
                         "the terminal stopped taking output, so nothing could be drawn".into(),
@@ -1385,6 +1390,10 @@ struct Shell {
     file: config::Watched,
     /// The watch on the file, armed once its folder exists.
     config_watch: Option<vigia_core::FileWatch>,
+    /// The repository's other worktrees, watched once the tree's own watch is armed.
+    others: Option<vigia_core::Others>,
+    /// When the pulse drawn last changes with nothing written, so the wait lapses to a frame.
+    pulse_due: std::cell::Cell<Option<Instant>>,
     /// Whether arming the watch was tried on a folder that exists, so a failure is
     /// not tried again on every save.
     config_armed: bool,
@@ -1537,7 +1546,19 @@ impl Shell {
             return Ok(0);
         }
         let files = frame.files();
-        let chrome = self.app.chrome(
+        let chrome = self.chrome(frame);
+        let area = self.area()?;
+        Ok(diff_height(
+            area,
+            &chrome,
+            files.len(),
+            view::list_rows_wanted(files),
+        ))
+    }
+
+    /// The chrome as the pane stands, pulse included.
+    fn chrome(&self, frame: &vigia_core::Frame) -> Chrome {
+        let mut chrome = self.app.chrome(
             &self.name,
             self.branch.as_deref(),
             crate::app::Stood {
@@ -1548,13 +1569,24 @@ impl Shell {
             self.elsewhere,
             &self.root,
         );
-        let area = self.area()?;
-        Ok(diff_height(
-            area,
-            &chrome,
-            files.len(),
-            view::list_rows_wanted(files),
-        ))
+        chrome.pulse = self.beat();
+        chrome
+    }
+
+    /// The header's pulse, while the repository has another worktree.
+    fn beat(&self) -> Option<Beat> {
+        self.pulse_due.set(None);
+        let others = self.others.as_ref().filter(|others| others.any())?;
+        let now = Instant::now();
+        self.pulse_due.set(others.due(now));
+        let (cells, hot) = others.cells(now);
+        Some(Beat {
+            cells: cells
+                .iter()
+                .map(|&level| self.app.glyphs().pulse(level))
+                .collect(),
+            hot,
+        })
     }
 
     /// The cell a step button is being held on, for the frame that draws it lit.
@@ -1625,6 +1657,7 @@ impl Shell {
                 closing: self.app.box_ends_in(),
                 held_back: forced_at(self.held_since, self.session.writer().unwritten()),
                 reread: self.file.due(),
+                pulse: self.pulse_due.get(),
             },
             now,
         )
@@ -2607,17 +2640,7 @@ impl Shell {
         if self.overlays() == self.laid {
             return Ok(());
         }
-        let chrome = self.app.chrome(
-            &self.name,
-            self.branch.as_deref(),
-            crate::app::Stood {
-                standing: frame.standing(),
-                now: epoch_now(),
-            },
-            self.pointing(),
-            self.elsewhere,
-            &self.root,
-        );
+        let chrome = self.chrome(frame);
         let area = self.area()?;
         self.regions = render::regions(area, &chrome, &self.screen);
         self.laid = self.overlays();
@@ -2726,17 +2749,7 @@ impl Shell {
         // The chrome is built before the layout, not after, because the footer takes a
         // second line at narrow widths and `body_layout` has to know whether this frame
         // is one of those.
-        let chrome = self.app.chrome(
-            &self.name,
-            self.branch.as_deref(),
-            crate::app::Stood {
-                standing: frame.standing(),
-                now: epoch_now(),
-            },
-            self.pointing(),
-            self.elsewhere,
-            &self.root,
-        );
+        let chrome = self.chrome(frame);
         let area = self.area()?;
         let body = body_layout(
             area,
@@ -2813,17 +2826,7 @@ impl Shell {
         // counted, reach this frame rather than the next one. Safe to differ from
         // the chrome the height came from: neither can change how many rows the
         // footer takes, by construction.
-        let mut chrome = self.app.chrome(
-            &self.name,
-            self.branch.as_deref(),
-            crate::app::Stood {
-                standing: frame.standing(),
-                now: epoch_now(),
-            },
-            self.pointing(),
-            self.elsewhere,
-            &self.root,
-        );
+        let mut chrome = self.chrome(frame);
         // Before the draw, so the terminal drops the Kitty images of pictures that
         // left the screen, and takes those coming onto it.
         self.write_retired();
@@ -2943,6 +2946,25 @@ type Pointer = (
 );
 /// The sheet's page, and whether the menu and the position list are drawn.
 type Overlays = (Option<usize>, bool, bool);
+
+/// Watch the repository's other worktrees, waking the loop when the pulse moves.
+fn watch_others(worktree: &Worktree, tx: &Sender<Wake>) -> vigia_core::Others {
+    let session = |tree: &Path| {
+        state::registry_for(tree, |key| std::env::var(key).ok())
+            .and_then(Result::ok)
+            .and_then(|registry| registry.list().ok())
+            .is_some_and(|sessions| !sessions.is_empty())
+    };
+    let tx = tx.clone();
+    vigia_core::Others::start(
+        worktree.workdir(),
+        worktree.common_dir(),
+        session,
+        move || {
+            let _ = tx.send(Wake::Others);
+        },
+    )
+}
 
 /// Forward coalesced working-tree changes onto the shell's channel.
 fn spawn_watch(path: PathBuf, tx: Sender<Wake>, hide: Option<vigia_core::Hidden>) {

@@ -347,6 +347,7 @@ fn chrome() -> Chrome {
         // the chrome it measured before the status readouts existed.
         frame: None,
         memory: None,
+        pulse: None,
         notes: Default::default(),
     }
 }
@@ -360,6 +361,7 @@ fn diagnostics() -> Chrome {
         scrolling: None,
         frame: Some(Duration::from_millis(999)),
         memory: Some(999 * 1024 * 1024),
+        pulse: None,
         notes: Default::default(),
         ..following()
     }

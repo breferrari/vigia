@@ -63,6 +63,7 @@ fn chrome() -> Chrome {
         now: 0,
         frame: None,
         memory: None,
+        pulse: None,
         notes: Default::default(),
     }
 }

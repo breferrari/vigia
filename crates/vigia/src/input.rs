@@ -669,6 +669,8 @@ pub struct Deadlines {
     pub held_back: Option<Instant>,
     /// When a config file caught mid-save is read again.
     pub reread: Option<Instant>,
+    /// When the worktree pulse next changes with nothing written.
+    pub pulse: Option<Instant>,
 }
 
 /// How long the loop may block before some clock here has to act.
@@ -687,6 +689,7 @@ pub fn patience(due: Deadlines, now: Instant) -> Option<Duration> {
         due.closing.map(since),
         due.held_back.map(since),
         due.reread.map(since),
+        due.pulse.map(since),
     ]
     .into_iter()
     .flatten()

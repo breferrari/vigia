@@ -571,6 +571,17 @@ pub struct Chrome {
     pub frame: Option<Duration>,
     /// Resident set size in bytes, as of the last change.
     pub memory: Option<u64>,
+    /// What is being written in the repository's other worktrees, when it has any.
+    pub pulse: Option<Beat>,
+}
+
+/// The header's pulse, as drawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Beat {
+    /// One glyph a cell, oldest first.
+    pub cells: String,
+    /// Whether something was written recently enough to draw it bright.
+    pub hot: bool,
 }
 
 /// `N/M`, or nothing at all when there is no diff to be positioned within.
@@ -845,11 +856,11 @@ fn header_left(chrome: &Chrome, view: &View) -> Vec<(String, Option<usize>)> {
     // The branch is drawn always, rather than on the empty state alone.
     let named = branch.map(str::trim).filter(|branch| !branch.is_empty());
 
+    let shown = worktree_name(worktree);
     // Measured rather than tested for emptiness: a worktree called `a zero-width
     // space` is a non-empty string that draws nothing, and joining it would lead
     // the pane with a separator that has nothing on its left to join.
-    let visible = worktree.trim().replace(|c: char| c.is_control(), "");
-    let name = (width_of(&visible) != 0).then_some(worktree);
+    let name = (width_of(shown.trim()) != 0).then_some(shown.as_str());
     // Widest first, dropping one fact per rung in the order §11.1 rules: rightmost
     // first, because each qualifies the one before it, then the branch, then the
     // name, which B3's empty state leans on to say which repository this is.
@@ -905,8 +916,49 @@ fn header_left(chrome: &Chrome, view: &View) -> Vec<(String, Option<usize>)> {
             rungs.push(rung(&[], None, standing));
         }
     }
-    rungs.push((worktree.to_owned(), None));
+    rungs.push((name.unwrap_or_default().to_owned(), None));
+    // The pulse drops first: its one rung is the widest, ahead of the whole ladder.
+    if let (Some(beat), Some(name)) = (&chrome.pulse, name)
+        && let Some((text, at)) = rungs.first()
+        && let Some(rest) = text.strip_prefix(name)
+    {
+        let shift = width_of(&beat.cells) + 1;
+        let pulsed = format!("{name} {}{rest}", beat.cells);
+        rungs.insert(0, (pulsed, at.map(|at| at + shift)));
+    }
     rungs
+}
+
+/// Where the pulse's cells land, when the drawn rung carries them.
+fn pulse_at(
+    area: Rect,
+    chrome: &Chrome,
+    view: &View,
+    margins: (u16, u16),
+    rungs: &[(String, Option<usize>)],
+) -> Option<u16> {
+    let beat = chrome.pulse.as_ref()?;
+    let (text, left) = left_room(area, chrome, view, margins);
+    // The pulse rides only the widest rung, which header_left puts first, and only
+    // when a name led it there.
+    let at = fitting_at(rungs.len(), |at| width_of(&rungs[at].0), left);
+    let name = worktree_name(&chrome.worktree);
+    let carried = rungs
+        .first()
+        .is_some_and(|(rung, _)| rung.starts_with(&format!("{name} {}", beat.cells)));
+    (at == 0 && carried).then(|| text.x + u16::try_from(width_of(&name)).unwrap_or(u16::MAX) + 1)
+}
+
+/// The header's text area, and the columns its right side leaves the ladder: the
+/// two steps the painter takes, laid out right side first.
+fn left_room(area: Rect, chrome: &Chrome, view: &View, margins: (u16, u16)) -> (Rect, usize) {
+    let header = Rect { height: 1, ..area };
+    let text = text_within(header, margins);
+    let edge = counts_edge(area.width, margins.1);
+    let room = usize::from(text.width);
+    let right = Right::of(view, chrome, room, edge).width(chrome, edge);
+    let taken = flush_right(text, right).map_or(0, |_| right + 1);
+    (text, room.saturating_sub(taken))
 }
 
 /// Where the header's position token lands, or `None` on a rung that dropped it. **The
@@ -928,15 +980,8 @@ fn token_in(
     if area.width == 0 || area.height == 0 {
         return None;
     }
-    let header = Rect { height: 1, ..area };
-    let text = text_within(header, margins);
-    let edge = counts_edge(area.width, margins.1);
-    let room = usize::from(text.width);
-    // The same two steps the painter takes: the right side is laid out first and
-    // the left side's ladder is chosen against what is left.
-    let right = Right::of(view, chrome, room, edge).width(chrome, edge);
-    let taken = flush_right(text, right).map_or(0, |_| right + 1);
-    let (drawn, at) = chosen_rung(rungs, room.saturating_sub(taken))?;
+    let (text, room) = left_room(area, chrome, view, margins);
+    let (drawn, at) = chosen_rung(rungs, room)?;
     let at = u16::try_from(at).ok()?;
     let token = token_of(chrome);
     let width = u16::try_from(width_of(&token)).ok()?;
@@ -946,7 +991,7 @@ fn token_in(
     let end = text.x.saturating_add(text.width);
     (left < end && !drawn.is_empty()).then(|| Token {
         left,
-        row: header.y,
+        row: text.y,
         width: width.min(end - left),
     })
 }
@@ -4051,6 +4096,16 @@ impl Painter<'_> {
         let rungs = header_left(chrome, view);
         let texts: Vec<&str> = rungs.iter().map(|(text, _)| text.as_str()).collect();
         self.status_line(area, &texts, self.theme.chrome, &right);
+        if let Some(beat) = &chrome.pulse
+            && let Some(x) = pulse_at(area, chrome, view, (self.inset, self.trailing), &rungs)
+        {
+            let ink = if beat.hot {
+                self.theme.spark_hot
+            } else {
+                self.theme.chrome_dim
+            };
+            self.put(x, area.y, &beat.cells, width_of(&beat.cells), ink);
+        }
         // Over the rung that was just drawn, so a pointer resting on the token lifts
         // the same cells the pointer was told about. B10's ladder minus its top rung,
         // which is the close control's rule: a hover says clickable, nothing more.
@@ -6232,6 +6287,11 @@ struct Printed {
 fn walk_of(room: usize) -> u64 {
     room.saturating_mul(CHARS_PER_COLUMN)
         .saturating_add(TAB_STOP) as u64
+}
+
+/// A worktree's name as a content row draws it, so what is measured is what is drawn.
+pub(crate) fn worktree_name(name: &str) -> String {
+    printable(name, &mut 0, usize::MAX, 0).text
 }
 
 /// Make one line of file content safe to write into terminal cells.

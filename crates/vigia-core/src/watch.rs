@@ -855,7 +855,7 @@ fn prints_of(files: &[Option<PathBuf>; 2]) -> [Option<Fingerprint>; 2] {
 /// git GUI or a prompt running `git status` does on a timer, and a `touch`
 /// rewrites nothing at all. Neither changes an entry, so neither changes what
 /// the pane shows, and a walk on each of them is an idle pane doing work.
-struct IndexWatch {
+pub(crate) struct IndexWatch {
     path: PathBuf,
     hash: gix::hash::Kind,
     /// `None` when it could not be read, so the next event is taken.
@@ -876,6 +876,11 @@ impl IndexWatch {
     /// would match the seed.
     fn new(repo: &gix::Repository) -> Self {
         let (path, hash) = git::index_location(repo);
+        Self::at(path, hash)
+    }
+
+    /// The index at `path`, with no print yet.
+    pub(crate) fn at(path: PathBuf, hash: gix::hash::Kind) -> Self {
         Self {
             path,
             hash,
@@ -886,7 +891,7 @@ impl IndexWatch {
     /// Whether the index has changed what it says since it was last asked.
     /// Anything unreadable counts as a change: a wasted walk is cheaper than a
     /// staged file the pane never showed.
-    fn moved(&mut self) -> bool {
+    pub(crate) fn moved(&mut self) -> bool {
         if let Some(print) = &self.print
             && print.checksum.is_some()
             && print.checksum == self.trailer()
@@ -1015,7 +1020,7 @@ fn ancestor_spelling(path: &Path) -> Option<PathBuf> {
 }
 
 /// `path` relative to the first of `roots` it is under.
-fn within<'p>(roots: &[PathBuf], path: &'p Path) -> Option<&'p Path> {
+pub(crate) fn within<'p>(roots: &[PathBuf], path: &'p Path) -> Option<&'p Path> {
     roots.iter().find_map(|root| path.strip_prefix(root).ok())
 }
 

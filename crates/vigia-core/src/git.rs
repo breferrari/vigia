@@ -55,6 +55,37 @@ pub(crate) fn open(git_dir: impl Into<std::path::PathBuf>) -> gix::Result<gix::R
     gix::open(git_dir)
 }
 
+/// The object format of the repository at `workdir`, SHA-1 when it cannot be
+/// opened.
+///
+/// Depends on: every worktree of one repository sharing its object format.
+pub(crate) fn object_hash_at(workdir: &Path) -> gix::hash::Kind {
+    gix::open(workdir).map_or(gix::hash::Kind::Sha1, |repo| repo.object_hash())
+}
+
+/// The main worktree and every linked one of `workdir`'s repository, each with
+/// its git dir, `workdir` itself included. Empty when it cannot be opened.
+///
+/// Depends on: `main_repo` opening the main worktree from a linked one, and
+/// `worktrees` listing the linked ones from either.
+pub(crate) fn worktrees_of(workdir: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let Ok(repo) = gix::open(workdir) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    if let Ok(main) = repo.main_repo()
+        && let Some(tree) = main.workdir()
+    {
+        found.push((tree.to_path_buf(), main.git_dir().to_path_buf()));
+    }
+    for proxy in repo.worktrees().unwrap_or_default() {
+        if let Ok(tree) = proxy.base() {
+            found.push((tree, proxy.git_dir().to_path_buf()));
+        }
+    }
+    found
+}
+
 /// The working tree against the index: the status walk the frame streams.
 ///
 /// Depends on: untracked files listed one by one, not collapsed to a folder;

@@ -11,8 +11,9 @@ use ratatui::layout::Rect;
 use ratatui::style::Color;
 use ratatui::style::{Modifier, Style};
 use vigia::{
-    Chrome, FileEntry, FileNotes, Glyphs, Grabbed, HEAT_BUCKETS, HeatBucket, Hovered, ListRow,
-    Mode, Position, Region, Row, Scale, Theme, View, body_layout, diff_height, regions, render,
+    Beat, Chrome, FileEntry, FileNotes, Glyphs, Grabbed, HEAT_BUCKETS, HeatBucket, Hovered,
+    ListRow, Mode, Position, Region, Row, Scale, Theme, View, body_layout, diff_height, regions,
+    render,
 };
 use vigia_core::{
     Churn, Class, Counted, HISTORY_BUCKETS, LineKind, Origin, Reading, Recency, Span,
@@ -198,6 +199,7 @@ fn chrome() -> Chrome {
         // The first paint's chrome: no frame has completed, so there is no p99 to draw.
         frame: None,
         memory: None,
+        pulse: None,
         notes: Default::default(),
     }
 }
@@ -211,6 +213,7 @@ fn diagnostics_chrome() -> Chrome {
         scrolling: None,
         frame: Some(Duration::from_micros(800)),
         memory: Some(19 * 1024 * 1024),
+        pulse: None,
         notes: Default::default(),
         ..following_chrome()
     }
@@ -1751,12 +1754,6 @@ fn a_nameless_worktree_draws_no_separator_with_nothing_on_its_left() {
         ("ideographic space", "\u{3000}"),
         ("tab", "\t"),
         ("space then zero-width", " \u{200B}"),
-        // The fourth class, and the one no width measurement can catch: these
-        // report a column each and `trim` keeps them, but `ratatui` drops any
-        // grapheme containing a control before it reaches a cell, so the name
-        // measures nonzero and draws nothing.
-        ("escape", "\u{001B}"),
-        ("bell", "\u{0007}"),
     ];
 
     for (label, name) in names {
@@ -1790,6 +1787,70 @@ fn a_nameless_worktree_draws_no_separator_with_nothing_on_its_left() {
             "a {label} worktree name drew the count at only {saw_the_count} of \
              120 widths, so the guard is dropping the fact rather than the \
              separator"
+        );
+    }
+}
+
+#[test]
+fn worktree_name_cut() {
+    // The name draws as a content row does: a control character draws as `·`,
+    // and trailing whitespace is kept, so the mark says only what was lost.
+    let view = one_file();
+    let names = [
+        ("trailing spaces", "vigia  ", "vigia  "),
+        ("escapes", "\u{1b}\u{1b}\u{1b}\u{1b}vigia", "····vigia"),
+        ("bell only", "\u{7}", "·"),
+    ];
+    for (label, name, drawn) in names {
+        let named = Chrome {
+            menu: None,
+            pressed: None,
+            gripped: None,
+            scrolling: None,
+            worktree: name.to_owned(),
+            ..chrome()
+        };
+        for width in 1..=40u16 {
+            let header = row_text(&screen(width, 8, &view, &named), 0);
+            let shown = header.trim_start();
+            // The name leads the header, so what it shows is a prefix of `drawn`,
+            // and `›` follows it only when part of `drawn` is missing.
+            let kept: String = shown
+                .chars()
+                .zip(drawn.chars())
+                .take_while(|(a, b)| a == b)
+                .map(|(a, _)| a)
+                .collect();
+            if kept.is_empty() {
+                // No prefix of the drawn name, so no part of it either: the
+                // raw name's tail is what a terminal shows after it eats the controls.
+                let word = shown.split([' ', '›']).next().unwrap_or_default();
+                assert!(
+                    word.is_empty() || !drawn.contains(word),
+                    "at {width} columns the {label} name drew raw: {header:?}"
+                );
+                continue;
+            }
+            let after = shown[kept.len()..].chars().next();
+            if kept == drawn {
+                assert_ne!(
+                    after,
+                    Some('›'),
+                    "at {width} columns the whole {label} name {drawn:?} drew, \
+                     and was still marked as cut: {header:?}"
+                );
+            } else if after == Some('›') {
+                assert!(
+                    drawn.starts_with(&kept),
+                    "at {width} columns the {label} name was marked as cut \
+                     after {kept:?}: {header:?}"
+                );
+            }
+        }
+        let wide = row_text(&screen(80, 8, &view, &named), 0);
+        assert!(
+            wide.trim_start().starts_with(drawn),
+            "at 80 columns the {label} name does not draw as {drawn:?}: {wide:?}"
         );
     }
 }
@@ -5597,6 +5658,7 @@ fn an_over_magnitude_readout_is_tinted_whole_and_terminates() {
                 gripped: None,
                 scrolling: None,
                 memory: Some(2 * 1024 * 1024 * 1024),
+                pulse: None,
                 notes: Default::default(),
                 ..diagnostics_chrome()
             },
@@ -6163,7 +6225,7 @@ fn a_nameless_worktree_on_a_branch_draws_no_leading_separator() {
     // The seam the separator's guard exists against, reached from a new direction.
     let view = a_list_of(3, 3, 0);
     let mut narrowed = false;
-    for worktree in ["", " ", "\u{200b}", "\u{7}"] {
+    for worktree in ["", " ", "\u{200b}"] {
         let chrome = Chrome {
             menu: None,
             worktree: worktree.to_owned(),
@@ -7641,4 +7703,93 @@ fn quiet_track_style() {
         })
         .collect();
     insta::assert_snapshot!(cells.join("\n"));
+}
+
+/// A header on `app` at `main`, with the pulse given.
+fn pulsed(cells: &str, hot: bool) -> Chrome {
+    Chrome {
+        menu: None,
+        worktree: "app".to_owned(),
+        branch: Some("main".to_owned()),
+        pulse: Some(Beat {
+            cells: cells.to_owned(),
+            hot,
+        }),
+        ..chrome()
+    }
+}
+
+#[test]
+fn pulse_header() {
+    let view = a_list_of(3, 3, 0);
+    let backend = screen(80, 24, &view, &pulsed("⣀⣤⣶⣤", true));
+    let header = row_text(&backend, 0);
+    assert!(
+        header
+            .trim_start()
+            .starts_with("app ⣀⣤⣶⣤ · main · current ▾"),
+        "the pulse does not follow the name: {header:?}"
+    );
+    let theme = Theme::default();
+    let x = column_of(&backend, 0, "⣀");
+    assert_eq!(
+        backend.buffer()[(x, 0)].style().fg,
+        theme.spark_hot.fg,
+        "a hot pulse drew in another colour"
+    );
+    let quiet = screen(80, 24, &view, &pulsed("⣀⣀⣀⣀", false));
+    let x = column_of(&quiet, 0, "⣀");
+    assert_eq!(
+        quiet.buffer()[(x, 0)].style().fg,
+        theme.chrome_dim.fg,
+        "a quiet pulse drew bright"
+    );
+    // The position token's cells moved right with it, so a click still lands on it.
+    let header: Vec<char> = row_text(&backend, 0).chars().collect();
+    let drawn = (0..header.len())
+        .find(|&at| header[at..].starts_with(&['c', 'u', 'r', 'r', 'e', 'n', 't']))
+        .expect("the token is drawn") as u16;
+    let token = vigia::regions(Rect::new(0, 0, 80, 24), &pulsed("⣀⣤⣶⣤", true), &view)
+        .position
+        .expect("the token's cells");
+    assert_eq!(
+        token.left, drawn,
+        "the token's cells and its drawing disagree"
+    );
+}
+
+#[test]
+fn pulse_nameless() {
+    // A name that draws nothing carries no pulse, and the branch keeps its cells.
+    let view = a_list_of(3, 3, 0);
+    let chrome = Chrome {
+        worktree: "\u{200b}".to_owned(),
+        ..pulsed("⣀⣤⣶⣤", true)
+    };
+    let header = row_text(&screen(80, 24, &view, &chrome), 0);
+    assert!(
+        header.trim_start().starts_with("main · current ▾"),
+        "the pulse drew over a nameless header: {header:?}"
+    );
+}
+
+#[test]
+fn pulse_drops_first() {
+    let view = a_list_of(3, 3, 0);
+    let chrome = pulsed("⣀⣤⣶⣤", false);
+    let mut dropped = false;
+    for width in 20..=100u16 {
+        let header = row_text(&screen(width, 24, &view, &chrome), 0);
+        let pulse = header.contains("⣀⣤⣶⣤");
+        let token = header.contains("current ▾");
+        assert!(
+            !pulse || token,
+            "at {width} columns the pulse outlived the position token: {header:?}"
+        );
+        dropped |= token && !pulse;
+    }
+    assert!(
+        dropped,
+        "no width dropped the pulse while keeping the token"
+    );
 }
