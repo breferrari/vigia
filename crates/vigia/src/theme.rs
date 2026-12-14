@@ -39,11 +39,11 @@ macro_rules! palette {
             /// Every key a theme file may set, in declaration order.
             pub const KEYS: &'static [&'static str] = &[$(stringify!($field)),*];
 
-            /// Set one key, or say it is not one.
-            fn set(&mut self, key: &str, style: Style) -> bool {
+            /// Set one key; any other key sets nothing.
+            fn set(&mut self, key: &str, style: Style) {
                 match key {
-                    $(stringify!($field) => { self.$field = style; true }),*,
-                    _ => false,
+                    $(stringify!($field) => self.$field = style,)*
+                    _ => {}
                 }
             }
 
@@ -1078,19 +1078,19 @@ pub fn load(path: &Path) -> Result<Theme, ThemeError> {
 /// shape. CLAUDE.md's rule is that a dependency reaches the spec before it reaches
 /// a manifest, and this surface does not earn the argument.
 ///
-/// An unknown key is refused rather than ignored. A silently dropped key is a
-/// theme that does nothing, and "it was discarded" is the one explanation a reader
-/// cannot arrive at by looking at their screen.
+/// A key, colour, modifier or base this version does not know is skipped: a theme
+/// written for a newer version must not stop this one starting.
 ///
 /// # Errors
 ///
-/// A line names an unknown key, colour, modifier or base, or is missing a value or its
-/// separator.
+/// A line is missing its separator or its value, or sets `base` late or twice.
 pub fn parse(source: &str) -> Result<Theme, ThemeError> {
     // A BOM is stripped, and `trim` will not do it.
     let source = source.strip_prefix('\u{FEFF}').unwrap_or(source);
 
     let mut theme = Theme::default();
+    // What a line this version cannot read falls back to.
+    let mut base = theme;
     let mut touched = false;
     let mut based = false;
 
@@ -1117,9 +1117,8 @@ pub fn parse(source: &str) -> Result<Theme, ThemeError> {
             if touched {
                 return Err(ThemeError::LateBase { line });
             }
-            // Accepting a second `base` with the last one winning is the
-            // silent-discard this parser refuses everywhere else, and `touched`
-            // does not catch it: only an ordinary key sets that.
+            // A second `base` would discard everything the first one set, and
+            // `touched` does not catch it: only an ordinary key sets that.
             if based {
                 return Err(ThemeError::RepeatedBase { line });
             }
@@ -1130,6 +1129,7 @@ pub fn parse(source: &str) -> Result<Theme, ThemeError> {
             let name = words_of(value).first().copied().unwrap_or_default();
             if let Some(named) = Theme::named(name) {
                 theme = named;
+                base = named;
             }
             continue;
         }
@@ -1139,9 +1139,8 @@ pub fn parse(source: &str) -> Result<Theme, ThemeError> {
         let Some(current) = theme.get(key) else {
             continue;
         };
-        if let Some(style) = style_of(value, line, current)? {
-            theme.set(key, style);
-        }
+        let style = style_of(value, line, current)?.unwrap_or(base.get(key).unwrap_or(current));
+        theme.set(key, style);
         touched = true;
     }
 

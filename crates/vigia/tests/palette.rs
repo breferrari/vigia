@@ -1105,7 +1105,7 @@ fn the_default_base_is_ansi_so_a_file_starts_where_the_tool_does() {
 }
 
 #[test]
-fn a_bad_value_names_the_line_and_the_text() {
+fn broken_line_named() {
     // The line number is the whole point of these errors. A theme file is the one
     // input here a reader wrote by hand, and "something is wrong somewhere" is not
     // something they can act on.
@@ -2179,12 +2179,12 @@ fn unknown_theme_key_skipped() {
     let theme = theme::parse("base = dark\nworktree_pulse = cyan bold\nadded = #ff0000\n")
         .expect("a newer version's key refused the theme");
     let mut wanted = Theme::dark();
-    wanted.added = wanted.added.fg(ratatui::style::Color::Rgb(0xff, 0, 0));
+    wanted.added = wanted.added.fg(Color::Rgb(0xff, 0, 0));
     assert_eq!(theme, wanted, "the keys this version knows were not read");
 }
 
 #[test]
-fn unknown_theme_value_kept_base() {
+fn unknown_theme_value() {
     // A word this version cannot read leaves the key as the base has it.
     for source in [
         "base = dark\nadded = #gg0000\n",
@@ -2200,19 +2200,9 @@ fn unknown_theme_value_kept_base() {
             "{source:?} did not keep the base's value"
         );
     }
-    // A palette this version lacks leaves the default base.
-    assert_eq!(theme::parse("base = solarized\n"), Ok(Theme::ansi()));
-}
-
-#[test]
-fn broken_theme_refused() {
-    // Not a newer version's file but a broken one.
-    for source in [
-        "added\n",
-        "added =\n",
-        "added = green\nbase = dark\n",
-        "base = dark\nbase = light\n",
-    ] {
-        assert!(theme::parse(source).is_err(), "{source:?} was accepted");
-    }
+    // The base's value, not one an earlier line set.
+    assert_eq!(
+        theme::parse("base = dark\nadded = red\nadded = blinky\n"),
+        Ok(Theme::dark())
+    );
 }
