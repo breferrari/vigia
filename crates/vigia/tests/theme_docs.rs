@@ -79,21 +79,26 @@ fn readme_theme_parses() {
     let whole = vigia::theme::parse(example)
         .unwrap_or_else(|err| panic!("the README's theme file does not parse: {err}\n{example}"));
     // The parser skips a key or word it does not know, so each line has to change
-    // something on its own: a typo in the example would otherwise pass.
-    let base = example
-        .lines()
-        .find(|line| line.trim_start().starts_with("base"))
-        .unwrap_or_default();
-    let based = vigia::theme::parse(&format!("{base}\n")).expect("the base parses");
+    // something on its own. Against two bases, since a line may restate one of them.
+    let bases = ["base = ansi", "base = dark"].map(|base| {
+        let theme = vigia::theme::parse(&format!("{base}\n")).expect("the base parses");
+        (base, theme)
+    });
     for line in example.lines().map(str::trim) {
         if line.is_empty() || line.starts_with('#') || line.starts_with("base") {
             continue;
         }
-        let one = vigia::theme::parse(&format!("{base}\n{line}\n")).expect("the line parses");
-        assert_ne!(
-            one, based,
-            "the README teaches {line:?}, which the binary skips"
-        );
+        let read = bases.iter().any(|(base, theme)| {
+            vigia::theme::parse(&format!("{base}\n{line}\n"))
+                .ok()
+                .as_ref()
+                != Some(theme)
+        });
+        assert!(read, "the README teaches {line:?}, which the binary skips");
     }
-    assert_ne!(whole, based, "the README's theme file changes nothing");
+    assert_ne!(
+        whole,
+        vigia::Theme::ansi(),
+        "the README's theme file changes nothing"
+    );
 }
