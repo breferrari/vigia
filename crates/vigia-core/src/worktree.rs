@@ -3695,9 +3695,13 @@ pub fn indexed_extensions(root: &Path, per_extension: usize) -> Vec<Indexed> {
 
 #[cfg(test)]
 mod tests {
-    use super::{RuleCost, RuleFile, RuleFiles, RuleKind, WalkOutcome};
+    use super::RuleFiles;
+    #[cfg(unix)]
+    use super::{RuleCost, RuleFile, RuleKind, WalkOutcome};
+    #[cfg(unix)]
     use std::path::PathBuf;
 
+    #[cfg(unix)]
     fn rule_file(path: PathBuf, kind: RuleKind, cost: RuleCost) -> RuleFile {
         let mut file = RuleFile::new(path, "sub/.gitattributes".to_owned(), kind);
         file.shown.cost = cost;
