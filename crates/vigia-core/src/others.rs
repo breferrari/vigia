@@ -199,9 +199,15 @@ impl Others {
     #[must_use]
     pub fn due(&self, now: Instant) -> Option<Instant> {
         let shared = lock(&self.shared);
-        let rows = shared.rows.values().filter(|_| shared.showing);
-        rows.filter_map(|row| lock(row).due(now))
-            .chain(shared.pulse.due(now))
+        let header = shared.pulse.due(now);
+        if !shared.showing {
+            return header;
+        }
+        shared
+            .rows
+            .values()
+            .filter_map(|row| lock(row).due(now))
+            .chain(header)
             .min()
     }
 

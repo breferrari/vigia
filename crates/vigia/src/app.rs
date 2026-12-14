@@ -257,6 +257,9 @@ pub struct App {
     positions_rows: usize,
     /// Where the reader is inside the worktree menu, or `None` while it is away.
     worktrees: Option<positions::Caret>,
+    /// Whether there is another worktree for the menu to list. Without one `W`
+    /// opens nothing, and an open menu closes.
+    others: bool,
     /// The places it draws, walked by the shell because history is a repository
     /// question. Kept here so one frame's rows and the caret over them are one
     /// answer.
@@ -346,6 +349,7 @@ impl Default for App {
             menu_rows: 0,
             positions: None,
             worktrees: None,
+            others: false,
             positions_rows: 0,
             places: Places::default(),
             caret_owed: false,
@@ -849,6 +853,22 @@ impl App {
         self.worktrees.is_some()
     }
 
+    /// Say whether there is another worktree for the menu to list.
+    pub fn set_others(&mut self, any: bool) {
+        self.others = any;
+        if !any {
+            self.worktrees = None;
+        }
+    }
+
+    /// Put every overlay away: one is up at a time. B22.
+    fn close_overlays(&mut self) {
+        self.sheet = None;
+        self.menu = None;
+        self.positions = None;
+        self.worktrees = None;
+    }
+
     /// Where its caret is, for the shell to resolve a pick against.
     #[must_use]
     pub fn positions_caret(&self) -> Option<positions::Caret> {
@@ -1230,10 +1250,9 @@ impl App {
             // even resize a region: it draws over rows the diff keeps.
             Action::ToggleSheet => {
                 // One overlay at a time, from this side too. B22.
-                self.menu = None;
-                self.positions = None;
-                self.worktrees = None;
-                self.sheet = match self.sheet {
+                let sheet = self.sheet;
+                self.close_overlays();
+                self.sheet = match sheet {
                     None => Some(0),
                     Some(page) if page + 1 < self.sheet_pages => Some(page + 1),
                     Some(_) => None,
@@ -1254,10 +1273,9 @@ impl App {
             }
             // One overlay at a time, so opening either puts the other away. B22.
             Action::ToggleMenu => {
-                self.sheet = None;
-                self.positions = None;
-                self.worktrees = None;
-                self.menu = match self.menu {
+                let menu = self.menu;
+                self.close_overlays();
+                self.menu = match menu {
                     None => Some(Caret::default()),
                     Some(_) => None,
                 };
@@ -1293,10 +1311,9 @@ impl App {
             // One overlay at a time, which is B22's rule, so opening this puts the
             // other two away.
             Action::TogglePositions => {
-                self.sheet = None;
-                self.menu = None;
-                self.worktrees = None;
-                self.positions = match self.positions {
+                let positions = self.positions;
+                self.close_overlays();
+                self.positions = match positions {
                     // Opened on the row the pane is standing on, so a list of
                     // destinations says where you are in no ink at all.
                     None => Some(positions::Caret {
@@ -1312,16 +1329,15 @@ impl App {
                 self.settle_positions();
             }
             Action::ClosePositions => self.positions = None,
-            Action::ToggleWorktrees => {
-                self.sheet = None;
-                self.menu = None;
-                self.positions = None;
-                self.worktrees = match self.worktrees {
+            Action::ToggleWorktrees if self.others => {
+                let worktrees = self.worktrees;
+                self.close_overlays();
+                self.worktrees = match worktrees {
                     None => Some(positions::Caret::default()),
                     Some(_) => None,
                 };
             }
-            Action::CloseWorktrees => self.worktrees = None,
+            Action::ToggleWorktrees | Action::CloseWorktrees => self.worktrees = None,
             Action::WorktreesMove(rows) => {
                 if let Some(caret) = self.worktrees.as_mut() {
                     caret.at = caret.stepped(rows, 0);

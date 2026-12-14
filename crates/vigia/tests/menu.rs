@@ -1128,6 +1128,7 @@ fn refresh_over_overlays() {
     // `Ctrl-L` redraws under any overlay and closes none, and walks nothing.
     let mut pane = Pane::open("menu-refresh");
     pane.with(|app, frame, _, _| {
+        app.set_others(true);
         for (open, shown, close) in [
             (
                 Action::ToggleMenu,
@@ -1510,6 +1511,7 @@ fn one_overlay_at_a_time() {
     // Opening any of the four closes the other three.
     let mut pane = Pane::open("menu-one-overlay");
     pane.with(|app, frame, _, _| {
+        app.set_others(true);
         let overlays: [Overlay; 4] = [
             (Action::ToggleMenu, |c| c.menu.is_some(), Action::CloseMenu),
             (
@@ -1554,5 +1556,35 @@ fn one_overlay_at_a_time() {
                 );
             }
         }
+    });
+}
+
+#[test]
+fn worktrees_need_another() {
+    // With no other worktree `W` opens nothing and closes nothing, and an open
+    // menu closes when the last one goes.
+    let mut pane = Pane::open("menu-worktrees-alone");
+    pane.with(|app, frame, _, _| {
+        apply(app, frame, area(), Action::ToggleMenu);
+        apply(app, frame, area(), Action::ToggleWorktrees);
+        let shown = chrome(app);
+        assert!(
+            shown.worktrees.is_none(),
+            "W opened a menu with nothing to list"
+        );
+        assert!(
+            shown.menu.is_some(),
+            "W with nothing to list closed the config menu"
+        );
+        apply(app, frame, area(), Action::CloseMenu);
+
+        app.set_others(true);
+        apply(app, frame, area(), Action::ToggleWorktrees);
+        assert!(chrome(app).worktrees.is_some(), "W did not open the menu");
+        app.set_others(false);
+        assert!(
+            chrome(app).worktrees.is_none(),
+            "the menu stayed open with nothing to list"
+        );
     });
 }

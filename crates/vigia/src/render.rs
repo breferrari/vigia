@@ -866,9 +866,7 @@ fn header_left(chrome: &Chrome, view: &View) -> Vec<(String, Option<usize>)> {
     let name = (width_of(shown.trim()) != 0).then_some(shown.as_str());
     // With another worktree to list, the chevron rides the name on every rung that
     // keeps the name, and goes only when the name is cut.
-    let marked = name
-        .filter(|_| chrome.pulse.is_some())
-        .map(|name| format!("{name} {}", worktrees_chevron(chrome)));
+    let marked = name.and_then(|name| name_text(chrome, name, false));
     let lead_name = marked.as_deref().or(name);
     // Widest first, dropping one fact per rung in the order §11.1 rules: rightmost
     // first, because each qualifies the one before it, then the branch, then the
@@ -930,15 +928,29 @@ fn header_left(chrome: &Chrome, view: &View) -> Vec<(String, Option<usize>)> {
     }
     rungs.push((name.unwrap_or_default().to_owned(), None));
     // The pulse drops first, ahead of every fact: its rung is the widest.
-    if let (Some(beat), Some(name), Some(marked)) = (&chrome.pulse, name, &marked)
-        && let Some((text, at)) = rungs.first().cloned()
+    if let (Some(name), Some(marked)) = (name, &marked)
+        && let Some(pulsed) = name_text(chrome, name, true)
+        && let Some((text, at)) = rungs.first()
         && let Some(rest) = text.strip_prefix(marked.as_str())
     {
-        let shift = width_of(&beat.cells) + 1;
-        let pulsed = format!("{name} {} {}{rest}", beat.cells, worktrees_chevron(chrome));
-        rungs.insert(0, (pulsed, at.map(|at| at + shift)));
+        let shift = width_of(&pulsed) - width_of(marked);
+        let rung = (format!("{pulsed}{rest}"), at.map(|at| at + shift));
+        rungs.insert(0, rung);
     }
     rungs
+}
+
+/// The header's name through its chevron, with the pulse's cells when `pulsed`,
+/// or `None` without another worktree. The one spelling the ladder, the pointer
+/// and the pulse's position read.
+fn name_text(chrome: &Chrome, name: &str, pulsed: bool) -> Option<String> {
+    let beat = chrome.pulse.as_ref()?;
+    let chevron = worktrees_chevron(chrome);
+    Some(if pulsed {
+        format!("{name} {} {chevron}", beat.cells)
+    } else {
+        format!("{name} {chevron}")
+    })
 }
 
 /// The chevron after the header's name, which says the worktree menu opens there.
@@ -960,19 +972,12 @@ fn name_token(
     margins: (u16, u16),
     rungs: &[(String, Option<usize>)],
 ) -> Option<Token> {
-    let beat = chrome.pulse.as_ref()?;
     if area.width == 0 || area.height == 0 {
         return None;
     }
     let (text, room) = left_room(area, chrome, view, margins);
     let at = fitting_at(rungs.len(), |at| width_of(&rungs[at].0), room);
-    let name = worktree_name(&chrome.worktree);
-    let chevron = worktrees_chevron(chrome);
-    let token = if at == 0 {
-        format!("{name} {} {chevron}", beat.cells)
-    } else {
-        format!("{name} {chevron}")
-    };
+    let token = name_text(chrome, &worktree_name(&chrome.worktree), at == 0)?;
     rungs[at].0.starts_with(&token).then_some(())?;
     let end = text.x.saturating_add(text.width);
     let width = u16::try_from(width_of(&token)).ok()?;
@@ -991,15 +996,15 @@ fn pulse_at(
     margins: (u16, u16),
     rungs: &[(String, Option<usize>)],
 ) -> Option<u16> {
-    let beat = chrome.pulse.as_ref()?;
+    let name = worktree_name(&chrome.worktree);
+    let pulsed = name_text(chrome, &name, true)?;
     let (text, left) = left_room(area, chrome, view, margins);
     // The pulse rides only the widest rung, which header_left puts first, and only
     // when a name led it there.
     let at = fitting_at(rungs.len(), |at| width_of(&rungs[at].0), left);
-    let name = worktree_name(&chrome.worktree);
     let carried = rungs
         .first()
-        .is_some_and(|(rung, _)| rung.starts_with(&format!("{name} {}", beat.cells)));
+        .is_some_and(|(rung, _)| rung.starts_with(&pulsed));
     (at == 0 && carried).then(|| text.x + u16::try_from(width_of(&name)).unwrap_or(u16::MAX) + 1)
 }
 
@@ -2630,6 +2635,7 @@ impl WorktreesPlan {
     /// The cells a pointer is told the box occupies.
     fn target(&self) -> Sheet {
         let mut sheet = overlay_target(self.area, (self.area.x, self.area.y));
+        // Under the top edge, the labels and the blank row.
         sheet.first = self.area.y + 3;
         sheet.rows = u16::try_from(self.rows).unwrap_or(u16::MAX);
         sheet
@@ -5089,18 +5095,13 @@ impl Painter<'_> {
         self.put(right, y, "│", 1, style);
     }
 
-    /// The frame down both edges of every interior row from `first` down.
     /// The worktree menu, dropped from the header's name.
     fn worktrees(&mut self, plan: &WorktreesPlan, _menu: &WorktreeMenu) {
         let area = plan.area;
         let frame = self.theme.chrome_dim;
         let width = usize::from(area.width);
-        let rounded = !matches!(self.glyphs, Glyphs::Block);
-        let (top_left, top_right, bottom) = if rounded {
-            ('╭', '╮', ('╰', '╯'))
-        } else {
-            ('┌', '┐', ('└', '┘'))
-        };
+        let (top_left, top_right) = self.corners(true);
+        let bottom = self.corners(false);
         for y in area.y..area.y.saturating_add(area.height) {
             for x in area.x..area.x.saturating_add(area.width) {
                 if let Some(cell) = self.buf.cell_mut((x, y)) {
@@ -5117,8 +5118,7 @@ impl Painter<'_> {
             self.put(token.left - 1, header, &top_left.to_string(), 1, frame);
             self.put(close, header, &top_right.to_string(), 1, frame);
             self.put(area.x, area.y, "│", 1, frame);
-            let corner = if rounded { '╰' } else { '└' };
-            self.put(close, area.y, &corner.to_string(), 1, frame);
+            self.put(close, area.y, &bottom.0.to_string(), 1, frame);
             let rule: String =
                 std::iter::repeat_n(RULE, usize::from(right.saturating_sub(close + 1)))
                     .chain(std::iter::once(top_right))
@@ -5157,6 +5157,7 @@ impl Painter<'_> {
         );
     }
 
+    /// The frame down both edges of every interior row from `first` down.
     fn sheet_pipes_over(&mut self, area: Rect, first: u16) {
         for y in first..area.y + area.height - 1 {
             self.sheet_pipes(area, y);

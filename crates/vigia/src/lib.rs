@@ -101,7 +101,7 @@ pub use view::{
     Marked, NoteLead, NoteMark, Noted, Position, Row, Scale, Slot, View, Viewport, block_rows,
     diff_rows, file_at, last_top, list_plan, list_rows_wanted, rows_in, rows_of, span_in,
 };
-pub use worktrees::{WorktreeMenu, WorktreesRoute, worktrees_route};
+pub use worktrees::WorktreeMenu;
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -861,15 +861,12 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                             PositionsRoute::Through => {}
                         }
                     }
-                    // The worktree menu's, the history list's shape. A menu whose last
-                    // other worktree went away closes first, so no key goes to a box
-                    // that is not drawn.
-                    if shell.app.worktrees_open() && !shell.lists_others() {
-                        shell.apply_menu(Action::CloseWorktrees, &mut frame, &worktree);
-                    }
+                    // The worktree menu's, the history list's route. Nothing can be
+                    // opened from it yet, so a pick means nothing.
+                    shell.sync_others();
                     if shell.app.worktrees_open() {
-                        match worktrees::worktrees_route(&event, regions.worktrees) {
-                            WorktreesRoute::Move(rows) => {
+                        match positions_route(&event, regions.worktrees) {
+                            PositionsRoute::Move(rows) => {
                                 shell.apply_menu(
                                     Action::WorktreesMove(rows),
                                     &mut frame,
@@ -877,12 +874,14 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                                 );
                                 continue;
                             }
-                            WorktreesRoute::Close => {
+                            PositionsRoute::Close => {
                                 shell.apply_menu(Action::CloseWorktrees, &mut frame, &worktree);
                                 continue;
                             }
-                            WorktreesRoute::Inert => continue,
-                            WorktreesRoute::Through => {}
+                            PositionsRoute::Pick
+                            | PositionsRoute::Row(_)
+                            | PositionsRoute::Inert => continue,
+                            PositionsRoute::Through => {}
                         }
                     }
                     // The pane's second bounded mode, and a narrow one: four keys are
@@ -994,10 +993,6 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                         }
                         continue;
                     };
-                    // `W` with nothing to list does nothing, and closes nothing.
-                    if action == Action::ToggleWorktrees && !shell.lists_others() {
-                        continue;
-                    }
                     // Asked for only by the one action that reads it, and that is the
                     // drain's doing rather than tidiness.
                     let height = shell.diff_rows_for(action, &frame)?;
@@ -1600,23 +1595,22 @@ impl Shell {
             self.elsewhere,
             &self.root,
         );
-        chrome.pulse = self.beat();
-        // The rows wake the pane only while they are drawn.
-        if !self.lists_others() {
-            chrome.worktrees = None;
-        }
+        // The rows wake the pane only while they are drawn, and before `beat`
+        // reads when the pane is next due.
         if let Some(others) = &self.others {
             others.show(chrome.worktrees.is_some());
         }
+        chrome.pulse = self.beat();
         chrome
     }
 
-    /// The header's pulse, while the repository has another worktree.
-    /// Whether there is another worktree for the menu to list.
-    fn lists_others(&self) -> bool {
-        self.others.as_ref().is_some_and(vigia_core::Others::any)
+    /// Tell the app whether there is another worktree for its menu to list.
+    fn sync_others(&mut self) {
+        let any = self.others.as_ref().is_some_and(vigia_core::Others::any);
+        self.app.set_others(any);
     }
 
+    /// The header's pulse, while the repository has another worktree.
     fn beat(&self) -> Option<Beat> {
         self.pulse_due.set(None);
         let others = self.others.as_ref().filter(|others| others.any())?;
@@ -2673,6 +2667,7 @@ impl Shell {
             self.app.sheet_page(),
             self.app.menu_open(),
             self.app.positions_open(),
+            self.app.worktrees_open(),
         )
     }
 
@@ -2792,6 +2787,7 @@ impl Shell {
         // The chrome is built before the layout, not after, because the footer takes a
         // second line at narrow widths and `body_layout` has to know whether this frame
         // is one of those.
+        self.sync_others();
         let chrome = self.chrome(frame);
         let area = self.area()?;
         let body = body_layout(
@@ -2988,7 +2984,7 @@ type Pointer = (
     Option<notes::NoteDrag>,
 );
 /// The sheet's page, and whether the menu and the position list are drawn.
-type Overlays = (Option<usize>, bool, bool);
+type Overlays = (Option<usize>, bool, bool, bool);
 
 /// Watch the repository's other worktrees, waking the loop when the pulse moves.
 fn watch_others(worktree: &Worktree, tx: &Sender<Wake>) -> vigia_core::Others {
