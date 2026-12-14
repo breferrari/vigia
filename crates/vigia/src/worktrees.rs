@@ -58,14 +58,14 @@ pub struct MenuRow {
 }
 
 impl MenuRow {
-    /// Whether it folds into the menu's last line: another open worktree with
-    /// no changed file and no commits, not being written.
+    /// Whether it folds into the menu's last line: another readable worktree
+    /// with no session, no changed file and no commits, not being written.
     #[must_use]
     pub fn folds(&self, now: Instant) -> bool {
         let quiet = self
             .tally
             .is_some_and(|tally| tally.files == 0 && tally.ahead == 0);
-        !self.own && self.reason.is_none() && quiet && !self.live(now)
+        !self.own && self.reason.is_none() && self.sessions.is_empty() && quiet && !self.live(now)
     }
 
     /// Whether its worktree was written within the pulse's span of `now`.

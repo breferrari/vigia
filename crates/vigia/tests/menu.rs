@@ -1710,6 +1710,10 @@ fn worktrees_fold() {
             row("e", Some((0, 0, 2, 0)), None),
             // A binary file changes no lines and is still a change.
             row("f", Some((0, 0, 0, 1)), None),
+            vigia::worktrees::MenuRow {
+                sessions: vec!["agent".to_owned()],
+                ..row("g", Some((0, 0, 0, 0)), None)
+            },
         ]
     };
     let mut pane = Pane::open("menu-worktrees-fold");
@@ -1724,24 +1728,24 @@ fn worktrees_fold() {
         };
         assert_eq!(
             shown(app),
-            ("main a d e f".into(), 2, 0),
+            ("main a d e f g".into(), 2, 0),
             "the quiet worktrees did not fold"
         );
 
         apply(app, frame, area(), Action::WorktreesMove(9));
-        assert_eq!(shown(app).2, 5, "the caret did not stop on the folded line");
+        assert_eq!(shown(app).2, 6, "the caret did not stop on the folded line");
         assert_eq!(app.worktree_at(), None, "the folded line named a worktree");
 
         apply(app, frame, area(), Action::WorktreesPick);
         assert_eq!(
             shown(app),
-            ("main a d e f b c".into(), 0, 5),
+            ("main a d e f g b c".into(), 0, 6),
             "the folded line did not open in place with the caret on its first row"
         );
         app.set_worktree_rows(rows(None), now);
         assert_eq!(
             shown(app),
-            ("main a d e f b c".into(), 0, 5),
+            ("main a d e f g b c".into(), 0, 6),
             "the opened rows moved on the next read"
         );
 
@@ -1752,7 +1756,7 @@ fn worktrees_fold() {
         app.set_worktree_rows(rows(Some(now)), now);
         assert_eq!(
             shown(app),
-            ("main a c d e f".into(), 1, 0),
+            ("main a c d e f g".into(), 1, 0),
             "a folded worktree being written did not unfold"
         );
 

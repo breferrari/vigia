@@ -2617,6 +2617,13 @@ pub fn render(
 /// The worktree menu's bottom edge, widest rung first.
 const WORKTREES_HINT_RUNGS: [&str; 3] = [" ↑↓ move · esc close ", " ↑↓ · esc ", ""];
 
+/// The bottom edge while the caret is on the folded line, which `Space` opens.
+const WORKTREES_FOLD_RUNGS: [&str; 3] = [
+    " ↑↓ move · space open · esc close ",
+    " ↑↓ · space · esc ",
+    "",
+];
+
 /// The menu's column labels, left to right.
 const WORKTREES_LABELS: [&str; 5] = ["worktree", "agent", "activity", "commits", "changes"];
 
@@ -5366,8 +5373,13 @@ impl Painter<'_> {
         for (line, y) in plan.lines.iter().zip(area.y + 3..) {
             self.worktree_line(menu, *line, columns, (x, y, end));
         }
+        let on_fold = menu.folded > 0 && menu.caret.at == menu.rows.len();
         let hint = widest_fitting_or_last(
-            &WORKTREES_HINT_RUNGS,
+            if on_fold {
+                &WORKTREES_FOLD_RUNGS
+            } else {
+                &WORKTREES_HINT_RUNGS
+            },
             width.saturating_sub(2 + MENU_EDGE_RULE),
         );
         self.box_edge(

@@ -8176,6 +8176,12 @@ fn worktree_fold_caret() {
         "the caret is not drawn on the folded line:\n{}",
         text.join("\n")
     );
+    assert!(
+        text.iter()
+            .any(|row| row.contains("↑↓ move · space open · esc close")),
+        "the edge does not say space opens the folded line:\n{}",
+        text.join("\n")
+    );
 }
 
 #[test]
