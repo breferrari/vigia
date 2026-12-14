@@ -74,7 +74,7 @@ impl std::error::Error for GlyphsError {}
 pub const WORDS: [&str; 4] = ["auto", "braille", "octant", "block"];
 
 impl Glyphs {
-    /// The rung a word of [`WORDS`] names, or `None` for `auto`.
+    /// The rung a word of [`crate::config::GLYPHS`] names, or `None` for `auto`.
     #[must_use]
     pub const fn named(at: usize) -> Option<Self> {
         match at {
@@ -85,7 +85,7 @@ impl Glyphs {
         }
     }
 
-    /// The word [`WORDS`] spells it with.
+    /// The word [`crate::config::GLYPHS`] spells it with.
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
