@@ -32,6 +32,13 @@ const VERSION_LINE: &str = "vigia session 1";
 /// is never listed.
 const SESSION_EXT: &str = "session";
 
+/// The extension of a session's title file, which sits beside its
+/// registration.
+const TITLE_EXT: &str = "title";
+
+/// The first line of every title file.
+const TITLE_LINE: &str = "vigia title 1";
+
 /// The directory registrations live in, under the state root and beside the
 /// stores.
 const SESSIONS_DIR: &str = "sessions";
@@ -132,7 +139,63 @@ impl Registry {
     /// The session is not one the registry names files after, or the file exists
     /// and cannot be removed.
     pub fn remove(&self, session: &str) -> Result<()> {
-        remove_if_present(&self.path_of(session)?)
+        remove_if_present(&self.path_of(session)?)?;
+        remove_if_present(&self.title_path(session)?)
+    }
+
+    /// Forget `session` as its own `SessionEnd` would: its registration, its
+    /// title, and its place when that names this worktree.
+    ///
+    /// # Errors
+    ///
+    /// As [`Registry::remove`] and [`Whereabouts::clear`].
+    pub fn prune(&self, session: &str) -> Result<()> {
+        self.remove(session)?;
+        if self
+            .whereabouts
+            .get(session)
+            .is_some_and(|place| place.key == self.key)
+        {
+            self.whereabouts.clear(session)?;
+        }
+        Ok(())
+    }
+
+    /// Record `title` as `session`'s name, or forget its name when `title` is
+    /// `None` or empty.
+    ///
+    /// A file of its own rather than a field of the registration: a pane started
+    /// before titles existed skips a registration whose format it does not
+    /// know, and would stop posting to every session a newer hook registered.
+    ///
+    /// # Errors
+    ///
+    /// The session is not one the registry names files after, or the file
+    /// cannot be written, moved into place or removed.
+    pub fn put_title(&self, session: &str, title: Option<&str>) -> Result<()> {
+        let done = self.title_path(session)?;
+        let Some(title) = title.filter(|title| !title.is_empty()) else {
+            return remove_if_present(&done);
+        };
+        let mut text = String::new();
+        let _ = writeln!(text, "{TITLE_LINE}");
+        block(&mut text, "title", title);
+        fs::create_dir_all(&self.dir).map_err(|source| Error::session(&self.dir, source))?;
+        let tmp = self.dir.join(temp_name(&format!("{session}.{TITLE_EXT}")));
+        write_private(&tmp, &text).map_err(|source| Error::session(&tmp, source))?;
+        rename_into_place(&tmp, &done).map_err(|source| Error::session(&done, source))
+    }
+
+    /// The name `session` has here, if it has one this version reads.
+    #[must_use]
+    pub fn title(&self, session: &str) -> Option<String> {
+        let bytes = fs::read(self.title_path(session).ok()?).ok()?;
+        let mut cursor = Cursor::over(&bytes);
+        if cursor.line().ok()? != TITLE_LINE {
+            return None;
+        }
+        let title = cursor.block("title").ok()?;
+        (cursor.at_end() && !title.is_empty()).then_some(title)
     }
 
     /// Every session registered against this worktree, oldest first. A registry
@@ -204,6 +267,11 @@ impl Registry {
     fn path_of(&self, session: &str) -> Result<PathBuf> {
         checked_id(&self.dir, session)?;
         Ok(self.dir.join(format!("{session}.{SESSION_EXT}")))
+    }
+
+    fn title_path(&self, session: &str) -> Result<PathBuf> {
+        checked_id(&self.dir, session)?;
+        Ok(self.dir.join(format!("{session}.{TITLE_EXT}")))
     }
 }
 

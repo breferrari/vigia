@@ -21,6 +21,7 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
 
 use serde_json::json;
 use vigia_core::{Note, Registration, Registry, Side};
@@ -224,6 +225,18 @@ fn connect(socket: &str) -> io::Result<impl Write> {
         .open(socket)
 }
 
+/// How old a registration must be before a missing socket forgets it, so a
+/// session whose socket is not yet bound is never pruned.
+pub const PRUNE_AFTER: Duration = Duration::from_secs(5 * 60);
+
+/// Whether `registration` was written longer ago than [`PRUNE_AFTER`]. One
+/// written in the future, by a clock set back since, is not.
+fn aged(registration: &Registration) -> bool {
+    SystemTime::now()
+        .duration_since(registration.written)
+        .is_ok_and(|age| age > PRUNE_AFTER)
+}
+
 /// Post to every session registered against this worktree, through `send`, and
 /// say what came of it.
 ///
@@ -239,7 +252,9 @@ fn connect(socket: &str) -> io::Result<impl Write> {
 ///
 /// A refusal is not a reason to forget a registration: `SessionEnd` clears it,
 /// and dropping a live session over one busy socket would cost the reader the
-/// rung entirely.
+/// rung entirely. A socket that is not there at all, on a registration older
+/// than [`PRUNE_AFTER`], is a session that ended without `SessionEnd`, and that
+/// registration is forgotten.
 pub fn post_each(
     registry: &Registry,
     content: impl FnOnce() -> String,
@@ -257,7 +272,14 @@ pub fn post_each(
     let content = content();
     let mut sent = false;
     for registration in &registered {
-        sent |= send(registration, &content).is_ok();
+        match send(registration, &content) {
+            Ok(()) => sent = true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && aged(registration) => {
+                // A failed prune costs one more failed connect next time.
+                let _ = registry.prune(&registration.session);
+            }
+            Err(_) => {}
+        }
     }
     if sent { Posted::Sent } else { Posted::Failed }
 }

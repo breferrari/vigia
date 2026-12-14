@@ -286,3 +286,78 @@ fn place_key_checked() {
         "a well-formed place was not read"
     );
 }
+
+/// A session's name is kept apart from its registration, and a registration
+/// file stays in the format a pane started before names existed reads.
+#[test]
+fn title_beside_registration() {
+    let (_scratch, _root, registry) = registry("session-title");
+    let session = "e4bf7fd6-1414-48d5-a559-a78958b6cbb3";
+    let written = registration(session, "/tmp/cc-msg.sock");
+    registry.put(&written).expect("put");
+    assert_eq!(registry.title(session), None, "a title from nowhere");
+
+    registry
+        .put_title(session, Some("checkout flow"))
+        .expect("title");
+    assert_eq!(registry.title(session).as_deref(), Some("checkout flow"));
+    assert_eq!(
+        registry.list().expect("list"),
+        vec![written.clone()],
+        "a title file changed what the registry lists"
+    );
+    let file = registry.dir().join(format!("{session}.session"));
+    let text = fs::read_to_string(file).expect("registration");
+    assert!(
+        text.starts_with("vigia session 1\n"),
+        "the registration left the format older panes read: {text:?}"
+    );
+
+    registry
+        .put_title(session, Some("payments"))
+        .expect("rename");
+    assert_eq!(registry.title(session).as_deref(), Some("payments"));
+    registry.put_title(session, None).expect("unname");
+    assert_eq!(
+        registry.title(session),
+        None,
+        "an unnamed session kept a name"
+    );
+
+    registry
+        .put_title(session, Some("payments"))
+        .expect("title");
+    registry.remove(session).expect("remove");
+    assert_eq!(
+        registry.title(session),
+        None,
+        "a removed session kept its name"
+    );
+    let left = files_in(registry.dir());
+    assert!(left.is_empty(), "removing left files behind: {left:?}");
+}
+
+/// Pruning forgets a session the way its own `SessionEnd` would: the
+/// registration, its name and the place that lists it here.
+#[test]
+fn prune_forgets_session() {
+    let scratch = Scratch::new("session-prune");
+    let root = TempDir::new("state");
+    let registry = Registry::open(root.path(), scratch.root()).expect("open");
+    let whereabouts = vigia_core::Whereabouts::open(root.path());
+    let session = "e4bf7fd6-1414-48d5-a559-a78958b6cbb3";
+    registry
+        .put(&registration(session, "/tmp/cc-msg.sock"))
+        .expect("put");
+    registry
+        .put_title(session, Some("payments"))
+        .expect("title");
+    whereabouts
+        .set(session, scratch.root(), ".")
+        .expect("place");
+
+    registry.prune(session).expect("prune");
+    assert!(registry.list().expect("list").is_empty(), "still listed");
+    assert_eq!(registry.title(session), None, "the name outlived it");
+    assert_eq!(whereabouts.get(session), None, "the place outlived it");
+}

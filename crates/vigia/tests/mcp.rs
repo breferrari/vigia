@@ -2575,3 +2575,86 @@ fn server_announces_move() {
     let (status, stderr, _) = client.finish();
     assert!(status.success(), "{status}: {stderr}");
 }
+
+impl Moves {
+    /// A hook payload for `session` from `cwd`, with its title when it has one.
+    fn titled(event: &str, session: &str, cwd: &Path, title: Option<&str>) -> String {
+        let mut payload = json!({"session_id": session, "hook_event_name": event, "cwd": cwd});
+        if let Some(title) = title {
+            payload["session_title"] = json!(title);
+        }
+        payload.to_string()
+    }
+
+    /// The title a pane in `workdir` would read for `session`.
+    fn title_in(&self, workdir: &Path, session: &str) -> Option<String> {
+        Registry::open(&state_of(self.root.path()), workdir)
+            .expect("registry")
+            .title(session)
+    }
+}
+
+/// The title the hooks carry is the one the registry keeps: written at the
+/// start, changed at the next prompt after a rename, gone when the payload has
+/// none, carried along by a move, and cleared with the session.
+#[test]
+fn title_follows_hooks() {
+    let moves = Moves::new("titles");
+    let main = moves.main.root();
+    let start = Moves::titled("SessionStart", "s1", main, Some("checkout flow"));
+    let _ = register_with(&start, moves.env());
+    assert_eq!(moves.title_in(main, "s1").as_deref(), Some("checkout flow"));
+
+    let m = &moves;
+    let prompt = |cwd: &Path, title: Option<&str>| {
+        let payload = Moves::titled("UserPromptSubmit", "s1", cwd, title);
+        pending_with(&payload, move |key: &str| match key {
+            SOCKET_VAR | TOKEN_VAR => None,
+            _ => m.env_from(m.main.root())(key),
+        })
+    };
+    prompt(main, Some("payments"));
+    assert_eq!(
+        moves.title_in(main, "s1").as_deref(),
+        Some("payments"),
+        "a rename did not reach the registry at the next prompt"
+    );
+    prompt(main, None);
+    assert_eq!(moves.title_in(main, "s1"), None, "a cleared title stayed");
+
+    prompt(main, Some("payments"));
+    prompt(&moves.linked, Some("payments"));
+    assert_eq!(
+        moves.title_in(&moves.linked, "s1").as_deref(),
+        Some("payments"),
+        "the title did not move with the session"
+    );
+    assert_eq!(moves.title_in(main, "s1"), None, "the old worktree kept it");
+
+    let end = Moves::titled("SessionEnd", "s1", &moves.linked, None);
+    let _ = register_with(&end, moves.env());
+    assert_eq!(
+        moves.title_in(&moves.linked, "s1"),
+        None,
+        "ended, still named"
+    );
+}
+
+/// A prompt from a session that never registered writes no title: a reader
+/// without the register hook gets no files.
+#[test]
+fn title_needs_registration() {
+    let moves = Moves::new("titles-unregistered");
+    let main = moves.main.root();
+    let m = &moves;
+    let payload = Moves::titled("UserPromptSubmit", "s1", main, Some("payments"));
+    pending_with(&payload, move |key: &str| match key {
+        SOCKET_VAR | TOKEN_VAR => None,
+        _ => m.env_from(m.main.root())(key),
+    });
+    assert_eq!(
+        moves.title_in(main, "s1"),
+        None,
+        "an unregistered session got a title"
+    );
+}

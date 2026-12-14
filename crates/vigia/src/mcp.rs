@@ -875,6 +875,14 @@ fn project_dir(env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// The session's own title from a hook's payload, present only when the
+/// session was named: Claude Code leaves its generated title out.
+fn hook_title(hook: &Value) -> Option<&str> {
+    hook.get("session_title")
+        .and_then(Value::as_str)
+        .filter(|title| !title.is_empty())
+}
+
 /// The directory a hook's payload says the session is in now. Claude Code moves
 /// it with a `cd` and a worktree entry, and every event carries it.
 fn hook_cwd(hook: &Value) -> Option<&str> {
@@ -923,12 +931,14 @@ fn same_repository(a: &Worktree, b: &Worktree) -> bool {
 fn place(
     root: &Path,
     registration: &Registration,
+    title: Option<&str>,
     workdir: &Path,
     cwd: &str,
 ) -> vigia_core::Result<()> {
     let before = Registry::of_session(root, &registration.session);
     let registry = Registry::open(root, workdir)?;
     registry.put(registration)?;
+    registry.put_title(&registration.session, title)?;
     Whereabouts::open(root).set(&registration.session, workdir, cwd)?;
     match before {
         Some(old) if old.dir() != registry.dir() => old.remove(&registration.session),
@@ -967,6 +977,7 @@ fn follow(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf
     let root = state::state_root(cfg!(windows), env)?;
     let placed = Whereabouts::open(&root).get(session)?;
     if placed.cwd == cwd {
+        retitle(&root, session, hook_title(hook));
         return Some(placed.workdir);
     }
     // The registration moves as it was written: the socket variables are
@@ -974,11 +985,24 @@ fn follow(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf
     if let Some(registration) = Registry::of_session(&root, session)?.get(session)
         && let Some(workdir) = hook_worktree(hook, env, &root)
         // A failed move retries on the next prompt.
-        && place(&root, &registration, &workdir, cwd).is_ok()
+        && place(&root, &registration, hook_title(hook), &workdir, cwd).is_ok()
     {
         return Some(workdir);
     }
+    retitle(&root, session, hook_title(hook));
     Some(placed.workdir)
+}
+
+/// Bring a registered session's title up to what its prompt says. No hook runs
+/// on a rename, so this is where one shows. A failed write retries on the next
+/// prompt.
+fn retitle(root: &Path, session: &str, title: Option<&str>) {
+    if let Some(registry) = Registry::of_session(root, session)
+        && registry.get(session).is_some()
+        && registry.title(session).as_deref() != title
+    {
+        let _ = registry.put_title(session, title);
+    }
 }
 
 /// A hook's stdin, or nothing when it is a terminal, so the word run by hand
@@ -1022,6 +1046,7 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
             place(
                 &root,
                 registration,
+                hook_title(&hook),
                 &workdir,
                 hook_cwd(&hook).unwrap_or_default(),
             )

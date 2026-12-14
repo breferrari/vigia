@@ -15,7 +15,7 @@ use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::sync::{Mutex, PoisonError, mpsc};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use vigia::post::{
     IN_FLIGHT_MAX, Posted, content, context_for, names_a_pipe, permit, post, post_each, spawn, word,
 };
@@ -224,9 +224,12 @@ fn a_dead_socket_costs_one_failed_connect_and_the_note_stays_in_the_store() {
     let root = TempDir::new("state");
     let registry = Registry::open(root.path(), scratch.root()).expect("registry");
     let store = Store::open(root.path(), scratch.root()).expect("store");
-    registry
-        .put(&registration("aaaa-1111", "gone.sock"))
-        .expect("put");
+    // Written just now, so inside the floor a missing socket is pruned after.
+    let fresh = Registration {
+        written: SystemTime::now(),
+        ..registration("aaaa-1111", "gone.sock")
+    };
+    registry.put(&fresh).expect("put");
 
     let note = anchored("n1", "still worth saying");
     store.put(&note).expect("the store took it");
@@ -241,9 +244,43 @@ fn a_dead_socket_costs_one_failed_connect_and_the_note_stays_in_the_store() {
         vec![note],
         "the note is the reader's and survives the socket"
     );
-    // The registration is not pruned: SessionEnd clears it, and dropping a live
-    // session over one refusal would cost the reader the rung entirely.
+    // A session registers before its socket can be relied on, so a young
+    // registration is never pruned.
     assert_eq!(registry.list().expect("still registered").len(), 1);
+}
+
+/// A session that ended without `SessionEnd` leaves a registration whose
+/// socket is gone. Past the floor, a post that finds no socket forgets it, its
+/// title with it. Busy, refused and timed out are what a live session under
+/// load looks like, so those keep it.
+#[test]
+fn prune_on_missing_socket() {
+    let cases = [
+        (io::ErrorKind::NotFound, false),
+        (io::ErrorKind::ConnectionRefused, true),
+        (io::ErrorKind::ResourceBusy, true),
+        (io::ErrorKind::TimedOut, true),
+        (io::ErrorKind::WouldBlock, true),
+    ];
+    for (kind, kept) in cases {
+        let (_scratch, _root, registry) = registry("socket-prune", &["aaaa-1111"]);
+        registry
+            .put_title("aaaa-1111", Some("payments"))
+            .expect("title");
+        let posted = post_each(
+            &registry,
+            || "the note".to_owned(),
+            |_, _| Err(io::Error::from(kind)),
+        );
+        assert_eq!(posted, Posted::Failed, "{kind:?}");
+        let listed = registry.list().expect("list").len();
+        assert_eq!(listed == 1, kept, "{kind:?}: listed {listed}");
+        assert_eq!(
+            registry.title("aaaa-1111").is_some(),
+            kept,
+            "{kind:?}: title"
+        );
+    }
 }
 
 #[test]
@@ -632,7 +669,14 @@ fn a_post_takes_its_slot_before_spawning_and_gives_it_back_when_it_ends() {
     // there, so each holds its slot across a real failed connect rather than
     // across a directory read that finds nothing.
     let (_empty_scratch, _empty_root, empty) = registry("socket-spawn-none", &[]);
-    let (_scratch, _root, registry) = registry("socket-spawn", &["aaaa-1111"]);
+    let (_scratch, _root, registry) = registry("socket-spawn", &[]);
+    // Written just now, so its missing socket stays inside the prune floor and
+    // every round below fails on it.
+    let fresh = Registration {
+        written: SystemTime::now(),
+        ..registration("aaaa-1111", "gone.sock")
+    };
+    registry.put(&fresh).expect("put");
     let (tx, rx) = mpsc::channel();
 
     assert!(all_slots_back(), "another test left a slot out");
@@ -681,8 +725,8 @@ fn a_post_takes_its_slot_before_spawning_and_gives_it_back_when_it_ends() {
 #[test]
 fn a_week_of_dead_registrations_still_reaches_the_one_live_session() {
     // `SessionEnd` does not fire when a terminal is killed, so a registry
-    // accumulates sessions that have gone. Each costs one failed connect, and
-    // the note still reaches whoever is actually there.
+    // accumulates sessions that have gone. Each costs one failed connect, once,
+    // and the note still reaches whoever is actually there.
     let dead: Vec<String> = (0..12).map(|n| format!("dead-{n:04}")).collect();
     let mut sessions: Vec<&str> = dead.iter().map(String::as_str).collect();
     sessions.push("live-0001");
@@ -707,9 +751,11 @@ fn a_week_of_dead_registrations_still_reaches_the_one_live_session() {
         vec!["live-0001"],
         "the note went somewhere it should not have"
     );
-    assert_eq!(
-        registry.list().expect("list").len(),
-        sessions.len(),
-        "a refusal forgot a registration, which is SessionEnd's to do"
-    );
+    let left: Vec<String> = registry
+        .list()
+        .expect("list")
+        .into_iter()
+        .map(|registration| registration.session)
+        .collect();
+    assert_eq!(left, vec!["live-0001"], "a gone socket was not forgotten");
 }
