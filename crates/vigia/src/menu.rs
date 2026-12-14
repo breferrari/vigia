@@ -171,6 +171,19 @@ pub const AUTO_PROTOCOLS: [&str; 5] = [
 /// [`AUTO_PROTOCOLS`]' entry for a terminal that cannot draw a picture.
 pub const AUTO_NONE: usize = 4;
 
+/// What a value row draws in its column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Value {
+    /// The word, as wide as the row allows.
+    pub word: &'static str,
+    /// The word where the row has no room for [`Value::word`].
+    pub short: Option<&'static str>,
+    /// Whether a toggle is on; a value row is always drawn as on.
+    pub on: bool,
+    /// Whether an environment variable holds it.
+    pub held: bool,
+}
+
 /// One row of a tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Row {
@@ -286,35 +299,41 @@ impl Row {
         }
     }
 
-    /// The word in the value column, and whether an environment variable holds it.
+    /// What the value column draws for this row.
     #[must_use]
-    pub fn value(self, settings: Settings) -> Option<(&'static str, bool, bool)> {
+    pub fn value(self, settings: Settings) -> Option<Value> {
+        let value = |word, on, held| Value {
+            word,
+            short: None,
+            on,
+            held,
+        };
         match self {
             Self::Toggle(setting) => {
                 let on = setting.of(settings);
-                Some((if on { ON } else { OFF }, on, false))
+                Some(value(if on { ON } else { OFF }, on, false))
             }
-            Self::Protocol => Some((
+            Self::Protocol => Some(
                 match (settings.protocol % PROTOCOLS.len(), settings.protocol_auto) {
-                    (0, Some(auto)) => AUTO_PROTOCOLS[auto % AUTO_PROTOCOLS.len()],
-                    (at, _) => PROTOCOLS[at],
-                },
-                true,
-                settings.protocol_env,
-            )),
-            Self::Glyphs => Some((
-                match crate::Glyphs::named(settings.glyphs) {
-                    Some(chosen) => chosen.word(),
-                    None => match settings.glyphs_auto {
-                        crate::Glyphs::Braille => "auto (braille)",
-                        crate::Glyphs::Octant => "auto (octant)",
-                        crate::Glyphs::Block => "auto (block)",
+                    (0, Some(auto)) => Value {
+                        short: Some(PROTOCOLS[0]),
+                        ..value(
+                            AUTO_PROTOCOLS[auto % AUTO_PROTOCOLS.len()],
+                            true,
+                            settings.protocol_env,
+                        )
                     },
+                    (at, _) => value(PROTOCOLS[at], true, settings.protocol_env),
                 },
-                true,
-                settings.glyphs_env,
-            )),
-            Self::Updates => Some((
+            ),
+            Self::Glyphs => Some(match crate::Glyphs::named(settings.glyphs) {
+                Some(chosen) => value(chosen.word(), true, settings.glyphs_env),
+                None => Value {
+                    short: Some(crate::glyphs::WORDS[0]),
+                    ..value(settings.glyphs_auto.auto_word(), true, settings.glyphs_env)
+                },
+            }),
+            Self::Updates => Some(value(
                 if settings.updates { ON } else { OFF },
                 settings.updates,
                 settings.updates_env,

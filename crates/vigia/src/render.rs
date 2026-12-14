@@ -3096,24 +3096,23 @@ const MENU_LABEL: usize = {
     most
 };
 
-/// Columns the value cell takes, the widest word a value row draws.
-pub const VALUE_WIDTH: usize = {
-    let (mut at, mut most) = (0, menu::OFF.len());
-    while at < crate::config::GLYPHS.len() {
-        if crate::config::GLYPHS[at].len() > most {
-            most = crate::config::GLYPHS[at].len();
-        }
-        at += 1;
-    }
-    at = 0;
-    while at < menu::PROTOCOLS.len() {
-        if menu::PROTOCOLS[at].len() > most {
-            most = menu::PROTOCOLS[at].len();
+/// The longest of `words`, and no shorter than `least`.
+const fn widest(words: &[&str], least: usize) -> usize {
+    let (mut at, mut most) = (0, least);
+    while at < words.len() {
+        if words[at].len() > most {
+            most = words[at].len();
         }
         at += 1;
     }
     most
-};
+}
+
+/// Columns the value cell takes, the widest word a value row draws.
+pub const VALUE_WIDTH: usize = widest(
+    &menu::PROTOCOLS,
+    widest(&crate::config::GLYPHS, menu::OFF.len()),
+);
 
 /// Where a row's label starts and the gap that rung wants. Widest first.
 const MENU_INSETS: [(usize, usize); 2] = [(5, MENU_AIR), (4, MENU_GAP)];
@@ -4507,7 +4506,7 @@ impl Painter<'_> {
         let carets = at == menu.caret.at;
         let pointed = self.hovered == Some(Hovered::MenuRow(y));
         let value = row.value(menu.settings);
-        let held = value.is_some_and(|(_, _, held)| held);
+        let held = value.is_some_and(|value| value.held);
         let name = if held {
             self.theme.chrome_dim
         } else {
@@ -4520,7 +4519,13 @@ impl Painter<'_> {
         let room = usize::from(area.width).saturating_sub(plan.inset * 2 + VALUE_WIDTH);
         self.put(area.x + inset, y, row.label(), room, name);
 
-        let Some((word, on, held)) = value else {
+        let Some(menu::Value {
+            word,
+            short,
+            on,
+            held,
+        }) = value
+        else {
             return;
         };
         let ink = if held {
@@ -4535,10 +4540,9 @@ impl Painter<'_> {
         // A wider value grows left over the gap after its own label, and drops
         // its parenthesis where the row has no room for it.
         let spare = room.saturating_sub(width_of(row.label()) + MENU_GAP);
-        let word = if width_of(word) <= VALUE_WIDTH + spare {
-            word
-        } else {
-            word.split(" (").next().unwrap_or(word)
+        let word = match short {
+            Some(short) if width_of(word) > VALUE_WIDTH + spare => short,
+            _ => word,
         };
         let width = width_of(word);
         let cell = plan.value_cell(offset);

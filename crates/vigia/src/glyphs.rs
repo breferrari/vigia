@@ -95,6 +95,16 @@ impl Glyphs {
         }
     }
 
+    /// The glyph row's word on `auto`, naming the rung it stands for.
+    #[must_use]
+    pub const fn auto_word(self) -> &'static str {
+        match self {
+            Self::Braille => "auto (braille)",
+            Self::Octant => "auto (octant)",
+            Self::Block => "auto (block)",
+        }
+    }
+
     /// Decide the rung from the environment.
     pub fn from_env(
         windows: bool,
@@ -105,6 +115,14 @@ impl Glyphs {
 
     /// The rung [`GLYPHS_VAR`] names, or `None` for `auto` or unset.
     pub fn forced(lookup: &impl Fn(&str) -> Option<String>) -> Result<Option<Self>, GlyphsError> {
+        Ok(Self::forced_at(lookup)?.and_then(Self::named))
+    }
+
+    /// The word [`GLYPHS_VAR`] names, as an index into [`WORDS`], or `None`
+    /// while it is unset.
+    pub fn forced_at(
+        lookup: &impl Fn(&str) -> Option<String>,
+    ) -> Result<Option<usize>, GlyphsError> {
         // Through [`override_of`], which owns the set-but-empty rule for both
         // ladders: it is a discovered PowerShell gotcha rather than a choice, and
         // a copy here would be a second place for a later correction to miss.
@@ -114,7 +132,7 @@ impl Glyphs {
         WORDS
             .iter()
             .position(|word| *word == value)
-            .map(Self::named)
+            .map(Some)
             .ok_or(GlyphsError { value: raw })
     }
 
@@ -148,11 +166,6 @@ impl Glyphs {
             return Self::Block;
         }
         Self::Braille
-    }
-
-    /// [`Glyphs::from_env`] against this process.
-    pub fn detect() -> Result<Self, GlyphsError> {
-        Self::from_env(cfg!(windows), |key| std::env::var(key).ok())
     }
 
     /// Buckets one drawn cell carries.
