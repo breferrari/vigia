@@ -261,3 +261,81 @@ fn history_foreign_resume() {
         ["step 0"]
     );
 }
+
+/// Four pages of five into the history, as a reader scrolling the list.
+fn scrolled(worktree: &Worktree) {
+    let mut page = worktree.commits_from(None, 5).expect("a page");
+    for _ in 0..3 {
+        let last = page.commits.last().expect("a commit").id;
+        page = worktree.commits_from(Some(last), 5).expect("a page");
+    }
+}
+
+/// A merge on top starts the walk again from HEAD, and the list read from there
+/// is `git log`; a commit straight on top does not.
+#[test]
+fn history_merge_restarts() {
+    let dated = Dated::new("history-merge-restarts", false);
+    for nth in 0..30 {
+        dated.commit(&format!("step {nth}"));
+        if nth == 10 {
+            dated.branch("side", "main");
+            dated.commit("side work");
+            dated.on("main");
+        }
+    }
+    let worktree = Worktree::discover(dated.scratch.root()).expect("discover");
+    scrolled(&worktree);
+    dated.commit("on top");
+    let head = worktree.head_page(5).expect("a page");
+    assert!(
+        !head.restarted,
+        "a commit straight on top restarted the walk"
+    );
+
+    dated.merge("merged side", &["side"]);
+    let head = worktree.head_page(5).expect("a page");
+    assert!(
+        head.restarted,
+        "a merge on top kept a walk that skips `side work`"
+    );
+    let mut read: Vec<String> = head
+        .page
+        .commits
+        .iter()
+        .map(|c| c.subject.clone())
+        .collect();
+    let mut after = head.page.commits.last().map(|c| c.id);
+    while let Some(from) = after {
+        let page = worktree.commits_from(Some(from), 5).expect("a page");
+        read.extend(page.commits.iter().map(|c| c.subject.clone()));
+        after = page.commits.last().filter(|_| page.more).map(|c| c.id);
+    }
+    assert_eq!(
+        read,
+        logged(&dated.scratch),
+        "the list after a merge on top is not `git log`"
+    );
+}
+
+/// A dropped walk starts again from HEAD on the next page.
+#[test]
+fn history_drop_restarts() {
+    let dated = Dated::new("history-drop", false);
+    for nth in 0..30 {
+        dated.commit(&format!("step {nth}"));
+    }
+    let worktree = Worktree::discover(dated.scratch.root()).expect("discover");
+    scrolled(&worktree);
+    assert!(
+        !worktree.head_page(5).expect("a page").restarted,
+        "an unmoved HEAD restarted the walk"
+    );
+    worktree.drop_history();
+    let head = worktree.head_page(5).expect("a page");
+    assert!(head.restarted, "a dropped walk was still resumed");
+    assert_eq!(
+        head.page.commits.first().map(|c| c.subject.as_str()),
+        Some("step 29")
+    );
+}

@@ -125,11 +125,16 @@ impl Places {
                 false
             }
             None => {
-                self.commits = page.commits;
-                self.more = page.more;
+                self.restart(page);
                 true
             }
         }
+    }
+
+    /// Take `page` as the whole list, dropping the rows later pages added.
+    pub fn restart(&mut self, page: vigia_core::Page) {
+        self.commits = page.commits;
+        self.more = page.more;
     }
 
     /// Take `page` onto the end of what is already walked.

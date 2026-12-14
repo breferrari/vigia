@@ -1923,6 +1923,13 @@ impl Shell {
             // looking at.
             *aside = None;
             self.places_stale = false;
+            // The walk goes too, and the list reopens at the top.
+            if !self.app.places().commits.is_empty() {
+                worktree.drop_history();
+                let mut places = self.app.places().clone();
+                places.restart(vigia_core::Page::default());
+                self.app.set_places(places);
+            }
             return;
         }
         // One gate and not two: deriving *never walked* from the collection's emptiness
@@ -1933,9 +1940,14 @@ impl Shell {
         let mut places = self.app.places().clone();
         // Re-anchored rather than only filled: a checkout moves HEAD, and a list walked
         // from one branch would name its commits for the life of the process.
-        match worktree.commits_from(None, self.positions_page()) {
-            Ok(page) => {
-                if places.re_anchor(page) {
+        match worktree.head_page(self.positions_page()) {
+            Ok(head) => {
+                let page = head.page;
+                // Rows from later pages would resume a walk that is gone.
+                if head.restarted {
+                    places.restart(page);
+                    self.app.owe_caret();
+                } else if places.re_anchor(page) {
                     self.app.owe_caret();
                 }
             }
@@ -3568,6 +3580,10 @@ mod tests {
             "if !std::mem::take(&mut self.places_stale) {",
             // Re-anchored, or a checkout leaves every commit row on the old branch.
             "if places.re_anchor(page)",
+            // Started again, or a merge on top leaves rows a resume would skip past.
+            "if head.restarted {",
+            // Closed, the walk and its rows go, and the list reopens at the top.
+            "worktree.drop_history();",
         ] {
             assert!(
                 refresh.contains(rule),

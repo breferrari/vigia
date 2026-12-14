@@ -1779,6 +1779,32 @@ impl Worktree {
     ///
     /// HEAD is unborn, or the walk fails, which is [`Error::History`].
     pub fn commits_from(&self, after: Option<gix::ObjectId>, want: usize) -> Result<Page> {
+        self.paged(after, want).map(|(page, _)| page)
+    }
+
+    /// The first `want` commits from HEAD, and whether the kept walk started again
+    /// with them.
+    ///
+    /// It starts again unless HEAD is where the walk began or within a page of
+    /// commits straight on top of it. A list holding later pages then holds another
+    /// walk's rows, and resuming from them would skip what the new HEAD reaches.
+    ///
+    /// # Errors
+    ///
+    /// As [`Worktree::commits_from`].
+    pub fn head_page(&self, want: usize) -> Result<HeadPage> {
+        self.paged(None, want)
+            .map(|(page, restarted)| HeadPage { page, restarted })
+    }
+
+    /// Drop the walk [`Worktree::commits_from`] keeps, and the memory it holds.
+    pub fn drop_history(&self) {
+        *self.history.borrow_mut() = None;
+    }
+
+    /// [`Worktree::commits_from`], and whether a page from HEAD replaced the kept
+    /// walk.
+    fn paged(&self, after: Option<gix::ObjectId>, want: usize) -> Result<(Page, bool)> {
         let repo = self.repo();
         let mut kept = self.history.borrow_mut();
         let mut page = Page::default();
@@ -1811,7 +1837,7 @@ impl Worktree {
         }
         // Resumed only when a walk is kept, so one of the two is there.
         let Some(walk) = fresh.as_mut().or(kept.as_mut()) else {
-            return Ok(page);
+            return Ok((page, false));
         };
         while page.commits.len() < want {
             let Some(next) = walk.next(&repo) else {
@@ -1827,6 +1853,7 @@ impl Worktree {
             });
         }
         page.more = walk.more();
+        let mut restarted = false;
         if let Some(fresh) = fresh {
             let on_top = after.is_none()
                 && kept
@@ -1834,10 +1861,13 @@ impl Worktree {
                     .is_some_and(|walk| git::straight_to(&repo, fresh.tip, walk.tip, want.max(1)));
             match kept.as_mut() {
                 Some(walk) if on_top => walk.tip = fresh.tip,
-                _ => *kept = Some(fresh),
+                _ => {
+                    restarted = after.is_none();
+                    *kept = Some(fresh);
+                }
             }
         }
-        Ok(page)
+        Ok((page, restarted))
     }
 
     /// The run this standing names, which for `Current` is the pane's own walk.
@@ -2752,6 +2782,17 @@ pub struct Page {
     /// walk is lazy and becomes the whole history the moment anything drains the
     /// iterator first, which is the one way this starts costing what I4 forbids.
     pub visited: usize,
+}
+
+/// A first page from HEAD, from [`Worktree::head_page`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HeadPage {
+    /// The page.
+    pub page: Page,
+    /// Whether the walk started again from HEAD, so rows held from later pages
+    /// belong to a walk that is gone.
+    pub restarted: bool,
 }
 
 /// Iterator over one comparison's changes, less the ones the reader hid.
