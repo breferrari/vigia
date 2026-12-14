@@ -1938,6 +1938,36 @@ fn unlistable_ignored() {
     );
 }
 
+/// A folder whose name the filesystem holds decomposed matches an ignore rule
+/// written composed, as git matches it with `core.precomposeUnicode` set.
+#[cfg(unix)]
+#[test]
+fn unlistable_decomposed() {
+    let scratch = Scratch::new("frame-unlistable-decomposed");
+    scratch.git(&["config", "core.precomposeUnicode", "true"]);
+    scratch.write(".gitignore", "caf\u{e9}/\n");
+    scratch.write("top.rs", "one\n");
+    scratch.commit_all("one");
+    scratch.write("cafe\u{301}/locked/a.o", "x\n");
+    scratch.write("zz/new.rs", "one\n");
+    let Some(_locked) = Locked::new(
+        scratch.root(),
+        &["cafe\u{301}/locked".as_ref(), "zz".as_ref()],
+    ) else {
+        eprintln!("unlistable_decomposed: skipped, a folder with no access is still readable");
+        return;
+    };
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    worktree.retry_untracked();
+    frame.advance().expect("advance");
+    assert_eq!(
+        *worktree.unreadable(),
+        ["zz"],
+        "the search named a folder git ignores under its composed name"
+    );
+}
+
 /// A folder that cannot be entered and one that cannot be listed are both
 /// named, and stay named while nothing moves.
 #[cfg(unix)]
