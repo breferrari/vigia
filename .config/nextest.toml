@@ -11,6 +11,8 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 # a gate about nothing.
 [profile.ci]
 fail-fast = false
+# `.github/scripts/hang-dump.ps1` prints a Windows test's stacks at 100 s, so
+# this kill must stay later than that.
 slow-timeout = { period = "30s", terminate-after = 4 }
 
 # For mutation runs, where a hang is the kill: 90s, 1.5x the slowest test, so a

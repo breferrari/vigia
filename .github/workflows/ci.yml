@@ -118,17 +118,10 @@ jobs:
       - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
         with:
           tool: nextest
+      # On Windows, through a script that prints the stacks of a test that
+      # outlives 100 s, since nextest's timeout there leaves no trace.
       - name: test
-        if: runner.os != 'Windows'
-        run: cargo nextest run --workspace --profile ci
-        env:
-          VIGIA_BUDGET_SLACK: "3"
-      # The same run, with the stacks of a test that outlives 100 s printed
-      # before nextest's timeout kills it, which on Windows leaves no trace.
-      - name: test
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: .github/scripts/hang-dump.ps1 --workspace --profile ci
+        run: ${{ runner.os == 'Windows' && '.github/scripts/hang-dump.ps1' || 'cargo nextest run' }} --workspace --profile ci
         env:
           VIGIA_BUDGET_SLACK: "3"
       # The workspace builds hayro-syntax with `unsafe`, through hayro-interpret,
