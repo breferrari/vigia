@@ -887,34 +887,42 @@ fn rule_folder_left_out() {
 #[test]
 fn root_rule_kept() {
     use std::os::unix::fs::PermissionsExt;
-    let scratch = Scratch::new("core-root-rule");
-    scratch.write("top.txt", "two\n");
-    scratch.commit_all("initial");
-    scratch.write("top.txt", "two, longer\n");
-    scratch.write("new.txt", "new\n");
-    scratch.write(".gitignore", "*.log\n");
-    let locked = Unreadable(vec![scratch.root().join(".gitignore")]);
-    std::fs::set_permissions(&locked.0[0], std::fs::Permissions::from_mode(0o000)).expect("chmod");
-    if std::fs::read(&locked.0[0]).is_ok() {
-        eprintln!("skipped: the file is still readable, as it is for root");
-        return;
+    for rule in [".gitignore", ".gitattributes"] {
+        let scratch = Scratch::new("core-root-rule");
+        scratch.write("top.txt", "two\n");
+        scratch.write("sub/a.txt", "one\n");
+        scratch.commit_all("initial");
+        scratch.write("top.txt", "two, longer\n");
+        scratch.write("sub/a.txt", "one\n");
+        scratch.write("new.txt", "new\n");
+        scratch.write(rule, "*.log\n");
+        let locked = Unreadable(vec![scratch.root().join(rule)]);
+        std::fs::set_permissions(&locked.0[0], std::fs::Permissions::from_mode(0o000))
+            .expect("chmod");
+        if std::fs::read(&locked.0[0]).is_ok() {
+            eprintln!("skipped: the file is still readable, as it is for root");
+            return;
+        }
+        let worktree = scratch.worktree();
+        let mut frame = worktree.frame();
+        let walked = frame.advance();
+        if rule == ".gitignore" {
+            walked.expect("the tracked change still lists");
+            assert!(
+                frame.files().iter().any(|c| c.path == "top.txt"),
+                "the tracked change is not listed"
+            );
+        }
+        assert_eq!(
+            worktree.unreadable_rules().to_vec(),
+            [rule],
+            "{rule}: the file is not named"
+        );
+        assert!(
+            worktree.rules_left_out().is_empty(),
+            "{rule}: the whole tree was left out"
+        );
     }
-    let worktree = scratch.worktree();
-    let mut frame = worktree.frame();
-    frame.advance().expect("the tracked change still lists");
-    assert!(
-        frame.files().iter().any(|c| c.path == "top.txt"),
-        "the tracked change is not listed"
-    );
-    assert_eq!(
-        worktree.unreadable_rules().to_vec(),
-        [".gitignore"],
-        "the file is not named"
-    );
-    assert!(
-        worktree.rules_left_out().is_empty(),
-        "the whole tree was left out"
-    );
 }
 
 /// Once the file can be read, the next moved entry lists its folder again,
