@@ -81,7 +81,7 @@ pub const PICTURES: [&str; 5] = ["auto", "kitty", "sixel", "iterm2", "halfblocks
 pub const UPDATE: [&str; 2] = ["auto", "off"];
 
 impl Config {
-    /// Set `key`, which [`parse`] has already checked is one of [`KEYS`].
+    /// Set `key`, one of [`KEYS`]; any other key sets nothing.
     fn set(&mut self, key: &str, on: bool) {
         match key {
             "follow" => self.follow = on,
@@ -116,6 +116,14 @@ pub enum ConfigError {
         /// What the filesystem said.
         why: String,
     },
+    /// A key this file does not have.
+    #[deprecated(since = "1.3.1", note = "never returned: an unknown key is skipped")]
+    UnknownKey {
+        /// 1-based, as a reader's editor counts.
+        line: usize,
+        /// What they wrote.
+        key: String,
+    },
     /// A `hide` value that is not a regular expression.
     BadPattern {
         /// 1-based.
@@ -123,6 +131,34 @@ pub enum ConfigError {
         /// The engine's own words, with no sentence around them: the message
         /// below is the sentence.
         why: String,
+    },
+    /// A valued key given a word it does not take.
+    #[deprecated(
+        since = "1.3.1",
+        note = "never returned: an unknown value keeps the default"
+    )]
+    UnknownChoice {
+        /// 1-based.
+        line: usize,
+        /// The key.
+        key: String,
+        /// What they wrote.
+        value: String,
+        /// The words it takes.
+        choices: &'static [&'static str],
+    },
+    /// A value that is neither `on` nor `off`.
+    #[deprecated(
+        since = "1.3.1",
+        note = "never returned: an unknown value keeps the default"
+    )]
+    UnknownValue {
+        /// 1-based.
+        line: usize,
+        /// The key it was given to, so the message can name both.
+        key: String,
+        /// What they wrote.
+        value: String,
     },
     /// A key with nothing after its `=`, or nothing but a comment.
     MissingValue {
@@ -147,6 +183,8 @@ pub enum ConfigError {
     },
 }
 
+// The deprecated variants still have to print.
+#[allow(deprecated)]
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -154,9 +192,33 @@ impl fmt::Display for ConfigError {
             // The footer cuts a notice's tail and a path is the long half, so at I6's
             // forty columns the reason is what a refused write has to say first.
             Self::Unwritable { path, why } => write!(f, "{why}: {}", path.display()),
+            Self::UnknownKey { line, key } => write!(
+                f,
+                "line {line}: {key:?} is not a view setting. There are {}: {}",
+                KEYS.len() + VALUES.len(),
+                KEYS.iter()
+                    .chain(VALUES.iter())
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
             Self::BadPattern { line, why } => {
                 write!(f, "line {line}: hide is not a pattern: {why}")
             }
+            Self::UnknownChoice {
+                line,
+                key,
+                value,
+                choices,
+            } => write!(
+                f,
+                "line {line}: {key} is {value:?}, which is not one of {}",
+                choices.join(", ")
+            ),
+            Self::UnknownValue { line, key, value } => write!(
+                f,
+                "line {line}: {key} is {value:?}, which is neither `on` nor `off`"
+            ),
             Self::MissingValue { line } => write!(
                 f,
                 "line {line}: this key has nothing after its `=`. Write `on` or `off`"
@@ -212,7 +274,7 @@ fn value_of(after: &str) -> &str {
 ///
 /// A byte order mark is stripped. U+FEFF is `Cf` rather than `White_Space`, so it
 /// survives every trim and lands inside the first key, and a file saved by Notepad
-/// would otherwise stop the shell with an error naming an invisible byte.
+/// would otherwise lose its first setting without a word.
 ///
 /// # Errors
 ///
@@ -241,14 +303,11 @@ pub fn parse(source: &str) -> Result<Config, ConfigError> {
             });
         };
         let key = key.trim();
-        // Skipped, not refused: a newer version's key must not stop this one starting.
         if !KEYS.contains(&key) && !VALUES.contains(&key) {
             continue;
         }
 
-        // And a repeat is judged before the value too, so `rail = on` followed
-        // by `rail = yes` reports the repeat rather than the typo: the repeat is
-        // the reason the line should not be there at all.
+        // Before the value, so a repeat is refused even when its value is empty.
         if let Some((_, first)) = seen.iter().find(|(name, _)| name == key) {
             return Err(ConfigError::RepeatedKey {
                 line,
@@ -295,10 +354,12 @@ fn assign(config: &mut Config, key: &str, value: &str, line: usize) -> Result<()
         return Ok(());
     }
 
-    match value {
-        "on" => config.set(key, true),
-        "off" => config.set(key, false),
-        _ => {}
+    if let Some(on) = match value {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    } {
+        config.set(key, on);
     }
     Ok(())
 }

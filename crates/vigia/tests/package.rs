@@ -2335,11 +2335,9 @@ fn the_spec_names_every_key_the_config_file_accepts() {
 
 /// The config doc's block is a config file, and it teaches every key.
 ///
-/// The block is handed to the parser rather than scanned, which is the whole
-/// strength of this gate: a scan of a documented example is a scan of prose
-/// unless it parses, and the parser refuses an unknown key, so a block teaching
-/// a key the binary does not have fails here without a second list to keep.
-/// Only the other direction, a key the block never names, needs reading.
+/// The block is handed to the parser rather than scanned: a scan of a documented
+/// example is a scan of prose unless it parses. The parser skips an unknown key,
+/// so each key the block names is also checked against the two lists.
 #[test]
 fn the_config_doc_teaches_a_config_file_that_parses_and_names_every_key() {
     let readme = repo_file("docs/CONFIG.md");
@@ -2359,6 +2357,18 @@ fn the_config_doc_teaches_a_config_file_that_parses_and_names_every_key() {
         vigia::Config::default(),
         "README.md's config block parses to the pane a reader already has, so no \
          line of it was read as a setting:\n{block}"
+    );
+
+    let unknown: Vec<&str> = block
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .filter_map(|line| line.split_once('='))
+        .map(|(named, _)| named.trim())
+        .filter(|key| !vigia::config::KEYS.contains(key) && !vigia::config::VALUES.contains(key))
+        .collect();
+    assert!(
+        unknown.is_empty(),
+        "docs/CONFIG.md teaches {unknown:?}, which the binary skips:\n{block}"
     );
 
     let missing: Vec<&str> = vigia::config::KEYS

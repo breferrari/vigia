@@ -207,7 +207,7 @@ use vigia_core::Standing;
 
 /// The file as 1.3.0 saves it once Protocol and Update check have been touched.
 const NEWER_FILE: &str = "follow = on
-rail = off
+rail = on
 single = off
 overview = off
 staged = off
@@ -226,10 +226,15 @@ fn unknown_key_skipped() {
     let read = config::parse(NEWER_FILE).expect("a newer version's key refused the file");
     assert_eq!(
         read,
-        Config::default(),
+        Config {
+            rail: true,
+            ..Config::default()
+        },
         "the keys this version knows were not read"
     );
-    let read = config::parse("rail = on\nsidebar = on\n").expect("an unknown key refused");
+    // Twice is no repeat: only a key this version reads can be set twice.
+    let read = config::parse("persist = on\nrail = on\npersist = maybe\n")
+        .expect("an unknown key refused");
     assert!(read.rail, "the line after an unknown key was not read");
 }
 
@@ -281,7 +286,7 @@ fn a_missing_separator_and_a_missing_value_each_name_their_line() {
     // A comment is not a value, which is the case a token-wise strip gets
     // right and a line-wise one does not: cutting at the first `#` would leave an
     // empty value that reports the same way, but accepting the `#` as the value
-    // would report an unknown value naming a character rather than a missing one.
+    // would skip the line as an unknown value rather than report a missing one.
     assert_eq!(
         config::parse("rail = # oops\n").expect_err("only a comment after `=`"),
         ConfigError::MissingValue { line: 1 }
@@ -313,6 +318,7 @@ fn the_same_key_twice_is_refused_rather_than_last_wins() {
 /// Every variant is named, so a new one fails to compile until it is listed here.
 /// Listing it does not add a sample to the list below; that has to be done by hand.
 #[test]
+#[allow(deprecated)]
 fn config_error_spacing() {
     let path = std::path::PathBuf::from("/tmp/config");
     let errors = [
@@ -324,10 +330,19 @@ fn config_error_spacing() {
             path,
             why: "permission denied".to_owned(),
         },
+        ConfigError::UnknownKey {
+            line: 12,
+            key: "foo".to_owned(),
+        },
         // A real engine error spans lines on purpose, so the sample is one line.
         ConfigError::BadPattern {
             line: 12,
             why: "unclosed group".to_owned(),
+        },
+        ConfigError::UnknownValue {
+            line: 12,
+            key: "rail".to_owned(),
+            value: "maybe".to_owned(),
         },
         ConfigError::MissingValue { line: 12 },
         ConfigError::MissingSeparator {
@@ -344,7 +359,10 @@ fn config_error_spacing() {
         let msg = match err {
             ConfigError::Unwritable { .. }
             | ConfigError::Unreadable { .. }
+            | ConfigError::UnknownKey { .. }
             | ConfigError::BadPattern { .. }
+            | ConfigError::UnknownValue { .. }
+            | ConfigError::UnknownChoice { .. }
             | ConfigError::MissingValue { .. }
             | ConfigError::MissingSeparator { .. }
             | ConfigError::RepeatedKey { .. } => err.to_string(),
@@ -1328,18 +1346,6 @@ fn a_save_through_a_link_with_nothing_behind_it_makes_what_it_names() {
 }
 
 #[test]
-fn persist_line_ignored() {
-    // A file with `persist` lines opens, whatever they say.
-    assert_eq!(
-        config::parse("persist = on\nrail = on\npersist = maybe\n").expect("it parses"),
-        Config {
-            rail: true,
-            ..Config::default()
-        }
-    );
-}
-
-#[test]
 fn pictures_and_update_keys() {
     let read = config::parse("pictures = halfblocks\nupdate = off\n").expect("it parses");
     assert_eq!(config::PICTURES[read.pictures], "halfblocks");
@@ -1451,7 +1457,7 @@ fn reload_mid_save() {
     let (_home, path) = reread_file("reload-mid-save", "rail = off\n");
     let mut file = config::Watched::new(config::load(&path).expect("parses"));
     let start = std::time::Instant::now();
-    // Cut inside the key: cut inside the value, it reads as a word this version lacks.
+    // Cut inside the key. A cut inside the value reads as an unknown word, which is valid.
     std::fs::write(&path, "rai").expect("half a save");
     assert_eq!(file.read(&path, start), config::Reread::Quiet);
     assert_eq!(file.due(), Some(start + config::REREAD));
