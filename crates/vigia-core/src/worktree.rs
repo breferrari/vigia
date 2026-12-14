@@ -89,6 +89,8 @@ pub struct Worktree {
     read_dir_errors: Cell<u32>,
     listing_searches: Cell<u64>,
     listing_cap: Cell<usize>,
+    /// The position list's walk, kept so the next page carries on from its queue.
+    history: RefCell<Option<git::History>>,
     /// LFS files compared with their local object.
     lfs_compares: Cell<u64>,
     /// Stored blobs read to learn whether they are LFS pointers.
@@ -291,6 +293,7 @@ impl Worktree {
             read_dir_errors: Cell::new(0),
             listing_searches: Cell::new(0),
             listing_cap: Cell::new(LISTING_SEARCH),
+            history: RefCell::new(None),
             lfs_compares: Cell::new(0),
             lfs_blob_reads: Cell::new(0),
             lfs_verdicts: RefCell::new(HashMap::new()),
@@ -1901,67 +1904,118 @@ impl Worktree {
         out
     }
 
-    /// `want` commits, newest first, from HEAD or from the one after `after`.
+    /// `want` commits in `git log`'s order, from HEAD or from the one after
+    /// `after`.
     ///
-    /// Resumed by id rather than by keeping the iterator. A `gix` walk borrows the
-    /// repository, so one held between frames would have to live beside the
-    /// `Worktree` it borrows; walking again from the last commit handed out costs a
-    /// page, because the history behind a tip is the same history whenever it is
-    /// asked for.
+    /// The walk is kept between pages, so a page that resumes the last one costs a
+    /// page. A first page leaves it in place while HEAD is where it started, or
+    /// fewer than a page of commits straight on top of it: the list asks for one on every
+    /// write, and a reader deep in the history would otherwise pay for the whole walk
+    /// back on the next page. Any other `after` walks again from HEAD up to it, or,
+    /// once the walk is older than `after`, from `after` itself.
     ///
     /// # Errors
     ///
     /// HEAD is unborn, or the walk fails, which is [`Error::History`].
     pub fn commits_from(&self, after: Option<gix::ObjectId>, want: usize) -> Result<Page> {
-        let repo = self.repo();
-        let tip = match after {
-            Some(id) => id,
-            None => repo
-                .head_id()
-                .map_err(|e| Error::History(Box::new(e)))?
-                .detach(),
-        };
-        let walk = repo
-            .rev_walk([tip])
-            .all()
-            .map_err(|e| Error::History(Box::new(e)))?;
-        // The tip a resumed page starts from was handed out by the page before it.
-        let skip = usize::from(after.is_some());
-        let mut page = Page::default();
-        // Counted at the walk rather than in the loop, which is the whole of what makes
-        // the number mean anything: a loop over a drained iterator still runs `want`
-        // times, so a counter inside the body cannot tell a page from a drain.
-        let mut visited = 0usize;
-        for info in walk.skip(skip).inspect(|_| visited += 1).take(want) {
-            let info = info.map_err(|e| Error::History(Box::new(e)))?;
-            // Read off the last commit walked rather than by stepping one further:
-            // a commit with a parent is a history with more in it, and the walk's
-            // own traversal has already filled this in.
-            page.more = info.parent_ids.iter().next().is_some();
-            page.commits.push(Self::landmark(&info)?);
-        }
-        page.visited = visited;
-        Ok(page)
+        self.paged(after, want).map(|(page, _)| page)
     }
 
-    /// What a row draws of one commit the walk handed back.
-    fn landmark(info: &gix::revision::walk::Info<'_>) -> Result<Landmark> {
-        let commit = info.object().map_err(|e| Error::History(Box::new(e)))?;
-        let subject = commit
-            .message()
-            .map_err(|e| Error::History(e.into()))?
-            .summary()
-            .to_string();
-        let when = commit
-            .time()
-            .map_err(|e| Error::History(Box::new(e)))?
-            .seconds;
-        Ok(Landmark {
-            id: info.id,
-            named: info.id.to_hex_with_len(SHORT_ID).to_string(),
-            subject,
-            when,
-        })
+    /// The first `want` commits from HEAD, and whether the kept walk started again
+    /// with them.
+    ///
+    /// It starts again unless HEAD is where the walk began or fewer than a page of
+    /// commits straight on top of it. A list holding later pages then holds another
+    /// walk's rows, and resuming from them would skip what the new HEAD reaches.
+    ///
+    /// # Errors
+    ///
+    /// As [`Worktree::commits_from`].
+    pub fn head_page(&self, want: usize) -> Result<HeadPage> {
+        self.paged(None, want)
+            .map(|(page, restarted)| HeadPage { page, restarted })
+    }
+
+    /// Drop the walk [`Worktree::commits_from`] keeps, and the memory it holds.
+    pub fn drop_history(&self) {
+        *self.history.borrow_mut() = None;
+    }
+
+    /// [`Worktree::commits_from`], and whether a page from HEAD replaced the kept
+    /// walk.
+    fn paged(&self, after: Option<gix::ObjectId>, want: usize) -> Result<(Page, bool)> {
+        let paged = self.walk_page(after, want);
+        // A page that failed part way leaves the walk past rows nobody was given.
+        if paged.is_err() {
+            self.drop_history();
+        }
+        paged
+    }
+
+    fn walk_page(&self, after: Option<gix::ObjectId>, want: usize) -> Result<(Page, bool)> {
+        let repo = self.repo();
+        let mut kept = self.history.borrow_mut();
+        let mut page = Page::default();
+        let resumed = after.is_some() && kept.as_ref().is_some_and(|walk| walk.last == after);
+        let mut fresh = None;
+        if !resumed {
+            let head = repo
+                .head_id()
+                .map_err(|e| Error::History(Box::new(e)))?
+                .detach();
+            let mut walk = git::History::from(&repo, head).map_err(Error::History)?;
+            if let Some(after) = after {
+                // Past `after`'s time, HEAD's walk cannot reach it: commits come
+                // newest first.
+                let at = git::History::time_of(&repo, after).map_err(Error::History)?;
+                while walk.last != Some(after) && walk.next_time().is_some_and(|time| time >= at) {
+                    let Some(next) = walk.next(&repo) else {
+                        break;
+                    };
+                    next.map_err(Error::History)?;
+                    page.visited += 1;
+                }
+                if walk.last != Some(after) {
+                    walk = git::History::from(&repo, after).map_err(Error::History)?;
+                    walk.next(&repo).transpose().map_err(Error::History)?;
+                    page.visited += 1;
+                }
+            }
+            fresh = Some(walk);
+        }
+        // Resumed only when a walk is kept, so one of the two is there.
+        let Some(walk) = fresh.as_mut().or(kept.as_mut()) else {
+            return Ok((page, false));
+        };
+        while page.commits.len() < want {
+            let Some(next) = walk.next(&repo) else {
+                break;
+            };
+            let walked = next.map_err(Error::History)?;
+            page.visited += 1;
+            page.commits.push(Landmark {
+                id: walked.id,
+                named: walked.id.to_hex_with_len(SHORT_ID).to_string(),
+                subject: walked.subject,
+                when: walked.time,
+            });
+        }
+        page.more = walk.more();
+        let mut restarted = false;
+        if let Some(fresh) = fresh {
+            let on_top = after.is_none()
+                && kept.as_ref().is_some_and(|walk| {
+                    git::straight_to(&repo, fresh.tip, walk.tip, want.saturating_sub(1))
+                });
+            match kept.as_mut() {
+                Some(walk) if on_top => walk.tip = fresh.tip,
+                _ => {
+                    restarted = after.is_none();
+                    *kept = Some(fresh);
+                }
+            }
+        }
+        Ok((page, restarted))
     }
 
     /// The run this standing names, which for `Current` is the pane's own walk.
@@ -2876,6 +2930,17 @@ pub struct Page {
     /// walk is lazy and becomes the whole history the moment anything drains the
     /// iterator first, which is the one way this starts costing what I4 forbids.
     pub visited: usize,
+}
+
+/// A first page from HEAD, from [`Worktree::head_page`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HeadPage {
+    /// The page.
+    pub page: Page,
+    /// Whether the walk started again from HEAD, so rows held from later pages
+    /// belong to a walk that is gone.
+    pub restarted: bool,
 }
 
 /// Iterator over one comparison's changes, less the ones the reader hid.
