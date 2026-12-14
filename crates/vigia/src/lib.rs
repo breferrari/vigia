@@ -1658,11 +1658,11 @@ impl Shell {
             self.noting = None;
         }
         let opened = self.app.positions_open();
-        let menued = self.app.menu_open();
+        let menu_was_open = self.app.menu_open();
         let stood = frame.standing().clone();
         let carried = self.app.apply(action, frame, height)?;
         self.stand(frame, worktree);
-        if !menued && self.app.menu_open() {
+        if !menu_was_open && self.app.menu_open() {
             self.count_unused();
         }
         // Owed where the list opened or the pane moved and on no other keystroke: the
@@ -2056,16 +2056,15 @@ impl Shell {
     }
 
     /// Count the lines of the reader's file this version does not use, for the
-    /// cleanup row. A file that is missing, will not read or does not parse has
-    /// none, since the cleanup would refuse it.
+    /// cleanup row. A file that is missing or will not read has none.
     fn count_unused(&mut self) {
-        let unused = self
+        let source = self
             .config_path
             .as_ref()
             .and_then(|path| std::fs::read_to_string(path).ok())
-            .filter(|source| config::parse(source).is_ok())
-            .map_or(0, |source| config::unused(&source));
-        self.app.set_unused(unused);
+            .unwrap_or_default();
+        self.app
+            .set_unused(config::unused_in(&source).map_err(|why| why.to_string()));
     }
 
     /// Remove the lines of the reader's file this version does not use, and say
@@ -2083,7 +2082,7 @@ impl Shell {
                     format!("removed {} from config", menu::lines(removed))
                 };
                 self.say(said, Voice::Said, Instant::now());
-                self.app.set_unused(0);
+                self.app.set_unused(Ok(0));
             }
             Err(alert) => {
                 if let Some(alert) = alert {
@@ -2191,6 +2190,10 @@ impl Shell {
             config::Reread::Quiet => {}
             config::Reread::Alert(alert) => self.app.warn(alert),
             config::Reread::Adopt { to, keys } => self.adopt_file(&to, &keys, frame),
+        }
+        // An edit that adds or removes an unused line changes no setting.
+        if self.app.menu_open() {
+            self.count_unused();
         }
     }
 

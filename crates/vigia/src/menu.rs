@@ -139,8 +139,9 @@ pub struct Settings {
     pub updates: bool,
     /// Whether `VIGIA_UPDATE` holds it.
     pub updates_env: bool,
-    /// Lines of the config file this version does not use.
-    pub unused: usize,
+    /// Lines of the config file this version does not use, or `None` when the
+    /// file does not parse.
+    pub unused: Option<usize>,
 }
 
 /// The box's width in columns, on a pane wide enough.
@@ -259,7 +260,9 @@ impl Row {
             Self::Toggle(Setting::Notes) => "Show the notes pinned to lines.",
             Self::Protocol => "Which image protocol draws pictures.",
             Self::Updates => "Look for a new release now and at launch.",
-            Self::Cleanup if settings.unused == 0 => "Nothing to remove: every line is in use.",
+            Self::Cleanup if matches!(settings.unused, Some(0)) => {
+                "Nothing to remove: every line is in use."
+            }
             Self::Cleanup => "Remove lines this version does not use: newer keys and typos.",
             Self::Reset => "Put every setting back as shipped.",
         }
@@ -284,15 +287,11 @@ impl Row {
                 settings.updates,
                 settings.updates_env,
             )),
-            Self::Cleanup => Some((
-                if settings.unused == 0 {
-                    "none".into()
-                } else {
-                    lines(settings.unused)
-                },
-                settings.unused > 0,
-                false,
-            )),
+            Self::Cleanup => Some(match settings.unused {
+                None => ("".into(), false, false),
+                Some(0) => ("none".into(), false, false),
+                Some(count) => (lines(count), true, false),
+            }),
             Self::Reset => None,
         }
     }
@@ -310,12 +309,29 @@ pub struct Caret {
 }
 
 /// The menu as one frame draws it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Menu {
     /// Where the reader is inside it.
     pub caret: Caret,
     /// What the rows say.
     pub settings: Settings,
+    /// Why the config file does not parse, which the cleanup row says in place
+    /// of its description.
+    pub refused: Option<String>,
+}
+
+impl Menu {
+    /// The description line under the menu while the caret is on `row`.
+    #[must_use]
+    pub fn describe(&self, row: Row) -> Cow<'_, str> {
+        match (&self.refused, row) {
+            // An error can span lines, as the regex engine's does.
+            (Some(why), Row::Cleanup) => {
+                why.split_whitespace().collect::<Vec<_>>().join(" ").into()
+            }
+            _ => row.describe(self.settings).into(),
+        }
+    }
 }
 
 impl Caret {

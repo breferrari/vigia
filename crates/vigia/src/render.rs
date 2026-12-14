@@ -2138,6 +2138,7 @@ pub fn body_layout(area: Rect, chrome: &Chrome, files: usize, list_rows: usize) 
     // allocates the counter, which a closed menu would pay for on every frame.
     body.menu_rows = chrome
         .menu
+        .as_ref()
         .map(|menu| menu_rows_of(area, footer, margins_of(area.width), menu));
     // And the same for the list, whose row count is its own: the menu's is the
     // length of a constant table, and this one is however much history the reader
@@ -2223,7 +2224,7 @@ pub fn regions(area: Rect, chrome: &Chrome, view: &View) -> Regions {
             .and_then(|page| sheet_plan(area, footer.height(), margins_of(area.width), page))
             .map(|plan| plan.target()),
         // From the plan the painter draws, for the line above's reason.
-        menu: chrome.menu.and_then(|menu| {
+        menu: chrome.menu.as_ref().and_then(|menu| {
             menu_plan(area, footer.height(), margins_of(area.width), menu)
                 .map(|plan| plan.target(menu.caret.tab))
         }),
@@ -2369,6 +2370,7 @@ pub fn render(
         .and_then(|page| sheet_plan(area, footer.height(), margins, page));
     let drawn_menu = chrome
         .menu
+        .as_ref()
         .and_then(|menu| menu_plan(area, footer.height(), margins, menu).map(|plan| (plan, menu)));
     let drawn_list = chrome.positions.as_ref().and_then(|list| {
         positions_drawn(area, footer.height(), margins, list, chrome.reading)
@@ -2466,7 +2468,7 @@ pub fn render(
         painter.positions(&plan, list, chrome.reading, chrome.now);
     }
     if let Some((plan, menu)) = drawn_menu {
-        painter.menu(&plan, &menu);
+        painter.menu(&plan, menu);
     }
     if let Some(plan) = sheet {
         painter.sheet(&plan);
@@ -3179,7 +3181,7 @@ const MENU_FIXED: usize = 3;
 /// [`menu::BOX_WIDTH`] by [`menu::BOX_HEIGHT`], clamped to the pane. A short pane
 /// gives up the description first, then the blank rows (empty slots, then the
 /// air), and only then do the rows scroll under the pinned strip and edge.
-fn menu_plan(area: Rect, footer_rows: u16, margins: (u16, u16), menu: Menu) -> Option<MenuPlan> {
+fn menu_plan(area: Rect, footer_rows: u16, margins: (u16, u16), menu: &Menu) -> Option<MenuPlan> {
     let body = usize::from(area.height.saturating_sub(1 + footer_rows));
     let room = usize::from(area.width.saturating_sub(margins.0 + margins.1));
     if room < MENU_FLOOR {
@@ -3435,7 +3437,7 @@ fn spelled_age(when: i64, now: i64) -> String {
 /// The value cell of the row the caret is on, for its receipt to run over.
 #[must_use]
 pub fn menu_cell(area: Rect, chrome: &Chrome, files: usize) -> Option<Rect> {
-    let menu = chrome.menu?;
+    let menu = chrome.menu.as_ref()?;
     let row = menu::rows(menu.caret.tab).get(menu.caret.at)?;
     row.value(menu.settings)?;
     let footer = Footer::plan(area, chrome, files).height();
@@ -3446,7 +3448,7 @@ pub fn menu_cell(area: Rect, chrome: &Chrome, files: usize) -> Option<Rect> {
 
 /// How many rows the config menu's window has on this pane, and zero where it
 /// draws none.
-fn menu_rows_of(area: Rect, footer_rows: u16, margins: (u16, u16), menu: Menu) -> usize {
+fn menu_rows_of(area: Rect, footer_rows: u16, margins: (u16, u16), menu: &Menu) -> usize {
     menu_plan(area, footer_rows, margins, menu).map_or(0, |plan| plan.rows)
 }
 
@@ -4398,10 +4400,7 @@ impl Painter<'_> {
             let inset = u16::try_from(plan.inset).unwrap_or(0);
             let y = area.y + area.height - 4;
             let room = width.saturating_sub(plan.inset * 2);
-            for (line, text) in wrapped_two(row.describe(menu.settings), room)
-                .iter()
-                .enumerate()
-            {
+            for (line, text) in wrapped_two(&menu.describe(*row), room).iter().enumerate() {
                 let y = y + u16::try_from(line).unwrap_or(0);
                 self.put_marked(area.x + inset, y, text, room, frame);
             }
@@ -4525,7 +4524,7 @@ impl Painter<'_> {
             _ => self.theme.removed,
         };
         let cell = plan.value_cell(offset);
-        // Right-aligned, so a count wider than the cell takes the air before it.
+        // Right-aligned, so a count wider than the cell takes the columns before it.
         let width = u16::try_from(width_of(&word)).unwrap_or(0);
         let x = (cell.x + cell.width).saturating_sub(width);
         self.put(x, y, &word, width_of(&word), ink);

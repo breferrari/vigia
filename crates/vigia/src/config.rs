@@ -570,7 +570,9 @@ fn unused_line(raw: &str) -> bool {
         return false;
     };
     let (key, value) = (key.trim(), value_of(value));
-    if value.is_empty() {
+    let known = KEYS.contains(&key) || VALUES.contains(&key);
+    // A known key with no value fails `parse`, which refuses the whole file.
+    if known && value.is_empty() {
         return false;
     }
     match key {
@@ -588,6 +590,15 @@ fn unused_line(raw: &str) -> bool {
 pub fn unused(source: &str) -> usize {
     let source = source.strip_prefix('\u{FEFF}').unwrap_or(source);
     source.lines().filter(|raw| unused_line(raw)).count()
+}
+
+/// [`unused`], or why `source` does not parse, which the cleanup would refuse.
+///
+/// # Errors
+///
+/// The [`ConfigError`] [`parse`] gives.
+pub fn unused_in(source: &str) -> Result<usize, ConfigError> {
+    parse(source).map(|_| unused(source))
 }
 
 /// `source` without the lines this version does not use. Every other line,

@@ -172,8 +172,8 @@ pub struct App {
     /// Whether `Reset to defaults` ran since the shell last asked.
     reset: bool,
     /// Lines of the config file this version does not use, as the shell last
-    /// counted them.
-    unused: usize,
+    /// counted them, or why the file does not parse.
+    unused: std::result::Result<usize, String>,
     /// Whether `Clean up config` ran since the shell last asked.
     cleanup: bool,
     /// Whether the reader has asked for the list beside the diff. What the pane
@@ -306,7 +306,7 @@ impl Default for App {
             updates: env.2,
             held: (env.1, env.3),
             reset: false,
-            unused: 0,
+            unused: Ok(0),
             cleanup: false,
             staged_files: 0,
             sheet: None,
@@ -699,6 +699,7 @@ impl App {
             menu: self.menu.map(|caret| Menu {
                 caret,
                 settings: self.settings(),
+                refused: self.unused.as_ref().err().cloned(),
             }),
             frame: self.frames.percentile(0.99),
             memory: self.memory,
@@ -722,12 +723,12 @@ impl App {
             protocol_env: self.held.0,
             updates: self.updates,
             updates_env: self.held.1,
-            unused: self.unused,
+            unused: self.unused.as_ref().ok().copied(),
         }
     }
 
     /// Take the shell's count of the config file's unused lines.
-    pub const fn set_unused(&mut self, unused: usize) {
+    pub fn set_unused(&mut self, unused: std::result::Result<usize, String>) {
         self.unused = unused;
     }
 

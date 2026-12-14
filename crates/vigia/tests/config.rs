@@ -1607,6 +1607,7 @@ fn unused_lines_counted() {
         0
     );
     assert_eq!(config::unused(""), 0);
+    assert_eq!(config::unused("sparks =\nglow = # later\n"), 2);
 }
 
 #[test]
