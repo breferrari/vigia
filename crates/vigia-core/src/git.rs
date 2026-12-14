@@ -1,6 +1,7 @@
-//! Every call `vigia-core` makes into `gix` for opening a repository and
-//! walking its status. Each function states what this crate depends on in the
-//! call, so a `gix` upgrade is read against this file.
+//! Every call `vigia-core` makes into `gix` for opening a repository, walking
+//! its status, reading objects, and reading ignore rules and attributes. Each
+//! function, here and in [`filter`], states what this crate depends on in the
+//! call, so a `gix` upgrade is read against this module.
 
 use std::path::{Path, PathBuf};
 
@@ -13,7 +14,9 @@ use gix::status::plumbing::index_as_worktree::traits::{CompareBlobs, FastEq, Rea
 use gix::status::plumbing::index_as_worktree_with_renames::{Entry, VisitEntry};
 
 use crate::error::{Error, Result};
-use crate::filter::Filter;
+
+pub(crate) mod filter;
+use filter::Filter;
 
 /// Which status walk to take over the working tree.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -380,6 +383,136 @@ pub(crate) fn without_drivers(repo: &gix::Repository) -> Result<gix::Repository>
     }
     config.commit().map_err(Error::filter_setup)?;
     Ok(bare)
+}
+
+/// A `gix` result, its failure kept whole for the caller's own error.
+pub(crate) type Gix<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// The size of object `id`, read from its header.
+///
+/// Depends on: `find_header` reading the size without inflating the object.
+pub(crate) fn object_size(repo: &gix::Repository, id: gix::ObjectId) -> Option<u64> {
+    Some(repo.find_header(id).ok()?.size())
+}
+
+/// The bytes of blob `id`, or `None` when it is missing or not a blob.
+///
+/// Depends on: `try_into_blob` failing on another kind of object, where
+/// `into_blob` panics.
+pub(crate) fn blob_bytes(repo: &gix::Repository, id: gix::ObjectId) -> Option<Vec<u8>> {
+    Some(repo.find_object(id).ok()?.try_into_blob().ok()?.take_data())
+}
+
+/// The tree of the commit `id` names, a tag peeled to it, and its first parent.
+///
+/// Depends on: `peel_to_commit` following a tag to the commit it names, and the
+/// first of `parent_ids` being git's first parent.
+pub(crate) fn commit_tree(
+    repo: &gix::Repository,
+    id: gix::ObjectId,
+) -> Gix<(gix::Tree<'_>, Option<gix::ObjectId>)> {
+    let commit = repo.find_object(id)?.peel_to_commit()?;
+    let parent = commit.parent_ids().next().map(gix::Id::detach);
+    Ok((commit.tree()?, parent))
+}
+
+/// The tree `id` names, a commit or tag peeled to it.
+///
+/// Depends on: `peel_to_tree` following a commit to its tree.
+pub(crate) fn tree(repo: &gix::Repository, id: gix::ObjectId) -> Gix<gix::Tree<'_>> {
+    Ok(repo.find_object(id)?.peel_to_tree()?)
+}
+
+/// What changed from `before`, or from nothing, to `after`.
+///
+/// Depends on: `rewrites: None` turning rename tracking off, and
+/// [`exact_rewrites`] pairing a deletion with an addition only when their blobs
+/// are the same.
+pub(crate) fn tree_changes(
+    repo: &gix::Repository,
+    before: Option<&gix::Tree<'_>>,
+    after: &gix::Tree<'_>,
+    rewrites: Option<gix::diff::Rewrites>,
+) -> Gix<Vec<gix::object::tree::diff::ChangeDetached>> {
+    Ok(repo.diff_tree_to_tree(
+        before,
+        Some(after),
+        gix::diff::Options::default().with_rewrites(rewrites),
+    )?)
+}
+
+/// `info/exclude` in the common dir, and the file `core.excludesFile` names or,
+/// unset, the default gix falls back to.
+///
+/// Depends on: `trusted_path` reading `core.excludesFile` from trusted config
+/// only, and gix falling back, when it is unset, to the same file as this does.
+pub(crate) fn rule_files_of(repo: &gix::Repository) -> [Option<PathBuf>; 2] {
+    let excludes_file = repo
+        .config_snapshot()
+        .trusted_path("core.excludesFile")
+        .ok()
+        .flatten()
+        .or_else(|| {
+            std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .or_else(|| gix::path::env::home_dir().map(|home| home.join(".config")))
+                .map(|config| config.join("git").join("ignore"))
+        });
+    [
+        Some(repo.common_dir().join("info").join("exclude")),
+        excludes_file,
+    ]
+}
+
+/// The ignore rules the repository's config and index name, detached from it.
+///
+/// Depends on: the stack reading each folder's `.gitignore` as a path below it
+/// is asked about, and reading it from the index only for an entry git skips in
+/// a sparse checkout, as git does.
+pub(crate) fn excludes_of(repo: &gix::Repository) -> Result<gix::worktree::Stack> {
+    let index = repo
+        .index_or_empty()
+        .map_err(|e| Error::Watch(Box::new(e)))?;
+    Ok(repo
+        .excludes(
+            &index,
+            None,
+            gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped,
+        )
+        .map_err(|e| Error::Watch(Box::new(e)))?
+        .detach())
+}
+
+/// Whether `excludes` ignores `rela`, a path of `mode`. `false` when the rules
+/// cannot be read: a wasted sweep is cheaper than a change the monitor never
+/// showed.
+///
+/// Depends on: `at_entry` reading the `.gitignore` of each folder on the way to
+/// `rela`, and `is_excluded` answering as `git check-ignore` does for a path of
+/// `mode`.
+pub(crate) fn excluded(
+    excludes: &mut gix::worktree::Stack,
+    repo: &gix::Repository,
+    rela: &gix::bstr::BStr,
+    mode: gix::index::entry::Mode,
+) -> bool {
+    excludes
+        .at_entry(rela, Some(mode), &repo.objects)
+        .is_ok_and(|platform| platform.is_excluded())
+}
+
+/// [`excluded`] for a path as the filesystem names it.
+///
+/// Depends on: `at_path` matching `at_entry` for the same path.
+pub(crate) fn excluded_path(
+    excludes: &mut gix::worktree::Stack,
+    repo: &gix::Repository,
+    rela: &Path,
+    mode: gix::index::entry::Mode,
+) -> bool {
+    excludes
+        .at_path(rela, Some(mode), &repo.objects)
+        .is_ok_and(|platform| platform.is_excluded())
 }
 
 /// A walk through history in `git log`'s order, kept between pages.

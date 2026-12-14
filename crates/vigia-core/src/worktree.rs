@@ -8,9 +8,8 @@ use gix::status::index_worktree::{Item, RewriteSource, iter::Summary};
 
 use crate::change::{ChangeKind, FileChange, Origin, PathKey, Side};
 use crate::error::{Error, Result};
-use crate::filter::Filter;
 use crate::frame::{Fingerprint, Frame, config_moved, followed_print, settled};
-use crate::git::{self, Walk};
+use crate::git::{self, Walk, filter::Filter};
 use crate::hidden::Hidden;
 use crate::hunk::{self, FileDiff, Text};
 use crate::picture::{self, Format, ImageSide, Picture, Source, Sources};
@@ -546,10 +545,8 @@ impl Worktree {
         if let Some(found) = self.lfs_pointers.borrow().get(&id) {
             return found.clone();
         }
-        let small = self
-            .repo()
-            .find_header(id)
-            .is_ok_and(|header| header.size() < picture::POINTER_MAX as u64);
+        let small = git::object_size(&self.repo(), id)
+            .is_some_and(|size| size < picture::POINTER_MAX as u64);
         let found = small
             .then(|| {
                 self.lfs_blob_reads.update(|v| v + 1);
@@ -755,7 +752,7 @@ impl Worktree {
     fn unlistable(&self, count: u32, skip: &[BString]) -> (Vec<String>, usize, bool) {
         self.listing_searches.update(|n| n + 1);
         let repo = self.repo();
-        let Ok(mut excludes) = crate::watch::excludes_of(&repo) else {
+        let Ok(mut excludes) = git::excludes_of(&repo) else {
             return (Vec::new(), 0, false);
         };
         let mut found = Vec::new();
@@ -841,13 +838,12 @@ impl Worktree {
                 }
                 child.extend_from_slice(&name);
                 let ignored = excludes.as_deref_mut().is_some_and(|excludes| {
-                    excludes
-                        .at_entry(
-                            child.as_bstr(),
-                            Some(gix::index::entry::Mode::DIR),
-                            &repo.objects,
-                        )
-                        .is_ok_and(|platform| platform.is_excluded())
+                    git::excluded(
+                        excludes,
+                        repo,
+                        child.as_bstr(),
+                        gix::index::entry::Mode::DIR,
+                    )
                 });
                 if ignored {
                     continue;
@@ -904,7 +900,7 @@ impl Worktree {
     fn unreadable_rule_files(&self) -> RuleFiles {
         self.listing_searches.update(|n| n + 1);
         let repo = self.repo();
-        let [exclude, excludes_file] = crate::watch::rule_files_of(&repo);
+        let [exclude, excludes_file] = git::rule_files_of(&repo);
         let [_, info_attributes] = &self.filter_sources;
         let attributes_file = repo
             .config_snapshot()
@@ -944,7 +940,7 @@ impl Worktree {
         let mut capped = false;
         if named.is_empty() {
             // Only the folder whose own file cannot be read fails its lookup.
-            let mut excludes = crate::watch::excludes_of(&repo).ok();
+            let mut excludes = git::excludes_of(&repo).ok();
             capped = self.each_folder(&repo, excludes.as_mut(), &[], |met| {
                 if let Met::Listed(folder) = met {
                     named.extend(self.rule_files_in(folder));
@@ -1311,7 +1307,7 @@ impl Worktree {
                                 return None;
                             }
                             self.side_reads.update(|v| v + 1);
-                            let size = self.repo().find_header(id).ok()?.size();
+                            let size = git::object_size(&self.repo(), id)?;
                             let mut sizes = self.blob_sizes.borrow_mut();
                             if sizes.len() >= SIDES_KEPT {
                                 sizes.clear();
@@ -2121,31 +2117,14 @@ impl Worktree {
         // place nobody can stand. The parent and the diff between them are the
         // comparison, which leaves the reader where they are.
         let repo = self.repo();
-        let commit = repo
-            .find_object(at)
-            .map_err(|e| Error::Standing(Box::new(e)))?
-            .peel_to_commit()
-            .map_err(|e| Error::Standing(Box::new(e)))?;
-        let tree = commit.tree().map_err(|e| Error::Standing(Box::new(e)))?;
-
-        let parent = commit.parent_ids().next().map(gix::Id::detach);
+        let (tree, parent) = git::commit_tree(&repo, at).map_err(Error::Standing)?;
         let before = parent
-            .map(|parent| {
-                repo.find_object(parent)
-                    .map_err(|e| Error::Comparison(Box::new(e)))?
-                    .peel_to_tree()
-                    .map_err(|e| Error::Comparison(Box::new(e)))
-            })
+            .map(|parent| git::tree(&repo, parent).map_err(Error::Comparison))
             .transpose()?;
 
         let rewrites = options.track_renames.then(git::exact_rewrites);
-        let changes: Vec<FileChange> = repo
-            .diff_tree_to_tree(
-                before.as_ref(),
-                Some(&tree),
-                gix::diff::Options::default().with_rewrites(rewrites),
-            )
-            .map_err(|e| Error::Comparison(Box::new(e)))?
+        let changes: Vec<FileChange> = git::tree_changes(&repo, before.as_ref(), &tree, rewrites)
+            .map_err(Error::Comparison)?
             .iter()
             .filter_map(committed_change)
             .collect();
@@ -2178,13 +2157,7 @@ impl Worktree {
     fn since(&self, base: gix::ObjectId, options: ChangeOptions<'_>) -> Result<Vec<FileChange>> {
         // A position measures from a commit and the walk below diffs a tree, so
         // the peel is the whole of the difference between the two.
-        let tree = self
-            .repo()
-            .find_object(base)
-            .map_err(|e| Error::Standing(Box::new(e)))?
-            .peel_to_tree()
-            .map_err(|e| Error::Standing(Box::new(e)))?
-            .id;
+        let tree = git::tree(&self.repo(), base).map_err(Error::Standing)?.id;
         // Neither half filters: `changes_at` wraps the union in one [`Changes`],
         // and a filter inside a half drops its own hidden count on the floor,
         // which is a number the header owes the reader.
@@ -2394,7 +2367,7 @@ impl Worktree {
         use std::io::Read;
         let blob = |id: gix::ObjectId, cost: &mut u64| {
             // Its size from the object's header, without inflating it.
-            let length = self.repo().find_header(id).ok()?.size();
+            let length = git::object_size(&self.repo(), id)?;
             if length > picture::PDF_LIMIT {
                 return None;
             }
@@ -2706,8 +2679,8 @@ impl Worktree {
 
     /// What one path's `diff` attribute says about its side: as text, never as
     /// text, or nothing, which leaves it to the bytes.
-    fn verdict(&self, diff: Option<crate::filter::Diff>, path: &str) -> Option<bool> {
-        use crate::filter::Diff;
+    fn verdict(&self, diff: Option<git::filter::Diff>, path: &str) -> Option<bool> {
+        use git::filter::Diff;
         match diff? {
             Diff::Unset => Some(false),
             Diff::Set => Some(true),
@@ -2762,14 +2735,12 @@ impl Worktree {
         Ok((before, after))
     }
 
-    /// `try_into_blob`, never `into_blob`, and the difference is a panic.
+    /// Blob `id`'s bytes, or [`Error::MissingBlob`] naming `path`.
     fn blob(&self, id: gix::ObjectId, path: &str) -> Result<Vec<u8>> {
         let missing = || Error::MissingBlob {
             path: path.to_owned(),
         };
-        let repo = self.repo();
-        let object = repo.find_object(id).map_err(|_| missing())?;
-        Ok(object.try_into_blob().map_err(|_| missing())?.take_data())
+        git::blob_bytes(&self.repo(), id).ok_or_else(missing)
     }
 
     /// What the files under the git dir that shape the clean filter look like now.
@@ -4161,26 +4132,25 @@ mod reading {
             )
             .expect("`only` never closes")];
         let (position, comparison) = body
-            .split_once("let parent =")
-            .expect("`only` no longer takes the parent after the commit it names");
+            .split_once("let before =")
+            .expect("`only` no longer reads the parent's tree after the commit it names");
 
-        // Which kinds each half names, never how many times. A count would fail the
-        // day the three identical `map_err` calls in either half became one helper,
-        // which changes nothing about where a failure sends the reader.
+        // Which kinds each half names, never how many times: how many reads a
+        // helper makes changes nothing about where a failure sends the reader.
         assert!(
-            position.contains("Error::Standing(Box::new"),
+            position.contains("map_err(Error::Standing"),
             "nothing before the parent brings a reader home, so a commit that              cannot be read leaves them standing at it:{position}"
         );
         assert!(
-            comparison.contains("Error::Comparison(Box::new"),
+            comparison.contains("map_err(Error::Comparison"),
             "nothing past the commit reads as the comparison, so this gate has              lost the half it is about:{comparison}"
         );
         assert!(
-            !comparison.contains("Error::Standing(Box::new"),
+            !comparison.contains("Error::Standing"),
             "a failure past the commit brings the reader home, so one object the              object database could not read empties a pane that is fine:{comparison}"
         );
         assert!(
-            !comparison.contains("Error::Status(Box::new"),
+            !comparison.contains("Error::Status"),
             "a failure past the commit says the working tree could not be read,              and neither end of this comparison is one:{comparison}"
         );
     }
