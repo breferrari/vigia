@@ -847,10 +847,8 @@ impl Worktree {
         false
     }
 
-    /// Search for the rule files a refused walk could not read, unless the
-    /// last search still holds: it named files and each is still refused. An
-    /// agent's writes never change that answer, and the search can read the
-    /// whole tree, so moved entries do not ask for it again.
+    /// Search for the rule files a refused walk could not read, unless every
+    /// file the last search named is still refused. Moved entries do not count.
     fn find_rule_files(&self) {
         let holds = self.rule_files.borrow().as_ref().is_some_and(|kept| {
             kept.named
@@ -869,7 +867,25 @@ impl Worktree {
         self.listing_searches.update(|n| n + 1);
         let repo = self.repo();
         let [exclude, excludes_file] = crate::watch::rule_files_of(&repo);
-        let mut named: Vec<String> = [exclude, excludes_file, Some(self.filter_sources[1].clone())]
+        let [_, info_attributes] = &self.filter_sources;
+        let attributes_file = repo
+            .config_snapshot()
+            .trusted_path("core.attributesFile")
+            .ok()
+            .flatten()
+            .or_else(|| {
+                std::env::var_os("XDG_CONFIG_HOME")
+                    .map(PathBuf::from)
+                    .or_else(|| gix::path::env::home_dir().map(|home| home.join(".config")))
+                    .map(|config| config.join("git").join("attributes"))
+            });
+        let globals = [
+            exclude,
+            excludes_file,
+            Some(info_attributes.clone()),
+            attributes_file,
+        ];
+        let mut named: Vec<String> = globals
             .into_iter()
             .flatten()
             .filter(|path| denied_open(path))
@@ -2924,7 +2940,8 @@ struct Unlisted {
 /// of a large tree reads.
 const LISTING_SEARCH: usize = 100_000;
 
-/// Folders the index names past which [`Worktree::unenterable`] stops looking.
+/// Folders the index names past which [`Worktree::unenterable`] and the rule
+/// file search stop looking.
 const UNENTERABLE_SEARCH: usize = 100_000;
 
 /// Each folder the index names, sorted as bytes so a folder comes before every

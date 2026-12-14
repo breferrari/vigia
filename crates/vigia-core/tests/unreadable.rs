@@ -578,6 +578,20 @@ fn unreadable_ignore_named() {
             ["sub/.gitignore"],
             "the file is not named, tracked: {tracked}"
         );
+        // Each retry walks untracked files again, which fails again.
+        let searched = worktree.listing_searches();
+        for round in 0..3 {
+            scratch.write(&format!("written-{round}.txt"), "more\n");
+            worktree.retry_untracked();
+            frame
+                .advance()
+                .expect("an unreadable .gitignore takes the frame down");
+        }
+        assert_eq!(
+            worktree.listing_searches(),
+            searched,
+            "ordinary writes searched again"
+        );
     }
 }
 
@@ -608,7 +622,7 @@ fn unreadable_attributes_named() {
         let searched = worktree.listing_searches();
         for round in 0..3 {
             scratch.write(&format!("written-{round}.txt"), "more\n");
-            scratch.write("top.txt", &format!("two, round {round}\n"));
+            scratch.write("top.txt", format!("two, round {round}\n"));
             worktree.retry_untracked();
             let _ = frame.advance();
         }
@@ -620,7 +634,9 @@ fn unreadable_attributes_named() {
         // Readable again: the next walk after a retry names nothing.
         drop(locked);
         worktree.retry_untracked();
-        frame.advance().expect("a readable tree fails its walk");
+        frame
+            .advance()
+            .expect("a readable tree takes the frame down");
         assert!(
             worktree.unreadable_rules().is_empty(),
             "a file readable again is still named"
@@ -675,4 +691,33 @@ fn unreadable_rule_past_cap() {
         !worktree.rules_past_cap(),
         "a search that named the file says it stopped"
     );
+}
+
+/// The attributes file `core.attributesFile` names is named too.
+#[cfg(unix)]
+#[test]
+fn unreadable_global_attributes() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("core-unreadable-global-attributes");
+    scratch.write("sub/a.txt", "one\n");
+    scratch.write("top.txt", "two\n");
+    scratch.commit_all("initial");
+    scratch.write("sub/a.txt", "one\n");
+    scratch.write("top.txt", "two, longer\n");
+    scratch.write("global.attributes", "*.txt text\n");
+    let global = scratch.root().join("global.attributes");
+    scratch.git(&["config", "core.attributesFile", &global.to_string_lossy()]);
+    let locked = Unreadable(vec![scratch.root().join("global.attributes")]);
+    std::fs::set_permissions(&locked.0[0], std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    if std::fs::read(&locked.0[0]).is_ok() {
+        eprintln!("skipped: the file is still readable, as it is for root");
+        return;
+    }
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    if frame.advance().is_ok() {
+        eprintln!("skipped: this gix reads past an unreadable global attributes file");
+        return;
+    }
+    assert_eq!(worktree.unreadable_rules().to_vec(), ["global.attributes"]);
 }

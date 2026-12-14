@@ -183,6 +183,32 @@ fn unreadable_alert(name: &str) -> String {
     format!("'{name}' could not be read: permission denied")
 }
 
+/// The names of `now` not in `said`, which becomes `now`. Nothing is copied
+/// while the two agree, which is every paint but the one that changes them.
+fn newly_said(now: &[String], said: &mut Vec<String>) -> Vec<String> {
+    if now == said.as_slice() {
+        return Vec::new();
+    }
+    let before = std::mem::replace(said, now.to_vec());
+    now.iter()
+        .filter(|name| !before.contains(name))
+        .cloned()
+        .collect()
+}
+
+/// A failed first walk's message, followed by the alerts for the rule files
+/// it could not read.
+fn with_rules(failed: String, named: &[String], past_cap: bool) -> String {
+    let mut said = failed;
+    for file in named {
+        said = format!("{said}\n{}", unreadable_alert(file));
+    }
+    if past_cap {
+        said = format!("{said}\n{RULES_PAST_CAP}");
+    }
+    said
+}
+
 /// The alert for a rule file the search stopped before finding.
 const RULES_PAST_CAP: &str = "an ignore or attributes file could not be read, in a tree too large to search: git status names it";
 
@@ -454,7 +480,15 @@ pub fn run(path: &Path) -> Result<(), Failure> {
     // shell. `staged` is the only key that decides what the frame *walks* rather
     // than how the rows it already holds are arranged, so it must be honoured here.
     arm_frame(&mut frame, &config);
-    frame.advance()?;
+    // No pane yet to raise an alert in, so the failure carries it.
+    if let Err(failed) = frame.advance() {
+        let said = with_rules(
+            failed.to_string(),
+            &worktree.unreadable_rules(),
+            worktree.rules_past_cap(),
+        );
+        return Err(said.into());
+    }
 
     // Inert until something sends, so I1 never sees it. Built here because the
     // handler on it is armed on the next line, before the terminal is taken.
@@ -2558,19 +2592,11 @@ impl Shell {
             }
             self.untracked_said = lost;
         }
-        if *worktree.unreadable() != *self.unreadable_said {
-            let unreadable = worktree.unreadable().to_vec();
-            let said = std::mem::replace(&mut self.unreadable_said, unreadable.clone());
-            for folder in unreadable.iter().filter(|f| !said.contains(f)) {
-                self.say(unreadable_alert(&format!("{folder}/")), Voice::Alert, now);
-            }
+        for folder in newly_said(&worktree.unreadable(), &mut self.unreadable_said) {
+            self.say(unreadable_alert(&format!("{folder}/")), Voice::Alert, now);
         }
-        if *worktree.unreadable_rules() != *self.rules_said {
-            let rules = worktree.unreadable_rules().to_vec();
-            let said = std::mem::replace(&mut self.rules_said, rules.clone());
-            for file in rules.iter().filter(|f| !said.contains(f)) {
-                self.say(unreadable_alert(file), Voice::Alert, now);
-            }
+        for file in newly_said(&worktree.unreadable_rules(), &mut self.rules_said) {
+            self.say(unreadable_alert(&file), Voice::Alert, now);
         }
         let past_cap = worktree.rules_past_cap();
         if past_cap != self.past_cap_said {
@@ -3858,6 +3884,22 @@ mod tests {
             "'sub/.gitignore' could not be read: permission denied"
         );
         assert_eq!(super::more_alert(1), "1 more folder could not be read");
+        assert_eq!(
+            super::with_rules(
+                "walk failed".to_owned(),
+                &["sub/.gitattributes".to_owned()],
+                false
+            ),
+            "walk failed\n'sub/.gitattributes' could not be read: permission denied"
+        );
+        assert_eq!(
+            super::with_rules("walk failed".to_owned(), &[], true),
+            format!("walk failed\n{}", super::RULES_PAST_CAP)
+        );
+        assert_eq!(
+            super::with_rules("walk failed".to_owned(), &[], false),
+            "walk failed"
+        );
         assert_eq!(super::more_alert(3), "3 more folders could not be read");
     }
 
