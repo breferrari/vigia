@@ -374,7 +374,8 @@ impl Drop for Unreadable {
     fn drop(&mut self) {
         use std::os::unix::fs::PermissionsExt;
         for file in &self.0 {
-            let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644));
+            let mode = if file.is_dir() { 0o755 } else { 0o644 };
+            let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode));
         }
     }
 }
@@ -720,4 +721,82 @@ fn unreadable_global_attributes() {
         return;
     }
     assert_eq!(worktree.unreadable_rules().to_vec(), ["global.attributes"]);
+}
+
+/// A rule file is named when a folder that cannot be entered fails the walk
+/// first.
+#[cfg(unix)]
+#[test]
+fn rule_beside_closed_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some((scratch, mut locked)) =
+        locked_rule("core-rule-closed-folder", ".gitignore", "*.log\n", false)
+    else {
+        return;
+    };
+    scratch.write("closed/kept.txt", "kept\n");
+    scratch.git(&["add", "closed/kept.txt"]);
+    scratch.git(&["commit", "-qm", "closed"]);
+    let closed = scratch.root().join("closed");
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    locked.0.push(closed);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame
+        .advance()
+        .expect("an unreadable .gitignore takes the frame down");
+    assert_eq!(
+        worktree.unreadable().to_vec(),
+        ["closed"],
+        "the folder is not named"
+    );
+    assert_eq!(
+        worktree.unreadable_rules().to_vec(),
+        ["sub/.gitignore"],
+        "the folder hid the file"
+    );
+}
+
+/// A rule file under a name that is not UTF-8 is searched for once.
+#[cfg(target_os = "linux")]
+#[test]
+fn rule_under_raw_name() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("core-rule-raw-name");
+    scratch.write("top.txt", "two\n");
+    scratch.commit_all("initial");
+    scratch.write("top.txt", "two, longer\n");
+    let folder = scratch.root().join(std::ffi::OsStr::from_bytes(b"raw\xff"));
+    std::fs::create_dir(&folder).expect("a raw name");
+    std::fs::write(folder.join(".gitignore"), "*.log\n").expect("write");
+    let locked = Unreadable(vec![folder.join(".gitignore")]);
+    std::fs::set_permissions(&locked.0[0], std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    if std::fs::read(&locked.0[0]).is_ok() {
+        eprintln!("skipped: the file is still readable, as it is for root");
+        return;
+    }
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame
+        .advance()
+        .expect("an unreadable .gitignore takes the frame down");
+    assert_eq!(
+        worktree.unreadable_rules().len(),
+        1,
+        "the file is not named"
+    );
+    let searched = worktree.listing_searches();
+    for round in 0..3 {
+        scratch.write(&format!("written-{round}.txt"), "more\n");
+        worktree.retry_untracked();
+        frame
+            .advance()
+            .expect("an unreadable .gitignore takes the frame down");
+    }
+    assert_eq!(
+        worktree.listing_searches(),
+        searched,
+        "a raw name searched again"
+    );
 }
