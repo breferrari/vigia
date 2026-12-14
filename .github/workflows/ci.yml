@@ -118,8 +118,9 @@ jobs:
       - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
         with:
           tool: nextest
+      # On Windows, through a script that prints a hung test's stacks.
       - name: test
-        run: cargo nextest run --workspace --profile ci
+        run: ${{ runner.os == 'Windows' && '.github/scripts/hang-dump.ps1' || 'cargo nextest run' }} --workspace --profile ci
         env:
           VIGIA_BUDGET_SLACK: "3"
       # The workspace builds hayro-syntax with `unsafe`, through hayro-interpret,
