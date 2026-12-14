@@ -90,6 +90,7 @@ fn each_key_sets_the_state_the_pane_starts_in() {
             Config {
                 follow: true,
                 pictures: 0,
+                glyphs: 0,
                 update: true,
                 rail: true,
                 ..Config::default()
@@ -100,6 +101,7 @@ fn each_key_sets_the_state_the_pane_starts_in() {
             Config {
                 follow: true,
                 pictures: 0,
+                glyphs: 0,
                 update: true,
                 single: true,
                 ..Config::default()
@@ -110,6 +112,7 @@ fn each_key_sets_the_state_the_pane_starts_in() {
             Config {
                 follow: true,
                 pictures: 0,
+                glyphs: 0,
                 update: true,
                 overview: true,
                 ..Config::default()
@@ -128,6 +131,7 @@ fn each_key_sets_the_state_the_pane_starts_in() {
         Config {
             follow: true,
             pictures: 0,
+            glyphs: 0,
             update: true,
             rail: true,
             single: true,
@@ -158,6 +162,7 @@ fn the_key_still_toggles_from_the_configured_state() {
     let config = Config {
         follow: true,
         pictures: 0,
+        glyphs: 0,
         update: true,
         rail: true,
         single: true,
@@ -372,6 +377,7 @@ fn comments_and_blank_lines_and_a_byte_order_mark_are_all_survivable() {
         Config {
             follow: true,
             pictures: 0,
+            glyphs: 0,
             update: true,
             rail: true,
             single: true,
@@ -393,6 +399,7 @@ fn comments_and_blank_lines_and_a_byte_order_mark_are_all_survivable() {
         Config {
             follow: true,
             pictures: 0,
+            glyphs: 0,
             update: true,
             rail: true,
             ..Config::default()
@@ -414,6 +421,7 @@ fn an_empty_home_falls_through_rather_than_being_taken_as_one() {
         Config {
             follow: true,
             pictures: 0,
+            glyphs: 0,
             update: true,
             single: true,
             ..Config::default()
@@ -478,6 +486,7 @@ fn a_railed_default_below_the_arrival_width_keeps_the_request() {
     let app = App::configured(&Config {
         follow: true,
         pictures: 0,
+        glyphs: 0,
         update: true,
         rail: true,
         ..Config::default()
@@ -525,6 +534,7 @@ fn the_configured_pane_is_the_pane_the_keys_would_have_made() {
     let mut configured = App::configured(&Config {
         follow: true,
         pictures: 0,
+        glyphs: 0,
         update: true,
         rail: true,
         single: true,
@@ -599,6 +609,7 @@ fn every_key_is_a_field_and_every_field_is_a_key() {
         Config {
             follow: true,
             pictures: 0,
+            glyphs: 0,
             update: true,
             rail: true,
             single: true,
@@ -663,6 +674,7 @@ fn a_configured_staged_run_is_walked_on_the_first_frame() {
     let config = Config {
         follow: true,
         pictures: 0,
+        glyphs: 0,
         update: true,
         staged: true,
         ..Config::default()
@@ -790,7 +802,7 @@ fn every_key_the_file_accepts_is_a_gesture_or_is_config_only() {
     for key in config::KEYS.into_iter().chain(config::VALUES) {
         let source = match key {
             "hide" => format!("{key} = ^x\n"),
-            "pictures" | "update" => format!("{key} = auto\n"),
+            "pictures" | "glyphs" | "update" => format!("{key} = auto\n"),
             _ => format!("{key} = on\n"),
         };
         assert!(

@@ -3099,6 +3099,13 @@ const MENU_LABEL: usize = {
 /// Columns the value cell takes, the widest word a value row draws.
 pub const VALUE_WIDTH: usize = {
     let (mut at, mut most) = (0, menu::OFF.len());
+    while at < crate::config::GLYPHS.len() {
+        if crate::config::GLYPHS[at].len() > most {
+            most = crate::config::GLYPHS[at].len();
+        }
+        at += 1;
+    }
+    at = 0;
     while at < menu::PROTOCOLS.len() {
         if menu::PROTOCOLS[at].len() > most {
             most = menu::PROTOCOLS[at].len();
@@ -4518,16 +4525,31 @@ impl Painter<'_> {
         };
         let ink = if held {
             self.theme.chrome_dim
-        } else if matches!(row, menu::Row::Protocol) {
+        } else if matches!(row, menu::Row::Protocol | menu::Row::Glyphs) {
             self.theme.chrome
         } else if on {
             self.theme.added
         } else {
             self.theme.removed
         };
+        // A wider value grows left over the gap after its own label, and drops
+        // its parenthesis where the row has no room for it.
+        let spare = room.saturating_sub(width_of(row.label()) + MENU_GAP);
+        let word = if width_of(word) <= VALUE_WIDTH + spare {
+            word
+        } else {
+            word.split(" (").next().unwrap_or(word)
+        };
+        let width = width_of(word);
         let cell = plan.value_cell(offset);
-        let pad = u16::try_from(VALUE_WIDTH - width_of(word)).unwrap_or(0);
-        self.put(cell.x + pad, y, word, width_of(word), ink);
+        let end = cell.x + u16::try_from(VALUE_WIDTH).unwrap_or(0);
+        self.put(
+            end.saturating_sub(u16::try_from(width).unwrap_or(0)),
+            y,
+            word,
+            width,
+            ink,
+        );
     }
 
     fn positions(&mut self, plan: &PositionsPlan, list: &Positions, reading: Reading, now: i64) {

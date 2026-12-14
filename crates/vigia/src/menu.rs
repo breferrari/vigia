@@ -137,6 +137,12 @@ pub struct Settings {
     pub updates: bool,
     /// Whether `VIGIA_UPDATE` holds it.
     pub updates_env: bool,
+    /// The glyph style, as an index into [`crate::config::GLYPHS`].
+    pub glyphs: usize,
+    /// Whether `VIGIA_GLYPHS` holds it.
+    pub glyphs_env: bool,
+    /// The rung `auto` stands for on this terminal.
+    pub glyphs_auto: crate::Glyphs,
 }
 
 /// The box's width in columns, on a pane wide enough.
@@ -159,6 +165,8 @@ pub enum Row {
     Toggle(Setting),
     /// The picture protocol, a value Space steps through.
     Protocol,
+    /// The glyph style, a value Space steps through.
+    Glyphs,
     /// The update check.
     Updates,
     /// Put every setting back. No value.
@@ -179,10 +187,12 @@ pub const TABS: [(&str, &[Row]); 5] = [
     (
         "Look",
         &[
+            // The rail and what is in it, then the diff, then the drawing style.
             Row::Toggle(Setting::Rail),
-            Row::Toggle(Setting::Wrap),
             Row::Toggle(Setting::Icons),
             Row::Toggle(Setting::Links),
+            Row::Toggle(Setting::Wrap),
+            Row::Glyphs,
         ],
     ),
     ("Pictures", &[Row::Protocol]),
@@ -218,6 +228,7 @@ impl Row {
         match self {
             Self::Toggle(setting) => setting.label(),
             Self::Protocol => "Protocol",
+            Self::Glyphs => "Glyphs",
             Self::Updates => "Update check",
             Self::Reset => RESET,
         }
@@ -230,6 +241,15 @@ impl Row {
             Self::Protocol if settings.protocol_env => {
                 "Held by VIGIA_PICTURES. Unset it to choose here."
             }
+            Self::Glyphs if settings.glyphs_env => "Held by VIGIA_GLYPHS. Unset it to choose here.",
+            Self::Glyphs => match crate::Glyphs::named(settings.glyphs) {
+                None => "Picked from the terminal. Space to choose.",
+                Some(crate::Glyphs::Braille) => "Two-column dots. Most terminals draw these.",
+                Some(crate::Glyphs::Octant) => {
+                    "Solid cells. Needs a terminal that draws Unicode 16 octants."
+                }
+                Some(crate::Glyphs::Block) => "Plain blocks. The safest choice for older consoles.",
+            },
             Self::Updates if settings.updates_env => {
                 "Held by VIGIA_UPDATE. Unset it to choose here."
             }
@@ -260,6 +280,18 @@ impl Row {
                 PROTOCOLS[settings.protocol % PROTOCOLS.len()],
                 true,
                 settings.protocol_env,
+            )),
+            Self::Glyphs => Some((
+                match crate::Glyphs::named(settings.glyphs) {
+                    Some(chosen) => chosen.word(),
+                    None => match settings.glyphs_auto {
+                        crate::Glyphs::Braille => "auto (braille)",
+                        crate::Glyphs::Octant => "auto (octant)",
+                        crate::Glyphs::Block => "auto (block)",
+                    },
+                },
+                true,
+                settings.glyphs_env,
             )),
             Self::Updates => Some((
                 if settings.updates { ON } else { OFF },

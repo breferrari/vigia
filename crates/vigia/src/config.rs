@@ -35,6 +35,8 @@ pub struct Config {
     pub links: bool,
     /// The picture protocol, as an index into [`PICTURES`]. `0` is `auto`.
     pub pictures: usize,
+    /// The glyph style, as an index into [`GLYPHS`]. `0` is `auto`.
+    pub glyphs: usize,
     /// Whether the pane asks the registry for a newer version.
     pub update: bool,
     /// Paths to keep out of the pane entirely. No gesture: a pattern is a
@@ -56,6 +58,7 @@ impl Default for Config {
             icons: false,
             links: true,
             pictures: 0,
+            glyphs: 0,
             update: true,
             hide: None,
         }
@@ -72,7 +75,10 @@ pub const KEYS: [&str; 9] = [
 /// Apart from [`KEYS`] because a toggle is a pane some key could reach and a
 /// valued setting is reachable by no gesture, so a keymap sweep accounts for the
 /// first list and never the second.
-pub const VALUES: [&str; 3] = ["hide", "pictures", "update"];
+pub const VALUES: [&str; 4] = ["hide", "pictures", "glyphs", "update"];
+
+/// The words `glyphs` takes, which are `VIGIA_GLYPHS`'s.
+pub const GLYPHS: [&str; 4] = crate::glyphs::WORDS;
 
 /// The words `pictures` takes, which are `VIGIA_PICTURES`'s.
 pub const PICTURES: [&str; 5] = ["auto", "kitty", "sixel", "iterm2", "halfblocks"];
@@ -348,6 +354,7 @@ fn assign(config: &mut Config, key: &str, value: &str, line: usize) -> Result<()
         };
         match key {
             "pictures" => config.pictures = choice(&PICTURES)?,
+            "glyphs" => config.glyphs = choice(&GLYPHS)?,
             "update" => config.update = choice(&UPDATE)? == 0,
             _ => {
                 config.hide = Some(Hidden::new(value).map_err(|why| ConfigError::BadPattern {
@@ -500,6 +507,7 @@ pub fn word_for(key: &str, config: &Config) -> Option<&'static str> {
         "icons" => config.icons,
         "links" => config.links,
         "pictures" => return PICTURES.get(config.pictures).copied(),
+        "glyphs" => return GLYPHS.get(config.glyphs).copied(),
         "update" => return Some(UPDATE[usize::from(!config.update)]),
         _ => return None,
     };

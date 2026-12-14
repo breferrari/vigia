@@ -70,34 +70,65 @@ impl fmt::Display for GlyphsError {
 
 impl std::error::Error for GlyphsError {}
 
+/// The words the `glyphs` key and [`GLYPHS_VAR`] take, `auto` first.
+pub const WORDS: [&str; 4] = ["auto", "braille", "octant", "block"];
+
 impl Glyphs {
+    /// The rung a word of [`WORDS`] names, or `None` for `auto`.
+    #[must_use]
+    pub const fn named(at: usize) -> Option<Self> {
+        match at {
+            1 => Some(Self::Braille),
+            2 => Some(Self::Octant),
+            3 => Some(Self::Block),
+            _ => None,
+        }
+    }
+
+    /// The word [`WORDS`] spells it with.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Braille => WORDS[1],
+            Self::Octant => WORDS[2],
+            Self::Block => WORDS[3],
+        }
+    }
+
     /// Decide the rung from the environment.
     pub fn from_env(
         windows: bool,
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Result<Self, GlyphsError> {
+        Ok(Self::forced(&lookup)?.unwrap_or_else(|| Self::detected(windows, &lookup)))
+    }
+
+    /// The rung [`GLYPHS_VAR`] names, or `None` for `auto` or unset.
+    pub fn forced(lookup: &impl Fn(&str) -> Option<String>) -> Result<Option<Self>, GlyphsError> {
         // Through [`override_of`], which owns the set-but-empty rule for both
         // ladders: it is a discovered PowerShell gotcha rather than a choice, and
         // a copy here would be a second place for a later correction to miss.
-        if let Some((raw, value)) = override_of(&lookup, GLYPHS_VAR) {
-            match value.as_str() {
-                "block" => return Ok(Self::Block),
-                "braille" => return Ok(Self::Braille),
-                "octant" => return Ok(Self::Octant),
-                "auto" => {}
-                _ => return Err(GlyphsError { value: raw }),
-            }
-        }
+        let Some((raw, value)) = override_of(lookup, GLYPHS_VAR) else {
+            return Ok(None);
+        };
+        WORDS
+            .iter()
+            .position(|word| *word == value)
+            .map(Self::named)
+            .ok_or(GlyphsError { value: raw })
+    }
 
+    /// The rung the terminal is taken to draw, with no variable set.
+    pub fn detected(windows: bool, lookup: &impl Fn(&str) -> Option<String>) -> Self {
         // `NO_COLOR` is not consulted: it asks for no *colour*, and a glyph is
         // not colour. Same reading that keeps `Depth::None` carrying bold.
         let term = lookup("TERM").unwrap_or_default().to_ascii_lowercase();
         if term == "dumb" || term == "linux" {
-            return Ok(Self::Block);
+            return Self::Block;
         }
 
-        if let Some(glyphs) = octant_of(&lookup, &term) {
-            return Ok(glyphs);
+        if let Some(glyphs) = octant_of(lookup, &term) {
+            return glyphs;
         }
 
         if let Some(glyphs) = lookup("TERM_PROGRAM")
@@ -105,18 +136,18 @@ impl Glyphs {
             .map(str::trim)
             .and_then(program_glyphs)
         {
-            return Ok(glyphs);
+            return glyphs;
         }
         if windows && lookup("WT_SESSION").is_some() {
-            return Ok(Self::Braille);
+            return Self::Braille;
         }
         if BRAILLE_TERMS.iter().any(|name| names(&term, name)) {
-            return Ok(Self::Braille);
+            return Self::Braille;
         }
         if windows {
-            return Ok(Self::Block);
+            return Self::Block;
         }
-        Ok(Self::Braille)
+        Self::Braille
     }
 
     /// [`Glyphs::from_env`] against this process.

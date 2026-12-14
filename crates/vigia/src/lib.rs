@@ -414,7 +414,9 @@ pub fn run(path: &Path) -> Result<(), Failure> {
 
     // Resolved once before the screen is taken, so the frame path never asks the
     // environment anything. An unrecognised value is refused, not defaulted.
-    let glyphs = Glyphs::detect()?;
+    let lookup = |key: &str| std::env::var(key).ok();
+    Glyphs::forced(&lookup)?;
+    let glyphs = Glyphs::detected(cfg!(windows), &lookup);
 
     // Only the override is read here, so a value it refuses is reported on a
     // terminal the reader can still read. The query itself waits for the first
@@ -473,7 +475,11 @@ pub fn run(path: &Path) -> Result<(), Failure> {
     let mut shell = Shell {
         pictures,
         session: Session::enter(writer_wakes(&tx))?,
-        app: App::configured(&config),
+        app: {
+            let mut app = App::configured(&config);
+            app.detected_glyphs(glyphs);
+            app
+        },
         hide: config.hide.clone(),
         config_path,
         file: config::Watched::new(config.clone()),
@@ -500,7 +506,6 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         // something writes to it.
         history: History::new(),
         theme,
-        glyphs,
         name: short_name(worktree.workdir()),
         root: worktree.workdir().to_string_lossy().into_owned(),
         branch: None,
@@ -1293,8 +1298,6 @@ struct Shell {
     /// and the pulse.
     history: History,
     theme: Theme,
-    /// Which glyphs the sparkline may draw from, resolved once at startup.
-    glyphs: Glyphs,
     /// What the header calls the working tree.
     name: String,
     /// The worktree's absolute path, spelled once for the links' `file://`
@@ -2690,7 +2693,7 @@ impl Shell {
         // Borrowed out of `self` before the draw, not for style: the closure would
         // otherwise hold `&self` while `self.session` is borrowed mutably to reach
         // the terminal.
-        let (theme, screen, glyphs) = (&self.theme, &self.screen, self.glyphs);
+        let (theme, screen, glyphs) = (&self.theme, &self.screen, self.app.glyphs());
         // What an effect is told passed. Taken before the draw so it and the frame
         // agree on the interval.
         let since = effect_interval(
@@ -3898,7 +3901,7 @@ mod tests {
             "Worktree::discover(",
             "frame.advance()",
             "theme::from_env(",
-            "Glyphs::detect(",
+            "Glyphs::forced(",
             "config::from_env(",
             "update::wanted(",
         ] {
