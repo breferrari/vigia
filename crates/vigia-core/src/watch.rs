@@ -135,6 +135,8 @@ enum Message {
     Stop,
     /// Sent by a [`Hider`] handle: the `hide` pattern from now on.
     Hide(Option<Hidden>),
+    /// A folder the recursive watch could not enter, so it is not watched.
+    Unentered(PathBuf),
     /// A store watch the arming thread finished.
     Armed {
         path: PathBuf,
@@ -231,7 +233,7 @@ pub struct Watcher<'repo> {
     rx: Receiver<Message>,
     tx: Sender<Message>,
     /// Dropping this stops the OS watch, so it must outlive the receiver.
-    _backend: notify::RecommendedWatcher,
+    backend: notify::RecommendedWatcher,
     arm: Arm,
     /// Owned rather than borrowed, so a config write can reload it.
     repo: gix::Repository,
@@ -288,6 +290,8 @@ pub struct Watcher<'repo> {
     delivered: Arc<AtomicU64>,
     /// The reader's `hide` pattern, which keeps a path from waking the watch.
     hidden: Option<Hidden>,
+    /// Folders the recursive watch could not enter.
+    unentered: Vec<PathBuf>,
 }
 
 impl<'repo> Watcher<'repo> {
@@ -387,7 +391,7 @@ impl<'repo> Watcher<'repo> {
         let mut watcher = Self {
             rx,
             tx,
-            _backend: backend,
+            backend,
             arm,
             repo: repo.clone(),
             excludes,
@@ -415,6 +419,7 @@ impl<'repo> Watcher<'repo> {
             stats: WatchStats::default(),
             delivered,
             hidden: None,
+            unentered: Vec::new(),
         };
         // Inside the worktree, the recursive watch above already covers it.
         if outside {
@@ -615,6 +620,13 @@ impl<'repo> Watcher<'repo> {
                 return Some(Accepted::default());
             }
             Message::Event(event) => event,
+            Message::Unentered(path) => {
+                if !self.unentered.contains(&path) {
+                    self.unentered.push(path);
+                }
+                self.stats.filtered += 1;
+                return Some(Accepted::default());
+            }
             Message::Armed { path, mode, result } => {
                 let relevant = self.armed(path, mode, result);
                 if !relevant {
@@ -642,6 +654,20 @@ impl<'repo> Watcher<'repo> {
         if matches!(event.kind, EventKind::Access(_)) {
             self.stats.filtered += 1;
             return Some(Accepted::default());
+        }
+        // A folder the watch left out may be readable now. Watching the root
+        // again walks the tree and adds what it could not enter; one still
+        // closed comes back as `Unentered`.
+        if matches!(
+            event.kind,
+            EventKind::Modify(notify::event::ModifyKind::Metadata(_))
+        ) && let Some(at) = self
+            .unentered
+            .iter()
+            .position(|folder| event.paths.contains(folder))
+        {
+            self.unentered.swap_remove(at);
+            let _ = self.backend.watch(&self.roots[0], RecursiveMode::Recursive);
         }
         let moved = matches!(
             event.kind,
@@ -952,11 +978,26 @@ fn event_backend(
         counter.fetch_add(1, Ordering::Relaxed);
         // A watch error is not worth killing a monitor over. Dropping
         // it costs at most one missed frame, and the next real event
-        // resynchronises us.
-        if let Ok(event) = res {
-            let _ = tx.send(Message::Event(Box::new(event)));
+        // resynchronises us. A folder the walk could not enter is kept, so it
+        // can be watched once it can be read.
+        match res {
+            Ok(event) => {
+                let _ = tx.send(Message::Event(Box::new(event)));
+            }
+            Err(error) if unentered(&error) => {
+                for path in error.paths {
+                    let _ = tx.send(Message::Unentered(path));
+                }
+            }
+            Err(_) => {}
         }
     })
+}
+
+/// Whether `error` is a folder the recursive walk could not enter, which only
+/// inotify reports: macOS and Windows watch the whole tree.
+fn unentered(error: &notify::Error) -> bool {
+    matches!(&error.kind, notify::ErrorKind::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied)
 }
 
 /// Whether an attributes file git reads names the LFS filter: every tracked
@@ -1220,6 +1261,49 @@ mod tests {
             .expect("run git");
         assert!(out.status.success(), "git init");
         (base, tree)
+    }
+
+    /// A folder the watch could not enter is kept until a metadata event names
+    /// it, which watches the root again.
+    #[test]
+    fn unentered_rewatched() {
+        let (_base, tree) = fresh_repo("unentered");
+        let repo = gix::open(&tree).expect("open");
+        let mut watcher = watch_with(&tree, &repo, |backend, path, mode| {
+            backend.watch(path, mode)
+        });
+        let secret = tree.join("secret");
+        let other = tree.join("other");
+        std::fs::create_dir_all(&secret).expect("secret");
+        std::fs::create_dir_all(&other).expect("other");
+        let skipped = notify::Error::io(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            .add_path(secret.clone());
+        assert!(
+            unentered(&skipped),
+            "a denied folder was not read as left out"
+        );
+        watcher
+            .accept(Message::Unentered(secret.clone()))
+            .expect("not a stop");
+        let chmod = |path: &Path| {
+            Message::Event(Box::new(
+                notify::Event::new(EventKind::Modify(notify::event::ModifyKind::Metadata(
+                    notify::event::MetadataKind::Permissions,
+                )))
+                .add_path(path.to_path_buf()),
+            ))
+        };
+        watcher.accept(chmod(&other)).expect("not a stop");
+        assert_eq!(
+            watcher.unentered,
+            std::slice::from_ref(&secret),
+            "another folder's change took the left-out folder off the list"
+        );
+        watcher.accept(chmod(&secret)).expect("not a stop");
+        assert!(
+            watcher.unentered.is_empty(),
+            "the left-out folder's own change did not watch it again"
+        );
     }
 
     /// A store inside the git dir, appearing whole in one burst: inotify
