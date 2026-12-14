@@ -4010,7 +4010,16 @@ fn arming_frame_wait() {
         let worktree = scratch.worktree();
         let before = Others::watched_under_lock();
         let _timed = exclusively_timed();
-        let others = Others::start(worktree.workdir(), worktree.common_dir(), |_| false, || {});
+        let state = scratch.root().join(".state");
+        let others = Others::start(
+            worktree.workdir(),
+            worktree.common_dir(),
+            Some(state),
+            |_| false,
+            || {},
+        );
+        // Shown, so the session registries are armed too.
+        others.show(true);
         // The two longest: one preemption of this thread is not the lock.
         let mut longest = [Duration::ZERO; 2];
         let mut armed_at = None;
@@ -4018,7 +4027,12 @@ fn arming_frame_wait() {
         loop {
             let now = Instant::now();
             let asked = time(|| {
-                std::hint::black_box((others.any(), others.cells(now), others.due(now)));
+                std::hint::black_box((
+                    others.any(),
+                    others.cells(now),
+                    others.due(now),
+                    others.agents(worktree.workdir()),
+                ));
             });
             if asked > longest[0] {
                 longest = [asked, longest[0]];
