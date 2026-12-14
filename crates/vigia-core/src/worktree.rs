@@ -993,6 +993,12 @@ impl Worktree {
         self.unlisted.borrow().more
     }
 
+    /// The folders left out because a rule file in them cannot be read.
+    #[must_use]
+    pub fn rules_left_out(&self) -> Ref<'_, [String]> {
+        Ref::map(self.unreadable.borrow(), |left_out| &left_out.names[..0])
+    }
+
     /// Ignore and attribute files the last failed walk could not read, as git
     /// names them in its warning.
     #[must_use]
