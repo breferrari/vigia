@@ -80,12 +80,31 @@ fn written(seen: &Arc<Mutex<Vec<u8>>>) -> usize {
     seen.lock().expect("seen").len()
 }
 
+/// The worktree menu, open. `W` does nothing until the other worktrees are
+/// listed, which can be after the first paint, so it is pressed again until
+/// the menu shows.
+fn menu(master: &mut File, seen: &Arc<Mutex<Vec<u8>>>) {
+    let from = written(seen);
+    let until = Instant::now() + support::ceiling(Duration::from_secs(10));
+    while Instant::now() < until {
+        master.write_all(b"W").expect("menu");
+        let pressed = Instant::now();
+        while pressed.elapsed() < Duration::from_secs(2) {
+            let held = seen.lock().expect("seen");
+            if String::from_utf8_lossy(&held[from.min(held.len())..]).contains("esc close") {
+                return;
+            }
+            drop(held);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    panic!("the worktree menu never opened");
+}
+
 /// The menu, the row under the pane's own, open. The own row is first, so
 /// `↓` lands on the other whichever row the caret started on.
 fn open_other(master: &mut File, seen: &Arc<Mutex<Vec<u8>>>) {
-    let from = written(seen);
-    master.write_all(b"W").expect("menu");
-    shown_after(seen, from, "esc close");
+    menu(master, seen);
     master.write_all(b"\x1b[B").expect("down");
     std::thread::sleep(Duration::from_millis(100));
     master.write_all(b" ").expect("open");
@@ -220,9 +239,7 @@ fn keys_after_open() {
     let seen = reader(master);
     shown_after(&seen, 0, "alpha_edit");
 
-    let from = written(&seen);
-    keys.write_all(b"W").expect("menu");
-    shown_after(&seen, from, "esc close");
+    menu(&mut keys, &seen);
     keys.write_all(b"\x1b[B").expect("down");
     std::thread::sleep(Duration::from_millis(100));
     keys.write_all(b" q").expect("open and quit");
