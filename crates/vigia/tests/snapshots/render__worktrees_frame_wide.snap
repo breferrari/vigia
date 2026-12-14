@@ -1,10 +1,9 @@
 ---
 source: crates/vigia/tests/render.rs
-assertion_line: 7905
 expression: "worktrees_frame(Glyphs::default(), 80)"
 ---
  ┌app ⣤⣶⣿⣤ ▴ ┐ main · current ▾ · 3 changed                           watching  
  │           └────────────────────────────────────────────────────────────────┐ 
-▸│   worktree   activity                                                      │ 
+▸│   worktree   activity        commits                               changes │ 
  │                                                                            │ 
  └ ↑↓ move · esc close ───────────────────────────────────────────────────────┘

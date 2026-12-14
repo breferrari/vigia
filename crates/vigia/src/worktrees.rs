@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use vigia_core::{Activity, Agent, Head, Other, Reach};
+use vigia_core::{Activity, Agent, Head, Other, Reach, Tally};
 
 /// A worktree whose folder is gone. Provisional.
 const MISSING: &str = "missing";
@@ -46,6 +46,8 @@ pub struct MenuRow {
     pub sessions: Vec<String>,
     /// Its writes since the pane started. `None` for the pane's own.
     pub activity: Option<Activity>,
+    /// Its changes and commits ahead of the pane's own, once counted.
+    pub tally: Option<Tally>,
     /// Whether it is the pane's own worktree.
     pub own: bool,
 }
@@ -75,6 +77,7 @@ pub fn menu_rows(
             reason: None,
             sessions: Vec::new(),
             activity: None,
+            tally: None,
             own: true,
         },
         sessions(&own.key),
@@ -98,6 +101,7 @@ pub fn menu_rows(
                 reason,
                 sessions: Vec::new(),
                 activity: Some(*activity),
+                tally: None,
                 own: false,
             };
             let listed = if reason.is_none() {

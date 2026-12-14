@@ -685,6 +685,9 @@ pub fn run(path: &Path) -> Result<(), Failure> {
     // Armed only now.
     spawn_watch(path.to_path_buf(), tx.clone(), shell.hide.clone());
     shell.others = Some(watch_others(&worktree, &tx));
+    if let Some(others) = &shell.others {
+        others.hide(shell.hide.clone());
+    }
 
     // And the store's own, an event source beside the tree's: what the agent
     // writes there is a wake, never a poll.
@@ -1622,14 +1625,19 @@ impl Shell {
         let listed = others.list();
         let branch = &self.branch;
         let reads = others.agent_reads();
+        let tallies = others.tally_reads();
         let fresh = self
             .menu_read
             .as_mut()
             .filter(|read| read.listed == listed && &read.branch == branch && read.reads == reads);
         if let Some(read) = fresh {
+            let counted = std::mem::replace(&mut read.tallies, tallies) != tallies;
             for row in &mut read.rows {
                 if let Some(other) = listed.iter().find(|other| other.key() == row.key) {
                     row.activity = Some(others.activity(other, now));
+                }
+                if counted {
+                    row.tally = others.tally(&row.key);
                 }
             }
         } else {
@@ -1642,19 +1650,32 @@ impl Shell {
                 .iter()
                 .map(|other| (other.clone(), others.activity(other, now)))
                 .collect();
-            let rows = worktrees::menu_rows(&own, &active, |key| others.agents(key));
+            let mut rows = worktrees::menu_rows(&own, &active, |key| others.agents(key));
+            for row in &mut rows {
+                row.tally = others.tally(&row.key);
+            }
             self.menu_read = Some(MenuRead {
                 listed,
                 branch: self.branch.clone(),
                 rows,
                 reads,
+                tallies,
             });
         }
-        let rows = self
+        // The pane's own row says what the header says.
+        let own = self.screen.churn.map(|run| vigia_core::Tally {
+            added: run.added,
+            removed: run.removed,
+            ahead: 0,
+        });
+        let mut rows = self
             .menu_read
             .as_ref()
             .map(|read| read.rows.clone())
             .unwrap_or_default();
+        for row in rows.iter_mut().filter(|row| row.own) {
+            row.tally = own;
+        }
         self.app.set_worktree_rows(rows, now);
     }
 
@@ -2416,6 +2437,9 @@ impl Shell {
             if let Some(hider) = &self.hider {
                 hider.hide(to.hide.clone());
             }
+            if let Some(others) = &self.others {
+                others.hide(to.hide.clone());
+            }
             self.places_stale = true;
             self.elsewhere_stale = true;
         }
@@ -3053,6 +3077,8 @@ struct MenuRead {
     rows: Vec<worktrees::MenuRow>,
     /// [`vigia_core::Others::agent_reads`] when they were.
     reads: u64,
+    /// [`vigia_core::Others::tally_reads`] when the tallies were.
+    tallies: u64,
 }
 
 /// Watch the repository's other worktrees, waking the loop when the pulse moves.

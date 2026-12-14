@@ -7963,6 +7963,7 @@ fn sample_menu(caret: usize) -> vigia::WorktreeMenu {
                 cells: [2, 4, 6, 4, 2, 2, 4, 2],
                 last: ago.map(|secs| now - Duration::from_secs(secs)),
             }),
+            tally: None,
             own: false,
         };
     let mut rows = vec![MenuRow {
@@ -7971,6 +7972,7 @@ fn sample_menu(caret: usize) -> vigia::WorktreeMenu {
         reason: None,
         sessions: vec!["mind".to_owned()],
         activity: None,
+        tally: None,
         own: true,
     }];
     rows.extend([
@@ -7996,6 +7998,20 @@ fn sample_menu(caret: usize) -> vigia::WorktreeMenu {
         other("old/spike (detached)", &[], None, Some("missing")),
         other("release/1.2 (locked)", &[], Some(180), None),
     ]);
+    let tallies = [
+        (0, 4, 0, 0),
+        (1, 15, 0, 3),
+        (2, 6, 2, 0),
+        (3, 2, 0, 120),
+        (4, 0, 0, 1),
+    ];
+    for (at, added, removed, ahead) in tallies {
+        rows[at].tally = Some(vigia_core::Tally {
+            added,
+            removed,
+            ahead,
+        });
+    }
     vigia::WorktreeMenu {
         caret: vigia::positions::Caret { at: caret, top: 0 },
         rows: rows.into(),
@@ -8009,6 +8025,17 @@ fn worktree_rows_wide() {
     let mut chrome = pulsed("⣤⣶⣿⣤", true);
     chrome.worktrees = Some(sample_menu(2));
     let backend = screen_on(Glyphs::Braille, 80, 24, &view, &chrome);
+    let rows: Vec<String> = (0..17).map(|y| row_text(&backend, y)).collect();
+    insta::assert_snapshot!(rows.join("\n"));
+}
+
+#[test]
+fn worktree_counts_wide() {
+    // With room for every column, the commits and the changes show too.
+    let view = a_list_of(3, 3, 0);
+    let mut chrome = pulsed("⣤⣶⣿⣤", true);
+    chrome.worktrees = Some(sample_menu(2));
+    let backend = screen_on(Glyphs::Braille, 110, 24, &view, &chrome);
     let rows: Vec<String> = (0..17).map(|y| row_text(&backend, y)).collect();
     insta::assert_snapshot!(rows.join("\n"));
 }
