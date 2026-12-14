@@ -47,14 +47,16 @@ $dog = Start-ThreadJob {
           # Symbols load lazily for the frames shown, from the PDB beside the
           # test. No stdin, and a time limit, so a stuck attach cannot keep
           # the test paused or stop the scan.
+          $none = New-TemporaryFile
           $out = New-TemporaryFile
           $attach = [Diagnostics.Stopwatch]::StartNew()
-          $run = Start-Process $using:cdb -PassThru -NoNewWindow -RedirectStandardInput 'NUL' `
+          $run = Start-Process $using:cdb -PassThru -NoNewWindow -RedirectStandardInput $none `
             -RedirectStandardOutput $out -ArgumentList '-pv', '-p', $p.ProcessId, `
             '-y', "`"$(Split-Path $p.ExecutablePath)`"", '-c', '"~*kn 40; qd"'
-          if (-not $run.WaitForExit(15000)) { $run.Kill(); 'cdb took over 15 s and was stopped' }
-          $text = Get-Content -Raw $out
-          Remove-Item $out
+          if (-not $run) { 'cdb did not start' }
+          elseif (-not $run.WaitForExit(15000)) { $run.Kill(); 'cdb took over 15 s and was stopped' }
+          $text = [string](Get-Content -Raw $out)
+          Remove-Item $none, $out
           $from = $text.IndexOf('Reading initial command')
           $to = $text.IndexOf('quit:')
           if ($from -ge 0 -and $to -gt $from) { $text.Substring($from, $to - $from) } else { $text }
