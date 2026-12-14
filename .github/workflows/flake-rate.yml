@@ -1,12 +1,12 @@
 name: flake rate
 
-# A measuring instrument, not a gate. It answers "how often does this test
+# A measuring instrument. It answers "how often does this test
 # fail on this runner" with a number, which is the first thing any flake
 # report needs and the thing a re-run can never provide.
 #
-# A replica fails when any of its runs failed, so the run's conclusion
-# cannot read green over a failure. The rate itself is in the run summary.
-# A run that ran no test fails too.
+# A replica fails when any of its runs failed, after writing its tally to the
+# run summary and ending with an error line, `N of M runs failed`. A replica
+# that ran no test fails earlier, without that line.
 #
 # Sample count is `jobs * iterations`. Prefer iterations over jobs: the
 # compile is paid once per job and the runner pool is small on macOS, so
