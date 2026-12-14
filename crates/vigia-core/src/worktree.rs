@@ -669,6 +669,14 @@ impl Worktree {
             };
             kept.settle(&walked);
         }
+        let emptied = self
+            .rule_files
+            .borrow()
+            .as_ref()
+            .is_some_and(|kept| kept.files.is_empty() && !kept.capped);
+        if emptied {
+            self.rule_files.borrow_mut().take();
+        }
         *self.untracked_lost.borrow_mut() = lost;
         *self.unreadable.borrow_mut() = if changes.is_ok() {
             LeftOut::new(left_out.folders, left_out.attributes_folders)
@@ -3119,9 +3127,13 @@ struct WalkOutcome<'a> {
 }
 
 impl RuleFiles {
-    /// Each named file's cost after `walked`.
+    /// Each named file's cost after `walked`. A file that opens now costs
+    /// nothing; a walk that failed without searching says nothing new.
     fn settle(&mut self, walked: &WalkOutcome<'_>) {
-        let _ = walked.searched;
+        self.files.retain(|file| denied_open(&file.path));
+        if !walked.listed && !walked.searched {
+            return;
+        }
         for file in &mut self.files {
             file.shown.cost = file.cost(walked);
         }
