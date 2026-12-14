@@ -860,7 +860,7 @@ pub(crate) fn excludes_of(repo: &gix::Repository) -> Result<gix::worktree::Stack
 /// git GUI or a prompt running `git status` does on a timer, and a `touch`
 /// rewrites nothing at all. Neither changes an entry, so neither changes what
 /// the pane shows, and a walk on each of them is an idle pane doing work.
-struct IndexWatch {
+pub(crate) struct IndexWatch {
     path: PathBuf,
     hash: gix::hash::Kind,
     /// `None` when it could not be read, so the next event is taken.
@@ -880,9 +880,14 @@ impl IndexWatch {
     /// walk and this watch arming: no event reports it, and every later refresh
     /// would match the seed.
     fn new(repo: &gix::Repository) -> Self {
+        Self::at(repo.index_path(), repo.object_hash())
+    }
+
+    /// The index at `path`, with no print yet.
+    pub(crate) fn at(path: PathBuf, hash: gix::hash::Kind) -> Self {
         Self {
-            path: repo.index_path(),
-            hash: repo.object_hash(),
+            path,
+            hash,
             print: None,
         }
     }
@@ -890,7 +895,7 @@ impl IndexWatch {
     /// Whether the index has changed what it says since it was last asked.
     /// Anything unreadable counts as a change: a wasted walk is cheaper than a
     /// staged file the pane never showed.
-    fn moved(&mut self) -> bool {
+    pub(crate) fn moved(&mut self) -> bool {
         if let Some(print) = &self.print
             && print.checksum.is_some()
             && print.checksum == self.trailer()

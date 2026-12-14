@@ -128,6 +128,40 @@ fn ignored_write_quiet() {
 }
 
 #[test]
+fn ignored_folder_removed() {
+    let scratch = three_trees("others-ignored-gone");
+    std::fs::create_dir_all(scratch.path_of("one/target")).expect("mkdir");
+    std::fs::write(scratch.path_of("one/target/out.o"), "built\n").expect("write");
+    let (_others, woken) = started(&scratch);
+    let before = woken.load(Ordering::SeqCst);
+    std::fs::remove_dir_all(scratch.path_of("one/target")).expect("clean");
+    std::thread::sleep(IDLE);
+    assert_eq!(
+        woken.load(Ordering::SeqCst),
+        before,
+        "removing an ignored folder of another worktree woke the pane"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_folder_quiet() {
+    // A link is a file to git, so a write behind one is not a write in the tree.
+    let scratch = three_trees("others-linked");
+    std::fs::create_dir_all(scratch.path_of("store")).expect("mkdir");
+    std::os::unix::fs::symlink("../store", scratch.path_of("one/link")).expect("link");
+    let (_others, woken) = started(&scratch);
+    let before = woken.load(Ordering::SeqCst);
+    std::fs::write(scratch.path_of("store/x"), "y\n").expect("write");
+    std::thread::sleep(IDLE);
+    assert_eq!(
+        woken.load(Ordering::SeqCst),
+        before,
+        "a write behind a link in another worktree woke the pane"
+    );
+}
+
+#[test]
 fn others_idle() {
     let scratch = three_trees("others-idle");
     let (others, woken) = started(&scratch);

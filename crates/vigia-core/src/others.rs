@@ -8,6 +8,8 @@ use std::time::{Instant, SystemTime};
 
 use notify::{RecursiveMode, Watcher as _};
 
+use crate::watch::IndexWatch;
+
 use crate::pulse::{PULSE_CELLS, Pulse};
 use crate::watch::{excludes_of, roots_of, within};
 
@@ -236,6 +238,8 @@ fn arm(
         )
     });
     let mut left = budget();
+    // Every worktree of one repository shares its object format.
+    let hash = gix::open(workdir).map_or(gix::hash::Kind::Sha1, |repo| repo.object_hash());
     let mut watches = Vec::new();
     let mut others = Vec::new();
     for (tree, git_dir) in found {
@@ -247,7 +251,7 @@ fn arm(
             watches.push(watch);
             coverage = Coverage::Files;
         } else if left >= COMMITS_UNITS
-            && let Some(watch) = commits_watch(&git_dir, shared, wake)
+            && let Some(watch) = commits_watch(&git_dir, hash, shared, wake)
         {
             left -= COMMITS_UNITS;
             watches.push(watch);
@@ -362,7 +366,9 @@ fn files_watch(
     };
     let shared = Arc::clone(shared);
     let wake = Arc::clone(wake);
-    let mut backend = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+    // Links are not followed, as git does not follow them and the count above does
+    // not: inotify would otherwise take a watch for every folder behind one.
+    let handler = move |res: notify::Result<notify::Event>| {
         let Some(event) = written(res) else {
             return;
         };
@@ -373,8 +379,9 @@ fn files_watch(
         if event.paths.iter().any(|path| judge.listed(path)) {
             pulse(&shared, &*wake);
         }
-    })
-    .ok()?;
+    };
+    let config = notify::Config::default().with_follow_symlinks(false);
+    let mut backend = notify::RecommendedWatcher::new(handler, config).ok()?;
     backend.watch(tree, RecursiveMode::Recursive).ok()?;
     Some(backend)
 }
@@ -382,20 +389,20 @@ fn files_watch(
 /// Non-recursive watches on `git_dir` and its `logs`, for commits and staging.
 fn commits_watch(
     git_dir: &Path,
+    hash: gix::hash::Kind,
     shared: &Arc<Mutex<Shared>>,
     wake: &Arc<dyn Fn() + Send + Sync>,
 ) -> Option<notify::RecommendedWatcher> {
     let shared = Arc::clone(shared);
     let wake = Arc::clone(wake);
+    let mut index = IndexWatch::at(git_dir.join("index"), hash);
+    // Seeded, so the first stat refresh after arming is not a write.
+    index.moved();
     let mut backend = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         let Some(event) = written(res) else {
             return;
         };
-        let moved = event.paths.iter().any(|path| {
-            path.file_name()
-                .is_some_and(|name| name == "index" || name == "HEAD")
-        });
-        if moved {
+        if committed(&event.paths, &mut index) {
             pulse(&shared, &*wake);
         }
     })
@@ -406,6 +413,17 @@ fn commits_watch(
         let _ = backend.watch(&logs, RecursiveMode::NonRecursive);
     }
     Some(backend)
+}
+
+/// Whether a change at `paths` moved `HEAD` or what the index says. A tool that
+/// runs `git status` rewrites the index with nothing staged.
+fn committed(paths: &[PathBuf], index: &mut IndexWatch) -> bool {
+    let named = |wanted: &str| {
+        paths
+            .iter()
+            .any(|path| path.file_name().is_some_and(|name| name == wanted))
+    };
+    named("HEAD") || (named("index") && index.moved())
 }
 
 /// The event, unless it is an error or a read. Arming reads the git dirs, so on
@@ -452,16 +470,19 @@ impl Judge {
         if self.under_ignored(rela) || self.in_nested(rela) {
             return false;
         }
+        use gix::index::entry::Mode;
         // Not `is_dir`, which follows a link: a link to a folder is a file to git.
-        let mode = if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) {
-            gix::index::entry::Mode::DIR
-        } else {
-            gix::index::entry::Mode::FILE
+        // A path already gone may have been either, and `target/` matches only a folder.
+        let modes: &[Mode] = match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() => &[Mode::DIR],
+            Ok(_) => &[Mode::FILE],
+            Err(_) => &[Mode::FILE, Mode::DIR],
         };
-        match self.excludes.at_path(rela, Some(mode), &self.repo.objects) {
-            Ok(platform) => !platform.is_excluded(),
-            Err(_) => true,
-        }
+        !modes.iter().any(|&mode| {
+            self.excludes
+                .at_path(rela, Some(mode), &self.repo.objects)
+                .is_ok_and(|platform| platform.is_excluded())
+        })
     }
 
     /// Whether a folder above `rela` is excluded, which excludes everything under it.
@@ -540,6 +561,52 @@ mod tests {
         ] {
             assert!(!lists(folder, Path::new(path)), "{path} re-lists");
         }
+    }
+
+    #[test]
+    fn index_refresh_quiet() {
+        let dir = std::env::temp_dir().join(format!("vigia-committed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .expect("git runs");
+            assert!(done.status.success(), "git {args:?}: {done:?}");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.join("a"), "x\n").expect("write");
+        git(&["add", "a"]);
+        git(&["commit", "-q", "-m", "a"]);
+        let paths = [dir.join(".git/index")];
+        let mut index = IndexWatch::at(paths[0].clone(), gix::hash::Kind::Sha1);
+        index.moved();
+        // A new mtime, so the refresh rewrites the index with nothing staged.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(dir.join("a"), "x\n").expect("touch");
+        git(&["update-index", "--really-refresh"]);
+        assert!(!committed(&paths, &mut index), "a stat refresh pulsed");
+        std::fs::write(dir.join("b"), "y\n").expect("write");
+        git(&["add", "b"]);
+        assert!(
+            committed(&paths, &mut index),
+            "staging a file did not pulse"
+        );
+        assert!(
+            committed(&[dir.join(".git/HEAD")], &mut index),
+            "HEAD moving did not pulse"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
