@@ -86,6 +86,8 @@ pub struct Worktree {
     read_dir_errors: Cell<u32>,
     listing_searches: Cell<u64>,
     listing_cap: Cell<usize>,
+    /// The position list's walk, kept so the next page carries on from its queue.
+    history: RefCell<Option<git::History>>,
     /// LFS files compared with their local object.
     lfs_compares: Cell<u64>,
     /// Stored blobs read to learn whether they are LFS pointers.
@@ -287,6 +289,7 @@ impl Worktree {
             read_dir_errors: Cell::new(0),
             listing_searches: Cell::new(0),
             listing_cap: Cell::new(LISTING_SEARCH),
+            history: RefCell::new(None),
             lfs_compares: Cell::new(0),
             lfs_blob_reads: Cell::new(0),
             lfs_verdicts: RefCell::new(HashMap::new()),
@@ -1762,67 +1765,74 @@ impl Worktree {
         out
     }
 
-    /// `want` commits, newest first, from HEAD or from the one after `after`.
+    /// `want` commits in `git log`'s order, from HEAD or from the one after
+    /// `after`.
     ///
-    /// Resumed by id rather than by keeping the iterator. A `gix` walk borrows the
-    /// repository, so one held between frames would have to live beside the
-    /// `Worktree` it borrows; walking again from the last commit handed out costs a
-    /// page, because the history behind a tip is the same history whenever it is
-    /// asked for.
+    /// The walk is kept between pages, so a page that resumes the last one costs a
+    /// page. A first page replaces it only when HEAD has moved: the list asks for one
+    /// on every write, and a reader deep in the history would otherwise pay for the
+    /// whole walk back on the next page. Any other `after` walks again from HEAD up
+    /// to it, or from `after` itself when HEAD's history does not hold it.
     ///
     /// # Errors
     ///
     /// HEAD is unborn, or the walk fails, which is [`Error::History`].
     pub fn commits_from(&self, after: Option<gix::ObjectId>, want: usize) -> Result<Page> {
         let repo = self.repo();
-        let tip = match after {
-            Some(id) => id,
-            None => repo
+        let mut kept = self.history.borrow_mut();
+        let mut page = Page::default();
+        let resumed = after.is_some() && kept.as_ref().is_some_and(|walk| walk.last == after);
+        let mut fresh = None;
+        if !resumed {
+            let head = repo
                 .head_id()
                 .map_err(|e| Error::History(Box::new(e)))?
-                .detach(),
-        };
-        let walk = repo
-            .rev_walk([tip])
-            .all()
-            .map_err(|e| Error::History(Box::new(e)))?;
-        // The tip a resumed page starts from was handed out by the page before it.
-        let skip = usize::from(after.is_some());
-        let mut page = Page::default();
-        // Counted at the walk rather than in the loop, which is the whole of what makes
-        // the number mean anything: a loop over a drained iterator still runs `want`
-        // times, so a counter inside the body cannot tell a page from a drain.
-        let mut visited = 0usize;
-        for info in walk.skip(skip).inspect(|_| visited += 1).take(want) {
-            let info = info.map_err(|e| Error::History(Box::new(e)))?;
-            // Read off the last commit walked rather than by stepping one further:
-            // a commit with a parent is a history with more in it, and the walk's
-            // own traversal has already filled this in.
-            page.more = info.parent_ids.iter().next().is_some();
-            page.commits.push(Self::landmark(&info)?);
+                .detach();
+            let mut walk = git::History::from(&repo, head).map_err(Error::History)?;
+            if let Some(after) = after {
+                while walk.last != Some(after) {
+                    let Some(next) = walk.next(&repo) else {
+                        break;
+                    };
+                    next.map_err(Error::History)?;
+                    page.visited += 1;
+                }
+                if walk.last != Some(after) {
+                    walk = git::History::from(&repo, after).map_err(Error::History)?;
+                    walk.next(&repo).transpose().map_err(Error::History)?;
+                    page.visited += 1;
+                }
+            }
+            fresh = Some(walk);
         }
-        page.visited = visited;
+        let walk = if let Some(walk) = fresh.as_mut() {
+            walk
+        } else if let Some(walk) = kept.as_mut() {
+            walk
+        } else {
+            return Ok(page);
+        };
+        while page.commits.len() < want {
+            let Some(next) = walk.next(&repo) else {
+                break;
+            };
+            let walked = next.map_err(Error::History)?;
+            page.visited += 1;
+            page.commits.push(Landmark {
+                id: walked.id,
+                named: walked.id.to_hex_with_len(SHORT_ID).to_string(),
+                subject: walked.subject,
+                when: walked.time,
+            });
+        }
+        page.more = walk.more();
+        if let Some(fresh) = fresh {
+            let same_tip = kept.as_ref().is_some_and(|walk| walk.tip == fresh.tip);
+            if after.is_some() || !same_tip {
+                *kept = Some(fresh);
+            }
+        }
         Ok(page)
-    }
-
-    /// What a row draws of one commit the walk handed back.
-    fn landmark(info: &gix::revision::walk::Info<'_>) -> Result<Landmark> {
-        let commit = info.object().map_err(|e| Error::History(Box::new(e)))?;
-        let subject = commit
-            .message()
-            .map_err(|e| Error::History(e.into()))?
-            .summary()
-            .to_string();
-        let when = commit
-            .time()
-            .map_err(|e| Error::History(Box::new(e)))?
-            .seconds;
-        Ok(Landmark {
-            id: info.id,
-            named: info.id.to_hex_with_len(SHORT_ID).to_string(),
-            subject,
-            when,
-        })
     }
 
     /// The run this standing names, which for `Current` is the pane's own walk.

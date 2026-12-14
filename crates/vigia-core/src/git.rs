@@ -382,6 +382,105 @@ pub(crate) fn without_drivers(repo: &gix::Repository) -> Result<gix::Repository>
     Ok(bare)
 }
 
+/// A walk through history in `git log`'s order, kept between pages.
+///
+/// The newest commit still queued comes next, and of two at the same time the
+/// one queued first, as git's own walk does. Kept rather than walked again from
+/// the last commit shown: after a merge, the queue holds the other parent's
+/// commits, and a walk from one commit cannot reach them.
+pub(crate) struct History {
+    queue: std::collections::BinaryHeap<Queued>,
+    seen: std::collections::HashSet<gix::ObjectId>,
+    queued: u64,
+    /// The commit the walk started from.
+    pub(crate) tip: gix::ObjectId,
+    /// The commit handed out last, which a resumed page names.
+    pub(crate) last: Option<gix::ObjectId>,
+}
+
+/// One queued commit, ordered newest first, then first queued.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Queued {
+    time: i64,
+    order: std::cmp::Reverse<u64>,
+    id: gix::ObjectId,
+}
+
+/// One commit [`History`] handed out.
+pub(crate) struct Walked {
+    pub(crate) id: gix::ObjectId,
+    pub(crate) subject: String,
+    pub(crate) time: i64,
+}
+
+/// A failure reading history, kept whole for the caller's own error.
+pub(crate) type Failure = Box<dyn std::error::Error + Send + Sync>;
+
+impl History {
+    /// A walk from `tip`, which comes first.
+    ///
+    /// Depends on: `time` being the committer's time, which is what git sorts by.
+    pub(crate) fn from(
+        repo: &gix::Repository,
+        tip: gix::ObjectId,
+    ) -> std::result::Result<Self, Failure> {
+        let mut history = Self {
+            queue: std::collections::BinaryHeap::new(),
+            seen: std::collections::HashSet::new(),
+            queued: 0,
+            tip,
+            last: None,
+        };
+        history.push(repo, tip)?;
+        Ok(history)
+    }
+
+    /// Whether any commit is left to hand out.
+    pub(crate) fn more(&self) -> bool {
+        !self.queue.is_empty()
+    }
+
+    fn push(
+        &mut self,
+        repo: &gix::Repository,
+        id: gix::ObjectId,
+    ) -> std::result::Result<(), Failure> {
+        if !self.seen.insert(id) {
+            return Ok(());
+        }
+        let time = repo.find_commit(id)?.time()?.seconds;
+        self.queued += 1;
+        self.queue.push(Queued {
+            time,
+            order: std::cmp::Reverse(self.queued),
+            id,
+        });
+        Ok(())
+    }
+
+    /// The next commit, its parents queued in their order.
+    ///
+    /// Depends on: `parent_ids` listing the first parent first, and `summary`
+    /// taking the subject as `git log --format=%s` does.
+    pub(crate) fn next(
+        &mut self,
+        repo: &gix::Repository,
+    ) -> Option<std::result::Result<Walked, Failure>> {
+        let Queued { id, time, .. } = self.queue.pop()?;
+        let walked = (|| {
+            let commit = repo.find_commit(id)?;
+            let parents: Vec<gix::ObjectId> = commit.parent_ids().map(gix::Id::detach).collect();
+            let subject = commit.message()?.summary().to_string();
+            for parent in parents {
+                self.push(repo, parent)?;
+            }
+            Ok(Walked { id, subject, time })
+        })();
+        self.last = Some(id);
+        Some(walked)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::{Error, ErrorKind};
