@@ -721,21 +721,42 @@ pub fn run(path: &Path) -> Result<(), Failure> {
     let mut batch = Vec::with_capacity(DRAIN_CAP);
 
     // Every clock the loop owns is folded in `Shell::patience`.
-    'awake: loop {
+    let _leave = visit(
+        &mut shell, &worktree, &mut frame, &mut aside, &tx, &rx, &mut batch,
+    )?;
+
+    // A release then `q` copies and leaves, and every arm ending the loop does so before
+    // the batch reaches its send. `InputLost` returns, and carries its own.
+    shell.settle_send(Instant::now());
+
+    Ok(())
+}
+
+/// The pane in one worktree, until the reader quits or opens another.
+fn visit<'w>(
+    shell: &mut Shell,
+    worktree: &'w Worktree,
+    frame: &mut vigia_core::Frame<'w>,
+    aside: &mut Aside<'w>,
+    tx: &Sender<Wake>,
+    rx: &Receiver<Wake>,
+    batch: &mut Vec<Wake>,
+) -> Result<Leave, Failure> {
+    let leave = 'awake: loop {
         // Untimed with nothing held, which is the whole invariant. With something
         // held the wait is only as long as the next step is away, so the loop
         // still blocks rather than spinning.
-        let wake = match shell.patience(&frame, Instant::now()) {
+        let wake = match shell.patience(frame, Instant::now()) {
             None => match rx.recv() {
                 Ok(wake) => Some(wake),
-                Err(_) => break 'awake,
+                Err(_) => break 'awake Leave::Quit,
             },
             Some(patience) => match rx.recv_timeout(patience) {
                 Ok(wake) => Some(wake),
                 // The repeat fell due with nothing else to do, which is the
                 // ordinary case while a button is down.
                 Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => break 'awake,
+                Err(RecvTimeoutError::Disconnected) => break 'awake Leave::Quit,
             },
         };
 
@@ -748,10 +769,10 @@ pub fn run(path: &Path) -> Result<(), Failure> {
             // The third of three, and it joined last. `Regions::step_at` yields only
             // `Scroll` and `ScrollList` today, neither of which reads a height, so the
             // literal zero this replaced was right by accident rather than by rule.
-            let height = shell.diff_rows_for(step, &frame)?;
-            match shell.apply(step, &mut frame, &worktree, height) {
+            let height = shell.diff_rows_for(step, frame)?;
+            match shell.apply(step, frame, worktree, height) {
                 Ok(true) => {}
-                Ok(false) => break 'awake,
+                Ok(false) => break 'awake Leave::Quit,
                 Err(e) => shell.app.warn(e.to_string()),
             }
         }
@@ -765,13 +786,13 @@ pub fn run(path: &Path) -> Result<(), Failure> {
             // A departure's end, which is a deadline this frame may be the one to find.
             shell.settle_notes(began);
             // And a config file caught mid-save, read again once its window ends.
-            shell.settle_config(&mut frame, began);
+            shell.settle_config(frame, began);
             // The margin's end after a print that moved, which no filesystem event marks.
-            shell.settle_heights(&mut frame);
-            shell.settle_pairs(&mut frame);
+            shell.settle_heights(frame);
+            shell.settle_pairs(frame);
             shell.app.sample_memory();
-            shell.draw(&mut frame, &worktree, &mut aside, began)?;
-            shell.request_warm(&worktree, &tx);
+            shell.draw(frame, worktree, aside, began)?;
+            shell.request_warm(worktree, tx);
             // A timeout is a frame and belongs in the frame time the bar reports, which
             // `SPEC.md` §5.1 defines as the whole turn of this loop.
             shell.app.record_frame(began.elapsed());
@@ -780,7 +801,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         // Started before the drain, not after it, because the drain is part of what a
         // frame costs.
         let began = Instant::now();
-        drain(&mut batch, wake, &rx, DRAIN_CAP);
+        drain(batch, wake, rx, DRAIN_CAP);
 
         // Whether any wake in the batch did something a paint could show. A repeat
         // step applied above is one.
@@ -799,9 +820,9 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                 // The quit key's arm without the key, so `break` and not `return`:
                 // nothing failed, and a message printed after the terminal came back
                 // would be a message the sender did not ask for.
-                Wake::Signalled => break 'awake,
+                Wake::Signalled => break 'awake Leave::Quit,
                 Wake::Input(event) => {
-                    shell.relayout(&frame)?;
+                    shell.relayout(frame)?;
                     let pointer = shell.pointer();
                     // Checked before the event is interpreted, because a release is not
                     // an action and would otherwise fall through the `else` below with
@@ -818,7 +839,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                     if shell.app.box_open() {
                         match notes::box_route(&event, shell.box_area()) {
                             BoxRoute::Send => {
-                                shell.commit_box(&tx, Instant::now());
+                                shell.commit_box(tx, Instant::now());
                                 continue;
                             }
                             BoxRoute::Cancel => {
@@ -842,23 +863,19 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                     if shell.app.positions_open() {
                         match positions::positions_route(&event, regions.positions) {
                             PositionsRoute::Move(rows) => {
-                                shell.move_positions(rows, &mut frame, &worktree);
+                                shell.move_positions(rows, frame, worktree);
                                 continue;
                             }
                             PositionsRoute::Pick => {
-                                shell.apply_menu(Action::PositionsPick, &mut frame, &worktree);
+                                shell.apply_menu(Action::PositionsPick, frame, worktree);
                                 continue;
                             }
                             PositionsRoute::Row(offset) => {
-                                shell.apply_menu(
-                                    Action::PositionsRow(offset),
-                                    &mut frame,
-                                    &worktree,
-                                );
+                                shell.apply_menu(Action::PositionsRow(offset), frame, worktree);
                                 continue;
                             }
                             PositionsRoute::Close => {
-                                shell.apply_menu(Action::ClosePositions, &mut frame, &worktree);
+                                shell.apply_menu(Action::ClosePositions, frame, worktree);
                                 continue;
                             }
                             PositionsRoute::Inert => continue,
@@ -870,19 +887,15 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                     if shell.app.worktrees_open() {
                         match positions_route(&event, regions.worktrees) {
                             PositionsRoute::Move(rows) => {
-                                shell.apply_menu(
-                                    Action::WorktreesMove(rows),
-                                    &mut frame,
-                                    &worktree,
-                                );
+                                shell.apply_menu(Action::WorktreesMove(rows), frame, worktree);
                                 continue;
                             }
                             PositionsRoute::Close => {
-                                shell.apply_menu(Action::CloseWorktrees, &mut frame, &worktree);
+                                shell.apply_menu(Action::CloseWorktrees, frame, worktree);
                                 continue;
                             }
                             PositionsRoute::Pick => {
-                                shell.apply_menu(Action::WorktreesPick, &mut frame, &worktree);
+                                shell.apply_menu(Action::WorktreesPick, frame, worktree);
                                 continue;
                             }
                             PositionsRoute::Row(_) | PositionsRoute::Inert => continue,
@@ -895,31 +908,31 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                     if shell.app.menu_open() {
                         match menu::menu_route(&event, regions.menu) {
                             MenuRoute::Move(rows) => {
-                                shell.apply_menu(Action::MenuMove(rows), &mut frame, &worktree);
+                                shell.apply_menu(Action::MenuMove(rows), frame, worktree);
                                 continue;
                             }
                             MenuRoute::Flip => {
-                                shell.flip_menu(Action::MenuFlip, &mut frame, &worktree);
+                                shell.flip_menu(Action::MenuFlip, frame, worktree);
                                 continue;
                             }
                             MenuRoute::Row(offset) => {
-                                shell.flip_menu(Action::MenuRow(offset), &mut frame, &worktree);
+                                shell.flip_menu(Action::MenuRow(offset), frame, worktree);
                                 continue;
                             }
                             MenuRoute::Tab(by) => {
-                                shell.apply_menu(Action::MenuTab(by), &mut frame, &worktree);
+                                shell.apply_menu(Action::MenuTab(by), frame, worktree);
                                 continue;
                             }
                             MenuRoute::TabTo(to) => {
-                                shell.apply_menu(Action::MenuTabTo(to), &mut frame, &worktree);
+                                shell.apply_menu(Action::MenuTabTo(to), frame, worktree);
                                 continue;
                             }
                             MenuRoute::Change(by) => {
-                                shell.flip_menu(Action::MenuChange(by), &mut frame, &worktree);
+                                shell.flip_menu(Action::MenuChange(by), frame, worktree);
                                 continue;
                             }
                             MenuRoute::Close => {
-                                shell.apply_menu(Action::CloseMenu, &mut frame, &worktree);
+                                shell.apply_menu(Action::CloseMenu, frame, worktree);
                                 continue;
                             }
                             MenuRoute::Inert => continue,
@@ -958,10 +971,10 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                         if let Some(drag) = drag_action(&event, regions, on) {
                             // The height, because a drag on the diff's bar is a
                             // `DiffTo` and `DiffTo` reads one.
-                            let height = shell.diff_rows_for(drag, &frame)?;
-                            match shell.apply(drag, &mut frame, &worktree, height) {
+                            let height = shell.diff_rows_for(drag, frame)?;
+                            match shell.apply(drag, frame, worktree, height) {
                                 Ok(true) => continue,
-                                Ok(false) => break 'awake,
+                                Ok(false) => break 'awake Leave::Quit,
                                 Err(e) => {
                                     shell.app.warn(e.to_string());
                                     continue;
@@ -1000,14 +1013,14 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                     };
                     // Asked for only by the one action that reads it, and that is the
                     // drain's doing rather than tidiness.
-                    let height = shell.diff_rows_for(action, &frame)?;
+                    let height = shell.diff_rows_for(action, frame)?;
                     shell.note_scroll(action, Instant::now());
-                    match shell.apply(action, &mut frame, &worktree, height) {
+                    match shell.apply(action, frame, worktree, height) {
                         Ok(true) => {}
                         // Out of the batch *and* out of the loop, without the draw
                         // below: leaving was asked for, and painting one more
                         // frame on the way out is a frame nobody asked for.
-                        Ok(false) => break 'awake,
+                        Ok(false) => break 'awake Leave::Quit,
                         Err(e) => shell.app.warn(e.to_string()),
                     }
                 }
@@ -1051,10 +1064,10 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                         // walk that list is the previous frame's.
                         Ok(()) => {
                             if let Some(path) = paths.last() {
-                                shell.app.follow(path, &frame);
+                                shell.app.follow(path, frame);
                             }
                         }
-                        Err(e) => shell.walk_failed(&mut frame, &e),
+                        Err(e) => shell.walk_failed(frame, &e),
                     }
                 }
                 // Both halves, and they are not the same half twice. The mode is
@@ -1099,7 +1112,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
 
         // Nothing to show, unless a deadline is due: under steady motion the
         // timeout never fires, so a due one is settled and painted here.
-        if !touched && shell.patience(&frame, began) != Some(std::time::Duration::ZERO) {
+        if !touched && shell.patience(frame, began) != Some(std::time::Duration::ZERO) {
             continue;
         }
 
@@ -1108,11 +1121,11 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         // The store, read back once for the batch, and the departures due.
         shell.settle_notes(began);
         // And the config file, read back once for the batch.
-        shell.settle_config(&mut frame, began);
+        shell.settle_config(frame, began);
         // And the settle deadline, which can fall due under a drained batch too.
-        shell.settle_heights(&mut frame);
+        shell.settle_heights(frame);
         // And a rename the worker scored, which pairs on this frame.
-        shell.settle_pairs(&mut frame);
+        shell.settle_pairs(frame);
 
         // Before the paint, so the cell drawn below carries this frame's number rather
         // than the previous one's, and inside the timed region, so the read's own cost
@@ -1122,22 +1135,22 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         // Once per batch, not once per wake. That is the whole of the
         // coalescing: every wake above was handled, in arrival order, and only
         // the paint is shared. See `drain`.
-        shell.draw(&mut frame, &worktree, &mut aside, began)?;
+        shell.draw(frame, worktree, aside, began)?;
 
         // After the paint, because the paint is what raises the demand.
         // `Highlighter::wanted` describes the frame that just drew, so asking before it
         // would be acting on the previous screen's answer.
-        shell.request_warm(&worktree, &tx);
+        shell.request_warm(worktree, tx);
 
         // After the paint, because the paint is the last third of what a frame costs.
         shell.app.record_frame(began.elapsed());
-    }
+    };
+    Ok(leave)
+}
 
-    // A release then `q` copies and leaves, and every arm ending the loop does so before
-    // the batch reaches its send. `InputLost` returns, and carries its own.
-    shell.settle_send(Instant::now());
-
-    Ok(())
+/// Why [`visit`] returned.
+enum Leave {
+    Quit,
 }
 
 /// What each path in one wake's burst now holds, for [`vigia_core::History::record_sized`].
@@ -3912,7 +3925,7 @@ mod tests {
             );
         }
         assert!(
-            shipped.matches("shell.walk_failed(&mut frame, &e)").count() == 1
+            shipped.matches("shell.walk_failed(frame, &e)").count() == 1
                 && shipped.contains("self.walk_failed(frame, &e);"),
             "a walk that fails no longer routes through `walk_failed`, so the tick \
              warns and parks the pane on a base that is gone"
@@ -4509,7 +4522,7 @@ mod tests {
         // Each path to a paint settles the footer on the way: an announcement
         // never taken is one this run never says.
         let paints: Vec<usize> = code
-            .match_indices("shell.draw(&mut frame, &worktree, &mut aside, began)?")
+            .match_indices("shell.draw(frame, worktree, aside, began)?")
             .map(|(at, _)| at)
             .collect();
         assert_eq!(
@@ -4525,7 +4538,7 @@ mod tests {
                 .expect("a paint with no `settle_footer` before it in the same arm");
             assert!(settled < paint);
             let walked = code[previous..paint]
-                .rfind("shell.settle_heights(&mut frame)")
+                .rfind("shell.settle_heights(frame)")
                 .map(|at| previous + at)
                 .expect(
                     "a paint with no `settle_heights` before it in the same arm, so a \
@@ -4533,7 +4546,7 @@ mod tests {
                 );
             assert!(walked < paint);
             let paired = code[previous..paint]
-                .rfind("shell.settle_pairs(&mut frame)")
+                .rfind("shell.settle_pairs(frame)")
                 .map(|at| previous + at)
                 .expect(
                     "a paint with no `settle_pairs` before it in the same arm, so a \
@@ -4553,7 +4566,7 @@ mod tests {
         }
 
         assert!(
-            code.contains("match shell.patience(&frame, Instant::now())"),
+            code.contains("match shell.patience(frame, Instant::now())"),
             "the loop no longer decides how long to wait through `Held::wait`, so \
              the one function that can answer *is there a timer at all* is not the \
              one being asked"
@@ -4654,7 +4667,7 @@ mod tests {
             .find("Wake::Notes => shell.notes_stale = true")
             .expect("the loop no longer marks the store stale on its wake");
         let paints: Vec<usize> = code
-            .match_indices("shell.draw(&mut frame, &worktree, &mut aside, began)?")
+            .match_indices("shell.draw(frame, worktree, aside, began)?")
             .map(|(at, _)| at)
             .collect();
         assert!(
@@ -4827,7 +4840,7 @@ mod tests {
             .join("\n");
         let arm = &code[code.find("Wake::Input(event) => {").expect("no input arm")..];
         let relaid = arm
-            .find("shell.relayout(&frame)?;")
+            .find("shell.relayout(frame)?;")
             .expect("the arm no longer relays out");
         let read = arm
             .find("shell.regions()")
