@@ -79,6 +79,35 @@ fn the_branch_point_is_the_merge_base_named_by_the_branch() {
     );
 }
 
+/// The branch's own upstream comes before `main`, and the header names it as a
+/// reader would type it.
+#[test]
+fn branch_point_upstream() {
+    let scratch = branched("position-upstream");
+    scratch.write(KEPT, "one\nfirst on the branch\n");
+    scratch.git(&["commit", "-am", "first on the branch"]);
+    let pushed = scratch.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    scratch.git(&["update-ref", "refs/remotes/origin/trunk", &pushed]);
+    scratch.git(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+    ]);
+    scratch.git(&["branch", "--set-upstream-to=origin/trunk"]);
+    scratch.write(KEPT, "one\nsecond on the branch\n");
+    scratch.git(&["commit", "-am", "second on the branch"]);
+
+    let worktree = Worktree::discover(scratch.root()).expect("discover");
+    let (at, named) = worktree.branch_point().expect("a branch point");
+
+    assert_eq!(named, "origin/trunk", "the upstream was passed over");
+    assert_eq!(
+        at.to_string(),
+        pushed,
+        "the point is not the upstream's tip"
+    );
+}
+
 /// The whole reason the run is a union: a commit on the branch is invisible to
 /// the pane today, and that is the defect the position answers.
 #[test]

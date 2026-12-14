@@ -5271,7 +5271,7 @@ impl Painter<'_> {
         }
     }
 
-    /// `M src/engine/watch.rs                ● ████████████ __▁▂▆▄▆█   +42    -7`
+    /// `M src/engine/watch.rs                ● ████████████ ▁▁▂▃▆▄▆█   +42    -7`
     fn file_row(
         &mut self,
         area: Rect,

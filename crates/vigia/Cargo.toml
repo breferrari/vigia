@@ -60,6 +60,7 @@ vigia-core.workspace = true
 rustls-graviola.workspace = true
 ureq.workspace = true
 
+# `libc` on macOS also raises the open-file limit at start (SPEC.md section 6).
 # Here and not in `vigia-core`, because the memory readout is a drawn thing:
 # SPEC.md section 6 keeps the core free of anything the shell decides, and a
 # number that exists to be painted is the shell's. Linux is deliberately absent
