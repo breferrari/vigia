@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use vigia_core::{Activity, Agent, Head, Other, Reach, Tally};
+use vigia_core::{Activity, Agent, Files, Head, Other, Reach, Tally};
 
 /// A worktree whose folder is gone. Provisional.
 const MISSING: &str = "missing";
@@ -31,6 +31,8 @@ pub struct WorktreeMenu {
     pub rows: Arc<[MenuRow]>,
     /// When the activity was read, which the ages count from.
     pub now: Instant,
+    /// The changed files of the worktree under the cursor, once listed.
+    pub files: Option<Arc<Files>>,
 }
 
 /// One worktree's row.

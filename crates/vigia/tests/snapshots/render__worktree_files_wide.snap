@@ -1,0 +1,25 @@
+---
+source: crates/vigia/tests/render.rs
+expression: "rows.join(\"\\n\")"
+---
+ ╭app ⣤⣶⣿⣤ ▴ ╮ main · current ▾ · 3 changed                                                         watching  
+ │           ╰──────────────────────────────────────────────────────────────────────────────────────────────╮ 
+▸│   worktree                           agent            activity        commits                    changes │ 
+ │                                                                                                          │ 
+ │   main                               mind             you are here                              +4    -0 │ 
+─│                                                                                                          │─
+ │   docs/readme                                                         3                        +15    -0 │▲
+ │ ▸ feat/checkout                      checkout flow    ⣤⣶⣿⣶⣤⣤⣶⣤ now                              +6    -2 │█
+ │                                      cart tests                                                          ││
+ │    ● A  src/checkout.rs                                                                         +3    -0 ││
+ │      M  src/lib.rs                                                                              +2    -1 ││
+ │      M  assets/logo.png                                                                                  ││
+ │         +2 more                                                                                          ││
+ │   feat/payments-retry-with-backoff   a                ⣤⣶⣿⣶⣤⣤⣶⣤ 4s     99+                       +2    -0 ││
+ │                                      b                                                                   ││
+ │                                      c                                                                   ││
+ │                                      +2 more                                                             ││
+ │   fix/invoice-pdf-footer-overflow    invoice pdf      22s ago         1                                  ││
+ │   old/spike (detached)                                missing                                            ││
+ │   release/1.2 (locked)                                3m ago                                             ││
+ ╰ ↑↓ move · esc close ─────────────────────────────────────────────────────────────────────────────────────╯│

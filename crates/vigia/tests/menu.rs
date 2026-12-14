@@ -1627,3 +1627,50 @@ fn cursor_held() {
         assert_eq!(at(app), 2, "the cursor stepped past the last row");
     });
 }
+
+#[test]
+fn files_shape() {
+    // The cursor's file lines change how tall the menu is, so a click in the
+    // same batch is judged against the menu as it is now drawn.
+    use std::path::PathBuf;
+    let rows: Vec<_> = ["main", "a", "b"]
+        .iter()
+        .map(|name| vigia::worktrees::MenuRow {
+            key: PathBuf::from(name),
+            name: (*name).to_owned(),
+            reason: None,
+            sessions: Vec::new(),
+            activity: None,
+            tally: None,
+            own: false,
+        })
+        .collect();
+    let file = |path: &str| vigia_core::FileRow {
+        path: path.to_owned(),
+        kind: vigia_core::ChangeKind::Modified,
+        churn: Some((1, 0)),
+    };
+    let mut pane = Pane::open("menu-files-shape");
+    pane.with(|app, frame, _, _| {
+        app.set_listable(true);
+        app.set_worktree_rows(rows.clone(), std::time::Instant::now());
+        apply(app, frame, area(), Action::ToggleWorktrees);
+        apply(app, frame, area(), Action::WorktreesMove(1));
+        app.set_worktree_files(Some(vigia_core::Files {
+            key: PathBuf::from("a"),
+            rows: vec![file("x.rs"), file("y.rs")],
+            more: 1,
+        }));
+        assert_eq!(
+            app.worktree_rows(),
+            Some((3, 3)),
+            "the file lines were not counted"
+        );
+        apply(app, frame, area(), Action::WorktreesMove(1));
+        assert_eq!(
+            app.worktree_rows(),
+            Some((3, 0)),
+            "a worktree the cursor left still counted its files"
+        );
+    });
+}

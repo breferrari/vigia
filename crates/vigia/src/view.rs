@@ -1446,7 +1446,7 @@ pub struct View {
 }
 
 /// The letter shown for a kind of change.
-fn letter(kind: &ChangeKind) -> char {
+pub(crate) fn letter(kind: &ChangeKind) -> char {
     match kind {
         ChangeKind::Added => 'A',
         ChangeKind::Modified => 'M',
@@ -1759,10 +1759,7 @@ fn entry_of(
 pub fn rows_of(change: &vigia_core::FileChange, span: &vigia_core::FileSpan) -> usize {
     // A note is a heading and one line saying why, which is exactly what
     // `noted` answers for the same four cases.
-    if matches!(change.kind, ChangeKind::Conflict | ChangeKind::TypeChange)
-        || span.binary
-        || span.unreadable
-    {
+    if span.noted(&change.kind) {
         return 2;
     }
     1 + span.hunks as usize + span.lines as usize

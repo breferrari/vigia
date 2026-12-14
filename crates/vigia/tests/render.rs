@@ -7892,6 +7892,7 @@ fn worktrees_frame(glyphs: Glyphs, width: u16) -> String {
         caret: Default::default(),
         rows: std::sync::Arc::new([]),
         now: std::time::Instant::now(),
+        files: None,
     });
     let backend = screen_on(glyphs, width, 12, &view, &chrome);
     (0..5)
@@ -7929,6 +7930,7 @@ fn notch_keeps_header() {
                 caret: Default::default(),
                 rows: std::sync::Arc::new([]),
                 now: std::time::Instant::now(),
+                files: None,
             });
             let before: Vec<char> = row_text(&screen(w, 12, &view, &closed), 0)
                 .chars()
@@ -8016,6 +8018,7 @@ fn sample_menu(caret: usize) -> vigia::WorktreeMenu {
         caret: vigia::positions::Caret { at: caret, top: 0 },
         rows: rows.into(),
         now,
+        files: None,
     }
 }
 
@@ -8026,6 +8029,74 @@ fn worktree_rows_wide() {
     chrome.worktrees = Some(sample_menu(2));
     let backend = screen_on(Glyphs::Braille, 80, 24, &view, &chrome);
     let rows: Vec<String> = (0..17).map(|y| row_text(&backend, y)).collect();
+    insta::assert_snapshot!(rows.join("\n"));
+}
+
+/// [`sample_menu`] with the cursor on `caret`, whose worktree lists three files
+/// and two more.
+fn files_menu(caret: usize) -> vigia::WorktreeMenu {
+    let mut menu = sample_menu(caret);
+    let row = |path: &str, kind, churn| vigia_core::FileRow {
+        path: path.to_owned(),
+        kind,
+        churn,
+    };
+    menu.files = Some(std::sync::Arc::new(vigia_core::Files {
+        key: menu.rows[caret].key.clone(),
+        rows: vec![
+            row(
+                "src/checkout.rs",
+                vigia_core::ChangeKind::Added,
+                Some((3, 0)),
+            ),
+            row("src/lib.rs", vigia_core::ChangeKind::Modified, Some((2, 1))),
+            row("assets/logo.png", vigia_core::ChangeKind::Modified, None),
+        ],
+        more: 2,
+    }));
+    menu
+}
+
+#[test]
+fn worktree_files_wide() {
+    // Under the cursor's worktree: `●` on the newest file, each file's letter,
+    // path and counts, and how many more.
+    let view = a_list_of(3, 3, 0);
+    let mut chrome = pulsed("⣤⣶⣿⣤", true);
+    chrome.worktrees = Some(files_menu(2));
+    let backend = screen_on(Glyphs::Braille, 110, 24, &view, &chrome);
+    let rows: Vec<String> = (0..21).map(|y| row_text(&backend, y)).collect();
+    insta::assert_snapshot!(rows.join("\n"));
+}
+
+#[test]
+fn worktree_files_quiet() {
+    // A worktree not written in the pulse's span has no file being written.
+    let view = a_list_of(3, 3, 0);
+    let mut chrome = pulsed("⣤⣶⣿⣤", true);
+    chrome.worktrees = Some(files_menu(6));
+    let backend = screen_on(Glyphs::Braille, 110, 24, &view, &chrome);
+    let text: Vec<String> = (0..24).map(|y| row_text(&backend, y)).collect();
+    assert!(
+        text.iter().any(|row| row.contains("A  src/checkout.rs")),
+        "the quiet worktree's files are not listed:\n{}",
+        text.join("\n")
+    );
+    assert!(
+        !text.iter().any(|row| row.contains('●')),
+        "a quiet worktree marked a file as being written:\n{}",
+        text.join("\n")
+    );
+}
+
+#[test]
+fn worktree_files_narrow() {
+    // Without the changes column the files show no counts.
+    let view = a_list_of(3, 3, 0);
+    let mut chrome = pulsed("⣤⣶⣿⣤", true);
+    chrome.worktrees = Some(files_menu(2));
+    let backend = screen_on(Glyphs::Braille, 80, 24, &view, &chrome);
+    let rows: Vec<String> = (0..21).map(|y| row_text(&backend, y)).collect();
     insta::assert_snapshot!(rows.join("\n"));
 }
 
