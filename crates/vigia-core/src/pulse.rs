@@ -19,8 +19,9 @@ const PULSE_RISE: u8 = 2;
 #[derive(Debug, Clone)]
 pub struct Pulse {
     start: Instant,
-    /// Step indices, oldest first, each once.
-    steps: Vec<u64>,
+    /// Each written step and the bin its first write fell in, oldest first. A
+    /// bin is not a whole number of steps, so the bin is the write's own.
+    steps: Vec<(u64, u64)>,
     /// The last write counted, which heat runs from.
     last: Option<Instant>,
 }
@@ -42,17 +43,17 @@ impl Pulse {
             return false;
         }
         let drawn = (self.cells(now), self.hot(now));
-        self.steps.push(self.step_of(now));
+        self.steps.push((self.step_of(now), self.bin_of(now)));
         self.last = Some(now);
-        let oldest = self.oldest_step(now);
-        self.steps.retain(|&kept| kept >= oldest);
+        let oldest = self.bin_of(now).saturating_sub(PULSE_CELLS as u64 - 1);
+        self.steps.retain(|&(_, bin)| bin >= oldest);
         (self.cells(now), self.hot(now)) != drawn
     }
 
     /// Whether `now`'s step already saw a write, so another adds nothing.
     #[must_use]
     pub fn counted(&self, now: Instant) -> bool {
-        self.steps.last() == Some(&self.step_of(now))
+        self.steps.last().map(|&(step, _)| step) == Some(self.step_of(now))
     }
 
     /// Each cell's height, oldest first, from `0` (flat) to [`PULSE_TOP`].
@@ -60,8 +61,7 @@ impl Pulse {
     pub fn cells(&self, now: Instant) -> [u8; PULSE_CELLS] {
         let last = self.bin_of(now);
         let mut cells = [0u8; PULSE_CELLS];
-        for &step in &self.steps {
-            let bin = self.bin_of_step(step);
+        for &(_, bin) in &self.steps {
             let Some(back) = last.checked_sub(bin) else {
                 continue;
             };
@@ -108,17 +108,8 @@ impl Pulse {
         (at.saturating_duration_since(self.start).as_millis() / PULSE_BIN.as_millis()) as u64
     }
 
-    fn bin_of_step(&self, step: u64) -> u64 {
-        (u128::from(step) * PULSE_STEP.as_millis() / PULSE_BIN.as_millis()) as u64
-    }
-
     fn bin_start(&self, bin: u64) -> Instant {
         self.start + PULSE_BIN * u32::try_from(bin).unwrap_or(u32::MAX)
-    }
-
-    fn oldest_step(&self, now: Instant) -> u64 {
-        let first_bin = self.bin_of(now).saturating_sub(PULSE_CELLS as u64 - 1);
-        (u128::from(first_bin) * PULSE_BIN.as_millis() / PULSE_STEP.as_millis()) as u64
     }
 }
 
@@ -156,6 +147,30 @@ mod tests {
         assert_eq!(pulse.cells(at(start, 4100)), [0, 0, PULSE_TOP, 0]);
         // Four bins on, they have left the pulse.
         assert_eq!(pulse.cells(at(start, 16_100)), [0; 4]);
+    }
+
+    #[test]
+    fn pulse_bin_edge() {
+        // 4100 ms is in the second bin, though its 700 ms step began in the first.
+        let start = Instant::now();
+        let mut pulse = Pulse::new(start);
+        pulse.hit(at(start, 4100));
+        assert_eq!(
+            pulse.cells(at(start, 4100)),
+            [0, 0, 0, 2],
+            "the write missed the newest cell"
+        );
+        assert_eq!(pulse.cells(at(start, 20_000)), [0; 4]);
+        assert_eq!(
+            pulse.due(at(start, 16_200)),
+            Some(at(start, 20_000)),
+            "flat is not when the cells say"
+        );
+        assert_eq!(
+            pulse.due(at(start, 20_000)),
+            None,
+            "a flat, cool pulse asked for a wake"
+        );
     }
 
     #[test]

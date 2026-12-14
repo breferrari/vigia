@@ -202,6 +202,34 @@ fn first_worktree_added() {
 }
 
 #[test]
+fn worktrees_remade() {
+    // git deletes an empty `worktrees`, and later adds make it again.
+    let scratch = Scratch::new("others-remade");
+    scratch.write("a.txt", "x\n");
+    scratch.commit_all("first");
+    let scratch = scratch.settled();
+    let (others, _) = started(&scratch);
+    let deadline = Instant::now() + support::ceiling(SETTLE);
+    let listed = |count: usize, what: &str| {
+        while others.list().len() != count {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    scratch.git(&["worktree", "add", "-q", "-b", "one", "one"]);
+    listed(1, "the first worktree was never listed");
+    scratch.git(&["worktree", "remove", "one"]);
+    listed(0, "the removed worktree stayed listed");
+    scratch.git(&["worktree", "add", "-q", "-b", "two", "two"]);
+    listed(
+        1,
+        "a worktree added after the folder was remade was never listed",
+    );
+    scratch.git(&["worktree", "add", "-q", "-b", "three", "three"]);
+    listed(2, "a second worktree in the remade folder was never listed");
+}
+
+#[test]
 fn pulse_runs_flat() {
     let scratch = three_trees("others-flat");
     let (others, woken) = started(&scratch);

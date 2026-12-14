@@ -48,9 +48,10 @@ pub struct Others {
 }
 
 struct Shared {
-    /// The watch on the common dir, and on `worktrees` once that exists.
+    /// The watch on the common dir, and on `worktrees` and its folders once they exist.
     list: Option<notify::RecommendedWatcher>,
-    listing: bool,
+    /// The folders `list` watches beyond the common dir.
+    listed: Vec<PathBuf>,
     others: Vec<Other>,
     pulse: Pulse,
     watches: Vec<notify::RecommendedWatcher>,
@@ -75,7 +76,7 @@ impl Others {
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let shared = Arc::new(Mutex::new(Shared {
             list: None,
-            listing: false,
+            listed: Vec::new(),
             others: Vec::new(),
             pulse: Pulse::new(Instant::now()),
             watches: Vec::new(),
@@ -156,7 +157,7 @@ fn list_watch(common_dir: &Path, requests: Sender<()>) -> Option<notify::Recomme
         if event
             .paths
             .iter()
-            .any(|path| spelled.iter().any(|folder| path.starts_with(folder)))
+            .any(|path| spelled.iter().any(|folder| lists(folder, path)))
         {
             let _ = requests.send(());
         }
@@ -168,15 +169,49 @@ fn list_watch(common_dir: &Path, requests: Sender<()>) -> Option<notify::Recomme
     Some(backend)
 }
 
-/// Add `worktrees` to the list watch once git has made it.
+/// Whether a change at `path` can add or remove a worktree: `worktrees`, one of
+/// its folders, or the `gitdir` and `locked` git writes into one. git removes
+/// `locked` last, once the new worktree is whole.
+fn lists(folder: &Path, path: &Path) -> bool {
+    path.strip_prefix(folder).is_ok_and(|rest| {
+        let mut parts = rest.components();
+        match (parts.next(), parts.next(), parts.next()) {
+            (_, None, _) => true,
+            (Some(_), Some(name), None) => {
+                name.as_os_str() == "gitdir" || name.as_os_str() == "locked"
+            }
+            _ => false,
+        }
+    })
+}
+
+/// Watch `worktrees` and each of its folders, again on every arm: inotify drops a
+/// watch with its folder, and git deletes an empty `worktrees`.
 fn watch_listing(shared: &Mutex<Shared>, folder: &Path) {
-    let mut shared = lock(shared);
-    if shared.listing || !folder.is_dir() {
-        return;
+    let mut wanted = Vec::new();
+    if folder.is_dir() {
+        wanted.push(folder.to_path_buf());
+        if let Ok(entries) = std::fs::read_dir(folder) {
+            wanted.extend(
+                entries
+                    .flatten()
+                    .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                    .map(|entry| entry.path()),
+            );
+        }
     }
-    if let Some(list) = shared.list.as_mut() {
-        let watched = list.watch(folder, RecursiveMode::NonRecursive).is_ok();
-        shared.listing = watched;
+    let mut shared = lock(shared);
+    let Shared { list, listed, .. } = &mut *shared;
+    let Some(list) = list.as_mut() else {
+        return;
+    };
+    for old in listed.drain(..) {
+        let _ = list.unwatch(&old);
+    }
+    for path in wanted {
+        if list.watch(&path, RecursiveMode::NonRecursive).is_ok() {
+            listed.push(path);
+        }
     }
 }
 
@@ -288,7 +323,7 @@ fn budget() -> u64 {
 /// The units a whole-tree watch on `tree` takes, or `None` once past `room`.
 fn files_units(tree: &Path, room: u64) -> Option<u64> {
     if !cfg!(target_os = "linux") {
-        return Some(1);
+        return (room >= 1).then_some(1);
     }
     // inotify takes one watch for every folder, ignored ones included.
     let mut folders = 0u64;
@@ -480,5 +515,40 @@ impl Judge {
             folder = at.parent();
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_paths() {
+        let folder = Path::new("/c/worktrees");
+        for path in [
+            "/c/worktrees",
+            "/c/worktrees/one",
+            "/c/worktrees/one/gitdir",
+            "/c/worktrees/one/locked",
+        ] {
+            assert!(lists(folder, Path::new(path)), "{path} does not re-list");
+        }
+        for path in [
+            "/c/worktrees/one/index",
+            "/c/worktrees/one/logs/HEAD",
+            "/c/index",
+        ] {
+            assert!(!lists(folder, Path::new(path)), "{path} re-lists");
+        }
+    }
+
+    #[test]
+    fn files_units_room() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        assert_eq!(files_units(&here, 0), None, "a tree fitted in no room");
+        assert!(
+            files_units(&here, u64::MAX).is_some(),
+            "a tree did not fit in any room"
+        );
     }
 }

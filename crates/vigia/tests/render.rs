@@ -1824,6 +1824,13 @@ fn worktree_name_cut() {
                 .map(|(a, _)| a)
                 .collect();
             if kept.is_empty() {
+                // No prefix of the drawn name, so no part of it either: the
+                // raw name's tail is what a terminal shows after it eats the controls.
+                let word = shown.split([' ', '›']).next().unwrap_or_default();
+                assert!(
+                    word.is_empty() || !drawn.contains(word),
+                    "at {width} columns the {label} name drew raw: {header:?}"
+                );
                 continue;
             }
             let after = shown[kept.len()..].chars().next();
@@ -7680,6 +7687,21 @@ fn pulse_header() {
     assert_eq!(
         token.left, drawn,
         "the token's cells and its drawing disagree"
+    );
+}
+
+#[test]
+fn pulse_nameless() {
+    // A name that draws nothing carries no pulse, and the branch keeps its cells.
+    let view = a_list_of(3, 3, 0);
+    let chrome = Chrome {
+        worktree: "\u{200b}".to_owned(),
+        ..pulsed("⣀⣤⣶⣤", true)
+    };
+    let header = row_text(&screen(80, 24, &view, &chrome), 0);
+    assert!(
+        header.trim_start().starts_with("main · current ▾"),
+        "the pulse drew over a nameless header: {header:?}"
     );
 }
 

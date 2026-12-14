@@ -916,7 +916,7 @@ fn header_left(chrome: &Chrome, view: &View) -> Vec<(String, Option<usize>)> {
             rungs.push(rung(&[], None, standing));
         }
     }
-    rungs.push((worktree.to_owned(), None));
+    rungs.push((name.unwrap_or_default().to_owned(), None));
     // The pulse drops first: its one rung is the widest, ahead of the whole ladder.
     if let (Some(beat), Some(name)) = (&chrome.pulse, name)
         && let Some((text, at)) = rungs.first()
@@ -937,12 +937,16 @@ fn pulse_at(
     margins: (u16, u16),
     rungs: &[(String, Option<usize>)],
 ) -> Option<u16> {
-    chrome.pulse.as_ref()?;
+    let beat = chrome.pulse.as_ref()?;
     let (text, left) = left_room(area, chrome, view, margins);
-    // The pulse rides only the widest rung, which header_left puts first.
+    // The pulse rides only the widest rung, which header_left puts first, and only
+    // when a name led it there.
     let at = fitting_at(rungs.len(), |at| width_of(&rungs[at].0), left);
-    let name = width_of(&worktree_name(&chrome.worktree));
-    (at == 0).then(|| text.x + u16::try_from(name).unwrap_or(u16::MAX) + 1)
+    let name = worktree_name(&chrome.worktree);
+    let carried = rungs
+        .first()
+        .is_some_and(|(rung, _)| rung.starts_with(&format!("{name} {}", beat.cells)));
+    (at == 0 && carried).then(|| text.x + u16::try_from(width_of(&name)).unwrap_or(u16::MAX) + 1)
 }
 
 /// The header's text area, and the columns its right side leaves the ladder: the
