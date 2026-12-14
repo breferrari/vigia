@@ -14,6 +14,7 @@ use notify::Watcher as _;
 
 use crate::git::{self, excludes_of};
 use crate::pulse::{PULSE_CELLS, Pulse, ROW_CELLS};
+use crate::session::Registry;
 use crate::watch::{IndexWatch, roots_of, within};
 
 /// Watch units every other worktree may take together, off Linux: a `FSEvents`
@@ -97,9 +98,21 @@ pub struct Activity {
 /// A worktree's own pulse, shared with its watch.
 type Row = Arc<Mutex<Pulse<ROW_CELLS>>>;
 
+/// One agent session registered against a worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Agent {
+    /// The session's id.
+    pub id: String,
+    /// Its title, once it has one.
+    pub title: Option<String>,
+    /// When it registered.
+    pub written: SystemTime,
+}
+
 /// The repository's other worktrees and the pulse of what is written in them.
 pub struct Others {
     shared: Arc<Mutex<Shared>>,
+    requests: Sender<Asked>,
     /// The pane's own worktree, in the spelling [`Other::key`] uses.
     own: PathBuf,
     heard: Arc<Heard>,
@@ -187,6 +200,15 @@ struct Shared {
     refreshes: u64,
     /// Whether the rows are drawn, so a change to one wakes the pane.
     showing: bool,
+    /// Watch units the last arm left, which the registry watches may take.
+    left: u64,
+    /// The watch on each worktree's session registry, while the rows are shown.
+    registry: Option<RegistryWatch>,
+    /// Each worktree's sessions by canonical tree, the pane's own included,
+    /// while the rows are shown.
+    agents: HashMap<PathBuf, Vec<Agent>>,
+    /// How many times the sessions have been read.
+    agent_reads: u64,
 }
 
 impl Others {
@@ -201,6 +223,7 @@ impl Others {
     pub fn start(
         workdir: &Path,
         common_dir: &Path,
+        state: Option<PathBuf>,
         session: impl Fn(&Path) -> bool + Send + 'static,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
@@ -215,6 +238,10 @@ impl Others {
             arms: 0,
             refreshes: 0,
             showing: false,
+            left: 0,
+            registry: None,
+            agents: HashMap::new(),
+            agent_reads: 0,
         }));
         let (requests, asked) = mpsc::channel::<Asked>();
         let heard = Arc::new(Heard::default());
@@ -229,18 +256,38 @@ impl Others {
             let shared = Arc::clone(&shared);
             let workdir = workdir.to_path_buf();
             let folder = common_dir.join("worktrees");
+            let requests = requests.clone();
             move || {
                 while let Ok(first) = asked.recv() {
-                    // Requests that piled up while arming are one more.
-                    let wanted = std::iter::once(first).chain(asked.try_iter()).max();
+                    // Requests that piled up while arming are one more. A read of
+                    // the sessions rides beside the highest, so an arm cannot
+                    // swallow it.
+                    let batch: Vec<Asked> =
+                        std::iter::once(first).chain(asked.try_iter()).collect();
+                    let agents = batch.contains(&Asked::Agents);
+                    let wanted = batch
+                        .into_iter()
+                        .filter(|asked| *asked != Asked::Agents)
+                        .max();
                     if wanted == Some(Asked::Relist) {
                         watch_listing(&mut listing, &folder);
                     }
-                    if wanted != Some(Asked::Arm) && refresh(&workdir, &shared, &*wake) {
-                        continue;
+                    let armed = match wanted {
+                        None => false,
+                        Some(asked)
+                            if asked != Asked::Arm && refresh(&workdir, &shared, &*wake) =>
+                        {
+                            false
+                        }
+                        Some(_) => {
+                            watch_listing(&mut listing, &folder);
+                            arm(&workdir, &session, &shared, &mut listing, &wake);
+                            true
+                        }
+                    };
+                    if agents || armed {
+                        read_agents(&workdir, state.as_deref(), &shared, &requests, &*wake);
                     }
-                    watch_listing(&mut listing, &folder);
-                    arm(&workdir, &session, &shared, &mut listing, &wake);
                 }
             }
         };
@@ -250,6 +297,7 @@ impl Others {
         let _ = requests.send(Asked::Arm);
         Self {
             shared,
+            requests,
             own: canonical(workdir),
             heard,
         }
@@ -303,7 +351,38 @@ impl Others {
     /// Say whether each worktree's row is drawn. While it is, a change to a row,
     /// a head or a lock wakes the pane, and [`Others::due`] counts the rows.
     pub fn show(&self, showing: bool) {
-        lock(&self.shared).showing = showing;
+        let was = std::mem::replace(&mut lock(&self.shared).showing, showing);
+        if was != showing {
+            let _ = self.requests.send(Asked::Agents);
+        }
+    }
+
+    /// The sessions registered against the worktree keyed `key`, as last read.
+    /// Read only while the rows are shown.
+    #[must_use]
+    pub fn agents(&self, key: &Path) -> Vec<Agent> {
+        lock(&self.shared)
+            .agents
+            .get(key)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// How many times the sessions have been read, so a reader can tell new
+    /// ones from those it has.
+    #[must_use]
+    pub fn agent_reads(&self) -> u64 {
+        lock(&self.shared).agent_reads
+    }
+
+    /// Watch units the registry watch takes.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn registry_units(&self) -> u64 {
+        lock(&self.shared)
+            .registry
+            .as_ref()
+            .map_or(0, |watch| watch.units)
     }
 
     /// How recently `other` was written. Flat for one not watched.
@@ -371,6 +450,9 @@ enum Asked {
     Relist,
     /// The first listing.
     Arm,
+    /// Read every worktree's sessions again, and watch their registries while
+    /// the rows are shown. Never the highest: it rides beside it.
+    Agents,
 }
 
 thread_local! {
@@ -628,9 +710,153 @@ fn arm(
         shared.rows = kept;
         shared.watches = watches;
         shared.others = others;
+        shared.left = left;
         shared.arms += 1;
     }
     wake();
+}
+
+/// While the rows are shown, watch each worktree's session registry, the pane's
+/// own first, and read every worktree's sessions; otherwise drop the watch and
+/// what was read. A registry folder not made yet is seen through the shared
+/// folder above it, so a change there is filtered to this repository's keys.
+/// Past the units the last arm left, a registry is read but not watched.
+fn read_agents(
+    workdir: &Path,
+    state: Option<&Path>,
+    shared: &Mutex<Shared>,
+    requests: &Sender<Asked>,
+    wake: &(dyn Fn() + Send + Sync),
+) {
+    let (showing, left, trees) = {
+        let shared = lock(shared);
+        let trees: Vec<(PathBuf, PathBuf)> =
+            std::iter::once((canonical(workdir), workdir.to_path_buf()))
+                .chain(
+                    shared
+                        .others
+                        .iter()
+                        .filter(|other| other.reach == Reach::Open)
+                        .map(|other| (other.key.clone(), other.workdir.clone())),
+                )
+                .collect();
+        (shared.showing, shared.left, trees)
+    };
+    let registries: Vec<(PathBuf, Registry)> = match state.filter(|_| showing) {
+        Some(root) => trees
+            .into_iter()
+            .filter_map(|(key, tree)| Some((key, Registry::open(root, &tree).ok()?)))
+            .collect(),
+        None => Vec::new(),
+    };
+    let dirs: Vec<PathBuf> = registries
+        .iter()
+        .map(|(_, registry)| registry.dir().to_path_buf())
+        .collect();
+    let targets = registry_targets(&dirs, left);
+    let kept = lock(shared)
+        .registry
+        .as_ref()
+        .is_some_and(|watch| watch.dirs == dirs && watch.targets == targets);
+    if !kept {
+        // Dropped outside the lock, as in `arm`.
+        let old = lock(shared).registry.take();
+        drop(old);
+        let registry = registry_watch(dirs, targets, requests);
+        lock(shared).registry = registry;
+    }
+    let agents = registries
+        .iter()
+        .map(|(key, registry)| (key.clone(), agents_of(registry)))
+        .collect();
+    let mut shared = lock(shared);
+    shared.agents = agents;
+    shared.agent_reads += 1;
+    drop(shared);
+    if showing {
+        wake();
+    }
+}
+
+/// A watch on the session registries, and what it was armed for.
+struct RegistryWatch {
+    _watcher: notify::RecommendedWatcher,
+    /// The registries it covers.
+    dirs: Vec<PathBuf>,
+    /// The folders it watches: each registry, or the nearest folder above one.
+    targets: Vec<PathBuf>,
+    /// Watch units it takes.
+    units: u64,
+}
+
+/// The folders that watch `dirs` without recursion, in order, within `room`
+/// units: each one that exists, or else the nearest folder above it, once.
+fn registry_targets(dirs: &[PathBuf], room: u64) -> Vec<PathBuf> {
+    let mut targets: Vec<PathBuf> = Vec::new();
+    for dir in dirs {
+        if let Some(target) = dir.ancestors().find(|folder| folder.is_dir())
+            && !targets.iter().any(|known| known == target)
+        {
+            targets.push(target.to_path_buf());
+        }
+    }
+    targets.truncate(usize::try_from(room).unwrap_or(usize::MAX));
+    targets
+}
+
+/// Watch `targets` for a change in one of `dirs`.
+fn registry_watch(
+    dirs: Vec<PathBuf>,
+    targets: Vec<PathBuf>,
+    requests: &Sender<Asked>,
+) -> Option<RegistryWatch> {
+    if targets.is_empty() {
+        return None;
+    }
+    // Every spelling: FSEvents reports `/private/var` for a watch armed on `/var`.
+    let spellings: Vec<PathBuf> = dirs.iter().flat_map(|dir| roots_of(dir)).collect();
+    let requests = requests.clone();
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        let Some(event) = written(res) else {
+            return;
+        };
+        // A file in a registry, or a folder on the way to one. Another
+        // repository's registry appearing beside them is neither.
+        if event.paths.iter().any(|path| {
+            spellings
+                .iter()
+                .any(|dir| dir.starts_with(path) || path.parent() == Some(dir.as_path()))
+        }) {
+            let _ = requests.send(Asked::Agents);
+        }
+    })
+    .ok()?;
+    // One batch: FSEvents restarts its stream once for it, not once a path.
+    let ops = targets
+        .iter()
+        .map(notify::PathOp::watch_non_recursive)
+        .collect();
+    let armed = targets.len() - change_paths(&mut watcher, ops).len();
+    Some(RegistryWatch {
+        _watcher: watcher,
+        dirs,
+        targets,
+        units: armed as u64,
+    })
+}
+
+/// The sessions in `registry`, each with its title.
+fn agents_of(registry: &Registry) -> Vec<Agent> {
+    registry
+        .list()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|registration| Agent {
+            title: registry.title(&registration.session),
+            id: registration.session,
+            written: registration.written,
+        })
+        .collect()
 }
 
 /// Bring each listed worktree's head and lock up to date. False when the set of
