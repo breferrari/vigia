@@ -964,13 +964,15 @@ fn worktrees_chevron(chrome: &Chrome) -> char {
 
 /// Where the header's name token lands, the name through its chevron, or `None`
 /// on a rung that cut the name. The one derivation the painter, the
-/// pointer and the menu's notch read.
+/// pointer and the menu's notch read; `notched` asks for the notch, which also
+/// needs a separator after the token.
 fn name_token(
     area: Rect,
     chrome: &Chrome,
     view: &View,
     margins: (u16, u16),
     rungs: &[(String, Option<usize>)],
+    notched: bool,
 ) -> Option<Token> {
     if area.width == 0 || area.height == 0 {
         return None;
@@ -979,6 +981,10 @@ fn name_token(
     let at = fitting_at(rungs.len(), |at| width_of(&rungs[at].0), room);
     let token = name_text(chrome, &worktree_name(&chrome.worktree), at == 0)?;
     rungs[at].0.starts_with(&token).then_some(())?;
+    // The notch's right corner takes the separator after the token, so a rung
+    // with nothing after it has no notch.
+    let after = &rungs[at].0[token.len()..];
+    (!notched || after.starts_with(FACT_SEPARATOR)).then_some(())?;
     let end = text.x.saturating_add(text.width);
     let width = u16::try_from(width_of(&token)).ok()?;
     Some(Token {
@@ -2354,6 +2360,7 @@ pub fn regions(area: Rect, chrome: &Chrome, view: &View) -> Regions {
             view,
             margins_of(area.width),
             &header_left(chrome, view),
+            false,
         ),
     }
 }
@@ -2492,7 +2499,14 @@ pub fn render(
             .map(|plan| (plan, list))
     });
     let drawn_worktrees = chrome.worktrees.as_ref().and_then(|menu| {
-        let notch = name_token(area, chrome, view, margins, &header_left(chrome, view));
+        let notch = name_token(
+            area,
+            chrome,
+            view,
+            margins,
+            &header_left(chrome, view),
+            true,
+        );
         worktrees_plan(area, footer.height(), margins, notch).map(|plan| (plan, menu))
     });
 
@@ -4265,7 +4279,14 @@ impl Painter<'_> {
         // which is the close control's rule: a hover says clickable, nothing more.
         if chrome.worktrees.is_none()
             && self.hovered == Some(Hovered::Name)
-            && let Some(token) = name_token(area, chrome, view, (self.inset, self.trailing), &rungs)
+            && let Some(token) = name_token(
+                area,
+                chrome,
+                view,
+                (self.inset, self.trailing),
+                &rungs,
+                false,
+            )
         {
             let name = worktree_name(&chrome.worktree);
             self.put(

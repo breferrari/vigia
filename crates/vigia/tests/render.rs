@@ -7912,3 +7912,33 @@ fn worktrees_frame_braille() {
 fn worktrees_frame_narrow() {
     insta::assert_snapshot!(worktrees_frame(Glyphs::Braille, 40));
 }
+
+#[test]
+fn notch_keeps_header() {
+    // Opening the menu changes the chevron and the notch's two corners, and no
+    // other cell of the header.
+    let view = a_list_of(3, 3, 0);
+    for name in ["app", "a-worktree-with-a-long-name"] {
+        for w in 20u16..=100 {
+            let mut closed = pulsed("⣤⣶⣿⣤", true);
+            closed.worktree = name.to_owned();
+            let mut open = closed.clone();
+            open.worktrees = Some(vigia::WorktreeMenu {
+                caret: Default::default(),
+            });
+            let before: Vec<char> = row_text(&screen(w, 12, &view, &closed), 0)
+                .chars()
+                .collect();
+            let after: Vec<char> = row_text(&screen(w, 12, &view, &open), 0).chars().collect();
+            for (x, (was, now)) in before.iter().zip(&after).enumerate() {
+                assert!(
+                    was == now
+                        || matches!((was, now), ('▾', '▴') | (' ', '┌' | '╭') | ('·', '┐' | '╮')),
+                    "opening the menu at {w} turned column {x} from {was:?} into {now:?}:\n{}\n{}",
+                    before.iter().collect::<String>(),
+                    after.iter().collect::<String>()
+                );
+            }
+        }
+    }
+}
