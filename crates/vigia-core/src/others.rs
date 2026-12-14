@@ -147,7 +147,10 @@ impl Others {
                 while let Ok(first) = asked.recv() {
                     // Requests that piled up while arming are one more.
                     let wanted = std::iter::once(first).chain(asked.try_iter()).max();
-                    if wanted == Some(Asked::Refresh) && refresh(&workdir, &shared) {
+                    if wanted == Some(Asked::Relist) {
+                        watch_listing(&shared, &folder);
+                    }
+                    if wanted != Some(Asked::Arm) && refresh(&workdir, &shared) {
                         continue;
                     }
                     watch_listing(&shared, &folder);
@@ -223,6 +226,9 @@ enum Asked {
     /// Something listed may have changed. Arms when the worktrees, or whether
     /// one can be read, did.
     Refresh,
+    /// A folder of `worktrees` may have come or gone: watch them again, then
+    /// refresh. A new one's `gitdir` can arrive after the folder.
+    Relist,
     /// The first listing.
     Arm,
 }
@@ -234,8 +240,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Watch `<common>/worktrees` for a worktree added or removed, `<common>` for
 /// that folder being made, and the folders holding the worktrees in `beside`
 /// for one going or coming back. Windows reports a change inside a worktree's
-/// git dir as a change to that folder too, so every such event asks for a
-/// refresh, which arms only when the listing changed.
+/// git dir as a change to that folder too, so no event arms by itself: a
+/// refresh arms only when the listing changed.
 fn list_watch(
     common_dir: &Path,
     beside: Arc<Mutex<Vec<PathBuf>>>,
@@ -251,10 +257,14 @@ fn list_watch(
         let Some(event) = written(res) else {
             return;
         };
-        if event.paths.iter().any(|path| {
-            folders.iter().any(|folder| lists(folder, path))
-                || refreshes(&commons, &folders, path)
-                || lock(&beside).iter().any(|tree| tree == path)
+        if event
+            .paths
+            .iter()
+            .any(|path| folders.iter().any(|folder| lists(folder, path)))
+        {
+            let _ = requests.send(Asked::Relist);
+        } else if event.paths.iter().any(|path| {
+            refreshes(&commons, &folders, path) || lock(&beside).iter().any(|tree| tree == path)
         }) {
             let _ = requests.send(Asked::Refresh);
         }
