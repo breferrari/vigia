@@ -25,6 +25,28 @@ fn heard(rx: &mpsc::Receiver<notify::Result<notify::Event>>, want: &Path) -> boo
     false
 }
 
+/// Unwatch then watch `folder` in one batch, going on past a failed op as
+/// `change_paths` does. 1 when the unwatch failed.
+fn rewatch(watcher: &mut notify::RecommendedWatcher, folder: &Path) -> usize {
+    let mut ops = vec![
+        notify::PathOp::unwatch(folder),
+        notify::PathOp::watch_non_recursive(folder),
+    ];
+    let mut failed = 0;
+    while !ops.is_empty() {
+        let Err(error) = watcher.update_paths(ops) else {
+            break;
+        };
+        match error.origin {
+            Some(notify::PathOp::Unwatch(_)) => failed = 1,
+            Some(_) => {}
+            None => break,
+        }
+        ops = error.remaining;
+    }
+    failed
+}
+
 /// A watched folder deleted and made again, then unwatched and watched again in
 /// one batch, as the arming thread does: is a child made after that heard?
 #[test]
@@ -32,6 +54,7 @@ fn probe_notify() {
     let base = std::env::temp_dir().join(format!("probe953-{}", std::process::id()));
     let mut lost = 0;
     let mut lost_waited = 0;
+    let mut unwatch_failed = 0;
     for round in 0..ROUNDS {
         let common = base.join(format!("r{round}"));
         let folder = common.join("worktrees");
@@ -47,10 +70,7 @@ fn probe_notify() {
         // Remade with no time for the watcher's thread to see the delete.
         std::fs::remove_dir(&folder).expect("rmdir");
         std::fs::create_dir(&folder).expect("mkdir again");
-        let _ = watcher.update_paths(vec![
-            notify::PathOp::unwatch(&folder),
-            notify::PathOp::watch_non_recursive(&folder),
-        ]);
+        unwatch_failed += rewatch(&mut watcher, &folder);
         while rx.try_recv().is_ok() {}
         let child = folder.join("three");
         std::fs::create_dir(&child).expect("child");
@@ -63,10 +83,7 @@ fn probe_notify() {
         std::fs::remove_dir(&folder).expect("rmdir");
         std::fs::create_dir(&folder).expect("mkdir again");
         std::thread::sleep(Duration::from_millis(100));
-        let _ = watcher.update_paths(vec![
-            notify::PathOp::unwatch(&folder),
-            notify::PathOp::watch_non_recursive(&folder),
-        ]);
+        unwatch_failed += rewatch(&mut watcher, &folder);
         while rx.try_recv().is_ok() {}
         let child = folder.join("four");
         std::fs::create_dir(&child).expect("child");
@@ -76,7 +93,8 @@ fn probe_notify() {
     }
     let _ = std::fs::remove_dir_all(&base);
     eprintln!(
-        "probe_notify: lost {lost} of {ROUNDS} at once, {lost_waited} of {ROUNDS} after 100 ms"
+        "probe_notify: lost {lost} of {ROUNDS} at once, {lost_waited} of {ROUNDS} after 100 ms; unwatch failed {unwatch_failed} of {}",
+        ROUNDS * 2
     );
     assert_eq!(
         (lost, lost_waited),
