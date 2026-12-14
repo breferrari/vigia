@@ -983,6 +983,8 @@ impl App {
     /// close, and what was drawn from it goes.
     pub fn leave_worktree(&mut self) {
         self.close_overlays();
+        self.mode = Mode::default();
+        self.clear_notice();
         self.note_box = None;
         self.notes.clear();
         self.places = Places::default();

@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use support::{Scratch, TempDir};
+use vigia_core::Store;
 
 /// A main worktree and a linked one beside it, each with a change of its own.
 fn fixture(name: &str) -> Scratch {
@@ -165,5 +166,68 @@ fn removed_stays() {
     let status = child
         .exited_unread(support::ceiling(Duration::from_secs(10)))
         .expect("the pane did not quit");
+    assert!(status.success(), "the pane quit with {status}");
+}
+
+#[test]
+fn notes_stay_home() {
+    // A note in the worktree the pane leaves is not drawn in the one it opens.
+    let scratch = fixture("switch-notes");
+    let home = TempDir::new("switch-notes-home");
+    let store = Store::open(&home.path().join("state/vigia"), scratch.root()).expect("store");
+    let mut note = support::note("n1", 1, "alpha_edit", "alpha_note_body");
+    note.path = "a.txt".to_owned();
+    store.put(&note).expect("put");
+    let script = pty::Script {
+        quiet: true,
+        size: Some((100, 30, 1000, 600)),
+        ..pty::Script::default()
+    };
+    let (mut child, master) = pty::start(pane(&scratch, &home), &script);
+    let mut keys = master.try_clone().expect("clone");
+    let seen = reader(master);
+    shown_after(&seen, 0, "alpha_note_body");
+
+    let from = written(&seen);
+    open_other(&mut keys, &seen);
+    shown_after(&seen, from, "beta_edit");
+    std::thread::sleep(Duration::from_millis(1500));
+    let after = String::from_utf8_lossy(&seen.lock().expect("seen")[from..]).into_owned();
+    assert!(
+        !after.contains("alpha_note_body"),
+        "a note of the worktree the pane left was drawn in the one it opened"
+    );
+
+    keys.write_all(b"q").expect("quit");
+    let status = child
+        .exited_unread(support::ceiling(Duration::from_secs(10)))
+        .expect("the pane did not quit");
+    assert!(status.success(), "the pane quit with {status}");
+}
+
+#[test]
+fn keys_after_open() {
+    // A key typed with the one that opens a worktree is not lost.
+    let scratch = fixture("switch-keys");
+    let home = TempDir::new("switch-keys-home");
+    let script = pty::Script {
+        quiet: true,
+        size: Some((100, 30, 1000, 600)),
+        ..pty::Script::default()
+    };
+    let (mut child, master) = pty::start(pane(&scratch, &home), &script);
+    let mut keys = master.try_clone().expect("clone");
+    let seen = reader(master);
+    shown_after(&seen, 0, "alpha_edit");
+
+    let from = written(&seen);
+    keys.write_all(b"W").expect("menu");
+    shown_after(&seen, from, "esc close");
+    keys.write_all(b"\x1b[B").expect("down");
+    std::thread::sleep(Duration::from_millis(100));
+    keys.write_all(b" q").expect("open and quit");
+    let status = child
+        .exited_unread(support::ceiling(Duration::from_secs(10)))
+        .expect("the key typed after Space was lost");
     assert!(status.success(), "the pane quit with {status}");
 }

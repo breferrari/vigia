@@ -1896,3 +1896,21 @@ fn worktree_opens() {
         );
     });
 }
+
+#[test]
+fn leave_resets_watch() {
+    // A lost watch and its alert belong to the worktree the pane leaves.
+    let mut pane = Pane::open("menu-leave-resets");
+    pane.with(|app, _, _, _| {
+        app.watch_lost();
+        app.warn("not watching: too many watches");
+        app.leave_worktree();
+        let chrome = chrome(app);
+        assert_eq!(
+            chrome.mode,
+            vigia::Mode::Watching,
+            "the lost watch carried over"
+        );
+        assert_eq!(chrome.notice, None, "the old worktree's alert carried over");
+    });
+}
