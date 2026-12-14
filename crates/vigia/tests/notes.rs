@@ -194,6 +194,8 @@ struct Rig {
     /// How far the clock moved since the last paint, which is what the effects
     /// are told.
     elapsed: Duration,
+    /// The rung the pane draws on.
+    glyphs: Glyphs,
     /// The worktree the store is keyed by, so a second handle can be opened.
     workdir: std::path::PathBuf,
     _root: TempDir,
@@ -227,6 +229,7 @@ impl Rig {
             box_effect: None,
             clock: Instant::now(),
             elapsed: Duration::ZERO,
+            glyphs: Glyphs::default(),
             workdir: scratch.root().to_path_buf(),
             _root: root,
         }
@@ -334,20 +337,14 @@ impl Rig {
         let mut terminal =
             Terminal::new(TestBackend::new(pane.width, pane.height)).expect("terminal");
         let theme = &self.theme;
+        let glyphs = self.glyphs;
         let effects = &mut self.effects;
         let box_effect = &mut self.box_effect;
         let since = std::mem::take(&mut self.elapsed);
         terminal
             .draw(|f| {
                 let area = f.area();
-                render(
-                    f.buffer_mut(),
-                    area,
-                    &view,
-                    theme,
-                    Glyphs::default(),
-                    &chrome,
-                );
+                render(f.buffer_mut(), area, &view, theme, glyphs, &chrome);
                 if effects.is_running() {
                     effects.draw(since, f.buffer_mut(), &note_cells(&laid, &view));
                 }
@@ -7719,6 +7716,16 @@ fn rows_follow_the_window() {
 /// One file carrying a note in every state, for `docs/NOTES.md`.
 #[test]
 fn note_states_frame() {
+    insta::assert_snapshot!(note_states(Glyphs::default()));
+}
+
+/// [`note_states_frame`] on the braille rung, which the docs picture draws.
+#[test]
+fn note_states_frame_braille() {
+    insta::assert_snapshot!(note_states(Glyphs::Braille));
+}
+
+fn note_states(glyphs: Glyphs) -> String {
     let scratch = fixture("notes-states-frame");
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
@@ -7756,24 +7763,36 @@ fn note_states_frame() {
     );
     put("n4", 11, "line 11", "check the end", Status::Open, None);
     rig.reload();
+    rig.glyphs = glyphs;
     let painted = rig.paint(&mut frame, TALL, Pointing::default());
-    insta::assert_snapshot!(painted.rows().join("\n"));
+    painted.rows().join("\n")
 }
 
 /// The note box open under a line with a sentence half typed, for
 /// `docs/NOTES.md`.
 #[test]
 fn note_box_frame() {
+    insta::assert_snapshot!(note_box(Glyphs::default()));
+}
+
+/// [`note_box_frame`] on the braille rung, which the docs picture draws.
+#[test]
+fn note_box_frame_braille() {
+    insta::assert_snapshot!(note_box(Glyphs::Braille));
+}
+
+fn note_box(glyphs: Glyphs) -> String {
     let scratch = fixture("notes-box-frame");
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
     let mut rig = Rig::open(&scratch);
+    rig.glyphs = glyphs;
     let plain = rig.paint(&mut frame, PANE, Pointing::default());
     let y = plain.row_of(EDITED);
     let (left, _, _) = plain.gutter();
     assert!(rig.press_opens(&plain, left + 1, y));
     rig.type_text("should this reset on every event, or just the fir");
     let typed = rig.paint(&mut frame, PANE, Pointing::default());
-    insta::assert_snapshot!(typed.rows().join("\n"));
+    typed.rows().join("\n")
 }

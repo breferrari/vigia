@@ -81,20 +81,25 @@ fn paint(
     history: &History,
     at: Rect,
 ) -> (Buffer, Regions) {
+    paint_on(app, frame, highlighter, history, at, Glyphs::default())
+}
+
+/// [`paint`] on one glyph rung.
+fn paint_on(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    highlighter: &mut Highlighter,
+    history: &History,
+    at: Rect,
+    glyphs: Glyphs,
+) -> (Buffer, Regions) {
     let chrome = chrome(app);
     let body = body_layout(at, &chrome, FILES, FILES);
     let view = app
         .view(frame, highlighter, history, body)
         .expect("collect a view");
     let mut buf = Buffer::empty(at);
-    render(
-        &mut buf,
-        at,
-        &view,
-        &Theme::default(),
-        Glyphs::default(),
-        &chrome,
-    );
+    render(&mut buf, at, &view, &Theme::default(), glyphs, &chrome);
     let laid = regions(at, &chrome, &view);
     (buf, laid)
 }
@@ -1154,12 +1159,22 @@ fn refresh_over_overlays() {
 /// The menu as a reader first sees it, for `docs/CONFIG.md`.
 #[test]
 fn menu_frame() {
+    insta::assert_snapshot!(menu(Glyphs::default()));
+}
+
+/// [`menu_frame`] on the braille rung, which the docs picture draws.
+#[test]
+fn menu_frame_braille() {
+    insta::assert_snapshot!(menu(Glyphs::Braille));
+}
+
+fn menu(glyphs: Glyphs) -> String {
     let mut pane = Pane::open("menu-frame");
     pane.with(|app, frame, highlighter, history| {
         apply(app, frame, area(), Action::ToggleMenu);
-        let (buf, _) = paint(app, frame, highlighter, history, area());
-        insta::assert_snapshot!(text_of(&buf, area()));
-    });
+        let (buf, _) = paint_on(app, frame, highlighter, history, area(), glyphs);
+        text_of(&buf, area())
+    })
 }
 
 #[test]
@@ -1199,4 +1214,168 @@ fn row_labels() {
     for verb in ["Show notes", "Check for updates"] {
         assert!(!labels.contains(&verb), "a row still reads {verb:?}");
     }
+}
+
+/// The receipt runs over the whole word the row draws, not the value column.
+#[test]
+fn receipt_cell() {
+    let mut pane = Pane::open("menu-receipt-cell");
+    pane.app = App::configured_in(&vigia::Config::default(), |_| None);
+    pane.app.detected_glyphs(Glyphs::Block);
+    pane.with(|app, frame, highlighter, history| {
+        apply(app, frame, area(), Action::ToggleMenu);
+        apply(app, frame, area(), Action::MenuTabTo(1));
+        for _ in 0..4 {
+            apply(app, frame, area(), Action::MenuMove(1));
+        }
+        let (buf, _) = paint(app, frame, highlighter, history, area());
+        let cell = menu_cell(area(), &chrome(app), FILES).expect("the Glyphs row has a value");
+        assert_eq!(
+            text_of(&buf, cell).trim(),
+            "auto (block)",
+            "the receipt cell is not the word the row drew"
+        );
+    });
+}
+
+#[test]
+fn glyph_row() {
+    let mut pane = Pane::open("menu-glyphs");
+    pane.app = App::configured_in(&vigia::Config::default(), |_| None);
+    pane.app.detected_glyphs(Glyphs::Block);
+    pane.with(|app, frame, highlighter, history| {
+        apply(app, frame, area(), Action::ToggleMenu);
+        apply(app, frame, area(), Action::MenuTabTo(1));
+        let look = |app: &mut App, frame: &mut Frame<'_>, highlighter: &mut Highlighter| {
+            let (buf, laid) = paint(app, frame, highlighter, history, area());
+            drawn(&buf, &laid).0
+        };
+        let text = look(app, frame, highlighter);
+        let order = [
+            "Left rail",
+            "File icons",
+            "Path links",
+            "Wrap lines",
+            "Glyphs",
+        ]
+        .map(|label| {
+            text.find(label)
+                .unwrap_or_else(|| panic!("no {label}:\n{text}"))
+        });
+        assert!(order.is_sorted(), "the Look tab is out of order:\n{text}");
+        let row = |text: &str| {
+            text.lines()
+                .find(|l| l.contains("Glyphs"))
+                .unwrap_or_default()
+                .to_owned()
+        };
+        assert!(
+            row(&text).contains("auto (block)"),
+            "auto does not name what it picked:\n{text}"
+        );
+        assert_eq!(app.glyphs(), Glyphs::Block);
+
+        for _ in 0..4 {
+            apply(app, frame, area(), Action::MenuMove(1));
+        }
+        apply(app, frame, area(), Action::MenuFlip);
+        assert_eq!(
+            app.glyphs(),
+            Glyphs::Braille,
+            "the row did not change the pane's glyphs"
+        );
+        let text = look(app, frame, highlighter);
+        assert_eq!(state_of(&text, "Glyphs"), "braille", "{text}");
+        assert_eq!(
+            app.config().glyphs,
+            1,
+            "the choice is not what the file is told"
+        );
+    });
+}
+
+#[test]
+fn glyph_row_held() {
+    let mut pane = Pane::open("menu-glyphs-held");
+    let env = |key: &str| (key == vigia::GLYPHS_VAR).then(|| "octant".to_owned());
+    pane.app = App::configured_in(&vigia::Config::default(), env);
+    pane.with(|app, frame, _, _| {
+        apply(app, frame, area(), Action::ToggleMenu);
+        apply(app, frame, area(), Action::MenuTabTo(1));
+        for _ in 0..4 {
+            apply(app, frame, area(), Action::MenuMove(1));
+        }
+        apply(app, frame, area(), Action::MenuFlip);
+        assert_eq!(
+            app.glyphs(),
+            Glyphs::Octant,
+            "VIGIA_GLYPHS did not hold the row"
+        );
+    });
+}
+
+#[test]
+fn protocol_auto_row() {
+    use ratatui_image::picker::ProtocolType;
+    use vigia::pictures::Picked;
+    let mut pane = Pane::open("menu-protocol-auto");
+    pane.with(|app, frame, highlighter, history| {
+        let row_at =
+            |app: &mut App, frame: &mut Frame<'_>, highlighter: &mut Highlighter, at: Rect| {
+                let (buf, laid) = paint(app, frame, highlighter, history, at);
+                let text = drawn(&buf, &laid).0;
+                let row = text
+                    .lines()
+                    .find(|line| line.contains("Protocol"))
+                    .unwrap_or_default()
+                    .to_owned();
+                (row, text)
+            };
+        apply(app, frame, area(), Action::ToggleMenu);
+        apply(app, frame, area(), Action::MenuTabTo(2));
+        let (row, text) = row_at(app, frame, highlighter, area());
+        assert!(
+            row.trim_end_matches(['│', ' ']).ends_with(" auto"),
+            "before the terminal answers the row is bare auto:\n{text}"
+        );
+
+        // The answer arrives, and the next paint names it.
+        app.detected_protocol(Picked::Drawn(ProtocolType::Kitty));
+        let (row, text) = row_at(app, frame, highlighter, area());
+        assert!(
+            row.contains("auto (kitty)"),
+            "the answer did not redraw the row:\n{text}"
+        );
+
+        app.detected_protocol(Picked::Nothing);
+        let (row, text) = row_at(app, frame, highlighter, area());
+        assert!(row.contains("auto (none)"), "{text}");
+        assert!(
+            text.contains("Nothing this terminal can draw."),
+            "auto (none) does not say why:\n{text}"
+        );
+
+        // The widest value fits whole at the menu's narrowest width.
+        app.detected_protocol(Picked::Drawn(ProtocolType::Halfblocks));
+        let narrow = Rect::new(0, 0, 40, TALL);
+        let (row, text) = row_at(app, frame, highlighter, narrow);
+        assert!(
+            row.contains("auto (halfblocks)"),
+            "cut at forty columns:\n{text}"
+        );
+    });
+}
+
+#[test]
+fn protocol_auto_words() {
+    use ratatui_image::picker::ProtocolType;
+    use vigia::pictures::Picked;
+    let word = |truecolour, protocol| Picked::of(truecolour, protocol).auto_word();
+    assert_eq!(word(false, ProtocolType::Sixel), "auto (sixel)");
+    assert_eq!(word(true, ProtocolType::Halfblocks), "auto (halfblocks)");
+    assert_eq!(
+        word(false, ProtocolType::Halfblocks),
+        "auto (none)",
+        "half-blocks below truecolour draw nothing"
+    );
 }

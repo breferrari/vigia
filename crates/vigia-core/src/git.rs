@@ -61,11 +61,11 @@ pub(crate) fn open(git_dir: impl Into<std::path::PathBuf>) -> gix::Result<gix::R
 /// executable bit and stat are decided, and seeing a failed conversion as an
 /// `Err` from `stream_worktree_file`; and the walk checking `should_interrupt`
 /// between entries.
-pub(crate) fn status_walk(
+pub(crate) fn status_walk<'a>(
     status: &gix::Repository,
     walk: Walk,
     untracked: bool,
-    folders: &[BString],
+    folders: impl IntoIterator<Item = &'a BString>,
 ) -> Result<Walking> {
     use gix::status::plumbing::index_as_worktree_with_renames::Sorting;
     let status_err = |e: gix::Error| Error::Status(Box::new(e));
@@ -99,7 +99,7 @@ pub(crate) fn status_walk(
     // From the root, not the folder the pane started in, and literal, so a
     // folder named `*` or `a[b]` is only itself.
     let patterns: Vec<BString> = folders
-        .iter()
+        .into_iter()
         .map(|path| {
             let mut spec = BString::from(":(top,exclude,literal)");
             spec.extend_from_slice(path);
@@ -513,6 +513,160 @@ pub(crate) fn excluded_path(
     excludes
         .at_path(rela, Some(mode), &repo.objects)
         .is_ok_and(|platform| platform.is_excluded())
+}
+
+/// A walk through history in `git log`'s order, kept between pages.
+///
+/// The newest commit still queued comes next, and of two at the same time the
+/// one queued first, as git's own walk does. Kept rather than walked again from
+/// the last commit shown: after a merge, the queue holds the other parent's
+/// commits, and a walk from one commit cannot reach them. Not `gix`'s
+/// `ByCommitTime` walk, whose queue orders commits at the same time arbitrarily.
+pub(crate) struct History {
+    queue: std::collections::BinaryHeap<Queued>,
+    seen: std::collections::HashSet<gix::ObjectId>,
+    queued: u64,
+    /// A shallow clone's boundary commits, whose parents it does not hold.
+    shallow: Vec<gix::ObjectId>,
+    /// The commit the walk started from.
+    pub(crate) tip: gix::ObjectId,
+    /// The commit handed out last, which a resumed page names.
+    pub(crate) last: Option<gix::ObjectId>,
+}
+
+/// Whether `from` reaches `to` within `steps` commits, each with one parent.
+///
+/// Depends on: `parent_ids` listing every parent.
+pub(crate) fn straight_to(
+    repo: &gix::Repository,
+    from: gix::ObjectId,
+    to: gix::ObjectId,
+    steps: usize,
+) -> bool {
+    let mut at = from;
+    for _ in 0..steps {
+        if at == to {
+            return true;
+        }
+        let Ok(commit) = repo.find_commit(at) else {
+            return false;
+        };
+        let mut parents = commit.parent_ids();
+        match (parents.next(), parents.next()) {
+            (Some(parent), None) => at = parent.detach(),
+            _ => return false,
+        }
+    }
+    at == to
+}
+
+/// One queued commit, ordered newest first, then first queued.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Queued {
+    time: i64,
+    order: std::cmp::Reverse<u64>,
+    id: gix::ObjectId,
+}
+
+/// One commit [`History`] handed out.
+pub(crate) struct Listed {
+    pub(crate) id: gix::ObjectId,
+    pub(crate) subject: String,
+    pub(crate) time: i64,
+}
+
+/// A failure reading history, kept whole for the caller's own error.
+pub(crate) type Failure = Box<dyn std::error::Error + Send + Sync>;
+
+impl History {
+    /// A walk from `tip`, which comes first.
+    ///
+    /// Depends on: `time` being the committer's time, which is what git sorts by,
+    /// and `shallow_commits` naming the commits whose parents a shallow clone lacks.
+    pub(crate) fn from(
+        repo: &gix::Repository,
+        tip: gix::ObjectId,
+    ) -> std::result::Result<Self, Failure> {
+        let shallow = repo
+            .shallow_commits()?
+            .map(|commits| commits.iter().copied().collect())
+            .unwrap_or_default();
+        let mut history = Self {
+            queue: std::collections::BinaryHeap::new(),
+            seen: std::collections::HashSet::new(),
+            queued: 0,
+            shallow,
+            tip,
+            last: None,
+        };
+        history.push(repo, tip)?;
+        Ok(history)
+    }
+
+    /// Whether any commit is left to hand out.
+    pub(crate) fn more(&self) -> bool {
+        !self.queue.is_empty()
+    }
+
+    /// The commit time of the next commit, or `None` when none is left.
+    pub(crate) fn next_time(&self) -> Option<i64> {
+        self.queue.peek().map(|queued| queued.time)
+    }
+
+    /// `id`'s commit time.
+    pub(crate) fn time_of(
+        repo: &gix::Repository,
+        id: gix::ObjectId,
+    ) -> std::result::Result<i64, Failure> {
+        Ok(repo.find_commit(id)?.time()?.seconds)
+    }
+
+    fn push(
+        &mut self,
+        repo: &gix::Repository,
+        id: gix::ObjectId,
+    ) -> std::result::Result<(), Failure> {
+        if !self.seen.insert(id) {
+            return Ok(());
+        }
+        let time = Self::time_of(repo, id)?;
+        self.queued += 1;
+        self.queue.push(Queued {
+            time,
+            order: std::cmp::Reverse(self.queued),
+            id,
+        });
+        Ok(())
+    }
+
+    /// The next commit, its parents queued in their order.
+    ///
+    /// Depends on: `parent_ids` listing the first parent first, and `summary`
+    /// taking the subject as `git log --format=%s` does.
+    pub(crate) fn next(
+        &mut self,
+        repo: &gix::Repository,
+    ) -> Option<std::result::Result<Listed, Failure>> {
+        let Queued { id, time, .. } = self.queue.pop()?;
+        self.last = Some(id);
+        Some(self.list(repo, id, time))
+    }
+
+    fn list(
+        &mut self,
+        repo: &gix::Repository,
+        id: gix::ObjectId,
+        time: i64,
+    ) -> std::result::Result<Listed, Failure> {
+        let commit = repo.find_commit(id)?;
+        let subject = commit.message()?.summary().to_string();
+        if !self.shallow.contains(&id) {
+            for parent in commit.parent_ids() {
+                self.push(repo, parent.detach())?;
+            }
+        }
+        Ok(Listed { id, subject, time })
+    }
 }
 
 #[cfg(test)]

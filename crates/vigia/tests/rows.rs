@@ -21,6 +21,12 @@ const ALL_ROWS: usize = 500;
 
 const PATH: &str = "src/a.rs";
 
+/// The sparkline's ramp, tallest last.
+const RAMP: &str = "▂▃▄▅▆▇█";
+
+/// The glyph an empty sparkline bucket draws.
+const TRACK: &str = "▁";
+
 /// A file whose every line names itself, so a line number has an oracle.
 fn numbered(lines: usize) -> String {
     (1..=lines)
@@ -541,7 +547,7 @@ fn a_recorded_tick_reaches_the_drawn_sparkline() {
         .flat_map(|y| (0..buffer.area.width).map(move |x| (x, y)))
         .filter(|&at| {
             let cell = &buffer[at];
-            "▁▂▃▄▅▆▇█".contains(cell.symbol())
+            RAMP.contains(cell.symbol())
                 && [theme.spark.fg, theme.spark_warm.fg, theme.spark_hot.fg]
                     .contains(&cell.style().fg)
         })
@@ -576,7 +582,6 @@ fn every_rung_draws_from_the_stores_own_figures() {
     frame.advance().expect("advance");
     let mut highlighter = Highlighter::eager();
     let theme = Theme::default();
-    let ramp = "▁▂▃▄▅▆▇█";
     let ink = [theme.spark.fg, theme.spark_warm.fg, theme.spark_hot.fg];
 
     for (pane, rung) in RUNGS {
@@ -611,10 +616,10 @@ fn every_rung_draws_from_the_stores_own_figures() {
         // block rung a bucket is a cell, so this count is the rung itself.
         let buffer = terminal.backend().buffer();
         let bar = |cell: &ratatui::buffer::Cell| {
-            ramp.contains(cell.symbol()) && ink.contains(&cell.style().fg)
+            RAMP.contains(cell.symbol()) && ink.contains(&cell.style().fg)
         };
         let slot = |cell: &ratatui::buffer::Cell| {
-            bar(cell) || (cell.symbol() == "_" && cell.style().fg == theme.spark_track.fg)
+            bar(cell) || (cell.symbol() == TRACK && cell.style().fg == theme.spark_track.fg)
         };
         let count = |y: u16, want: &dyn Fn(&ratatui::buffer::Cell) -> bool| {
             (0..buffer.area.width)
