@@ -8,6 +8,8 @@
       .fg { fill: #e6edf3 } .dim { fill: #7d8590 } .faint { fill: #6e7681 }
       .grn { fill: #3fb950 } .red { fill: #f85149 } .cyn { fill: #39c5cf }
       .con { fill: #e3b341 }
+      .ln { fill: none; stroke-width: 1.1; stroke-linecap: square } .ln.fg { stroke: #e6edf3 } .ln.dim { stroke: #7d8590 }
+      .ln.faint { stroke: #6e7681 } .ln.grn { stroke: #3fb950 } .ln.red { stroke: #f85149 } .ln.cyn { stroke: #39c5cf } .ln.con { stroke: #e3b341 }
     </style>
   </defs>
   <rect x="8" y="8" width="665" height="292" rx="12" fill="#0d1117"/>
@@ -18,10 +20,12 @@
     <circle cx="74" cy="31" r="6" fill="#3fb950"/>
     <rect x="8" y="270" width="665" height="30" fill="#161b22"/>
     <line x1="8" y1="270" x2="673" y2="270" stroke="#21262d" stroke-width="1"/>
-    <text class="m row" y="36" font-size="13.5" xml:space="preserve"><tspan x="102.0" class="fg">vigia · current </tspan><tspan x="231.6" class="cyn">▾</tspan><tspan x="239.7" class="fg"> · 4 changed · 2 staged</tspan> <tspan x="591.2" class="fg">watching</tspan></text>
+    <text class="m row" y="36" font-size="13.5" xml:space="preserve"><tspan x="102.0" class="fg">vigia · current </tspan><tspan x="239.7" class="fg"> · 4 changed · 2 staged</tspan> <tspan x="591.2" class="fg">watching</tspan></text>
+    <polygon class="cyn" points="233.1,28.5 238.1,28.5 235.6,32.5"/>
     <text class="m row" y="76" font-size="13.5" xml:space="preserve"></text>
     <text class="m row" y="96" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="faint">──</tspan><tspan x="72.8" class="con">unstaged</tspan><tspan x="137.6" class="fg">  2 </tspan><tspan x="170.0" class="faint">────────────────────────────────────────────────────────────</tspan></text>
-    <text class="m row" y="116" font-size="13.5" xml:space="preserve"><tspan x="24.2" class="cyn">▸</tspan><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/render.rs                             </tspan><tspan x="404.9" class="dim">■■■■■■■■■■■■</tspan><tspan x="591.2" class="grn">+4</tspan><tspan x="639.8" class="red">-1</tspan></text>
+    <text class="m row" y="116" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/render.rs                             </tspan><tspan x="404.9" class="dim">■■■■■■■■■■■■</tspan><tspan x="591.2" class="grn">+4</tspan><tspan x="639.8" class="red">-1</tspan></text>
+    <polygon class="cyn" points="26.7,107.5 26.7,113.5 30.7,110.5"/>
     <circle class="faint" cx="512.6" cy="116.3" r="1.1"/>
     <circle class="faint" cx="515.9" cy="116.3" r="1.1"/>
     <circle class="faint" cx="520.7" cy="116.3" r="1.1"/>

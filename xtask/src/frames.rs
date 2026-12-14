@@ -206,7 +206,7 @@ pub fn draw(frame: &Frame, snapshot: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "  <defs>\n    <clipPath id=\"win\"><rect x=\"8\" y=\"8\" width=\"{w}\" height=\"{h}\" rx=\"12\"/></clipPath>\n    <style>\n      .m {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, \"DejaVu Sans Mono\", monospace; white-space: pre; }}\n      .fg {{ fill: #e6edf3 }} .dim {{ fill: #7d8590 }} .faint {{ fill: #6e7681 }}\n      .grn {{ fill: #3fb950 }} .red {{ fill: #f85149 }} .cyn {{ fill: #39c5cf }}\n      .con {{ fill: #e3b341 }}\n    </style>\n  </defs>"
+        "  <defs>\n    <clipPath id=\"win\"><rect x=\"8\" y=\"8\" width=\"{w}\" height=\"{h}\" rx=\"12\"/></clipPath>\n    <style>\n      .m {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, \"DejaVu Sans Mono\", monospace; white-space: pre; }}\n      .fg {{ fill: #e6edf3 }} .dim {{ fill: #7d8590 }} .faint {{ fill: #6e7681 }}\n      .grn {{ fill: #3fb950 }} .red {{ fill: #f85149 }} .cyn {{ fill: #39c5cf }}\n      .con {{ fill: #e3b341 }}\n      .ln {{ fill: none; stroke-width: 1.1; stroke-linecap: square }} .ln.fg {{ stroke: #e6edf3 }} .ln.dim {{ stroke: #7d8590 }}\n      .ln.faint {{ stroke: #6e7681 }} .ln.grn {{ stroke: #3fb950 }} .ln.red {{ stroke: #f85149 }} .ln.cyn {{ stroke: #39c5cf }} .ln.con {{ stroke: #e3b341 }}\n    </style>\n  </defs>"
     );
     if margin > 0 {
         // The labels sit on a dark card of their own, so they read on a light page.
@@ -226,10 +226,11 @@ pub fn draw(frame: &Frame, snapshot: &str) -> String {
     let mut ys = Vec::with_capacity(rows.len());
     for (k, row) in rows.iter().enumerate() {
         let tones = tones(row, k == 0, k == last);
-        // Braille cells are drawn as dots, not text: a viewer's font may not carry them.
-        let (chars, cells) = braille_out(row);
+        // Some glyphs are drawn as shapes, not text: a viewer's font may not carry them.
+        let (chars, cells) = drawn_out(row);
+        let drawn: Vec<char> = row.chars().collect();
         let (y, inner) = if k == 0 {
-            (36, header(&grid, &chars, &tones))
+            (36, header(&grid, &drawn, &chars, &tones))
         } else if k == last {
             (
                 status + 20,
@@ -259,8 +260,13 @@ pub fn draw(frame: &Frame, snapshot: &str) -> String {
             out,
             "    <text class=\"m row\" y=\"{y}\" font-size=\"13.5\" xml:space=\"preserve\">{inner}</text>"
         );
-        for (col, bits) in cells {
-            out.push_str(&dots(grid.x(col), y, bits, tones[col]));
+        for (col, glyph) in cells {
+            let shift = if k == 0 {
+                header_shift(&grid, &drawn, col).unwrap_or(0.0)
+            } else {
+                0.0
+            };
+            out.push_str(&shape(grid.x(col) + shift, y, glyph, tones[col]));
         }
     }
     let _ = writeln!(
@@ -336,24 +342,10 @@ fn is_rule(row: &str) -> bool {
 const HEADER_X: f64 = 102.0;
 
 /// The header beside the window controls, its right half at its real column.
-fn header(grid: &Grid, chars: &[char], tones: &[&'static str]) -> String {
-    let lead = chars.iter().take_while(|c| **c == ' ').count();
-    let mut gap = None;
-    let mut run = 0;
-    for (i, c) in chars.iter().enumerate().skip(lead) {
-        if *c == ' ' {
-            run += 1;
-        } else {
-            if run >= 3 {
-                gap = Some((i - run, i));
-                break;
-            }
-            run = 0;
-        }
-    }
+fn header(grid: &Grid, row: &[char], chars: &[char], tones: &[&'static str]) -> String {
+    let (lead, gap) = header_halves(row);
     let end = gap.map_or(chars.len(), |(end, _)| end);
-    // The left half moves to HEADER_X, so every run in it moves by the same amount.
-    let shift = HEADER_X - grid.x(lead);
+    let shift = header_shift(grid, row, 0).unwrap_or(0.0);
     let left = runs(grid, chars, tones, lead, end, shift);
     match gap {
         Some((end, start)) => {
@@ -409,21 +401,128 @@ fn runs(
     out
 }
 
-/// The row with its braille cells blanked, and each cell's column and dot bits.
-fn braille_out(row: &str) -> (Vec<char>, Vec<(usize, u8)>) {
+/// Glyphs drawn as shapes: braille, and every other one outside code pages 437
+/// and 1252, which are the ones Consolas lists. SF Mono lacks `↳` and `✕` too.
+pub const DRAWN: &str = "╭╮╰╯↳✕▶▸▾●";
+
+/// The row with its drawn glyphs blanked, and each one's column and glyph.
+fn drawn_out(row: &str) -> (Vec<char>, Vec<(usize, char)>) {
     let mut cells = Vec::new();
     let chars = row
         .chars()
         .enumerate()
-        .map(|(col, c)| match u32::from(c) {
-            code @ 0x2800..=0x28FF => {
-                cells.push((col, (code - 0x2800) as u8));
+        .map(|(col, c)| {
+            if is_braille(c) || DRAWN.contains(c) {
+                cells.push((col, c));
                 ' '
+            } else {
+                c
             }
-            _ => c,
         })
         .collect();
     (chars, cells)
+}
+
+pub fn is_braille(c: char) -> bool {
+    ('\u{2800}'..='\u{28FF}').contains(&c)
+}
+
+/// One drawn glyph in the cell whose left edge is `x`, on the baseline `y`.
+fn shape(x: f64, y: usize, glyph: char, tone: &str) -> String {
+    // Where a box-drawing glyph's strokes run: a horizontal one 4.2 above the
+    // baseline, between Menlo's 3.8 and DejaVu Sans Mono's 4.6, and a vertical
+    // one down the cell's middle, from 13.1 above the baseline to 4.1 below.
+    let y = y as f64;
+    let (mid, h, top, bottom, right) = (x + CELL / 2.0, y - 4.2, y - 13.1, y + 4.1, x + CELL);
+    let r = CELL / 2.0;
+    let line = |d: String| format!("    <path class=\"{tone} ln\" d=\"{d}\"/>\n");
+    let fill = |points: [(f64, f64); 3]| {
+        let at: Vec<String> = points
+            .iter()
+            .map(|(px, py)| format!("{px:.1},{py:.1}"))
+            .collect();
+        format!(
+            "    <polygon class=\"{tone}\" points=\"{}\"/>\n",
+            at.join(" ")
+        )
+    };
+    match glyph {
+        '╭' => line(format!(
+            "M{right:.1} {h:.1}H{:.1}A{r:.1} {r:.1} 0 0 0 {mid:.1} {:.1}V{bottom:.1}",
+            mid + r,
+            h + r
+        )),
+        '╮' => line(format!(
+            "M{x:.1} {h:.1}H{:.1}A{r:.1} {r:.1} 0 0 1 {mid:.1} {:.1}V{bottom:.1}",
+            mid - r,
+            h + r
+        )),
+        '╰' => line(format!(
+            "M{mid:.1} {top:.1}V{:.1}A{r:.1} {r:.1} 0 0 0 {:.1} {h:.1}H{right:.1}",
+            h - r,
+            mid + r
+        )),
+        '╯' => line(format!(
+            "M{mid:.1} {top:.1}V{:.1}A{r:.1} {r:.1} 0 0 1 {:.1} {h:.1}H{x:.1}",
+            h - r,
+            mid - r
+        )),
+        '↳' => line(format!(
+            "M{:.1} {:.1}V{h:.1}H{:.1}M{:.1} {:.1}L{:.1} {h:.1}L{:.1} {:.1}",
+            x + 2.0,
+            y - 11.0,
+            x + 7.0,
+            x + 4.5,
+            h - 2.5,
+            x + 7.0,
+            x + 4.5,
+            h + 2.5
+        )),
+        '✕' => line(format!(
+            "M{:.1} {:.1}L{:.1} {:.1}M{:.1} {:.1}L{:.1} {:.1}",
+            x + 1.5,
+            y - 9.0,
+            x + 6.5,
+            y - 2.0,
+            x + 6.5,
+            y - 9.0,
+            x + 1.5,
+            y - 2.0
+        )),
+        '▶' => fill([(x + 1.5, y - 10.0), (x + 1.5, y - 1.0), (x + 7.5, y - 5.5)]),
+        '▸' => fill([(x + 2.5, y - 8.5), (x + 2.5, y - 2.5), (x + 6.5, y - 5.5)]),
+        '▾' => fill([(x + 1.5, y - 7.5), (x + 6.5, y - 7.5), (x + 4.0, y - 3.5)]),
+        '●' => format!(
+            "    <circle class=\"{tone}\" cx=\"{mid:.1}\" cy=\"{:.1}\" r=\"3.5\"/>\n",
+            y - 4.8
+        ),
+        _ => dots(x, y as usize, (u32::from(glyph) - 0x2800) as u8, tone),
+    }
+}
+
+/// Where the header's left half ends and its right half starts, read from the
+/// row as drawn, before any glyph is blanked.
+fn header_halves(row: &[char]) -> (usize, Option<(usize, usize)>) {
+    let lead = row.iter().take_while(|c| **c == ' ').count();
+    let mut run = 0;
+    for (i, c) in row.iter().enumerate().skip(lead) {
+        if *c == ' ' {
+            run += 1;
+        } else {
+            if run >= 3 {
+                return (lead, Some((i - run, i)));
+            }
+            run = 0;
+        }
+    }
+    (lead, None)
+}
+
+/// How far the header moves column `col`: the left half moves to `HEADER_X`, so
+/// every cell in it moves by the same amount. `None` for the right half.
+fn header_shift(grid: &Grid, row: &[char], col: usize) -> Option<f64> {
+    let (lead, gap) = header_halves(row);
+    (col < gap.map_or(row.len(), |(end, _)| end)).then(|| HEADER_X - grid.x(lead))
 }
 
 /// One braille cell as circles, at its column's left edge `x` on the baseline `y`.
@@ -491,7 +590,10 @@ fn tones(row: &str, first: bool, last: bool) -> Vec<&'static str> {
     let n = chars.len();
     let mut tones = vec![if last { "dim" } else { "fg" }; n];
     // A diff row's tone stops at the first box edge drawn over it.
-    let edge = chars.iter().position(|c| "│┌└├".contains(*c)).unwrap_or(n);
+    let edge = chars
+        .iter()
+        .position(|c| "│┌└├╭╰".contains(*c))
+        .unwrap_or(n);
     let trimmed = row.trim_start();
     let number = chars
         .iter()
@@ -518,7 +620,10 @@ fn tones(row: &str, first: bool, last: bool) -> Vec<&'static str> {
     }
     for (i, c) in chars.iter().enumerate() {
         match c {
-            '┌' | '┐' | '└' | '┘' | '│' | '─' | '├' | '┤' => tones[i] = "faint",
+            '┌' | '┐' | '└' | '┘' | '╭' | '╮' | '╰' | '╯' | '│' | '─' | '├' | '┤' =>
+            {
+                tones[i] = "faint";
+            }
             '■' => tones[i] = "dim",
             // The empty sparkline bucket, in the track's ink, on either rung.
             '▁' | '⣀' => tones[i] = "faint",

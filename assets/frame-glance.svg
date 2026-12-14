@@ -8,6 +8,8 @@
       .fg { fill: #e6edf3 } .dim { fill: #7d8590 } .faint { fill: #6e7681 }
       .grn { fill: #3fb950 } .red { fill: #f85149 } .cyn { fill: #39c5cf }
       .con { fill: #e3b341 }
+      .ln { fill: none; stroke-width: 1.1; stroke-linecap: square } .ln.fg { stroke: #e6edf3 } .ln.dim { stroke: #7d8590 }
+      .ln.faint { stroke: #6e7681 } .ln.grn { stroke: #3fb950 } .ln.red { stroke: #f85149 } .ln.cyn { stroke: #39c5cf } .ln.con { stroke: #e3b341 }
     </style>
   </defs>
   <rect x="0.5" y="0.5" width="769" height="387" rx="16" fill="#010409" stroke="#30363d"/>
@@ -20,9 +22,12 @@
     <circle cx="74" cy="31" r="6" fill="#3fb950"/>
     <rect x="8" y="350" width="665" height="30" fill="#161b22"/>
     <line x1="8" y1="350" x2="673" y2="350" stroke="#21262d" stroke-width="1"/>
-    <text class="m row" y="36" font-size="13.5" xml:space="preserve"><tspan x="102.0" class="fg">vigia · current </tspan><tspan x="231.6" class="cyn">▾</tspan><tspan x="239.7" class="fg"> · 3 changed</tspan> <tspan x="591.2" class="fg">watching</tspan></text>
+    <text class="m row" y="36" font-size="13.5" xml:space="preserve"><tspan x="102.0" class="fg">vigia · current </tspan><tspan x="239.7" class="fg"> · 3 changed</tspan> <tspan x="591.2" class="fg">watching</tspan></text>
+    <polygon class="cyn" points="233.1,28.5 238.1,28.5 235.6,32.5"/>
     <text class="m row" y="76" font-size="13.5" xml:space="preserve"></text>
-    <text class="m row" y="96" font-size="13.5" xml:space="preserve"><tspan x="24.2" class="cyn">▸</tspan><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/engine/watch.rs                     </tspan><tspan x="388.7" class="cyn">●</tspan><tspan x="404.9" class="dim">■■■■■■■■■■■■</tspan><tspan x="591.2" class="grn">+3</tspan><tspan x="639.8" class="red">-1</tspan></text>
+    <text class="m row" y="96" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/engine/watch.rs                      </tspan><tspan x="404.9" class="dim">■■■■■■■■■■■■</tspan><tspan x="591.2" class="grn">+3</tspan><tspan x="639.8" class="red">-1</tspan></text>
+    <polygon class="cyn" points="26.7,87.5 26.7,93.5 30.7,90.5"/>
+    <circle class="cyn" cx="392.8" cy="91.2" r="3.5"/>
     <circle class="faint" cx="512.6" cy="96.3" r="1.1"/>
     <circle class="faint" cx="515.9" cy="96.3" r="1.1"/>
     <circle class="faint" cx="520.7" cy="96.3" r="1.1"/>
@@ -79,7 +84,8 @@
     <circle class="faint" cx="553.1" cy="136.3" r="1.1"/>
     <circle class="faint" cx="556.4" cy="136.3" r="1.1"/>
     <line class="rule" x1="24.2" y1="151" x2="656.0" y2="151" stroke="#30363d" stroke-width="1"/>
-    <text class="m row" y="176" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/engine/watch.rs                     </tspan><tspan x="388.7" class="cyn">●</tspan><tspan x="404.9" class="dim">■■■■■■■■■■■■</tspan><tspan x="591.2" class="grn">+3</tspan><tspan x="639.8" class="red">-1</tspan></text>
+    <text class="m row" y="176" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/engine/watch.rs                      </tspan><tspan x="404.9" class="dim">■■■■■■■■■■■■</tspan><tspan x="591.2" class="grn">+3</tspan><tspan x="639.8" class="red">-1</tspan></text>
+    <circle class="cyn" cx="392.8" cy="171.2" r="3.5"/>
     <circle class="faint" cx="512.6" cy="176.3" r="1.1"/>
     <circle class="faint" cx="515.9" cy="176.3" r="1.1"/>
     <circle class="faint" cx="520.7" cy="176.3" r="1.1"/>

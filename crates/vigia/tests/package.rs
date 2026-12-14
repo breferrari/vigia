@@ -3224,6 +3224,40 @@ fn frame_twins_exist() {
     }
 }
 
+/// What a picture may leave as text past ASCII: Consolas lists code pages 437
+/// and 1252, which carry all of these, and Menlo, SF Mono and `DejaVu Sans Mono`
+/// carry them too. Every other glyph is drawn as a shape.
+const FRAME_TEXT: &str = "·…←↑→↓─│┌┐└┘├┤█■▲▼";
+
+#[test]
+fn frame_text_glyphs() {
+    for frame in frames::FRAMES {
+        let svg = repo_file(&format!("assets/{}", frame.file));
+        let mut text = String::new();
+        for chunk in svg.split("<text").skip(1) {
+            let body = &chunk[chunk.find('>').map_or(0, |at| at + 1)..];
+            let body = &body[..body.find("</text>").unwrap_or(body.len())];
+            let mut inside = false;
+            for c in body.chars() {
+                match c {
+                    '<' => inside = true,
+                    '>' => inside = false,
+                    _ if !inside => text.push(c),
+                    _ => {}
+                }
+            }
+        }
+        for c in text.chars() {
+            assert!(
+                c.is_ascii() || FRAME_TEXT.contains(c),
+                "{} leaves {c:?} (U+{:04X}) as text, which a viewer's font may lack",
+                frame.file,
+                u32::from(c)
+            );
+        }
+    }
+}
+
 #[test]
 fn frame_svgs_match() {
     for frame in frames::FRAMES {
