@@ -1007,7 +1007,7 @@ fn every_gesture_the_readme_teaches_is_named_on_the_sheet() {
 }
 
 /// One value of every [`Action`] variant, for the two gates that walk them.
-const ALL_ACTIONS: [Action; 44] = [
+const ALL_ACTIONS: [Action; 45] = [
     Action::Quit,
     Action::Escape,
     Action::Scroll(1),
@@ -1034,6 +1034,7 @@ const ALL_ACTIONS: [Action; 44] = [
     Action::ToggleWorktrees,
     Action::CloseWorktrees,
     Action::WorktreesMove(1),
+    Action::WorktreesPick,
     Action::ToggleSheet,
     Action::CloseSheet,
     Action::ToggleIcons,
@@ -1103,6 +1104,9 @@ fn reach_of(action: &Action) -> Reach {
         Action::ToggleWorktrees => Reach::Both,
         Action::CloseWorktrees | Action::WorktreesMove(_) => {
             Reach::Mode("the menu writes its keys on its own bottom edge")
+        }
+        Action::WorktreesPick => {
+            Reach::Mode("the folded line it opens is in the menu, under the caret")
         }
         // `j`/`k`/arrows, and the wheel and the step buttons.
         Action::Scroll(_) => Reach::Both,
@@ -1298,6 +1302,7 @@ fn mouse_phrases() -> Vec<&'static str> {
             | Action::PositionsRow(_)
             | Action::CloseWorktrees
             | Action::WorktreesMove(_)
+            | Action::WorktreesPick
             | Action::Escape
             | Action::Redraw
             | Action::Refresh => Vec::new(),

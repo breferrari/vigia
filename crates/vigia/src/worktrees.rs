@@ -33,6 +33,9 @@ pub struct WorktreeMenu {
     pub now: Instant,
     /// The changed files of the worktree under the cursor, once listed.
     pub files: Option<Arc<Files>>,
+    /// The worktrees folded into the last line, which the caret stops on
+    /// after the rows.
+    pub folded: usize,
 }
 
 /// One worktree's row.
@@ -52,6 +55,26 @@ pub struct MenuRow {
     pub tally: Option<Tally>,
     /// Whether it is the pane's own worktree.
     pub own: bool,
+}
+
+impl MenuRow {
+    /// Whether it folds into the menu's last line: another open worktree with
+    /// no changed file and no commits, not being written.
+    #[must_use]
+    pub fn folds(&self, now: Instant) -> bool {
+        let quiet = self
+            .tally
+            .is_some_and(|tally| tally.files == 0 && tally.ahead == 0);
+        !self.own && self.reason.is_none() && quiet && !self.live(now)
+    }
+
+    /// Whether its worktree was written within the pulse's span of `now`.
+    #[must_use]
+    pub fn live(&self, now: Instant) -> bool {
+        self.activity
+            .and_then(|activity| activity.last)
+            .is_some_and(|last| now.saturating_duration_since(last) < vigia_core::PULSE_SPAN)
+    }
 }
 
 /// The pane's own worktree.

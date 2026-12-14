@@ -2660,8 +2660,11 @@ enum MenuLine {
     File(usize, usize),
     /// The files past [`vigia_core::FILE_ROWS`], counted.
     MoreFiles(usize, usize),
-    /// The space under the pane's own worktree.
+    /// The space under the pane's own worktree, and over the folded line.
     Blank,
+    /// The worktrees with nothing changed, counted, at the caret stop after
+    /// the last row.
+    Fold(usize, usize),
 }
 
 /// Where each column of the worktree menu starts, and how wide it is.
@@ -2723,6 +2726,7 @@ fn menu_lines(
     rows: &[MenuRow],
     agent: bool,
     files: Option<(usize, usize, usize)>,
+    folded: usize,
 ) -> Vec<MenuLine> {
     let mut lines = Vec::with_capacity(rows.len() + 1);
     for (at, row) in rows.iter().enumerate() {
@@ -2747,6 +2751,9 @@ fn menu_lines(
             lines.push(MenuLine::Blank);
         }
     }
+    if folded > 0 {
+        lines.extend([MenuLine::Blank, MenuLine::Fold(rows.len(), folded)]);
+    }
     lines
 }
 
@@ -2757,10 +2764,11 @@ fn menu_top(lines: &[MenuLine], caret: usize, room: usize) -> usize {
         | MenuLine::Session(at, _)
         | MenuLine::More(at, _)
         | MenuLine::File(at, _)
-        | MenuLine::MoreFiles(at, _) => Some(at),
+        | MenuLine::MoreFiles(at, _)
+        | MenuLine::Fold(at, _) => Some(at),
         MenuLine::Blank => None,
     };
-    let first = lines.iter().position(|line| *line == MenuLine::Row(caret));
+    let first = lines.iter().position(|line| row_of(line) == Some(caret));
     let last = lines.iter().rposition(|line| row_of(line) == Some(caret));
     match (first, last) {
         (Some(first), Some(last)) if last >= room => (last + 1 - room).min(first),
@@ -2819,7 +2827,7 @@ fn worktrees_plan(
         .as_deref()
         .filter(|files| menu.rows.get(at).is_some_and(|row| row.key == files.key))
         .map(|files| (at, files.rows.len(), files.more));
-    let lines = menu_lines(&menu.rows, columns.agent.is_some(), files);
+    let lines = menu_lines(&menu.rows, columns.agent.is_some(), files, menu.folded);
     let fit = usize::from(body - WORKTREES_FRAME);
     let top = menu_top(&lines, menu.caret.at, fit);
     let mut lines = lines;
@@ -5397,12 +5405,7 @@ impl Painter<'_> {
             MenuLine::More(_, more) => return agent(self, &format!("+{more} more")),
             MenuLine::File(row, file) => {
                 // `●` marks a file being written, as on the pane's own rows.
-                let written = menu.rows[row]
-                    .activity
-                    .and_then(|activity| activity.last)
-                    .is_some_and(|last| {
-                        menu.now.saturating_duration_since(last) < vigia_core::PULSE_SPAN
-                    });
+                let written = menu.rows[row].live(menu.now);
                 if let Some(listed) = menu.files.as_deref().and_then(|files| files.rows.get(file)) {
                     self.menu_file(listed, file == 0 && written, columns, (x, y, end));
                 }
@@ -5413,6 +5416,16 @@ impl Painter<'_> {
                 self.put(x + FILE_PATH, y, &format!("+{more} more"), room, dim);
                 return;
             }
+            MenuLine::Fold(at, folded) => {
+                let on = menu.caret.at == at;
+                let style = if on { self.theme.path_current } else { dim };
+                if on {
+                    self.put(x.saturating_sub(2), y, CARET, 1, style);
+                }
+                let room = usize::from(end.saturating_sub(x));
+                self.put(x, y, &format!("{folded} more with no changes"), room, style);
+                return;
+            }
             MenuLine::Row(row) => row,
         };
         let item = &menu.rows[row];
@@ -5421,7 +5434,7 @@ impl Painter<'_> {
             .activity
             .and_then(|activity| activity.last)
             .map(|last| menu.now.saturating_duration_since(last));
-        let live = since.is_some_and(|since| since < vigia_core::PULSE_SPAN);
+        let live = item.live(menu.now);
         let style = if on {
             self.theme.path_current
         } else if item.reason.is_some() || item.own {
@@ -5432,7 +5445,7 @@ impl Painter<'_> {
             self.theme.path
         };
         if on {
-            self.put(x.saturating_sub(2), y, "▸", 1, self.theme.path_current);
+            self.put(x.saturating_sub(2), y, CARET, 1, self.theme.path_current);
         }
         let room = usize::from(end.saturating_sub(x));
         self.put_marked(x, y, &item.name, columns.name.min(room), style);
@@ -7567,7 +7580,7 @@ mod menu_tests {
     #[test]
     fn session_cap() {
         let rows = [row("main", 0, true), row("a", 5, false), row("b", 2, false)];
-        let lines = menu_lines(&rows, true, None);
+        let lines = menu_lines(&rows, true, None, 0);
         assert_eq!(
             lines,
             [
@@ -7582,7 +7595,7 @@ mod menu_tests {
             ]
         );
         assert_eq!(
-            menu_lines(&rows, false, None),
+            menu_lines(&rows, false, None, 0),
             [
                 MenuLine::Row(0),
                 MenuLine::Blank,
@@ -7596,7 +7609,7 @@ mod menu_tests {
     #[test]
     fn window_follows() {
         let rows = [row("main", 0, true), row("a", 5, false), row("b", 2, false)];
-        let lines = menu_lines(&rows, true, None);
+        let lines = menu_lines(&rows, true, None, 0);
         assert_eq!(menu_top(&lines, 0, 4), 0);
         // `b` and its session end on line 7, so a window of 4 starts at 4.
         assert_eq!(menu_top(&lines, 2, 4), 4);
