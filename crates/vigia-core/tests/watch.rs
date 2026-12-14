@@ -136,6 +136,60 @@ fn unreadable_folder_watch() {
     );
 }
 
+/// A folder the watch could not enter at start is watched once it can be read:
+/// a write inside it then ticks.
+#[cfg(unix)]
+#[test]
+fn folder_readable_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("watch-readable-again");
+    scratch.write("a.txt", "x\n");
+    scratch.write("secret/b.txt", "x\n");
+    scratch.commit_all("initial");
+    let scratch = scratch.settled();
+    let secret = scratch.path_of("secret");
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    struct Restore(std::path::PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+    let _restore = Restore(secret.clone());
+    if std::fs::read_dir(&secret).is_ok() {
+        eprintln!("skipped: the folder is still readable, as it is for root");
+        return;
+    }
+    let worktree = scratch.worktree();
+    let mut watcher = worktree.watch(WatchOptions::default()).expect("watch");
+    // Whatever the setup sent is spent before the folder opens.
+    while tick_within(&mut watcher, IDLE).is_some() {}
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    while tick_within(&mut watcher, IDLE).is_some() {}
+
+    let target = scratch.path_of("secret/b.txt");
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(DELAY);
+        std::fs::write(&target, "y\n").expect("write from the other thread");
+    });
+    let deadline = Instant::now() + SETTLE;
+    let mut seen = Vec::new();
+    let found = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match tick_within(&mut watcher, left) {
+            Some(tick) if tick.paths.iter().any(|path| path == "secret/b.txt") => break true,
+            Some(tick) if !left.is_zero() => seen.push(tick.paths),
+            _ => break false,
+        }
+    };
+    writer.join().expect("writer thread");
+    assert!(
+        found,
+        "a write inside a folder made readable after the watch armed produced no tick; \
+         ticks seen: {seen:?}"
+    );
+}
+
 #[test]
 fn an_idle_worktree_produces_no_tick_and_accepts_nothing() {
     let scratch = committed_scratch("watch-idle");
