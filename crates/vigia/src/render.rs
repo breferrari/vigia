@@ -743,12 +743,7 @@ impl Right {
         match self {
             Self::Word => width_of(chrome.mode.word()),
             Self::Total { added, removed } => {
-                let minus = format!("-{removed}");
-                width_of(&format!("+{added}"))
-                    + COUNT_CELL.saturating_sub(width_of(&minus))
-                    + 1
-                    + width_of(&minus)
-                    + edge
+                width_of(&total_cells(added, removed).concat()) + edge
             }
         }
     }
@@ -769,19 +764,24 @@ impl Right {
             // digit. One wider than a cell grows left and pushes the other, the total
             // being drawn whole.
             Self::Total { added, removed } => {
-                let minus = format!("-{removed}");
+                let [plus, gap, minus] = total_cells(added, removed);
                 vec![
-                    (format!("+{added}"), theme.added),
-                    (
-                        " ".repeat(COUNT_CELL.saturating_sub(width_of(&minus)) + 1),
-                        theme.chrome_dim,
-                    ),
+                    (plus, theme.added),
+                    (gap, theme.chrome_dim),
                     (minus, theme.removed),
                     (" ".repeat(edge), theme.chrome_dim),
                 ]
             }
         }
     }
+}
+
+/// A total's halves and the blank between them, `-M` on the anchor the rows'
+/// counts cell gives it.
+fn total_cells(added: u32, removed: u32) -> [String; 3] {
+    let minus = format!("-{removed}");
+    let gap = " ".repeat(COUNT_CELL.saturating_sub(width_of(&minus)) + 1);
+    [format!("+{added}"), gap, minus]
 }
 
 /// The columns between the chrome's right edge and the one a file row's counts
@@ -2618,7 +2618,7 @@ pub fn render(
 const WORKTREES_HINT_RUNGS: [&str; 3] = [" ↑↓ move · esc close ", " ↑↓ · esc ", ""];
 
 /// The menu's column labels, left to right.
-const WORKTREES_LABELS: [&str; 3] = ["worktree", "agent", "activity"];
+const WORKTREES_LABELS: [&str; 5] = ["worktree", "agent", "activity", "commits", "changes"];
 
 /// Rows the menu's frame takes: its top edge, the labels and the blank row under
 /// them, and the hint edge.
@@ -2664,10 +2664,14 @@ struct MenuColumns {
     activity: usize,
     /// Whether activity takes its 40-column form.
     narrow: bool,
+    /// Where the commits column starts, when it and the changes column, which
+    /// ends at the right edge, are drawn.
+    commits: Option<usize>,
 }
 
-/// The columns for `rows` in `room` columns: the agent column goes first, then
-/// the activity column narrows, then the name is cut.
+/// The columns for `rows` in `room` columns: the commits and changes columns go
+/// first, together, then the agent column, then the activity column narrows,
+/// then the name is cut.
 fn menu_columns(rows: &[MenuRow], room: usize) -> MenuColumns {
     let longest = rows
         .iter()
@@ -2682,11 +2686,23 @@ fn menu_columns(rows: &[MenuRow], room: usize) -> MenuColumns {
     let narrow = longest + gap + wide > room;
     let name = longest.min(room.saturating_sub(gap + tight));
     let agent = agent.then_some(name + gap);
+    let activity = agent.map_or(name, |agent| agent + WORKTREES_AGENT) + gap;
+    let changes = rows
+        .iter()
+        .filter_map(|row| row.tally)
+        .map(|tally| width_of(&total_cells(tally.added, tally.removed).concat()))
+        .chain([width_of(WORKTREES_LABELS[4])])
+        .max()
+        .unwrap_or(0);
+    let commits = activity + wide + gap;
+    let counts = (agent.is_some() || !sessions)
+        && commits + width_of(WORKTREES_LABELS[3]) + gap + changes <= room;
     MenuColumns {
         name,
         agent,
-        activity: agent.map_or(name, |agent| agent + WORKTREES_AGENT) + gap,
+        activity,
         narrow,
+        commits: counts.then_some(commits),
     }
 }
 
@@ -5293,10 +5309,15 @@ impl Painter<'_> {
         let columns = plan.columns;
         let at = |offset: usize| x.saturating_add(u16::try_from(offset).unwrap_or(u16::MAX));
         let room = |from: u16| usize::from(end.saturating_sub(from));
+        let changes = columns
+            .commits
+            .map(|_| room(x).saturating_sub(width_of(WORKTREES_LABELS[4])));
         let labels = [
             (Some(0), WORKTREES_LABELS[0]),
             (columns.agent, WORKTREES_LABELS[1]),
             (Some(columns.activity), WORKTREES_LABELS[2]),
+            (columns.commits, WORKTREES_LABELS[3]),
+            (changes, WORKTREES_LABELS[4]),
         ];
         for (offset, label) in labels {
             if let Some(offset) = offset {
@@ -5369,6 +5390,9 @@ impl Painter<'_> {
         if let Some(label) = item.sessions.first() {
             agent(self, label);
         }
+        if let (Some(commits), Some(tally)) = (columns.commits, item.tally) {
+            self.menu_counts(tally, (at(commits), y, end), style);
+        }
         let x = at(columns.activity);
         let room = usize::from(end.saturating_sub(x));
         let word = if item.own {
@@ -5397,6 +5421,31 @@ impl Painter<'_> {
         if !columns.narrow {
             let room = usize::from(end.saturating_sub(next + 1));
             self.put(next + 1, y, &age, room, self.theme.path_live);
+        }
+    }
+
+    /// A worktree's commits from `x`, and its changes ending at `end`. Either is
+    /// blank at none.
+    fn menu_counts(&mut self, tally: vigia_core::Tally, (x, y, end): (u16, u16, u16), ink: Style) {
+        let room = usize::from(end.saturating_sub(x));
+        if tally.ahead > vigia_core::AHEAD_CAP {
+            self.put(x, y, &format!("{}+", vigia_core::AHEAD_CAP), room, ink);
+        } else if tally.ahead > 0 {
+            self.put(x, y, &tally.ahead.to_string(), room, ink);
+        }
+        if tally.added == 0 && tally.removed == 0 {
+            return;
+        }
+        let cells = total_cells(tally.added, tally.removed);
+        let wide = u16::try_from(width_of(&cells.concat())).unwrap_or(u16::MAX);
+        let mut at = end.saturating_sub(wide);
+        let [plus, gap, minus] = cells;
+        for (text, style) in [
+            (plus, self.theme.added),
+            (gap, ink),
+            (minus, self.theme.removed),
+        ] {
+            at = self.put(at, y, &text, usize::from(end.saturating_sub(at)), style);
         }
     }
 
@@ -7397,6 +7446,7 @@ mod menu_tests {
                 cells: [0; 8],
                 last: None,
             }),
+            tally: None,
             own,
         }
     }

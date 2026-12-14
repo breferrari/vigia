@@ -3991,8 +3991,9 @@ const ARMING_TREES: [usize; 2] = [12, 50];
 /// relists that follow it are inside the window.
 const ARMING_TAIL: Duration = Duration::from_millis(1_500);
 
-/// I9 while the other worktrees arm: what a frame asks `Others` for waits
-/// behind no watch being changed, and no watch is changed under its lock.
+/// I9 while the other worktrees arm and are counted: what a frame asks `Others`
+/// for waits behind no watch being changed and no count, and no watch is
+/// changed under its lock.
 #[test]
 fn arming_frame_wait() {
     // Below launchd's 256, notify refuses most of the roots this arms.
@@ -4018,7 +4019,7 @@ fn arming_frame_wait() {
             |_| false,
             || {},
         );
-        // Shown, so the session registries are armed too.
+        // Shown, so the session registries are armed and the worktrees counted.
         others.show(true);
         // The two longest: one preemption of this thread is not the lock.
         let mut longest = [Duration::ZERO; 2];
@@ -4032,6 +4033,8 @@ fn arming_frame_wait() {
                     others.cells(now),
                     others.due(now),
                     others.agents(worktree.workdir()),
+                    others.tally(others.own_key()),
+                    others.tally_reads(),
                 ));
             });
             if asked > longest[0] {
@@ -4042,7 +4045,7 @@ fn arming_frame_wait() {
             if armed_at.is_none() && others.arms() > 0 {
                 armed_at = Some(Instant::now());
             }
-            if armed_at.is_some_and(|at| at.elapsed() > ARMING_TAIL) {
+            if armed_at.is_some_and(|at| at.elapsed() > ARMING_TAIL) && others.tally_reads() > 0 {
                 break;
             }
             assert!(

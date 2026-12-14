@@ -1602,6 +1602,7 @@ fn cursor_held() {
                 reason: None,
                 sessions: Vec::new(),
                 activity: None,
+                tally: None,
                 own: false,
             })
             .collect::<Vec<_>>()
