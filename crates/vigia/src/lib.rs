@@ -1923,7 +1923,7 @@ impl Shell {
             // looking at.
             *aside = None;
             self.places_stale = false;
-            if !self.app.places().commits.is_empty() {
+            if self.app.places().frees(frame.standing()) {
                 worktree.drop_history();
                 let mut places = self.app.places().clone();
                 places.restart(vigia_core::Page::default());

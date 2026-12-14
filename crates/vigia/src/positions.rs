@@ -131,6 +131,15 @@ impl Places {
         }
     }
 
+    /// Whether a closed list is emptied, so it reopens at the top.
+    ///
+    /// Only once the pane is back on the current state: while it stands on a
+    /// commit, the list keeps that commit's row so the caret reopens on it.
+    #[must_use]
+    pub fn frees(&self, standing: &vigia_core::Standing) -> bool {
+        matches!(standing, vigia_core::Standing::Current) && !self.commits.is_empty()
+    }
+
     /// Take `page` as the whole list, dropping the rows later pages added.
     pub fn restart(&mut self, page: vigia_core::Page) {
         self.commits = page.commits;
