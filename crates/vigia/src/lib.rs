@@ -1624,7 +1624,7 @@ impl Shell {
         let fresh = self
             .menu_read
             .as_mut()
-            .filter(|read| read.fresh(&listed, branch, now));
+            .filter(|read| read.listed == listed && &read.branch == branch);
         if let Some(read) = fresh {
             for row in &mut read.rows {
                 if let Some(other) = listed.iter().find(|other| other.key() == row.key) {
@@ -1641,12 +1641,12 @@ impl Shell {
                 .iter()
                 .map(|other| (other.clone(), others.activity(other, now)))
                 .collect();
-            let rows = worktrees::menu_rows(&own, &active, sessions_of);
+            // No sessions: reading them is disk work, kept off this thread.
+            let rows = worktrees::menu_rows(&own, &active, |_| Vec::new());
             self.menu_read = Some(MenuRead {
                 listed,
                 branch: self.branch.clone(),
                 rows,
-                at: now,
             });
         }
         let rows = self
@@ -3050,34 +3050,6 @@ struct MenuRead {
     listed: Vec<vigia_core::Other>,
     branch: Option<String>,
     rows: Vec<worktrees::MenuRow>,
-    /// When the rows were read from disk.
-    at: Instant,
-}
-
-impl MenuRead {
-    /// Whether these rows still stand for `listed` on `branch` at `now`.
-    fn fresh(&self, listed: &[vigia_core::Other], branch: &Option<String>, now: Instant) -> bool {
-        self.listed == listed
-            && &self.branch == branch
-            && now.saturating_duration_since(self.at) < worktrees::REREAD
-    }
-}
-
-/// The sessions registered in `tree`, with their titles.
-fn sessions_of(tree: &Path) -> Vec<worktrees::Session> {
-    let Some(Ok(registry)) = state::registry_for(tree, |key| std::env::var(key).ok()) else {
-        return Vec::new();
-    };
-    registry
-        .list()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|registration| worktrees::Session {
-            title: registry.title(&registration.session),
-            id: registration.session,
-            written: registration.written,
-        })
-        .collect()
 }
 
 /// Watch the repository's other worktrees, waking the loop when the pulse moves.
@@ -4806,27 +4778,6 @@ mod tests {
 
     /// Structural, because the loop cannot be driven: every input event is judged
     /// against regions laid out for the overlays up now, not the last paint's.
-    #[test]
-    fn menu_reread() {
-        let at = Instant::now();
-        let read = MenuRead {
-            listed: Vec::new(),
-            branch: Some("main".to_owned()),
-            rows: Vec::new(),
-            at,
-        };
-        let main = Some("main".to_owned());
-        assert!(read.fresh(&[], &main, at), "a read just made is stale");
-        assert!(
-            !read.fresh(&[], &None, at),
-            "a branch change kept the old rows"
-        );
-        assert!(
-            !read.fresh(&[], &main, at + worktrees::REREAD),
-            "the sessions are never read again while the menu is open"
-        );
-    }
-
     #[test]
     fn input_reads_fresh_regions() {
         let source = include_str!("lib.rs");

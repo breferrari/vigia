@@ -19,9 +19,6 @@ const LOCKED: &str = "locked";
 pub const HERE: [&str; 2] = ["you are here", "here"];
 /// Session lines a worktree shows before the rest fold into one. Provisional.
 pub const SESSION_LINES: usize = 3;
-/// How long a read of the rows, sessions and titles included, is used while
-/// the menu is open. The registry is not watched.
-pub const REREAD: std::time::Duration = std::time::Duration::from_secs(1);
 /// The short id's length, and the most it grows to stay unique.
 const SHORT_ID: (usize, usize) = (4, 8);
 
