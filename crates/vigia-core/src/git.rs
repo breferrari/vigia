@@ -1,7 +1,7 @@
 //! Every call `vigia-core` makes into `gix` for opening a repository, walking
 //! its status, reading objects, and reading ignore rules and attributes. Each
-//! function states what this crate depends on in the call, so a `gix` upgrade
-//! is read against this module.
+//! function, here and in [`filter`], states what this crate depends on in the
+//! call, so a `gix` upgrade is read against this module.
 
 use std::path::{Path, PathBuf};
 
@@ -385,8 +385,8 @@ pub(crate) fn without_drivers(repo: &gix::Repository) -> Result<gix::Repository>
     Ok(bare)
 }
 
-/// A failure reading an object, kept whole for the caller's own error.
-pub(crate) type ReadFailure = Box<dyn std::error::Error + Send + Sync>;
+/// An object read, its failure kept whole for the caller's own error.
+pub(crate) type Read<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// The size of object `id`, read from its header.
 ///
@@ -403,36 +403,37 @@ pub(crate) fn blob_bytes(repo: &gix::Repository, id: gix::ObjectId) -> Option<Ve
     Some(repo.find_object(id).ok()?.try_into_blob().ok()?.take_data())
 }
 
-/// The commit `id` names, a tag peeled to it.
+/// The tree of the commit `id` names, a tag peeled to it, and its first parent.
 ///
-/// Depends on: `peel_to_commit` following a tag to the commit it names.
+/// Depends on: `peel_to_commit` following a tag to the commit it names, and the
+/// first of `parent_ids` being git's first parent.
 pub(crate) fn commit(
     repo: &gix::Repository,
     id: gix::ObjectId,
-) -> std::result::Result<gix::Commit<'_>, ReadFailure> {
-    Ok(repo.find_object(id)?.peel_to_commit()?)
+) -> Read<(gix::Tree<'_>, Option<gix::ObjectId>)> {
+    let commit = repo.find_object(id)?.peel_to_commit()?;
+    let parent = commit.parent_ids().next().map(gix::Id::detach);
+    Ok((commit.tree()?, parent))
 }
 
 /// The tree `id` names, a commit or tag peeled to it.
 ///
 /// Depends on: `peel_to_tree` following a commit to its tree.
-pub(crate) fn tree(
-    repo: &gix::Repository,
-    id: gix::ObjectId,
-) -> std::result::Result<gix::Tree<'_>, ReadFailure> {
+pub(crate) fn tree(repo: &gix::Repository, id: gix::ObjectId) -> Read<gix::Tree<'_>> {
     Ok(repo.find_object(id)?.peel_to_tree()?)
 }
 
 /// What changed from `before`, or from nothing, to `after`.
 ///
-/// Depends on: `rewrites: None` turning rename tracking off, and each change
-/// reported once.
+/// Depends on: `rewrites: None` turning rename tracking off, and
+/// [`exact_rewrites`] pairing a deletion with an addition only when their blobs
+/// are the same.
 pub(crate) fn tree_changes(
     repo: &gix::Repository,
     before: Option<&gix::Tree<'_>>,
     after: &gix::Tree<'_>,
     rewrites: Option<gix::diff::Rewrites>,
-) -> std::result::Result<Vec<gix::object::tree::diff::ChangeDetached>, ReadFailure> {
+) -> Read<Vec<gix::object::tree::diff::ChangeDetached>> {
     Ok(repo.diff_tree_to_tree(
         before,
         Some(after),
@@ -443,8 +444,8 @@ pub(crate) fn tree_changes(
 /// `info/exclude` in the common dir, and the file `core.excludesFile` names or,
 /// unset, the default gix falls back to.
 ///
-/// Depends on: gix reading `core.excludesFile` from the trusted config only, and
-/// falling back to `$XDG_CONFIG_HOME/git/ignore`, then `~/.config/git/ignore`.
+/// Depends on: `trusted_path` reading `core.excludesFile` from trusted config
+/// only, and gix falling back, when it is unset, to the same file as this does.
 pub(crate) fn rule_files_of(repo: &gix::Repository) -> [Option<PathBuf>; 2] {
     let excludes_file = repo
         .config_snapshot()
@@ -482,18 +483,34 @@ pub(crate) fn excludes_of(repo: &gix::Repository) -> Result<gix::worktree::Stack
         .detach())
 }
 
-/// Whether `excludes` ignores the folder `rela`. `false` when the rules cannot
-/// be read.
+/// Whether `excludes` ignores `rela`, a path of `mode`. `false` when the rules
+/// cannot be read: a wasted sweep is cheaper than a change the monitor never
+/// showed.
 ///
 /// Depends on: `at_entry` reading the `.gitignore` of each folder on the way to
 /// `rela`, and `is_excluded` answering as `git check-ignore` does for a folder.
-pub(crate) fn excluded_folder(
+pub(crate) fn excluded(
     excludes: &mut gix::worktree::Stack,
     repo: &gix::Repository,
     rela: &gix::bstr::BStr,
+    mode: gix::index::entry::Mode,
 ) -> bool {
     excludes
-        .at_entry(rela, Some(gix::index::entry::Mode::DIR), &repo.objects)
+        .at_entry(rela, Some(mode), &repo.objects)
+        .is_ok_and(|platform| platform.is_excluded())
+}
+
+/// [`excluded`] for a path as the filesystem names it.
+///
+/// Depends on: `at_path` matching `at_entry` for the same path.
+pub(crate) fn excluded_path(
+    excludes: &mut gix::worktree::Stack,
+    repo: &gix::Repository,
+    rela: &Path,
+    mode: gix::index::entry::Mode,
+) -> bool {
+    excludes
+        .at_path(rela, Some(mode), &repo.objects)
         .is_ok_and(|platform| platform.is_excluded())
 }
 

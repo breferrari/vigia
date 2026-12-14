@@ -78,6 +78,12 @@ pub(crate) enum Diff {
 
 impl Filter {
     /// Assemble a pipeline from the repository's configuration and attributes.
+    ///
+    /// Depends on: `Pipeline::options` listing the configured drivers, so they
+    /// can be dropped and none is run; `CrlfRoundTripCheck::Skip` converting
+    /// without git's round-trip check; and `attributes_only` with
+    /// `WorktreeThenIdMapping` reading a `.gitattributes` from the worktree
+    /// before the index.
     pub(crate) fn new(repo: &gix::Repository) -> Result<Self> {
         let index = repo.index_or_empty().map_err(Error::filter_setup)?;
         let stack = repo
@@ -113,6 +119,8 @@ impl Filter {
 
     /// What `rela_path`'s attributes say about diffing it, if anything, and
     /// whether Git LFS stores it as a pointer.
+    ///
+    /// Depends on: `at_path` matching attributes as `git check-attr` does.
     pub(crate) fn diff_attribute(&mut self, rela_path: &str) -> Result<(Option<Diff>, bool)> {
         let Filter {
             stack,
@@ -147,6 +155,9 @@ impl Filter {
 
     /// Whether `rela_path`'s `working-tree-encoding` names an encoding `gix`
     /// cannot resolve, which fails `gix`'s own conversion.
+    ///
+    /// Depends on: `Encoding::for_label` resolving exactly the labels the
+    /// pipeline's own conversion resolves.
     pub(crate) fn unresolved_at(
         &mut self,
         rela_path: &gix::bstr::BStr,
@@ -165,6 +176,10 @@ impl Filter {
     }
 
     /// `content`, as git would store it for `rela_path`.
+    ///
+    /// Depends on: the pipeline's `convert_to_git` applying the attributes in
+    /// [`CONVERTING`] as git's clean side does, and that list matching the one
+    /// `gix-filter` keeps private.
     pub(crate) fn convert_to_git(&mut self, rela_path: &str, content: Vec<u8>) -> Result<Vec<u8>> {
         let refused = match self.convert_once(rela_path, &content, None) {
             Ok(converted) => return Ok(converted.unwrap_or(content)),
