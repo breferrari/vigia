@@ -23,7 +23,7 @@ use crate::view::{
     BOX_FRAME, BoxPart, FileEntry, FileNotes, HEAT_BUCKETS, HeatBucket, ListRow, NoteLead,
     NoteMark, Row, Scale, View,
 };
-use crate::worktrees::WorktreeMenu;
+use crate::worktrees::{self, MenuRow, WorktreeMenu};
 
 /// Columns a tab advances to the next multiple of.
 pub(crate) const TAB_STOP: usize = 4;
@@ -2350,8 +2350,8 @@ pub fn regions(area: Rect, chrome: &Chrome, view: &View) -> Regions {
         }),
         // The token, from the derivation the painter marks it with.
         position: position_token(area, chrome, view, margins_of(area.width)),
-        worktrees: chrome.worktrees.as_ref().and_then(|_| {
-            worktrees_plan(area, footer.height(), margins_of(area.width), None)
+        worktrees: chrome.worktrees.as_ref().and_then(|menu| {
+            worktrees_plan(area, footer.height(), margins_of(area.width), None, menu)
                 .map(|plan| plan.target())
         }),
         name: name_token(
@@ -2507,7 +2507,7 @@ pub fn render(
             &header_left(chrome, view),
             true,
         );
-        worktrees_plan(area, footer.height(), margins, notch).map(|plan| (plan, menu))
+        worktrees_plan(area, footer.height(), margins, notch, menu).map(|plan| (plan, menu))
     });
 
     let mut painter = Painter {
@@ -2634,6 +2634,99 @@ const WORKTREES_GAP: usize = 3;
 /// The narrowest menu drawn at all.
 const WORKTREES_FLOOR: u16 = 20;
 
+/// The agent column's width.
+const WORKTREES_AGENT: usize = 14;
+
+/// The activity column's width, and its 40-column form's, which holds the
+/// sparkline or `unreadable`.
+const WORKTREES_ACTIVITY: [usize; 2] = [13, 10];
+
+/// One line of the worktree menu's body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuLine {
+    /// A worktree's own line.
+    Row(usize),
+    /// A further session of that worktree.
+    Session(usize, usize),
+    /// The sessions past the cap, counted.
+    More(usize, usize),
+    /// The space under the pane's own worktree.
+    Blank,
+}
+
+/// Where each column of the worktree menu starts, and how wide it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MenuColumns {
+    name: usize,
+    /// Where the agent column starts from the name's, when it is drawn.
+    agent: Option<usize>,
+    /// Where the activity column starts from the name's.
+    activity: usize,
+    /// Whether activity takes its 40-column form.
+    narrow: bool,
+}
+
+/// The columns for `rows` in `room` columns: the agent column goes first, then
+/// the activity column narrows, then the name is cut.
+fn menu_columns(rows: &[MenuRow], room: usize) -> MenuColumns {
+    let longest = rows
+        .iter()
+        .map(|row| width_of(&row.name))
+        .chain([width_of(WORKTREES_LABELS[0])])
+        .max()
+        .unwrap_or(0);
+    let gap = WORKTREES_GAP;
+    let [wide, tight] = WORKTREES_ACTIVITY;
+    let sessions = rows.iter().any(|row| !row.sessions.is_empty());
+    let agent = sessions && longest + gap + WORKTREES_AGENT + gap + wide <= room;
+    let narrow = longest + gap + wide > room;
+    let name = longest.min(room.saturating_sub(gap + tight));
+    let agent = agent.then_some(name + gap);
+    MenuColumns {
+        name,
+        agent,
+        activity: agent.map_or(name, |agent| agent + WORKTREES_AGENT) + gap,
+        narrow,
+    }
+}
+
+/// The lines `rows` take, in order. Session lines are drawn only with the
+/// agent column.
+fn menu_lines(rows: &[MenuRow], agent: bool) -> Vec<MenuLine> {
+    let mut lines = Vec::with_capacity(rows.len() + 1);
+    for (at, row) in rows.iter().enumerate() {
+        lines.push(MenuLine::Row(at));
+        if agent {
+            let shown = row.sessions.len().min(worktrees::SESSION_LINES);
+            lines.extend((1..shown).map(|session| MenuLine::Session(at, session)));
+            if row.sessions.len() > worktrees::SESSION_LINES {
+                lines.push(MenuLine::More(
+                    at,
+                    row.sessions.len() - worktrees::SESSION_LINES,
+                ));
+            }
+        }
+        if row.own && at + 1 < rows.len() {
+            lines.push(MenuLine::Blank);
+        }
+    }
+    lines
+}
+
+/// The first line drawn, so the cursor's worktree is whole on screen.
+fn menu_top(lines: &[MenuLine], caret: usize, room: usize) -> usize {
+    let row_of = |line: &MenuLine| match *line {
+        MenuLine::Row(at) | MenuLine::Session(at, _) | MenuLine::More(at, _) => Some(at),
+        MenuLine::Blank => None,
+    };
+    let first = lines.iter().position(|line| *line == MenuLine::Row(caret));
+    let last = lines.iter().rposition(|line| row_of(line) == Some(caret));
+    match (first, last) {
+        (Some(first), Some(last)) if last >= room => (last + 1 - room).min(first),
+        _ => 0,
+    }
+}
+
 /// Where the worktree menu goes: under the header, one column out from the text
 /// on each side where the margins leave one, down as far as its rows need.
 struct WorktreesPlan {
@@ -2641,8 +2734,10 @@ struct WorktreesPlan {
     area: Rect,
     /// The header's name token the box opens from, when the header draws it.
     notch: Option<Token>,
-    /// Rows of worktrees it draws.
-    rows: usize,
+    /// The body's lines, from the first drawn.
+    lines: Vec<MenuLine>,
+    /// The columns, from the name's.
+    columns: MenuColumns,
 }
 
 impl WorktreesPlan {
@@ -2651,7 +2746,7 @@ impl WorktreesPlan {
         let mut sheet = overlay_target(self.area, (self.area.x, self.area.y));
         // Under the top edge, the labels and the blank row.
         sheet.first = self.area.y + 3;
-        sheet.rows = u16::try_from(self.rows).unwrap_or(u16::MAX);
+        sheet.rows = u16::try_from(self.lines.len()).unwrap_or(u16::MAX);
         sheet
     }
 }
@@ -2663,6 +2758,7 @@ fn worktrees_plan(
     footer_rows: u16,
     margins: (u16, u16),
     notch: Option<Token>,
+    menu: &WorktreeMenu,
 ) -> Option<WorktreesPlan> {
     let body = area.height.saturating_sub(1 + footer_rows);
     let left = area.x + margins.0.saturating_sub(1);
@@ -2673,16 +2769,25 @@ fn worktrees_plan(
     }
     // The notch needs a column left of the name for its corner.
     let notch = notch.filter(|token| token.left > left && margins.0 > 0);
-    let rows = 0;
+    // The caret's column, the inset, and a blank and the frame on the right.
+    let room = usize::from(width.saturating_sub(WORKTREES_INSET + 2));
+    let columns = menu_columns(&menu.rows, room);
+    let lines = menu_lines(&menu.rows, columns.agent.is_some());
+    let fit = usize::from(body - WORKTREES_FRAME);
+    let top = menu_top(&lines, menu.caret.at, fit);
+    let mut lines = lines;
+    lines.truncate(top + fit);
+    lines.drain(..top);
     Some(WorktreesPlan {
         area: Rect {
             x: left,
             y: area.y + 1,
             width,
-            height: WORKTREES_FRAME + u16::try_from(rows).unwrap_or(0),
+            height: WORKTREES_FRAME + u16::try_from(lines.len()).unwrap_or(0),
         },
         notch,
-        rows,
+        lines,
+        columns,
     })
 }
 
@@ -3651,6 +3756,32 @@ fn spelled_age(when: i64, now: i64) -> String {
         }
     }
     format!("{since}s")
+}
+
+/// How long ago a write was: `now` or `4s` inside the pulse's span, then
+/// `22s ago`, `3m ago` or `2h ago`.
+fn age(since: std::time::Duration) -> String {
+    let secs = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
+    if since >= vigia_core::PULSE_SPAN {
+        format!("{} ago", spelled_age(0, secs))
+    } else if secs == 0 {
+        "now".to_owned()
+    } else {
+        format!("{secs}s")
+    }
+}
+
+/// How long until [`age`] says something else for a write `since` ago.
+#[must_use]
+pub fn age_due(since: std::time::Duration) -> std::time::Duration {
+    // The units `spelled_age` counts in, in milliseconds, and the second under them.
+    const UNITS: [u128; 5] = [31_536_000_000, 604_800_000, 86_400_000, 3_600_000, 60_000];
+    let unit = UNITS
+        .into_iter()
+        .find(|&unit| since.as_millis() >= unit)
+        .unwrap_or(1_000);
+    let left = unit - since.as_millis() % unit;
+    std::time::Duration::from_millis(u64::try_from(left).unwrap_or(u64::MAX))
 }
 
 /// The value cell of the row the caret is on, for its receipt to run over.
@@ -5117,7 +5248,7 @@ impl Painter<'_> {
     }
 
     /// The worktree menu, dropped from the header's name.
-    fn worktrees(&mut self, plan: &WorktreesPlan, _menu: &WorktreeMenu) {
+    fn worktrees(&mut self, plan: &WorktreesPlan, menu: &WorktreeMenu) {
         let area = plan.area;
         let frame = self.theme.chrome_dim;
         let width = usize::from(area.width);
@@ -5156,13 +5287,24 @@ impl Painter<'_> {
             );
         }
         self.sheet_pipes_over(area, area.y + 1);
-        let mut x = area.x + WORKTREES_INSET;
-        for label in WORKTREES_LABELS {
-            if x >= right {
-                break;
+        let x = area.x + WORKTREES_INSET;
+        // The last column before the blank and the frame on the right.
+        let end = right.saturating_sub(1);
+        let columns = plan.columns;
+        let at = |offset: usize| x.saturating_add(u16::try_from(offset).unwrap_or(u16::MAX));
+        let room = |from: u16| usize::from(end.saturating_sub(from));
+        let labels = [
+            (Some(0), WORKTREES_LABELS[0]),
+            (columns.agent, WORKTREES_LABELS[1]),
+            (Some(columns.activity), WORKTREES_LABELS[2]),
+        ];
+        for (offset, label) in labels {
+            if let Some(offset) = offset {
+                self.put(at(offset), area.y + 1, label, room(at(offset)), frame);
             }
-            self.put(x, area.y + 1, label, usize::from(right - x), frame);
-            x += u16::try_from(width_of(label) + WORKTREES_GAP).unwrap_or(u16::MAX);
+        }
+        for (line, y) in plan.lines.iter().zip(area.y + 3..) {
+            self.worktree_line(menu, *line, columns, (x, y, end));
         }
         let hint = widest_fitting_or_last(
             &WORKTREES_HINT_RUNGS,
@@ -5176,6 +5318,86 @@ impl Painter<'_> {
             (hint, ""),
             frame,
         );
+    }
+
+    /// One line of the worktree menu, from the name's column `x` on row `y` to
+    /// the column before `end`.
+    fn worktree_line(
+        &mut self,
+        menu: &WorktreeMenu,
+        line: MenuLine,
+        columns: MenuColumns,
+        (x, y, end): (u16, u16, u16),
+    ) {
+        let dim = self.theme.chrome_dim;
+        let at = |offset: usize| x.saturating_add(u16::try_from(offset).unwrap_or(u16::MAX));
+        let agent = |painter: &mut Self, label: &str| {
+            if let Some(agent) = columns.agent.map(at) {
+                let room = usize::from(end.saturating_sub(agent));
+                painter.put_marked(agent, y, label, WORKTREES_AGENT.min(room), dim);
+            }
+        };
+        let row = match line {
+            MenuLine::Blank => return,
+            MenuLine::Session(row, session) => {
+                return agent(self, &menu.rows[row].sessions[session]);
+            }
+            MenuLine::More(_, more) => return agent(self, &format!("+{more} more")),
+            MenuLine::Row(row) => row,
+        };
+        let item = &menu.rows[row];
+        let on = row == menu.caret.at;
+        let since = item
+            .activity
+            .and_then(|activity| activity.last)
+            .map(|last| menu.now.saturating_duration_since(last));
+        let live = since.is_some_and(|since| since < vigia_core::PULSE_SPAN);
+        let style = if on {
+            self.theme.path_current
+        } else if item.reason.is_some() || item.own {
+            dim
+        } else if live {
+            self.theme.path_live
+        } else {
+            self.theme.path
+        };
+        if on {
+            self.put(x.saturating_sub(2), y, "▸", 1, self.theme.path_current);
+        }
+        let room = usize::from(end.saturating_sub(x));
+        self.put_marked(x, y, &item.name, columns.name.min(room), style);
+        if let Some(label) = item.sessions.first() {
+            agent(self, label);
+        }
+        let x = at(columns.activity);
+        let room = usize::from(end.saturating_sub(x));
+        let word = if item.own {
+            Some(worktrees::HERE[usize::from(columns.narrow)])
+        } else {
+            item.reason
+        };
+        if let Some(word) = word {
+            self.put(x, y, word, room, dim);
+            return;
+        }
+        let (Some(since), Some(activity)) = (since, item.activity) else {
+            return;
+        };
+        let age = age(since);
+        if !live {
+            self.put(x, y, &age, room, dim);
+            return;
+        }
+        let cells: String = activity
+            .cells
+            .iter()
+            .map(|&level| self.glyphs.pulse(level))
+            .collect();
+        let next = self.put(x, y, &cells, room, self.theme.spark_hot);
+        if !columns.narrow {
+            let room = usize::from(end.saturating_sub(next + 1));
+            self.put(next + 1, y, &age, room, self.theme.path_live);
+        }
     }
 
     /// The frame down both edges of every interior row from `first` down.
@@ -7118,5 +7340,121 @@ mod sheet_tables {
             "a page one row short of the whole table and the line took the line \
              anyway, so the sheet would page to pay for prose"
         );
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    //! The worktree menu's columns and lines.
+
+    use std::path::PathBuf;
+
+    use std::time::Duration;
+
+    use super::{MenuLine, MenuRow, age, age_due, menu_columns, menu_lines, menu_top};
+
+    #[test]
+    fn age_turns() {
+        let cases = [
+            (0, 1_000),
+            (4_300, 700),
+            (59_999, 1),
+            (60_000, 60_000),
+            (190_000, 50_000),
+            (7_200_000, 3_600_000),
+        ];
+        for (since, left) in cases {
+            let due = age_due(Duration::from_millis(since));
+            assert_eq!(due, Duration::from_millis(left), "{since}ms");
+            let before = age(Duration::from_millis(since));
+            let after = age(Duration::from_millis(since) + due);
+            assert_ne!(before, after, "{since}ms: nothing changed at the due");
+        }
+    }
+
+    #[test]
+    fn ages() {
+        let cases = [
+            (0, "now"),
+            (4, "4s"),
+            (16, "16s ago"),
+            (180, "3m ago"),
+            (7_200, "2h ago"),
+            (400 * 86_400, "1y ago"),
+        ];
+        for (secs, want) in cases {
+            assert_eq!(age(std::time::Duration::from_secs(secs)), want, "{secs}s");
+        }
+    }
+
+    fn row(name: &str, sessions: usize, own: bool) -> MenuRow {
+        MenuRow {
+            key: PathBuf::from(name),
+            name: name.to_owned(),
+            reason: None,
+            sessions: (0..sessions).map(|at| format!("s{at}")).collect(),
+            activity: (!own).then_some(vigia_core::Activity {
+                cells: [0; 8],
+                last: None,
+            }),
+            own,
+        }
+    }
+
+    #[test]
+    fn column_ladder() {
+        let rows = [row("main", 1, true), row("feat/a-long-name", 0, false)];
+        // name 16, then 3 + agent 14 + 3 + activity 13.
+        let full = menu_columns(&rows, 49);
+        assert_eq!((full.agent, full.narrow, full.name), (Some(19), false, 16));
+        let no_agent = menu_columns(&rows, 48);
+        assert_eq!(
+            (no_agent.agent, no_agent.narrow, no_agent.name),
+            (None, false, 16)
+        );
+        let narrow = menu_columns(&rows, 31);
+        assert_eq!((narrow.agent, narrow.narrow, narrow.name), (None, true, 16));
+        let cut = menu_columns(&rows, 20);
+        assert_eq!((cut.narrow, cut.name), (true, 7));
+    }
+
+    #[test]
+    fn session_cap() {
+        let rows = [row("main", 0, true), row("a", 5, false), row("b", 2, false)];
+        let lines = menu_lines(&rows, true);
+        assert_eq!(
+            lines,
+            [
+                MenuLine::Row(0),
+                MenuLine::Blank,
+                MenuLine::Row(1),
+                MenuLine::Session(1, 1),
+                MenuLine::Session(1, 2),
+                MenuLine::More(1, 2),
+                MenuLine::Row(2),
+                MenuLine::Session(2, 1),
+            ]
+        );
+        assert_eq!(
+            menu_lines(&rows, false),
+            [
+                MenuLine::Row(0),
+                MenuLine::Blank,
+                MenuLine::Row(1),
+                MenuLine::Row(2)
+            ],
+            "session lines are drawn only with the agent column"
+        );
+    }
+
+    #[test]
+    fn window_follows() {
+        let rows = [row("main", 0, true), row("a", 5, false), row("b", 2, false)];
+        let lines = menu_lines(&rows, true);
+        assert_eq!(menu_top(&lines, 0, 4), 0);
+        // `b` and its session end on line 7, so a window of 4 starts at 4.
+        assert_eq!(menu_top(&lines, 2, 4), 4);
+        // A worktree taller than the window shows from its own line.
+        assert_eq!(menu_top(&lines, 1, 2), 2);
     }
 }

@@ -1,0 +1,22 @@
+---
+source: crates/vigia/tests/render.rs
+assertion_line: 7995
+expression: "rows.join(\"\\n\")"
+---
+ ╭app ⣤⣶⣿⣤ ▴ ╮ main · current ▾ · 3 changed                           watching  
+ │           ╰────────────────────────────────────────────────────────────────╮ 
+▸│   worktree                           agent            activity             │ 
+ │                                                                            │ 
+ │   main                               mind             you are here         │ 
+─│                                                                            │─
+ │   docs/readme                                                              │▲
+ │ ▸ feat/checkout                      checkout flow    ⣤⣶⣿⣶⣤⣤⣶⣤ now         │█
+ │                                      cart tests                            ││
+ │   feat/payments-retry-with-backoff   a                ⣤⣶⣿⣶⣤⣤⣶⣤ 4s          ││
+ │                                      b                                     ││
+ │                                      c                                     ││
+ │                                      +2 more                               ││
+ │   fix/invoice-pdf-footer-overflow    invoice pdf      22s ago              ││
+ │   old/spike (detached)                                missing              ││
+ │   release/1.2 (locked)                                3m ago               ││
+ ╰ ↑↓ move · esc close ───────────────────────────────────────────────────────╯│

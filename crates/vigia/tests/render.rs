@@ -7890,6 +7890,8 @@ fn worktrees_frame(glyphs: Glyphs, width: u16) -> String {
     let mut chrome = pulsed("⣤⣶⣿⣤", true);
     chrome.worktrees = Some(vigia::WorktreeMenu {
         caret: Default::default(),
+        rows: std::sync::Arc::new([]),
+        now: std::time::Instant::now(),
     });
     let backend = screen_on(glyphs, width, 12, &view, &chrome);
     (0..5)
@@ -7925,6 +7927,8 @@ fn notch_keeps_header() {
             let mut open = closed.clone();
             open.worktrees = Some(vigia::WorktreeMenu {
                 caret: Default::default(),
+                rows: std::sync::Arc::new([]),
+                now: std::time::Instant::now(),
             });
             let before: Vec<char> = row_text(&screen(w, 12, &view, &closed), 0)
                 .chars()
@@ -7941,4 +7945,99 @@ fn notch_keeps_header() {
             }
         }
     }
+}
+
+/// A menu over six other worktrees, the cursor on `caret`.
+fn sample_menu(caret: usize) -> vigia::WorktreeMenu {
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+    use vigia::worktrees::MenuRow;
+    let now = Instant::now();
+    let other =
+        |name: &str, sessions: &[&str], ago: Option<u64>, reason: Option<&'static str>| MenuRow {
+            key: PathBuf::from(format!("/w/{name}")),
+            name: name.to_owned(),
+            reason,
+            sessions: sessions.iter().map(|s| (*s).to_owned()).collect(),
+            activity: Some(vigia_core::Activity {
+                cells: [2, 4, 6, 4, 2, 2, 4, 2],
+                last: ago.map(|secs| now - Duration::from_secs(secs)),
+            }),
+            own: false,
+        };
+    let mut rows = vec![MenuRow {
+        key: PathBuf::from("/w/main"),
+        name: "main".to_owned(),
+        reason: None,
+        sessions: vec!["mind".to_owned()],
+        activity: None,
+        own: true,
+    }];
+    rows.extend([
+        other("docs/readme", &[], None, None),
+        other(
+            "feat/checkout",
+            &["checkout flow", "cart tests"],
+            Some(0),
+            None,
+        ),
+        other(
+            "feat/payments-retry-with-backoff",
+            &["a", "b", "c", "d", "e"],
+            Some(4),
+            None,
+        ),
+        other(
+            "fix/invoice-pdf-footer-overflow",
+            &["invoice pdf"],
+            Some(22),
+            None,
+        ),
+        other("old/spike (detached)", &[], None, Some("missing")),
+        other("release/1.2 (locked)", &[], Some(180), None),
+    ]);
+    vigia::WorktreeMenu {
+        caret: vigia::positions::Caret { at: caret, top: 0 },
+        rows: rows.into(),
+        now,
+    }
+}
+
+#[test]
+fn worktree_rows_wide() {
+    let view = a_list_of(3, 3, 0);
+    let mut chrome = pulsed("⣤⣶⣿⣤", true);
+    chrome.worktrees = Some(sample_menu(2));
+    let backend = screen_on(Glyphs::Braille, 80, 24, &view, &chrome);
+    let rows: Vec<String> = (0..17).map(|y| row_text(&backend, y)).collect();
+    insta::assert_snapshot!(rows.join("\n"));
+}
+
+#[test]
+fn worktree_rows_narrow() {
+    // At 40 columns the activity shows the sparkline or the age, and the own
+    // worktree reads `here`.
+    let view = a_list_of(3, 3, 0);
+    let mut chrome = pulsed("⣤⣶⣿⣤", true);
+    chrome.worktrees = Some(sample_menu(2));
+    let backend = screen_on(Glyphs::Braille, 40, 24, &view, &chrome);
+    let rows: Vec<String> = (0..13).map(|y| row_text(&backend, y)).collect();
+    insta::assert_snapshot!(rows.join("\n"));
+}
+
+#[test]
+fn worktree_rows_window() {
+    // A cursor past the box's height brings its worktree, sessions and all, into
+    // view.
+    let view = a_list_of(3, 3, 0);
+    let mut chrome = pulsed("⣤⣶⣿⣤", true);
+    chrome.worktrees = Some(sample_menu(6));
+    let backend = screen(80, 12, &view, &chrome);
+    let text: Vec<String> = (0..12).map(|y| row_text(&backend, y)).collect();
+    assert!(
+        text.iter()
+            .any(|row| row.contains("▸ release/1.2 (locked)")),
+        "the cursor's worktree is off screen:\n{}",
+        text.join("\n")
+    );
 }
