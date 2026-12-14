@@ -110,6 +110,8 @@ struct Shared {
     watches: Vec<notify::RecommendedWatcher>,
     arms: u64,
     refreshes: u64,
+    /// Whether the rows are drawn, so a change to one wakes the pane.
+    showing: bool,
 }
 
 impl Others {
@@ -140,6 +142,7 @@ impl Others {
             watches: Vec::new(),
             arms: 0,
             refreshes: 0,
+            showing: false,
         }));
         let (requests, asked) = mpsc::channel::<Asked>();
         lock(&shared).list = list_watch(common_dir, beside, requests.clone());
@@ -154,7 +157,7 @@ impl Others {
                     if wanted == Some(Asked::Relist) {
                         watch_listing(&shared, &folder);
                     }
-                    if wanted != Some(Asked::Arm) && refresh(&workdir, &shared) {
+                    if wanted != Some(Asked::Arm) && refresh(&workdir, &shared, &*wake) {
                         continue;
                     }
                     watch_listing(&shared, &folder);
@@ -191,10 +194,21 @@ impl Others {
         (shared.pulse.cells(now), shared.pulse.hot(now))
     }
 
-    /// When the pulse next changes with nothing written.
+    /// When the pulse, or a row while they are shown, next changes with nothing
+    /// written.
     #[must_use]
     pub fn due(&self, now: Instant) -> Option<Instant> {
-        lock(&self.shared).pulse.due(now)
+        let shared = lock(&self.shared);
+        let rows = shared.rows.values().filter(|_| shared.showing);
+        rows.filter_map(|row| lock(row).due(now))
+            .chain(shared.pulse.due(now))
+            .min()
+    }
+
+    /// Say whether each worktree's row is drawn. While it is, a change to a row,
+    /// a head or a lock wakes the pane, and [`Others::due`] counts the rows.
+    pub fn show(&self, showing: bool) {
+        lock(&self.shared).showing = showing;
     }
 
     /// How recently `other` was written. Flat for one not watched.
@@ -444,8 +458,8 @@ fn arm(
 
 /// Bring each listed worktree's head and lock up to date. False when the set of
 /// worktrees, or whether one can be read, changed, which takes an arm. A head
-/// or a lock wakes nothing while nothing draws it.
-fn refresh(workdir: &Path, shared: &Mutex<Shared>) -> bool {
+/// or a lock wakes the pane only while the rows are shown.
+fn refresh(workdir: &Path, shared: &Mutex<Shared>, wake: &(dyn Fn() + Send + Sync)) -> bool {
     let found = others_of(workdir);
     let mut shared = lock(shared);
     shared.refreshes += 1;
@@ -459,15 +473,22 @@ fn refresh(workdir: &Path, shared: &Mutex<Shared>) -> bool {
     if !same {
         return false;
     }
+    let mut changed = false;
     for found in found {
         if let Some(other) = shared
             .others
             .iter_mut()
             .find(|other| other.key == found.key)
         {
+            changed |= other.head != found.head || other.locked != found.locked;
             other.head = found.head;
             other.locked = found.locked;
         }
+    }
+    let showing = shared.showing;
+    drop(shared);
+    if changed && showing {
+        wake();
     }
     true
 }
@@ -671,12 +692,14 @@ fn written(res: notify::Result<notify::Event>) -> Option<notify::Event> {
         .filter(|event| !matches!(event.kind, notify::EventKind::Access(_)))
 }
 
-/// Count a write into `row`, waking the pane when the header's pulse changed.
-/// A row alone changing wakes nothing while nothing draws it.
+/// Count a write into `row`, waking the pane when the header's pulse changed,
+/// or the row did while the rows are shown.
 fn pulse(row: &Mutex<Pulse<ROW_CELLS>>, shared: &Mutex<Shared>, wake: &(dyn Fn() + Send + Sync)) {
     let now = Instant::now();
-    lock(row).hit(now);
-    let changed = lock(shared).pulse.hit(now);
+    let moved = lock(row).hit(now);
+    let mut shared = lock(shared);
+    let changed = shared.pulse.hit(now) || (moved && shared.showing);
+    drop(shared);
     if changed {
         wake();
     }
