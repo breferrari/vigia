@@ -1065,3 +1065,47 @@ fn attributes_folder_and_top() {
         [rule(".gitattributes"), rule("sub/.gitattributes")]
     );
 }
+
+/// A folder's attributes file stops claiming its folder once a search runs
+/// and the walk still fails.
+#[cfg(unix)]
+#[test]
+fn left_out_then_top() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some((scratch, mut locked)) = locked_rule(
+        "core-left-out-then-top",
+        "sub/.gitattributes",
+        "*.txt text\n",
+        true,
+    ) else {
+        return;
+    };
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("the folder is left out");
+    assert!(matches!(
+        worktree.unreadable_rules().as_slice(),
+        [UnreadableRule {
+            cost: RuleCost::Folder(_),
+            ..
+        }]
+    ));
+    let top = scratch.root().join(".gitattributes");
+    std::fs::write(&top, "*.md text\n").expect("write");
+    std::fs::set_permissions(&top, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    locked.0.push(top);
+    scratch.write("top.txt", "two\n");
+    worktree.retry_untracked();
+    assert!(
+        frame.advance().is_err(),
+        "the walk read past the top attributes file"
+    );
+    assert!(
+        worktree
+            .unreadable_rules()
+            .iter()
+            .all(|rule| rule.cost == RuleCost::Denied),
+        "a folder is claimed while the walk fails: {:?}",
+        worktree.unreadable_rules()
+    );
+}

@@ -669,14 +669,7 @@ impl Worktree {
             };
             kept.settle(&walked);
         }
-        let emptied = self
-            .rule_files
-            .borrow()
-            .as_ref()
-            .is_some_and(|kept| kept.files.is_empty() && !kept.capped);
-        if emptied {
-            self.rule_files.borrow_mut().take();
-        }
+
         *self.untracked_lost.borrow_mut() = lost;
         *self.unreadable.borrow_mut() = if changes.is_ok() {
             LeftOut::new(left_out.folders, left_out.attributes_folders)
@@ -877,7 +870,7 @@ impl Worktree {
             .rule_files
             .borrow()
             .as_ref()
-            .is_some_and(|kept| kept.files.iter().all(|file| denied_open(&file.path)));
+            .is_some_and(RuleFiles::holds);
         if !holds {
             *self.rule_files.borrow_mut() = Some(self.unreadable_rule_files());
         }
@@ -3127,6 +3120,15 @@ struct WalkOutcome<'a> {
 }
 
 impl RuleFiles {
+    /// Whether this answer still holds: every named file is still refused, or
+    /// a search stopped at its cap named none.
+    fn holds(&self) -> bool {
+        if self.files.is_empty() {
+            return self.capped;
+        }
+        self.files.iter().all(|file| denied_open(&file.path))
+    }
+
     /// Each named file's cost after `walked`. A file that opens now costs
     /// nothing; a walk that failed without searching says nothing new.
     fn settle(&mut self, walked: &WalkOutcome<'_>) {
@@ -3767,6 +3769,24 @@ mod tests {
         assert_eq!(
             kept.files[0].shown.cost, left_out,
             "a passing failure changed the cost"
+        );
+    }
+
+    /// An answer whose every file opened again does not hold, so the next
+    /// refusal searches; one capped with nothing named does.
+    #[test]
+    fn emptied_answer_spent() {
+        let empty = |capped| RuleFiles {
+            files: Vec::new(),
+            capped,
+        };
+        assert!(
+            !empty(false).holds(),
+            "an emptied answer blocks the next search"
+        );
+        assert!(
+            empty(true).holds(),
+            "a capped search runs again on every walk"
         );
     }
 
