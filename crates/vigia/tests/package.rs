@@ -3197,7 +3197,7 @@ fn release_attested() {
 #[allow(dead_code)]
 mod frames;
 
-/// Each picture draws a braille twin, and the pinned scene it twins is still there.
+/// Each picture draws a braille twin, and the pinned scene it twins and both their tests are still there.
 #[test]
 fn frame_twins_exist() {
     for frame in frames::FRAMES {
@@ -3216,6 +3216,18 @@ fn frame_twins_exist() {
             "{} has no pinned scene at {pinned}",
             frame.snapshot
         );
+        // insta keeps a snapshot whose test is gone, so the test is looked for too.
+        let (file, test) = scene
+            .split_once("__")
+            .expect("insta names `<file>__<test>`");
+        let source = repo_file(&format!("crates/vigia/tests/{file}.rs"));
+        for name in [test.to_owned(), format!("{test}_braille")] {
+            assert!(
+                source.contains(&format!("fn {name}() {{")),
+                "{} has no test `{name}` in {file}.rs",
+                frame.file
+            );
+        }
     }
 }
 
