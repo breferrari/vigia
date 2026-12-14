@@ -523,6 +523,7 @@ fn frame_budget_on(
         let walk = worktree
             .commits_from(None, POSITIONS_PAGE)
             .expect("a page of history");
+        let point = walk.commits.last().expect("a commit").id;
         app.set_places(vigia::Places {
             commits: walk.commits,
             more: walk.more,
@@ -532,7 +533,10 @@ fn frame_budget_on(
                 removed: 100,
             }),
             point: Some((
-                "main".to_owned(),
+                vigia_core::Standing::Since {
+                    at: point,
+                    named: "main".to_owned(),
+                },
                 Some(vigia::Facts {
                     files: FILES,
                     added: 900,

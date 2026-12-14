@@ -52,50 +52,98 @@ pub struct Places {
     pub more: bool,
     /// What the live pane holds.
     pub current: Option<Facts>,
-    /// What everything since the branch point holds, and what to call it. `None`
-    /// on a branch with no point to measure from, where the row is not drawn.
-    pub point: Option<(String, Option<Facts>)>,
+    /// The branch point, and what everything since it holds. `None` on a branch
+    /// with no point to measure from, where the row is not drawn.
+    pub point: Option<(vigia_core::Standing, Option<Facts>)>,
 }
 
 impl Places {
-    /// Rows naming a place rather than a commit, read by both the row count and the
-    /// index arithmetic so a third cannot arrive in one and not the other.
-    ///
-    /// **None of them under `only`.** There is no *only the working tree*, and the
-    /// commit this branch left another one at is a commit that branch made, so
-    /// drawing it alone would show work this branch did not do. The list losing two
-    /// rows as the title changes is the whole explanation, and it costs no text.
-    fn named(&self, reading: Reading) -> usize {
-        if !reading.is_live() {
+    /// The branch point's name, where there is one.
+    #[must_use]
+    pub fn point_name(&self) -> Option<&str> {
+        match self.point.as_ref()? {
+            (vigia_core::Standing::Since { named, .. }, _) => Some(named),
+            _ => None,
+        }
+    }
+
+    /// Whether the walk has reached the branch point, below which no commit is
+    /// drawn.
+    #[must_use]
+    pub fn reached(&self) -> bool {
+        self.branch() < self.commits.len()
+    }
+
+    /// Commits drawn: those above the branch point, or every one walked while
+    /// there is none or the walk has not reached it.
+    #[must_use]
+    pub fn branch(&self) -> usize {
+        let at = self.point.as_ref().and_then(|(point, _)| point.at());
+        at.and_then(|at| self.commits.iter().position(|commit| commit.id == at))
+            .unwrap_or(self.commits.len())
+    }
+
+    /// The row `at` draws, or `None` past the end: now, the commits newest
+    /// first, then the branch point.
+    #[must_use]
+    pub fn row_at(&self, at: usize) -> Option<Row> {
+        let branch = self.branch();
+        match at {
+            0 => Some(Row::Current),
+            _ if at <= branch => Some(Row::Commit(at - 1)),
+            _ if at == branch + 1 && self.point.is_some() => Some(Row::Point),
+            _ => None,
+        }
+    }
+
+    /// How many rows there are.
+    #[must_use]
+    pub fn rows(&self) -> usize {
+        1 + self.branch() + usize::from(self.point.is_some())
+    }
+
+    /// The line row `at` is drawn on. A blank line follows now, and another
+    /// goes before the branch point when commits sit between them.
+    #[must_use]
+    pub fn line_of(&self, at: usize) -> usize {
+        let branch = self.branch();
+        match at {
+            0 => 0,
+            _ if at <= branch => at + 1,
+            _ if branch > 0 => branch + 3,
+            _ => 2,
+        }
+    }
+
+    /// The row drawn on `line`, or `None` on a blank one or past the end.
+    #[must_use]
+    pub fn row_of_line(&self, line: usize) -> Option<usize> {
+        (0..self.rows()).find(|at| self.line_of(*at) == line)
+    }
+
+    /// Lines the list takes.
+    #[must_use]
+    pub fn lines(&self) -> usize {
+        self.line_of(self.rows() - 1) + 1
+    }
+
+    /// The first line a window of `fit` lines shows, so the caret's row is
+    /// drawn.
+    #[must_use]
+    pub fn window(&self, caret: Caret, fit: usize) -> usize {
+        let of = self.lines();
+        if fit == 0 || fit >= of {
             return 0;
         }
-        1 + usize::from(self.point.is_some())
-    }
-
-    /// The row `at` draws, or `None` past the end.
-    ///
-    /// Arithmetic rather than a built list: the caret, the painter and the pick all ask
-    /// for one row, and a `Vec` of every row walked would grow with how far the reader
-    /// scrolled rather than with the window.
-    #[must_use]
-    pub fn row_at(&self, at: usize, reading: Reading) -> Option<Row> {
-        let named = self.named(reading);
-        if at >= self.rows(reading) {
-            return None;
+        let line = self.line_of(caret.at);
+        let top = caret.top.min(of - fit);
+        if line < top {
+            line
+        } else if line >= top + fit {
+            line + 1 - fit
+        } else {
+            top
         }
-        Some(match at {
-            _ if named == 0 => Row::Commit(at),
-            0 => Row::Current,
-            1 if self.point.is_some() => Row::Point,
-            _ => Row::Commit(at - named),
-        })
-    }
-
-    /// How many rows there are. Zero only where the reading names no place and the
-    /// history has not been walked, which is the first frame a box is open for.
-    #[must_use]
-    pub fn rows(&self, reading: Reading) -> usize {
-        self.named(reading) + self.commits.len()
     }
 
     /// Take `page`, freshly walked from HEAD, as the front of this list, and say whether
@@ -180,19 +228,11 @@ impl Places {
 /// It hands back the commit rather than a bool so the decision and the place it names
 /// are one answer; two would let a caret near the end resume from the wrong place.
 #[must_use]
-pub fn resume_from(caret: Caret, places: &Places, reading: Reading) -> Option<&Landmark> {
-    if !places.more || caret.at + 2 < places.rows(reading) {
+pub fn resume_from(caret: Caret, places: &Places) -> Option<&Landmark> {
+    if !places.more || places.reached() || caret.at + 3 < places.rows() {
         return None;
     }
     places.commits.last()
-}
-
-/// What the title bar spells, which is the reading rather than a name for the box.
-///
-/// The list documents what choosing a row will do and spends no row saying it.
-#[must_use]
-pub fn title(reading: Reading) -> &'static str {
-    reading.word()
 }
 
 /// Where the reader is inside the list.
@@ -249,6 +289,31 @@ pub struct Positions {
     pub caret: Caret,
     /// What the rows say.
     pub places: Places,
+    /// The reading the `show` line has chosen for a commit row.
+    pub reading: Reading,
+}
+
+impl Positions {
+    /// Whether the diff the caret's row would show holds row `at`: the commits
+    /// after the caret's under `since`, that one alone under `only`.
+    #[must_use]
+    pub fn lit(&self, at: usize) -> bool {
+        match self.places.row_at(self.caret.at) {
+            Some(Row::Current) => at == 0,
+            Some(Row::Point) => at < self.caret.at,
+            Some(Row::Commit(_)) => match self.reading {
+                Reading::Since => at < self.caret.at,
+                Reading::Only => at == self.caret.at,
+            },
+            None => false,
+        }
+    }
+
+    /// Whether the caret is on a commit, the one row with two readings.
+    #[must_use]
+    pub fn on_commit(&self) -> bool {
+        matches!(self.places.row_at(self.caret.at), Some(Row::Commit(_)))
+    }
 }
 
 /// What one terminal event means while the list is open.
@@ -264,6 +329,8 @@ pub enum PositionsRoute {
     Pick,
     /// Stand where the row this many rows down the drawn window is.
     Row(u16),
+    /// Set the reading the `show` line chooses, or flip it at `None`.
+    Reading(Option<Reading>),
     /// Put the list away and do nothing else with the event.
     Close,
     /// The list's own, and it means nothing: a press on its frame, a key's
@@ -314,6 +381,7 @@ fn key_route(key: &KeyEvent, drawn: bool) -> PositionsRoute {
         // The menu's pair, for the menu's reason: `Space` chooses a list row in
         // every toolkit there is, and `Enter` is universal for the same act.
         KeyCode::Char(' ') | KeyCode::Enter => PositionsRoute::Pick,
+        KeyCode::Tab => PositionsRoute::Reading(None),
         // `j` and `k` are not the caret's. They scroll the diff behind the list,
         // which is what every other letter does, and taking them would make the
         // mode wider than its own edge says it is.
@@ -331,6 +399,16 @@ fn mouse_route(mouse: &MouseEvent, over: Option<Sheet>) -> PositionsRoute {
         MouseEventKind::Down(MouseButton::Left) if inside => {
             if (mouse.column, mouse.row) == over.close {
                 return PositionsRoute::Close;
+            }
+            // The `show` line's two readings, `since` first.
+            if let Some(crate::input::StripHit::Tab(tab)) = over.strip.hit(mouse.column, mouse.row)
+            {
+                let reading = if tab == 0 {
+                    Reading::Since
+                } else {
+                    Reading::Only
+                };
+                return PositionsRoute::Reading(Some(reading));
             }
             over.row_at(mouse.row)
                 .map_or(PositionsRoute::Inert, PositionsRoute::Row)

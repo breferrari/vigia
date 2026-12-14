@@ -748,6 +748,7 @@ fn tag(action: Action) -> usize {
         Action::PositionsMove(_) => 117,
         Action::PositionsPick => 118,
         Action::PositionsRow(_) => 119,
+        Action::PositionsReading(_) => 125,
         Action::ToggleWorktrees => 121,
         Action::CloseWorktrees => 122,
         Action::WorktreesMove(_) => 123,
