@@ -1036,4 +1036,48 @@ mod tests {
             "a tree did not fit in any room"
         );
     }
+
+    /// A worktree folder made while the listing re-arms is listed or reported.
+    #[test]
+    fn rewatch_blind_window() {
+        use std::time::Duration;
+        const ROUNDS: u64 = 400;
+        let base = std::env::temp_dir().join(format!("vigia-blind-{}", std::process::id()));
+        let common = base.join("common");
+        let folder = common.join("worktrees");
+        std::fs::create_dir_all(&folder).expect("mkdir");
+        let (requests, asked) = mpsc::channel();
+        let mut listing = Listing {
+            list: list_watch(&common, Arc::new(Mutex::new(Vec::new())), requests),
+            listed: Vec::new(),
+            held: Vec::new(),
+        };
+        watch_listing(&mut listing, &folder);
+        std::thread::sleep(Duration::from_millis(300));
+        let mut lost = Vec::new();
+        for round in 0..ROUNDS {
+            while asked.try_recv().is_ok() {}
+            let made = folder.join(format!("t{round}"));
+            let maker = {
+                let made = made.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_micros((round % 40) * 50));
+                    std::fs::create_dir(&made).expect("mkdir");
+                })
+            };
+            watch_listing(&mut listing, &folder);
+            maker.join().expect("maker");
+            let seen = listing.listed.contains(&made)
+                || asked.recv_timeout(Duration::from_secs(2)).is_ok();
+            if !seen {
+                lost.push(round);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(
+            lost.is_empty(),
+            "{} of {ROUNDS} folders went unseen: {lost:?}",
+            lost.len()
+        );
+    }
 }
