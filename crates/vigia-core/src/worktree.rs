@@ -336,8 +336,7 @@ impl Worktree {
 
     /// The branch HEAD names, shortened, or `None` when HEAD is detached.
     pub fn branch(&self) -> Option<String> {
-        let name = self.repo().head_name().ok()??;
-        Some(name.shorten().to_string())
+        git::branch_name(&self.repo())
     }
 
     /// Stream the working-tree-vs-index changes with default options. Moved
@@ -783,9 +782,7 @@ impl Worktree {
         skip: &[BString],
         mut visit: impl FnMut(Met<'_>) -> ControlFlow<()>,
     ) -> bool {
-        let precompose = repo
-            .filesystem_options()
-            .is_ok_and(|fs| fs.precompose_unicode);
+        let precompose = git::precomposes(repo);
         let cap = self.listing_cap.get();
         let mut stack = vec![BString::default()];
         let mut read = 0;
@@ -794,7 +791,7 @@ impl Worktree {
                 return true;
             }
             read += 1;
-            let Ok(rela) = gix::path::from_byte_slice(&folder) else {
+            let Some(rela) = git::path_of(&folder) else {
                 continue;
             };
             let entries: Vec<_> = match std::fs::read_dir(self.workdir.join(rela)) {
@@ -822,11 +819,11 @@ impl Worktree {
                 // As gix names it, so `skip` and the excludes match.
                 let raw = entry.file_name();
                 let name = if precompose {
-                    gix::utils::str::precompose_os_string(raw.as_os_str().into())
+                    git::precomposed(raw.as_os_str())
                 } else {
                     raw.as_os_str().into()
                 };
-                let name = gix::path::os_str_into_bstr(&name)
+                let name = git::bytes_of(&name)
                     .map(ToOwned::to_owned)
                     .unwrap_or_default();
                 if name.is_empty() || (folder.is_empty() && name == ".git") {
@@ -902,17 +899,8 @@ impl Worktree {
         let repo = self.repo();
         let [exclude, excludes_file] = git::rule_files_of(&repo);
         let [_, info_attributes] = &self.filter_sources;
-        let attributes_file = repo
-            .config_snapshot()
-            .trusted_path("core.attributesFile")
-            .ok()
-            .flatten()
-            .or_else(|| {
-                std::env::var_os("XDG_CONFIG_HOME")
-                    .map(PathBuf::from)
-                    .or_else(|| gix::path::env::home_dir().map(|home| home.join(".config")))
-                    .map(|config| config.join("git").join("attributes"))
-            });
+        let attributes_file = git::config_path(&repo, "core.attributesFile")
+            .or_else(|| git::user_config_file("attributes"));
         let globals = [
             exclude,
             excludes_file,
@@ -930,7 +918,7 @@ impl Worktree {
                 RuleFile::new(path, shown, RuleKind::Whole)
             })
             .collect();
-        if let Ok(index) = repo.index_or_empty()
+        if let Ok(index) = git::index(&repo)
             && let Some(folders) = index_folders(&index)
         {
             for folder in std::iter::once("".as_bytes().as_bstr()).chain(folders.into_keys()) {
@@ -969,7 +957,7 @@ impl Worktree {
                     shown.push(b'/');
                 }
                 shown.extend_from_slice(rule.as_bytes());
-                let path = self.workdir.join(gix::path::from_byte_slice(&shown).ok()?);
+                let path = self.workdir.join(git::path_of(&shown)?);
                 let kind = match rule {
                     ".gitignore" => RuleKind::Ignore,
                     _ if folder.is_empty() => RuleKind::Whole,
@@ -984,8 +972,7 @@ impl Worktree {
     /// by one `lstat` of a child of each folder the index names.
     /// Empty past [`UNENTERABLE_SEARCH`] folders.
     fn unenterable(&self) -> Vec<BString> {
-        let repo = self.repo();
-        let Ok(index) = repo.index_or_empty() else {
+        let Ok(index) = git::index(&self.repo()) else {
             return Vec::new();
         };
         let Some(folders) = index_folders(&index) else {
@@ -1001,7 +988,7 @@ impl Worktree {
             if found.iter().any(under) {
                 continue;
             }
-            let Ok(inside) = gix::path::from_byte_slice(inside) else {
+            let Some(inside) = git::path_of(inside) else {
                 continue;
             };
             if std::fs::symlink_metadata(self.workdir.join(inside))
@@ -1145,12 +1132,7 @@ impl Worktree {
 
     /// The index against `HEAD^{tree}`, collected.
     fn staged(&self, options: ChangeOptions<'_>) -> Result<Vec<FileChange>> {
-        let repo = self.repo();
-        let tree = match repo.head_tree_id() {
-            Ok(id) => id.detach(),
-            // Unborn, detached at nothing, or an unreadable `HEAD`.
-            Err(_) => repo.empty_tree().id().detach(),
-        };
+        let tree = git::head_tree(&self.repo());
         self.against_index(tree, options)
     }
 
@@ -1162,9 +1144,7 @@ impl Worktree {
         options: ChangeOptions<'_>,
     ) -> Result<Vec<FileChange>> {
         let repo = self.repo();
-        let index = repo
-            .index_or_empty()
-            .map_err(|e| Error::Status(Box::new(e)))?;
+        let index = git::index(&repo).map_err(Error::Status)?;
 
         let renames = if options.track_renames {
             gix::status::tree_index::TrackRenames::Given(git::exact_rewrites())
@@ -1172,9 +1152,8 @@ impl Worktree {
             gix::status::tree_index::TrackRenames::Disabled
         };
 
-        // A sparse index yields no staged run rather than a dead pane. Asked before
-        // the walk, because the walk reports it only as a message.
-        if index.is_sparse() {
+        // A sparse index yields no staged run rather than a dead pane.
+        if git::is_sparse(&index) {
             return Ok(Vec::new());
         }
 
@@ -1897,26 +1876,19 @@ impl Worktree {
     /// There is no other branch to measure from, or no commit in common with it.
     pub fn branch_point(&self) -> Result<(gix::ObjectId, String)> {
         let repo = self.repo();
-        let head = repo
-            .head_id()
-            .map_err(|e| Error::Standing(Box::new(e)))?
-            .detach();
+        let head = git::head(&repo).map_err(Error::Standing)?;
         for (reference, named) in self.candidates() {
-            let Ok(other) = repo.find_reference(reference.as_str()) else {
+            let Some(other) = git::peeled(&repo, &reference) else {
                 continue;
             };
-            let Ok(other) = other.into_fully_peeled_id() else {
-                continue;
-            };
-            let other = other.detach();
             // A branch that is its own upstream has no point to measure from:
             // the merge-base is HEAD and the run would be empty for a reason
             // nothing on screen explains.
             if other == head {
                 continue;
             }
-            if let Ok(Some(base)) = repo.merge_base(head, other) {
-                return Ok((base.detach(), named));
+            if let Some(base) = git::merge_base(&repo, head, other) {
+                return Ok((base, named));
             }
         }
         Err(Error::NoBranchPoint)
@@ -1926,14 +1898,7 @@ impl Worktree {
     /// put in the header.
     fn candidates(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
-        if let Ok(Some(head)) = self.repo().head_ref()
-            && let Some(Ok(upstream)) = head.remote_tracking_ref_name(gix::remote::Direction::Fetch)
-        {
-            // `refs/remotes/origin/main` reads as `origin/main`, which is what a
-            // reader would type.
-            let short = upstream.shorten().to_string();
-            out.push((upstream.as_bstr().to_string(), short));
-        }
+        out.extend(git::upstream(&self.repo()));
         for name in ["main", "master"] {
             out.push((format!("refs/heads/{name}"), name.to_owned()));
             out.push((
@@ -1999,10 +1964,7 @@ impl Worktree {
         let resumed = after.is_some() && kept.as_ref().is_some_and(|walk| walk.last == after);
         let mut fresh = None;
         if !resumed {
-            let head = repo
-                .head_id()
-                .map_err(|e| Error::History(Box::new(e)))?
-                .detach();
+            let head = git::head(&repo).map_err(Error::History)?;
             let mut walk = git::History::from(&repo, head).map_err(Error::History)?;
             if let Some(after) = after {
                 // Past `after`'s time, HEAD's walk cannot reach it: commits come
@@ -2695,18 +2657,12 @@ impl Worktree {
     /// What git makes of a side under the diff driver `name`, or `None` for the bytes.
     fn driver_text(&self, name: &str) -> Option<bool> {
         let repo = self.repo();
-        let config = repo.config_snapshot();
         // `git diff` draws the converted text whatever `binary` says; this
         // diffs the raw bytes as text.
-        if config
-            .string(format!("diff.{name}.textconv").as_str())
-            .is_some()
-        {
+        if git::config_has(&repo, &format!("diff.{name}.textconv")) {
             return Some(true);
         }
-        config
-            .boolean(format!("diff.{name}.binary").as_str())
-            .map(|binary| !binary)
+        git::config_bool(&repo, &format!("diff.{name}.binary")).map(|binary| !binary)
     }
 
     /// Run `f` on the filter, building it on first use.
@@ -3191,11 +3147,9 @@ fn denied(failed: &Error) -> bool {
     let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(failed);
     while let Some(error) = cause {
         // gix's own error keeps its io error out of `source`.
-        let io = error.downcast_ref::<std::io::Error>().or_else(|| {
-            error
-                .downcast_ref::<gix::Error>()
-                .and_then(gix::Error::downcast_any_ref::<std::io::Error>)
-        });
+        let io = error
+            .downcast_ref::<std::io::Error>()
+            .or_else(|| git::io_error_in(error));
         if io.is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) {
             return true;
         }
@@ -3367,7 +3321,7 @@ fn touches_gitlink(change: &gix::diff::index::ChangeRef<'_, '_>) -> bool {
 /// predicate answers both, on every side each kind of change has.
 fn drawable(change: &gix::diff::tree_with_rewrites::Change) -> bool {
     use gix::diff::tree_with_rewrites::Change;
-    let content = gix::object::tree::EntryMode::is_blob_or_symlink;
+    let content = git::is_content;
     match change {
         Change::Addition { entry_mode, .. } | Change::Deletion { entry_mode, .. } => {
             content(entry_mode)
@@ -3673,7 +3627,7 @@ pub fn indexed_extensions(root: &Path, per_extension: usize) -> Vec<Indexed> {
     let Ok(repo) = git::discover(root) else {
         return Vec::new();
     };
-    let Ok(index) = repo.index_or_empty() else {
+    let Ok(index) = git::index(&repo) else {
         return Vec::new();
     };
 
@@ -4292,8 +4246,7 @@ pub fn listing_walks(files: usize, kept: usize) -> (u64, u64) {
 
 /// Whether the configuration names Git LFS as a filter.
 fn lfs_configured(repo: &gix::Repository) -> bool {
-    let config = repo.config_snapshot();
-    config.string("filter.lfs.process").is_some() || config.string("filter.lfs.clean").is_some()
+    git::config_has(repo, "filter.lfs.process") || git::config_has(repo, "filter.lfs.clean")
 }
 
 /// Whether two regular files of `len` bytes each hold the same bytes, read side
@@ -4339,8 +4292,8 @@ fn same_readers(mut a: impl std::io::Read, mut b: impl std::io::Read, len: u64) 
 /// `repo`'s LFS store: `lfs.storage`, or `lfs` under the common git directory.
 pub(crate) fn lfs_store_of(repo: &gix::Repository) -> PathBuf {
     let common = repo.common_dir();
-    match repo.config_snapshot().trusted_path("lfs.storage") {
-        Ok(Some(path)) => common.join(path),
-        _ => common.join("lfs"),
+    match git::config_path(repo, "lfs.storage") {
+        Some(path) => common.join(path),
+        None => common.join("lfs"),
     }
 }
