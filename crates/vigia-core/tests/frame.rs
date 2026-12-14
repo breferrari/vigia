@@ -1949,6 +1949,8 @@ fn unlistable_decomposed() {
     scratch.write("top.rs", "one\n");
     scratch.commit_all("one");
     scratch.write("cafe\u{301}/locked/a.o", "x\n");
+    // After `café` in name order, so a search that missed the rule meets the
+    // ignored folder first and names it.
     scratch.write("zz/new.rs", "one\n");
     let Some(_locked) = Locked::new(
         scratch.root(),

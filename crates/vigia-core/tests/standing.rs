@@ -88,14 +88,12 @@ fn branch_point_upstream() {
     scratch.git(&["commit", "-am", "first on the branch"]);
     let pushed = scratch.git(&["rev-parse", "HEAD"]).trim().to_owned();
     scratch.git(&["update-ref", "refs/remotes/origin/trunk", &pushed]);
-    scratch.git(&["config", "remote.origin.url", "."]);
     scratch.git(&[
         "config",
         "remote.origin.fetch",
         "+refs/heads/*:refs/remotes/origin/*",
     ]);
-    scratch.git(&["config", "branch.work.remote", "origin"]);
-    scratch.git(&["config", "branch.work.merge", "refs/heads/trunk"]);
+    scratch.git(&["branch", "--set-upstream-to=origin/trunk"]);
     scratch.write(KEPT, "one\nsecond on the branch\n");
     scratch.git(&["commit", "-am", "second on the branch"]);
 
