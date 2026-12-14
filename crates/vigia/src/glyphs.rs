@@ -118,7 +118,7 @@ impl Glyphs {
         Ok(Self::forced_index(lookup)?.and_then(Self::named))
     }
 
-    /// The word [`GLYPHS_VAR`] names, as an index into [`WORDS`], or `None`
+    /// The word [`GLYPHS_VAR`] names, as an index into [`crate::config::GLYPHS`], or `None`
     /// while it is unset.
     pub fn forced_index(
         lookup: &impl Fn(&str) -> Option<String>,
