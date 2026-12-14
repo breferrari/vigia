@@ -3,7 +3,9 @@
 mod support;
 
 use support::{GONE, KEPT, Scratch, index_of};
-use vigia_core::{Error, RuleCost, UnreadableRule};
+use vigia_core::Error;
+#[cfg(unix)]
+use vigia_core::{RuleCost, UnreadableRule};
 
 /// How tall the shell draws a file, for the two cases these fixtures produce:
 /// a note is a heading and one line, anything else is a heading and its hunks.
@@ -806,6 +808,7 @@ fn rule_under_raw_name() {
     );
 }
 
+#[cfg(unix)]
 /// The rule files the pane names.
 fn rule_names(worktree: &vigia_core::Worktree) -> Vec<String> {
     worktree
@@ -815,6 +818,7 @@ fn rule_names(worktree: &vigia_core::Worktree) -> Vec<String> {
         .collect()
 }
 
+#[cfg(unix)]
 /// The frame's paths, sorted.
 fn listed(frame: &vigia_core::Frame<'_>) -> Vec<String> {
     let mut listed: Vec<String> = frame.files().iter().map(|c| c.path.clone()).collect();
@@ -822,6 +826,7 @@ fn listed(frame: &vigia_core::Frame<'_>) -> Vec<String> {
     listed
 }
 
+#[cfg(unix)]
 /// What `git status -u<untracked>` lists, sorted.
 fn git_listing(scratch: &Scratch, untracked: &str) -> Vec<String> {
     let mut listed: Vec<String> = scratch
