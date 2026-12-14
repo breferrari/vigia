@@ -3232,7 +3232,9 @@ const FRAME_TEXT: &str = "·…←↑→↓─│┌┐└┘├┤█■▲▼"
 #[test]
 fn frame_text_glyphs() {
     for frame in frames::FRAMES {
-        let svg = repo_file(&format!("assets/{}", frame.file));
+        // The generator's output, which `frame_svgs_match` holds equal to the file.
+        let snapshot = repo_file(&format!("{}/{}", frames::SNAPSHOTS, frame.snapshot));
+        let svg = frames::draw(frame, &snapshot);
         let mut text = String::new();
         for chunk in svg.split("<text").skip(1) {
             let body = &chunk[chunk.find('>').map_or(0, |at| at + 1)..];
