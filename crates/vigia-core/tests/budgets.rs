@@ -205,10 +205,9 @@ fn rename_tracking_costs_nothing_when_nothing_was_deleted() {
         on = on.min(time(|| drop(walk(true))));
         off = off.min(time(|| drop(walk(false))));
     }
-    // Printed on every run, so each runner's logs record how far it is from the limit.
     eprintln!(
         "rename tracking with nothing deleted: {on:?} tracking, {off:?} without, ratio {:.2}",
-        on.as_secs_f64() / off.as_secs_f64()
+        on.div_duration_f64(off)
     );
     assert!(
         on <= off * 3,

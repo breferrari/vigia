@@ -19,8 +19,7 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 fail-fast = true
 slow-timeout = { period = "30s", terminate-after = 3 }
 
-# The rename ratio prints its pair; showing it on a pass is what puts each
-# runner's headroom in the log.
+# Show this test's output on a pass, so CI logs carry each runner's ratio.
 [[profile.ci.overrides]]
 filter = 'binary(budgets) & test(=rename_tracking_costs_nothing_when_nothing_was_deleted)'
 success-output = "immediate"
