@@ -1616,14 +1616,24 @@ fn file_watch_saves() {
     let folder = scratch.root().join("home");
     std::fs::create_dir_all(&folder).expect("make the folder");
     let path = folder.join("config");
+    // The seed is written under a probe watch and seen there first. Once FSEvents
+    // has handed it to one stream, a stream armed later starts after it, so the
+    // seed cannot arrive late and read as the neighbour's write.
+    let (probe_tx, probe_rx) = mpsc::channel();
+    let probe = vigia_core::watch_file(&path, move || {
+        let _ = probe_tx.send(());
+    })
+    .expect("arm the probe")
+    .expect("the folder exists");
     std::fs::write(&path, "rail = on\n").expect("seed");
+    woke(&probe_rx, "the seed");
+    drop(probe);
     let (tx, rx) = mpsc::channel();
     let _watch = vigia_core::watch_file(&path, move || {
         let _ = tx.send(());
     })
     .expect("arm")
     .expect("the folder exists");
-    // FSEvents can deliver the seed write, made just before the watch armed.
     while rx.recv_timeout(IDLE).is_ok() {}
 
     std::fs::write(folder.join("neighbour"), "x").expect("a neighbour");
