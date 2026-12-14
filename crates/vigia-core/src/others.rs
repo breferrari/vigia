@@ -8,10 +8,9 @@ use std::time::{Instant, SystemTime};
 
 use notify::{RecursiveMode, Watcher as _};
 
-use crate::watch::IndexWatch;
-
+use crate::git::excludes_of;
 use crate::pulse::{PULSE_CELLS, Pulse};
-use crate::watch::{excludes_of, roots_of, within};
+use crate::watch::{IndexWatch, roots_of, within};
 
 /// Watch units every other worktree may take together, off Linux: a `FSEvents`
 /// root or a directory handle each. Measured ceiling is 196 roots under

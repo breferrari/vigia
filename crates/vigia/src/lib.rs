@@ -1583,7 +1583,7 @@ impl Shell {
         Some(Beat {
             cells: cells
                 .iter()
-                .map(|&level| self.glyphs.pulse(level))
+                .map(|&level| self.app.glyphs().pulse(level))
                 .collect(),
             hot,
         })
