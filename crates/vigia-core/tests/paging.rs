@@ -365,3 +365,41 @@ fn history_page_on_top() {
         "five commits on top of a page of five kept a walk the page cannot reach"
     );
 }
+
+/// A shallow clone lists the commits it holds, as `git log` does, and ends there.
+#[test]
+fn history_shallow_clone() {
+    let dated = Dated::new("history-shallow", false);
+    for nth in 0..10 {
+        dated.commit(&format!("step {nth}"));
+    }
+    // A file URL, since git ignores `--depth` on a plain local path.
+    let root = dated
+        .scratch
+        .root()
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    let source = if root.starts_with('/') {
+        format!("file://{root}")
+    } else {
+        format!("file:///{root}")
+    };
+    let clone = dated.scratch.root().join("shallow");
+    dated.scratch.git(&[
+        "clone",
+        "-q",
+        "--depth",
+        "3",
+        &source,
+        clone.to_str().expect("a UTF-8 path"),
+    ]);
+    let worktree = Worktree::discover(&clone).expect("discover");
+    for size in PAGES {
+        assert_eq!(
+            paged(&worktree, size),
+            ["step 9", "step 8", "step 7"],
+            "pages of {size} in a clone of depth 3"
+        );
+    }
+}

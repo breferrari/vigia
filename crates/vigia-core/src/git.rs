@@ -393,6 +393,8 @@ pub(crate) struct History {
     queue: std::collections::BinaryHeap<Queued>,
     seen: std::collections::HashSet<gix::ObjectId>,
     queued: u64,
+    /// A shallow clone's boundary commits, whose parents it does not hold.
+    shallow: Vec<gix::ObjectId>,
     /// The commit the walk started from.
     pub(crate) tip: gix::ObjectId,
     /// The commit handed out last, which a resumed page names.
@@ -446,15 +448,21 @@ pub(crate) type Failure = Box<dyn std::error::Error + Send + Sync>;
 impl History {
     /// A walk from `tip`, which comes first.
     ///
-    /// Depends on: `time` being the committer's time, which is what git sorts by.
+    /// Depends on: `time` being the committer's time, which is what git sorts by,
+    /// and `shallow_commits` naming the commits whose parents a shallow clone lacks.
     pub(crate) fn from(
         repo: &gix::Repository,
         tip: gix::ObjectId,
     ) -> std::result::Result<Self, Failure> {
+        let shallow = repo
+            .shallow_commits()?
+            .map(|commits| commits.iter().copied().collect())
+            .unwrap_or_default();
         let mut history = Self {
             queue: std::collections::BinaryHeap::new(),
             seen: std::collections::HashSet::new(),
             queued: 0,
+            shallow,
             tip,
             last: None,
         };
@@ -519,8 +527,10 @@ impl History {
     ) -> std::result::Result<Listed, Failure> {
         let commit = repo.find_commit(id)?;
         let subject = commit.message()?.summary().to_string();
-        for parent in commit.parent_ids() {
-            self.push(repo, parent.detach())?;
+        if !self.shallow.contains(&id) {
+            for parent in commit.parent_ids() {
+                self.push(repo, parent.detach())?;
+            }
         }
         Ok(Listed { id, subject, time })
     }
