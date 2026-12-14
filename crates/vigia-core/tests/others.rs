@@ -355,6 +355,29 @@ fn head_follows_checkout() {
     assert_eq!(others.arms(), arms, "a checkout armed every watch again");
 }
 
+/// From a linked worktree, a checkout in the main one changes its head: the
+/// main worktree's `HEAD` sits in the common dir, not under `worktrees`.
+#[test]
+fn main_head_followed() {
+    let scratch = three_trees("others-main-head");
+    let worktree = vigia_core::Worktree::discover(scratch.path_of("one")).expect("discover");
+    let others = Others::start(worktree.workdir(), worktree.common_dir(), |_| false, || {});
+    until("the linked worktree never armed", || others.arms() > 0);
+    std::thread::sleep(IDLE);
+    let main = || {
+        others
+            .list()
+            .into_iter()
+            .find(|other| other.workdir.file_name() != Some("two".as_ref()))
+            .map(|other| other.head)
+    };
+    assert_eq!(main(), Some(Head::Branch("main".to_owned())));
+    scratch.git(&["checkout", "-q", "-b", "moved"]);
+    until("the main worktree's new branch was never listed", || {
+        main() == Some(Head::Branch("moved".to_owned()))
+    });
+}
+
 /// A worktree whose folder is gone and one locked are listed rather than
 /// dropped, and only an open one is watched.
 #[test]
