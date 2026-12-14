@@ -290,6 +290,12 @@ struct Shared {
     requests: Sender<Asked>,
 }
 
+impl Drop for Others {
+    fn drop(&mut self) {
+        let _ = self.requests.send(Asked::Stop);
+    }
+}
+
 impl Others {
     /// Watch the other worktrees of the repository `workdir` belongs to. `session`
     /// says whether an agent session is registered in a worktree, which puts it
@@ -379,6 +385,14 @@ impl Others {
                     // the sessions, or a count, rides beside the highest, so an
                     // arm cannot swallow it.
                     let batch: Vec<Asked> = first.into_iter().chain(asked.try_iter()).collect();
+                    if batch.contains(&Asked::Stop) {
+                        // Dropped outside the lock, for `arm`'s reason.
+                        let mut held = lock(&shared);
+                        let gone = (std::mem::take(&mut held.watches), held.registry.take());
+                        drop(held);
+                        drop(gone);
+                        break;
+                    }
                     let agents = batch.contains(&Asked::Agents);
                     let wanted = batch
                         .into_iter()
@@ -633,6 +647,8 @@ enum Asked {
     Agents,
     /// A worktree may need counting again. Rides beside, as `Agents` does.
     Tally,
+    /// The `Others` was dropped: let every watch go and end.
+    Stop,
 }
 
 thread_local! {
@@ -1481,9 +1497,10 @@ fn reach_of(tree: &Path) -> Reach {
 }
 
 /// `path` resolved, or for a folder that is gone its parent resolved and its
-/// name joined, so a worktree's key keeps one spelling: Windows resolves to a
+/// name joined, so a worktree's key keeps one spelling, as [`Other::key`]
+/// spells it: Windows resolves to a
 /// `\\?\` path, which sorts apart from git's `C:/` one.
-fn canonical(path: &Path) -> PathBuf {
+pub fn canonical(path: &Path) -> PathBuf {
     path.canonicalize()
         .ok()
         .or_else(|| {

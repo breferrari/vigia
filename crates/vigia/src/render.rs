@@ -539,6 +539,8 @@ pub struct Chrome {
     pub notes: NoteCount,
     /// Something the reader should see instead of the key hints.
     pub notice: Option<String>,
+    /// The notice's short form, drawn where the whole one does not fit.
+    pub notice_narrow: Option<String>,
     /// What that message is, which the string cannot say.
     pub voice: Option<Voice>,
     /// Whether the viewport is moving itself to what just changed.
@@ -1809,9 +1811,12 @@ impl<'a> Footer<'a> {
         // A notice is one token: it takes whatever room the line gives it and
         // marks the cut. The hints are a list, so they drop whole rungs instead.
         let hints = widest_fitting(&HINT_RUNGS, room);
-        let (left, voice) = match &chrome.notice {
-            Some(notice) => (notice.as_str(), chrome.voice),
-            None => (hints, None),
+        let (left, voice) = match (&chrome.notice, &chrome.notice_narrow) {
+            (Some(notice), Some(narrow)) if width_of(notice) > room => {
+                (narrow.as_str(), chrome.voice)
+            }
+            (Some(notice), _) => (notice.as_str(), chrome.voice),
+            (None, _) => (hints, None),
         };
 
         // Last, and out of what is left over, which is the whole design.
@@ -1866,7 +1871,7 @@ fn footer_right(footer: &Footer<'_>, chrome: &Chrome, view: &View) -> String {
 /// same columns. Both footer rungs draw it on the pane's bottom row.
 #[must_use]
 pub fn notice_area(area: Rect, chrome: &Chrome, view: &View) -> Option<Rect> {
-    let notice = chrome.notice.as_deref()?;
+    chrome.notice.as_deref()?;
     if area.width == 0 || area.height == 0 {
         return None;
     }
@@ -1889,7 +1894,7 @@ pub fn notice_area(area: Rect, chrome: &Chrome, view: &View) -> Option<Rect> {
     let width = text
         .width
         .saturating_sub(u16::try_from(taken).unwrap_or(u16::MAX))
-        .min(u16::try_from(width_of(notice)).unwrap_or(u16::MAX));
+        .min(u16::try_from(width_of(footer.left)).unwrap_or(u16::MAX));
     (width > 0).then_some(Rect { width, ..text })
 }
 
@@ -2608,8 +2613,9 @@ pub fn render(
 /// The worktree menu's bottom edge, widest rung first.
 const WORKTREES_HINT_RUNGS: [&str; 3] = [" ↑↓ move · esc close ", " ↑↓ · esc ", ""];
 
-/// The bottom edge while the caret is on the folded line, which `Space` opens.
-const WORKTREES_FOLD_RUNGS: [&str; 3] = [
+/// The bottom edge while the caret is on a line `Space` opens: another
+/// worktree, or the folded line.
+const WORKTREES_OPEN_RUNGS: [&str; 3] = [
     " ↑↓ move · space open · esc close ",
     " ↑↓ · space · esc ",
     "",
@@ -2663,6 +2669,22 @@ enum MenuLine {
     /// The worktrees with nothing changed, counted, at the caret stop after
     /// the last row.
     Fold(usize, usize),
+}
+
+impl MenuLine {
+    /// The caret stop the line belongs to: its worktree's, or the folded
+    /// line's.
+    const fn stop(self) -> Option<usize> {
+        match self {
+            MenuLine::Row(at)
+            | MenuLine::Session(at, _)
+            | MenuLine::More(at, _)
+            | MenuLine::File(at, _)
+            | MenuLine::MoreFiles(at, _)
+            | MenuLine::Fold(at, _) => Some(at),
+            MenuLine::Blank => None,
+        }
+    }
 }
 
 /// Where each column of the worktree menu starts, and how wide it is.
@@ -2757,21 +2779,23 @@ fn menu_lines(
 
 /// The first line drawn, so the cursor's worktree is whole on screen.
 fn menu_top(lines: &[MenuLine], caret: usize, room: usize) -> usize {
-    let row_of = |line: &MenuLine| match *line {
-        MenuLine::Row(at)
-        | MenuLine::Session(at, _)
-        | MenuLine::More(at, _)
-        | MenuLine::File(at, _)
-        | MenuLine::MoreFiles(at, _)
-        | MenuLine::Fold(at, _) => Some(at),
-        MenuLine::Blank => None,
-    };
-    let first = lines.iter().position(|line| row_of(line) == Some(caret));
-    let last = lines.iter().rposition(|line| row_of(line) == Some(caret));
+    let first = lines.iter().position(|line| line.stop() == Some(caret));
+    let last = lines.iter().rposition(|line| line.stop() == Some(caret));
     match (first, last) {
         (Some(first), Some(last)) if last >= room => (last + 1 - room).min(first),
         _ => 0,
     }
+}
+
+/// The caret stop on the worktree menu's line `offset` rows below its first
+/// drawn line, for a click: a worktree's row or its lines under it, or the
+/// folded line.
+#[must_use]
+pub fn worktree_stop(area: Rect, chrome: &Chrome, view: &View, offset: u16) -> Option<usize> {
+    let menu = chrome.worktrees.as_ref()?;
+    let footer = Footer::plan(area, chrome, view.files);
+    let plan = worktrees_plan(area, footer.height(), margins_of(area.width), None, menu)?;
+    plan.lines.get(usize::from(offset))?.stop()
 }
 
 /// Where the worktree menu goes: under the header, one column out from the text
@@ -5577,10 +5601,13 @@ impl Painter<'_> {
         for (line, y) in plan.lines.iter().zip(area.y + 3..) {
             self.worktree_line(menu, *line, columns, (x, y, end));
         }
-        let on_fold = menu.folded > 0 && menu.caret.at == menu.rows.len();
+        let opens = match menu.rows.get(menu.caret.at) {
+            Some(row) => row.opens(),
+            None => menu.folded > 0,
+        };
         let hint = widest_fitting_or_last(
-            if on_fold {
-                &WORKTREES_FOLD_RUNGS
+            if opens {
+                &WORKTREES_OPEN_RUNGS
             } else {
                 &WORKTREES_HINT_RUNGS
             },
@@ -5606,6 +5633,14 @@ impl Painter<'_> {
         (x, y, end): (u16, u16, u16),
     ) {
         let dim = self.theme.chrome_dim;
+        let hovered = self.hovered == Some(Hovered::WorktreeRow(y));
+        let pointed = |style: Style| {
+            if hovered {
+                style.add_modifier(Modifier::UNDERLINED)
+            } else {
+                style
+            }
+        };
         let at = |offset: usize| x.saturating_add(u16::try_from(offset).unwrap_or(u16::MAX));
         let agent = |painter: &mut Self, label: &str| {
             if let Some(agent) = columns.agent.map(at) {
@@ -5635,6 +5670,7 @@ impl Painter<'_> {
             MenuLine::Fold(at, folded) => {
                 let on = menu.caret.at == at;
                 let style = if on { self.theme.path_current } else { dim };
+                let style = pointed(style);
                 if on {
                     self.put(x.saturating_sub(2), y, CARET, 1, style);
                 }
@@ -5664,7 +5700,8 @@ impl Painter<'_> {
             self.put(x.saturating_sub(2), y, CARET, 1, self.theme.path_current);
         }
         let room = usize::from(end.saturating_sub(x));
-        self.put_marked(x, y, &item.name, columns.name.min(room), style);
+        let named = if item.opens() { pointed(style) } else { style };
+        self.put_marked(x, y, &item.name, columns.name.min(room), named);
         if let Some(label) = item.sessions.first() {
             agent(self, label);
         }

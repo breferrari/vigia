@@ -1220,3 +1220,30 @@ fn files_tied() {
     assert_eq!(paths, ["a2.txt", "b.bin", "c.txt"]);
     assert_eq!(files.rows[1].churn, None, "a binary file showed counts");
 }
+
+/// Dropping `Others` ends its threads and watches, so a pane that opens another
+/// worktree keeps nothing of the last one's.
+#[test]
+fn dropped_stops() {
+    let scratch = three_trees("others-dropped");
+    let (others, woken) = started(&scratch);
+    others.show(true);
+    drop(others);
+    let deadline = Instant::now() + support::ceiling(SETTLE);
+    while Arc::strong_count(&woken) > 1 {
+        assert!(
+            Instant::now() < deadline,
+            "a dropped `Others` still holds its wake: {} holders",
+            Arc::strong_count(&woken)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let before = woken.load(Ordering::SeqCst);
+    std::fs::write(scratch.path_of("one/a.txt"), "z\n").expect("write");
+    std::thread::sleep(IDLE);
+    assert_eq!(
+        woken.load(Ordering::SeqCst),
+        before,
+        "a dropped `Others` woke the pane"
+    );
+}

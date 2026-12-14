@@ -65,7 +65,13 @@ impl MenuRow {
         let quiet = self
             .tally
             .is_some_and(|tally| tally.files == 0 && tally.ahead == 0);
-        !self.own && self.reason.is_none() && self.sessions.is_empty() && quiet && !self.live(now)
+        self.opens() && self.sessions.is_empty() && quiet && !self.live(now)
+    }
+
+    /// Whether the pane can open it: another worktree it can read.
+    #[must_use]
+    pub fn opens(&self) -> bool {
+        !self.own && self.reason.is_none()
     }
 
     /// Whether its worktree was written within the pulse's span of `now`.

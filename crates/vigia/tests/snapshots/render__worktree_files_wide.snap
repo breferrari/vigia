@@ -1,5 +1,6 @@
 ---
 source: crates/vigia/tests/render.rs
+assertion_line: 8073
 expression: "rows.join(\"\\n\")"
 ---
  ╭app ⣤⣶⣿⣤ ▴ ╮ main · current ▾ · 3 changed                                                         watching  
@@ -22,4 +23,4 @@ expression: "rows.join(\"\\n\")"
  │   fix/invoice-pdf-footer-overflow    invoice pdf      22s ago         1                                  ││
  │   old/spike (detached)                                missing                                            ││
  │   release/1.2 (locked)                                3m ago                                             ││
- ╰ ↑↓ move · esc close ─────────────────────────────────────────────────────────────────────────────────────╯│
+ ╰ ↑↓ move · space open · esc close ────────────────────────────────────────────────────────────────────────╯│

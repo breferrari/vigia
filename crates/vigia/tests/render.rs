@@ -190,6 +190,7 @@ fn chrome() -> Chrome {
         branch: None,
         mode: Mode::Watching,
         notice: None,
+        notice_narrow: None,
         voice: None,
         following: false,
         rail: false,
@@ -8197,5 +8198,99 @@ fn worktree_fold_scrolled() {
             .any(|row| row.contains("4 more with no changes")),
         "the folded line under the caret was scrolled away:\n{}",
         text.join("\n")
+    );
+}
+
+#[test]
+fn worktree_open_edge() {
+    // The edge says Space opens only on a row that opens.
+    let view = a_list_of(3, 3, 0);
+    let edge = |caret: usize, width: u16| {
+        let mut chrome = pulsed("⣤⣶⣿⣤", true);
+        chrome.worktrees = Some(sample_menu(caret));
+        let backend = screen_on(Glyphs::Braille, width, 24, &view, &chrome);
+        (0..24)
+            .map(|y| row_text(&backend, y))
+            .find(|row| row.contains("esc close"))
+            .unwrap_or_default()
+    };
+    for (caret, opens, what) in [
+        (0, false, "the pane's own"),
+        (1, true, "another worktree"),
+        (5, false, "a missing worktree"),
+    ] {
+        let wide = edge(caret, 110);
+        assert_eq!(
+            wide.contains("↑↓ move · space open · esc close"),
+            opens,
+            "on {what} the edge reads {wide:?}"
+        );
+        assert!(
+            wide.contains("↑↓ move"),
+            "on {what} the edge reads {wide:?}"
+        );
+    }
+}
+
+#[test]
+fn worktree_hover_underline() {
+    // The pointer underlines the name of a row that opens, and only that.
+    let view = a_list_of(3, 3, 0);
+    let underlined = |name: &str| {
+        let mut chrome = pulsed("⣤⣶⣿⣤", true);
+        chrome.worktrees = Some(sample_menu(1));
+        let plain = screen_on(Glyphs::Braille, 110, 24, &view, &chrome);
+        // Below the menu's top edge, so the header's own name is not taken.
+        let top = (0..24)
+            .find(|&y| row_text(&plain, y).contains('╭'))
+            .expect("the menu is drawn");
+        let y = (top + 1..24)
+            .find(|&y| row_text(&plain, y).contains(name))
+            .expect("the row is drawn");
+        let x = row_text(&plain, y)
+            .find(name)
+            .map(|byte| row_text(&plain, y)[..byte].chars().count())
+            .and_then(|x| u16::try_from(x).ok())
+            .expect("the name is drawn");
+        chrome.hovered = Some(Hovered::WorktreeRow(y));
+        let backend = screen_on(Glyphs::Braille, 110, 24, &view, &chrome);
+        backend.buffer()[(x, y)]
+            .modifier
+            .contains(Modifier::UNDERLINED)
+    };
+    assert!(
+        underlined("docs/readme"),
+        "a row that opens was not underlined"
+    );
+    assert!(!underlined("main"), "the pane's own row was underlined");
+    assert!(
+        !underlined("old/spike"),
+        "a missing worktree was underlined"
+    );
+}
+
+#[test]
+fn worktree_alerts_fit() {
+    // Each alert has a short form, drawn where the whole one does not fit.
+    let view = a_list_of(3, 3, 0);
+    let (wide, narrow) = (
+        "could not open feat/checkout: not a git repository",
+        "can't open feat/checkout",
+    );
+    let mut chrome = pulsed("⣤⣶⣿⣤", true);
+    chrome.notice = Some(wide.to_owned());
+    chrome.notice_narrow = Some(narrow.to_owned());
+    chrome.voice = Some(vigia::Voice::Alert);
+    let footer = |width: u16| {
+        let backend = screen_on(Glyphs::Braille, width, 24, &view, &chrome);
+        row_text(&backend, 23)
+    };
+    let full = footer(110);
+    assert!(full.contains(wide), "the wide pane cut the alert: {full:?}");
+    let cut = footer(40);
+    eprintln!("40 columns: {cut:?}");
+    assert!(
+        cut.contains(narrow),
+        "the narrow pane lost the short form: {cut:?}"
     );
 }

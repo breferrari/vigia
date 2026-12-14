@@ -1825,3 +1825,92 @@ fn fold_caret_held() {
         );
     });
 }
+
+#[test]
+fn worktree_opens() {
+    // Space opens another readable worktree; the pane's own and a missing one
+    // stay put.
+    use std::path::PathBuf;
+    use std::time::Instant;
+    let now = Instant::now();
+    let row = |name: &str, last: Option<Instant>, reason: Option<&'static str>| {
+        vigia::worktrees::MenuRow {
+            key: PathBuf::from(name),
+            name: name.to_owned(),
+            reason,
+            sessions: Vec::new(),
+            activity: Some(vigia_core::Activity {
+                cells: [0; 8],
+                last,
+            }),
+            tally: Some(vigia_core::Tally {
+                added: 1,
+                removed: 0,
+                ahead: 0,
+                files: 1,
+            }),
+            own: name == "main",
+        }
+    };
+    let rows = vec![
+        row("main", Some(now), None),
+        row("a", None, None),
+        row("gone", Some(now), Some("missing")),
+        row("live", Some(now), None),
+    ];
+    let mut pane = Pane::open("menu-worktree-opens");
+    pane.with(|app, frame, _, _| {
+        app.set_listable(true);
+        // As the shell does: the rows are emptied while the menu is closed and
+        // arrive after it opens.
+        app.set_worktree_rows(Vec::new(), now);
+        apply(app, frame, area(), Action::ToggleWorktrees);
+        app.set_worktree_rows(rows.clone(), now);
+        let caret = |app: &App| chrome(app).worktrees.map(|menu| menu.caret.at);
+        assert_eq!(
+            caret(app),
+            Some(3),
+            "the caret did not start on the first written worktree"
+        );
+        app.set_worktree_rows(rows.clone(), now);
+        assert_eq!(caret(app), Some(3), "the next read moved the caret");
+
+        for (at, what) in [(0, "the pane's own"), (2, "a missing worktree")] {
+            apply(app, frame, area(), Action::WorktreesAt(at));
+            assert_eq!(app.take_switch(), None, "{what} opened");
+            assert!(app.worktrees_open(), "{what} closed the menu");
+        }
+
+        apply(app, frame, area(), Action::WorktreesMove(-1));
+        apply(app, frame, area(), Action::WorktreesPick);
+        assert_eq!(
+            app.take_switch(),
+            Some(PathBuf::from("a")),
+            "Space did not open a"
+        );
+        assert!(!app.worktrees_open(), "the menu stayed open after a opened");
+        assert_eq!(
+            app.take_switch(),
+            None,
+            "the opened worktree was taken twice"
+        );
+    });
+}
+
+#[test]
+fn leave_resets_watch() {
+    // A lost watch and its alert belong to the worktree the pane leaves.
+    let mut pane = Pane::open("menu-leave-resets");
+    pane.with(|app, _, _, _| {
+        app.watch_lost();
+        app.warn("not watching: too many watches");
+        app.leave_worktree();
+        let chrome = chrome(app);
+        assert_eq!(
+            chrome.mode,
+            vigia::Mode::Watching,
+            "the lost watch carried over"
+        );
+        assert_eq!(chrome.notice, None, "the old worktree's alert carried over");
+    });
+}
