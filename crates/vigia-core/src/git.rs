@@ -1,5 +1,5 @@
-//! Every call `vigia-core` makes into `gix` for opening a repository and
-//! walking its status. Each function states what this crate depends on in the
+//! Every call `vigia-core` makes into `gix` for opening a repository, walking
+//! its status, reading objects, and reading ignore rules and attributes. Each function states what this crate depends on in the
 //! call, so a `gix` upgrade is read against this file.
 
 use std::path::{Path, PathBuf};
@@ -13,7 +13,9 @@ use gix::status::plumbing::index_as_worktree::traits::{CompareBlobs, FastEq, Rea
 use gix::status::plumbing::index_as_worktree_with_renames::{Entry, VisitEntry};
 
 use crate::error::{Error, Result};
-use crate::filter::Filter;
+
+pub(crate) mod filter;
+use filter::Filter;
 
 /// Which status walk to take over the working tree.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -380,6 +382,118 @@ pub(crate) fn without_drivers(repo: &gix::Repository) -> Result<gix::Repository>
     }
     config.commit().map_err(Error::filter_setup)?;
     Ok(bare)
+}
+
+/// A failure reading an object, kept whole for the caller's own error.
+pub(crate) type ReadFailure = Box<dyn std::error::Error + Send + Sync>;
+
+/// The size of object `id`, read from its header.
+///
+/// Depends on: `find_header` reading the size without inflating the object.
+pub(crate) fn object_size(repo: &gix::Repository, id: gix::ObjectId) -> Option<u64> {
+    Some(repo.find_header(id).ok()?.size())
+}
+
+/// The bytes of blob `id`, or `None` when it is missing or not a blob.
+///
+/// Depends on: `try_into_blob` failing on another kind of object, where
+/// `into_blob` panics.
+pub(crate) fn blob_bytes(repo: &gix::Repository, id: gix::ObjectId) -> Option<Vec<u8>> {
+    Some(repo.find_object(id).ok()?.try_into_blob().ok()?.take_data())
+}
+
+/// The commit `id` names, a tag peeled to it.
+///
+/// Depends on: `peel_to_commit` following a tag to the commit it names.
+pub(crate) fn commit(
+    repo: &gix::Repository,
+    id: gix::ObjectId,
+) -> std::result::Result<gix::Commit<'_>, ReadFailure> {
+    Ok(repo.find_object(id)?.peel_to_commit()?)
+}
+
+/// The tree `id` names, a commit or tag peeled to it.
+///
+/// Depends on: `peel_to_tree` following a commit to its tree.
+pub(crate) fn tree(
+    repo: &gix::Repository,
+    id: gix::ObjectId,
+) -> std::result::Result<gix::Tree<'_>, ReadFailure> {
+    Ok(repo.find_object(id)?.peel_to_tree()?)
+}
+
+/// What changed from `before`, or from nothing, to `after`.
+///
+/// Depends on: `rewrites: None` turning rename tracking off, and each change
+/// reported once.
+pub(crate) fn tree_changes(
+    repo: &gix::Repository,
+    before: Option<&gix::Tree<'_>>,
+    after: &gix::Tree<'_>,
+    rewrites: Option<gix::diff::Rewrites>,
+) -> std::result::Result<Vec<gix::object::tree::diff::ChangeDetached>, ReadFailure> {
+    Ok(repo.diff_tree_to_tree(
+        before,
+        Some(after),
+        gix::diff::Options::default().with_rewrites(rewrites),
+    )?)
+}
+
+/// `info/exclude` in the common dir, and the file `core.excludesFile` names or,
+/// unset, the default gix falls back to.
+///
+/// Depends on: gix reading `core.excludesFile` from the trusted config only, and
+/// falling back to `$XDG_CONFIG_HOME/git/ignore`, then `~/.config/git/ignore`.
+pub(crate) fn rule_files_of(repo: &gix::Repository) -> [Option<PathBuf>; 2] {
+    let excludes_file = repo
+        .config_snapshot()
+        .trusted_path("core.excludesFile")
+        .ok()
+        .flatten()
+        .or_else(|| {
+            std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .or_else(|| gix::path::env::home_dir().map(|home| home.join(".config")))
+                .map(|config| config.join("git").join("ignore"))
+        });
+    [
+        Some(repo.common_dir().join("info").join("exclude")),
+        excludes_file,
+    ]
+}
+
+/// The ignore rules the repository's config and index name, detached from it.
+///
+/// Depends on: the stack reading each folder's `.gitignore` as a path below it
+/// is asked about, and a `.gitignore` in the index standing in for a missing one
+/// (`WorktreeThenIdMappingIfNotSkipped`).
+pub(crate) fn excludes_of(repo: &gix::Repository) -> Result<gix::worktree::Stack> {
+    let index = repo
+        .index_or_empty()
+        .map_err(|e| Error::Watch(Box::new(e)))?;
+    Ok(repo
+        .excludes(
+            &index,
+            None,
+            gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped,
+        )
+        .map_err(|e| Error::Watch(Box::new(e)))?
+        .detach())
+}
+
+/// Whether `excludes` ignores the folder `rela`. `false` when the rules cannot
+/// be read.
+///
+/// Depends on: `at_entry` reading the `.gitignore` of each folder on the way to
+/// `rela`, and `is_excluded` answering as `git check-ignore` does for a folder.
+pub(crate) fn excluded_folder(
+    excludes: &mut gix::worktree::Stack,
+    repo: &gix::Repository,
+    rela: &gix::bstr::BStr,
+) -> bool {
+    excludes
+        .at_entry(rela, Some(gix::index::entry::Mode::DIR), &repo.objects)
+        .is_ok_and(|platform| platform.is_excluded())
 }
 
 #[cfg(test)]
