@@ -23,7 +23,7 @@ Every file gets the same row in both regions:
 | `✎` `↳` `✓` | **note mark** | 📝 your note is here, and where it stands |
 | green `M` | **staged** | 📦 this row is what the index holds, not the working tree (`a`) |
 | `■■■■` | **heat strip** | 🗺️ **where** in the file the change is |
-| `__▁▂▆█` | **sparkline** | ⏱️ **when** it changed, over the last two minutes |
+| `▁▁▂▃▆█` | **sparkline** | ⏱️ **when** it changed, over the last two minutes |
 | `+42 -7` | **counters** | 📊 **how much**, in lines |
 
 They exist separately because a glance can only ask one question. You read the one you came for and ignore the rest.

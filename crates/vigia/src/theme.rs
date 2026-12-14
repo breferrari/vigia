@@ -361,7 +361,7 @@ impl Theme {
         let warm = rgb(self.spark_warm)?;
         let hot = rgb(self.spark_hot)?;
         // Stops at 0, 4 and 7: the warm key sits where Band::of's middle third sits on
-        // the eight-level height ramp.
+        // an eight-step scale of the bucket's share, which no rung's heights match.
         let colour = |(r, g, b)| Color::Rgb(r, g, b);
         let mut out = [Color::Reset; 8];
         out[0] = colour(low);

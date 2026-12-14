@@ -2926,7 +2926,7 @@ fn blocks_of(backend: &TestBackend, y: u16, colours: &[Option<Color>]) -> Vec<ch
         .map(|x| &buffer[(x, y)])
         .filter(|cell| colours.contains(&cell.style().fg))
         .filter_map(|cell| cell.symbol().chars().next())
-        .filter(|glyph| "▂▃▄▅▆▇█".contains(*glyph))
+        .filter(|glyph| RAMP.iter().any(|rung| rung.starts_with(*glyph)))
         .collect()
 }
 
