@@ -814,9 +814,9 @@ fn git_listing_outside_sub(scratch: &Scratch) -> Vec<String> {
     listed
 }
 
-/// A rule file that cannot be read leaves its folder out, and the rest of the
-/// tree lists as git lists it, from all four trees: the walk no longer reads
-/// the file.
+/// An attributes file that cannot be read leaves its folder out, and the rest
+/// of the tree lists as git lists it: the walk no longer reads the file. An
+/// ignore file's tree lists its tracked changes only.
 #[cfg(unix)]
 #[test]
 fn rule_folder_left_out() {
@@ -837,20 +837,46 @@ fn rule_folder_left_out() {
             let mut listed: Vec<String> = frame.files().iter().map(|c| c.path.clone()).collect();
             listed.sort_unstable();
             assert_eq!(
-                listed,
-                git_listing_outside_sub(&scratch),
-                "{rule}, tracked {tracked}: the listing is not git's without sub/"
-            );
-            assert_eq!(
                 worktree.unreadable_rules().to_vec(),
                 [format!("sub/{rule}")],
                 "{rule}, tracked {tracked}: the file is not named"
             );
-            assert_eq!(
-                worktree.rules_left_out().to_vec(),
-                ["sub"],
-                "{rule}, tracked {tracked}: the folder is not said to be left out"
-            );
+            if rule == ".gitattributes" {
+                assert_eq!(
+                    listed,
+                    git_listing_outside_sub(&scratch),
+                    "{rule}, tracked {tracked}: the listing is not git's without sub/"
+                );
+                assert_eq!(
+                    worktree.rules_left_out().to_vec(),
+                    ["sub"],
+                    "{rule}, tracked {tracked}: the folder is not said to be left out"
+                );
+            } else {
+                // `gix-dir` still reads the file inside a folder an exclude
+                // pathspec leaves out. A gix that skips it turns this red: list
+                // as git lists, and drop the workaround.
+                // Taken after the frame: `git status` refreshes the index.
+                let mut git: Vec<String> = scratch
+                    .git(&["status", "--porcelain=v1", "-z", "-uno"])
+                    .split('\0')
+                    .filter(|entry| entry.len() > 3)
+                    .map(|entry| entry[3..].to_owned())
+                    .collect();
+                git.sort_unstable();
+                assert_eq!(
+                    listed, git,
+                    "{rule}, tracked {tracked}: not git's tracked-only listing"
+                );
+                assert!(
+                    worktree.untracked_lost().is_some(),
+                    "{rule}, tracked {tracked}: untracked listed"
+                );
+                assert!(
+                    worktree.rules_left_out().is_empty(),
+                    "{rule}, tracked {tracked}: a folder was left out"
+                );
+            }
         }
     }
 }
@@ -896,7 +922,8 @@ fn root_rule_kept() {
 #[cfg(unix)]
 #[test]
 fn rule_folder_back() {
-    for rule in [".gitignore", ".gitattributes"] {
+    {
+        let rule = ".gitattributes";
         let Some((scratch, locked)) = locked_rule("core-rule-back", rule, "*.log\n", true) else {
             return;
         };

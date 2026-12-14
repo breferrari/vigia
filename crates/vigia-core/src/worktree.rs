@@ -641,6 +641,8 @@ impl Worktree {
                 if !found && !rules && refused {
                     rules = true;
                     self.find_rule_files();
+                    left_out.ruled = self.rule_folders();
+                    found |= !left_out.ruled.is_empty();
                 }
                 if !found && walk != Walk::Renames {
                     return Err(failed);
@@ -655,12 +657,12 @@ impl Worktree {
                 .set(changes.is_ok() && walk == Walk::Sorted);
         }
         // A whole walk read every rule file it needed.
-        if changes.is_ok() && lost.is_none() {
+        if changes.is_ok() && lost.is_none() && left_out.ruled.is_empty() {
             self.rule_files.borrow_mut().take();
         }
         *self.untracked_lost.borrow_mut() = lost;
         *self.unreadable.borrow_mut() = if changes.is_ok() {
-            LeftOut::new(left_out.folders)
+            LeftOut::new(left_out.folders, left_out.ruled)
         } else {
             LeftOut::default()
         };
@@ -677,7 +679,7 @@ impl Worktree {
         untracked: bool,
         left_out: &LeftOut,
     ) -> Result<Vec<FileChange>> {
-        self.drain(self.walk(walk, untracked, &left_out.folders)?)
+        self.drain(self.walk(walk, untracked, &left_out.all())?)
     }
 
     /// Every change of a walk, and how many folders it could not list.
@@ -864,6 +866,33 @@ impl Worktree {
         }
     }
 
+    /// The worktree folders holding the attribute files the last search named.
+    /// A file at the top or outside the worktree has no folder to leave out.
+    /// An ignore file's folder is not left out: an exclude pathspec does not
+    /// keep `gix-dir` from walking into the folder and reading it.
+    fn rule_folders(&self) -> Vec<BString> {
+        let kept = self.rule_files.borrow();
+        let Some(kept) = kept.as_ref() else {
+            return Vec::new();
+        };
+        let repo = self.repo();
+        let mut folders: Vec<BString> = kept
+            .paths
+            .iter()
+            .filter(|path| path.file_name() == Some(std::ffi::OsStr::new(".gitattributes")))
+            .filter(|path| {
+                !path.starts_with(repo.git_dir()) && !path.starts_with(repo.common_dir())
+            })
+            .filter_map(|path| path.strip_prefix(&self.workdir).ok()?.parent())
+            .filter(|folder| !folder.as_os_str().is_empty())
+            .filter_map(|folder| gix::path::into_bstr(folder).ok())
+            .map(|folder| gix::path::to_unix_separators_on_windows(folder).into_owned())
+            .collect();
+        folders.sort_unstable();
+        folders.dedup();
+        folders
+    }
+
     /// The ignore and attribute files that cannot be read, which end a walk in
     /// `gix` where git warns and reads on. The folders the index names come
     /// first; only when none of those holds one is the rest of the tree read.
@@ -996,7 +1025,9 @@ impl Worktree {
     /// The folders left out because a rule file in them cannot be read.
     #[must_use]
     pub fn rules_left_out(&self) -> Ref<'_, [String]> {
-        Ref::map(self.unreadable.borrow(), |left_out| &left_out.names[..0])
+        Ref::map(self.unreadable.borrow(), |left_out| {
+            left_out.ruled_names.as_slice()
+        })
     }
 
     /// Ignore and attribute files the last failed walk could not read, as git
@@ -2911,19 +2942,29 @@ fn fall_back<T>(
 struct LeftOut {
     folders: Vec<BString>,
     names: Vec<String>,
+    /// Folders whose own ignore or attributes file cannot be read.
+    ruled: Vec<BString>,
+    ruled_names: Vec<String>,
 }
 
 impl LeftOut {
-    fn new(folders: Vec<BString>) -> Self {
-        let names = folders
-            .iter()
-            .map(|f| f.to_str_lossy().into_owned())
-            .collect();
-        Self { folders, names }
+    fn new(folders: Vec<BString>, ruled: Vec<BString>) -> Self {
+        let shown = |all: &[BString]| all.iter().map(|f| f.to_str_lossy().into_owned()).collect();
+        Self {
+            names: shown(&folders),
+            ruled_names: shown(&ruled),
+            folders,
+            ruled,
+        }
     }
 
     fn is_empty(&self) -> bool {
-        self.folders.is_empty()
+        self.folders.is_empty() && self.ruled.is_empty()
+    }
+
+    /// Every folder the walk leaves out.
+    fn all(&self) -> Vec<BString> {
+        self.folders.iter().chain(&self.ruled).cloned().collect()
     }
 
     /// The names: the folders left out and the folders the walk could not list.

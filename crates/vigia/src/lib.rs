@@ -196,6 +196,19 @@ fn newly_said(now: &[String], said: &mut Vec<String>) -> Vec<String> {
         .collect()
 }
 
+/// The alert for a rule file that cannot be read: what the pane leaves out
+/// because of it.
+fn rule_alert(file: &str, left_out: &[String], untracked_lost: bool) -> String {
+    let folder = file.rsplit_once('/').map(|(folder, _)| folder);
+    if let Some(folder) = folder.filter(|folder| left_out.iter().any(|out| out == folder)) {
+        format!("'{file}' could not be read: '{folder}/' is left out")
+    } else if untracked_lost {
+        format!("'{file}' could not be read: untracked files not listed")
+    } else {
+        unreadable_alert(file)
+    }
+}
+
 /// A failed first walk's message, followed by the alerts for the rule files
 /// it could not read.
 fn with_rules(failed: String, named: &[String], past_cap: bool) -> String {
@@ -2582,8 +2595,10 @@ impl Shell {
         // The window is rolled here because this is where every frame passes.
         self.history.record_sized([], now);
         let lost = worktree.untracked_lost();
+        // A named rule file says why in its own line.
+        let named = !worktree.unreadable_rules().is_empty();
         if lost != self.untracked_said {
-            if let Some(why) = &lost {
+            if let Some(why) = lost.as_ref().filter(|_| !named) {
                 self.say(
                     format!("untracked files not listed: {why}"),
                     Voice::Alert,
@@ -2596,7 +2611,12 @@ impl Shell {
             self.say(unreadable_alert(&format!("{folder}/")), Voice::Alert, now);
         }
         for file in newly_said(&worktree.unreadable_rules(), &mut self.rules_said) {
-            self.say(unreadable_alert(&file), Voice::Alert, now);
+            let line = rule_alert(
+                &file,
+                &worktree.rules_left_out(),
+                self.untracked_said.is_some(),
+            );
+            self.say(line, Voice::Alert, now);
         }
         let past_cap = worktree.rules_past_cap();
         if past_cap != self.past_cap_said {
@@ -3899,6 +3919,19 @@ mod tests {
         assert_eq!(
             super::with_rules("walk failed".to_owned(), &[], false),
             "walk failed"
+        );
+        let left_out = ["sub".to_owned()];
+        assert_eq!(
+            super::rule_alert("sub/.gitattributes", &left_out, false),
+            "'sub/.gitattributes' could not be read: 'sub/' is left out"
+        );
+        assert_eq!(
+            super::rule_alert("sub/.gitignore", &[], true),
+            "'sub/.gitignore' could not be read: untracked files not listed"
+        );
+        assert_eq!(
+            super::rule_alert(".gitattributes", &[], false),
+            "'.gitattributes' could not be read: permission denied"
         );
         assert_eq!(super::more_alert(3), "3 more folders could not be read");
     }
