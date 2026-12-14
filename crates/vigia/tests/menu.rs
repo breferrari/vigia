@@ -1266,6 +1266,35 @@ fn cleanup_row() {
                 .join(" ");
             assert!(flat.contains(says), "{state:?} did not say {says:?}");
         }
+        // A file that does not parse holds the row: its label dims and a press does nothing.
+        let label_ink = |app: &mut App, frame: &mut Frame<'_>, highlighter: &mut Highlighter| {
+            let (buf, _) = paint(app, frame, highlighter, history, area());
+            let at = buf.area();
+            (at.y..at.y + at.height)
+                .flat_map(|y| (at.x..at.x + at.width).map(move |x| (x, y)))
+                .find(|&(x, y)| {
+                    (0..15).all(|i| {
+                        x + i < at.x + at.width
+                            && buf[(x + i, y)].symbol()
+                                == &"Clean up config"[i as usize..=i as usize]
+                    })
+                })
+                .map(|cell| buf[cell].fg)
+                .expect("the menu draws no cleanup label")
+        };
+        app.set_unused(Ok(2));
+        let live = label_ink(app, frame, highlighter);
+        app.set_unused(Err(refused));
+        assert_ne!(
+            label_ink(app, frame, highlighter),
+            live,
+            "a refused row is not dim"
+        );
+        apply(app, frame, area(), Action::MenuFlip);
+        assert!(
+            !app.take_cleanup(),
+            "a press on a refused row asked for a cleanup"
+        );
         app.set_unused(Ok(3));
         let before = app.settings();
         apply(app, frame, area(), Action::MenuChange(1));

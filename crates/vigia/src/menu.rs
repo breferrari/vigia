@@ -288,7 +288,8 @@ impl Row {
                 settings.updates_env,
             )),
             Self::Cleanup => Some(match settings.unused {
-                None => ("".into(), false, false),
+                // Held, as an environment variable holds a row: dim, and a press does nothing.
+                None => ("".into(), false, true),
                 Some(0) => ("none".into(), false, false),
                 Some(count) => (lines(count), true, false),
             }),

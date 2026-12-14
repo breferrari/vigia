@@ -943,7 +943,7 @@ impl App {
                     (self.protocol + PROTOCOLS.len()).wrapping_add_signed(by) % PROTOCOLS.len();
             }
             Row::Updates if !self.held.1 => self.updates = !self.updates,
-            Row::Cleanup => self.cleanup = true,
+            Row::Cleanup if self.unused.is_ok() => self.cleanup = true,
             _ => {}
         }
         match flips(row) {
