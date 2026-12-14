@@ -15,6 +15,7 @@ pub mod icons;
 mod input;
 /// The Kitty images [`pictures`] builds, public because its panels hold them.
 pub mod kitty;
+pub mod limits;
 /// The agent's side of `SPEC.md` §11.2 B21: `vigia mcp`, the stdio server
 /// over the notes store. Public because the suite drives it as the loop does.
 pub mod mcp;
