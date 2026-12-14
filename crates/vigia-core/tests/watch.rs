@@ -85,6 +85,57 @@ fn the_watcher_sleeps_until_something_actually_changes() {
     );
 }
 
+/// A folder the watch cannot enter costs that folder only: the rest of the tree
+/// still ticks.
+#[cfg(unix)]
+#[test]
+fn unreadable_folder_watch() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("watch-unreadable-folder");
+    scratch.write("a.txt", "x\n");
+    scratch.write("secret/b.txt", "x\n");
+    scratch.commit_all("initial");
+    let scratch = scratch.settled();
+    let secret = scratch.path_of("secret");
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    struct Restore(std::path::PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+    let _restore = Restore(secret.clone());
+    if std::fs::read_dir(&secret).is_ok() {
+        eprintln!("skipped: the folder is still readable, as it is for root");
+        return;
+    }
+    let worktree = scratch.worktree();
+    let mut watcher = worktree
+        .watch(WatchOptions::default())
+        .expect("a folder the watch cannot enter stopped the whole watch");
+    let target = scratch.path_of("a.txt");
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(DELAY);
+        std::fs::write(&target, "y\n").expect("write from the other thread");
+    });
+    // The chmod can still arrive after the watch is armed, as a tick naming nothing.
+    let deadline = Instant::now() + SETTLE;
+    let mut seen = Vec::new();
+    let found = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match tick_within(&mut watcher, left) {
+            Some(tick) if tick.paths.iter().any(|path| path == "a.txt") => break true,
+            Some(tick) if !left.is_zero() => seen.push(tick.paths),
+            _ => break false,
+        }
+    };
+    writer.join().expect("writer thread");
+    assert!(
+        found,
+        "a write beside a folder the watch cannot enter produced no tick; ticks seen: {seen:?}"
+    );
+}
+
 #[test]
 fn an_idle_worktree_produces_no_tick_and_accepts_nothing() {
     let scratch = committed_scratch("watch-idle");
@@ -1565,14 +1616,24 @@ fn file_watch_saves() {
     let folder = scratch.root().join("home");
     std::fs::create_dir_all(&folder).expect("make the folder");
     let path = folder.join("config");
+    // The seed is written under a probe watch and seen there first. Once FSEvents
+    // has handed it to one stream, a stream armed later starts after it, so the
+    // seed cannot arrive late and read as the neighbour's write.
+    let (probe_tx, probe_rx) = mpsc::channel();
+    let probe = vigia_core::watch_file(&path, move || {
+        let _ = probe_tx.send(());
+    })
+    .expect("arm the probe")
+    .expect("the folder exists");
     std::fs::write(&path, "rail = on\n").expect("seed");
+    woke(&probe_rx, "the seed");
+    drop(probe);
     let (tx, rx) = mpsc::channel();
     let _watch = vigia_core::watch_file(&path, move || {
         let _ = tx.send(());
     })
     .expect("arm")
     .expect("the folder exists");
-    // FSEvents can deliver the seed write, made just before the watch armed.
     while rx.recv_timeout(IDLE).is_ok() {}
 
     std::fs::write(folder.join("neighbour"), "x").expect("a neighbour");
@@ -1636,12 +1697,8 @@ fn file_watch_folder_swapped() {
     let (watch, rx) = file_armed(&path);
     std::fs::remove_dir(&folder).expect("remove the folder");
     std::fs::create_dir(&folder).expect("make it again at once");
-    // Windows sends no event for a watched folder's own removal or rename, so
-    // there is nothing to record there. Armed again, a save is seen everywhere.
-    if !cfg!(windows) {
-        woke(&rx, "the folder's removal");
-        assert!(watch.lost(), "a folder made again is not the one watched");
-    }
+    woke(&rx, "the folder's removal");
+    assert!(watch.lost(), "a folder made again is not the one watched");
     drop(watch);
     let (watch, rx) = file_armed(&path);
     std::fs::write(&path, "rail = off\n").expect("save");
@@ -1710,12 +1767,7 @@ fn file_watch_folder_gone() {
 
     std::fs::remove_dir_all(&folder).expect("remove the folder");
     woke(&rx, "the file's removal with its folder");
-    // Windows sends no event for a watched folder's own removal.
-    assert_eq!(
-        watch.lost(),
-        !cfg!(windows),
-        "whether the folder's own removal was seen"
-    );
+    assert!(watch.lost(), "the folder's own removal was not seen");
     drop(watch);
     let (watch, rx) = file_armed(&path);
     assert!(watch.waiting(), "armed on the folder above once it is gone");
