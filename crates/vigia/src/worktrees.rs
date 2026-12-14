@@ -3,9 +3,9 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
-use vigia_core::{Activity, Head, Other, Reach};
+use vigia_core::{Activity, Agent, Head, Other, Reach};
 
 /// A worktree whose folder is gone. Provisional.
 const MISSING: &str = "missing";
@@ -50,17 +50,6 @@ pub struct MenuRow {
     pub own: bool,
 }
 
-/// One registered session, as the menu names it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Session {
-    /// The session's id.
-    pub id: String,
-    /// Its title, when it was named.
-    pub title: Option<String>,
-    /// When it registered.
-    pub written: SystemTime,
-}
-
 /// The pane's own worktree.
 #[derive(Debug, Clone)]
 pub struct Own {
@@ -76,7 +65,7 @@ pub struct Own {
 pub fn menu_rows(
     own: &Own,
     others: &[(Other, Activity)],
-    mut sessions: impl FnMut(&Path) -> Vec<Session>,
+    mut sessions: impl FnMut(&Path) -> Vec<Agent>,
 ) -> Vec<MenuRow> {
     let head = own.branch.clone().map_or(Head::Detached, Head::Branch);
     let mut found = vec![(
@@ -88,9 +77,9 @@ pub fn menu_rows(
             activity: None,
             own: true,
         },
-        sessions(&own.workdir),
+        sessions(&own.key),
     )];
-    let mut rest: Vec<(MenuRow, Vec<Session>)> = others
+    let mut rest: Vec<(MenuRow, Vec<Agent>)> = others
         .iter()
         .map(|(other, activity)| {
             let reason = match other.reach {
@@ -112,7 +101,7 @@ pub fn menu_rows(
                 own: false,
             };
             let listed = if reason.is_none() {
-                sessions(&other.workdir)
+                sessions(other.key())
             } else {
                 Vec::new()
             };
@@ -194,11 +183,11 @@ fn name_of(workdir: &Path, head: &Head, locked: bool) -> String {
 mod tests {
     use super::*;
 
-    fn session(id: &str, title: Option<&str>, at: u64) -> Session {
-        Session {
+    fn session(id: &str, title: Option<&str>, at: u64) -> Agent {
+        Agent {
             id: id.to_owned(),
             title: title.map(str::to_owned),
-            written: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(at),
+            written: std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(at),
         }
     }
 

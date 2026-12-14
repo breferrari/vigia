@@ -291,6 +291,12 @@ impl Whereabouts {
         }
     }
 
+    /// Where the places are kept, whether or not it exists.
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// The file `session`'s place is kept in, whether or not it exists.
     #[must_use]
     pub fn file(&self, session: &str) -> Option<PathBuf> {

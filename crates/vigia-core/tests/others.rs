@@ -2,6 +2,7 @@
 
 mod support;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -28,12 +29,18 @@ fn three_trees(name: &str) -> Scratch {
 
 /// `Others` on the main worktree, and a count of its wakes, once it has armed.
 fn started(scratch: &Scratch) -> (Others, Arc<AtomicU64>) {
+    started_with(scratch, None)
+}
+
+/// [`started`], reading session registries under the state root `state`.
+fn started_with(scratch: &Scratch, state: Option<PathBuf>) -> (Others, Arc<AtomicU64>) {
     let woken = Arc::new(AtomicU64::new(0));
     let counted = Arc::clone(&woken);
     let worktree = scratch.worktree();
     let others = Others::start(
         worktree.workdir(),
         worktree.common_dir(),
+        state,
         |_| false,
         move || {
             counted.fetch_add(1, Ordering::SeqCst);
@@ -469,7 +476,13 @@ fn lock_refresh() {
 fn main_head_followed() {
     let scratch = three_trees("others-main-head");
     let worktree = vigia_core::Worktree::discover(scratch.path_of("one")).expect("discover");
-    let others = Others::start(worktree.workdir(), worktree.common_dir(), |_| false, || {});
+    let others = Others::start(
+        worktree.workdir(),
+        worktree.common_dir(),
+        None,
+        |_| false,
+        || {},
+    );
     until("the linked worktree never armed", || others.arms() > 0);
     std::thread::sleep(IDLE);
     let main = || {
@@ -649,7 +662,13 @@ fn own_unreadable() {
     let worktree = vigia_core::Worktree::discover(scratch.path_of("one")).expect("discover");
     let gitdir = scratch.path_of(".git/worktrees/one/gitdir");
     set_mode(&gitdir, 0o000);
-    let others = Others::start(worktree.workdir(), worktree.common_dir(), |_| false, || {});
+    let others = Others::start(
+        worktree.workdir(),
+        worktree.common_dir(),
+        None,
+        |_| false,
+        || {},
+    );
     until("the linked worktree never armed", || others.arms() > 0);
     let names: Vec<String> = others.list().iter().map(name).collect();
     set_mode(&gitdir, 0o644);
@@ -679,4 +698,161 @@ fn row_activity() {
             activity.last.is_some() && activity.cells.iter().any(|&cell| cell > 0)
         })
     });
+}
+
+/// Register one session against `tree` under the state root `state`.
+fn register(state: &std::path::Path, tree: &std::path::Path, id: &str) {
+    let registry = vigia_core::Registry::open(state, tree).expect("registry");
+    registry
+        .put(&vigia_core::Registration {
+            session: id.to_owned(),
+            socket: "/tmp/none.sock".to_owned(),
+            token: "token".to_owned(),
+            written: std::time::SystemTime::now(),
+        })
+        .expect("register");
+}
+
+/// The key `Others` lists the worktree named `name` under.
+fn key_of(others: &Others, name_wanted: &str) -> PathBuf {
+    others
+        .list()
+        .into_iter()
+        .find(|other| name(other) == name_wanted)
+        .expect("listed")
+        .key()
+        .to_path_buf()
+}
+
+const SESSION: &str = "00000001-0000-4000-8000-000000000001";
+
+/// While the rows are shown, a session registered in a worktree is read and
+/// wakes the pane, with nothing else written.
+#[test]
+fn shown_agents_read() {
+    let scratch = three_trees("others-agents-shown");
+    let state = scratch.path_of("state");
+    let (others, woken) = started_with(&scratch, Some(state.clone()));
+    let reads = others.agent_reads();
+    others.show(true);
+    until("the sessions were never read", || {
+        others.agent_reads() > reads
+    });
+    assert!(
+        others.registry_units() > 0,
+        "a shown menu watched no registry"
+    );
+    let before = woken.load(Ordering::SeqCst);
+    register(&state, &scratch.path_of("one"), SESSION);
+    assert!(
+        woke(&woken, before),
+        "a new session did not wake a shown menu"
+    );
+    let key = key_of(&others, "one");
+    until("the new session was never read", || {
+        others.agents(&key).iter().any(|agent| agent.id == SESSION)
+    });
+    others.show(false);
+    until("the registry watch was never dropped", || {
+        others.registry_units() == 0
+    });
+    assert!(
+        others.agents(&key).iter().any(|agent| agent.id == SESSION),
+        "a hidden menu forgot what it read, so it reopens with no sessions"
+    );
+}
+
+/// A session placed in another worktree moves to that worktree's row, with
+/// only its place rewritten.
+#[test]
+fn moved_agent_read() {
+    let scratch = three_trees("others-agents-moved");
+    let state = scratch.path_of("state");
+    for tree in ["one", "two"] {
+        register(&state, &scratch.path_of(tree), SESSION);
+    }
+    let places = vigia_core::Whereabouts::open(&state);
+    places
+        .set(SESSION, &scratch.path_of("one"), "one")
+        .expect("place one");
+    let (others, _) = started_with(&scratch, Some(state.clone()));
+    others.show(true);
+    let (one, two) = (key_of(&others, "one"), key_of(&others, "two"));
+    let has = |key: &PathBuf| others.agents(key).iter().any(|agent| agent.id == SESSION);
+    until("the session was never read in one", || {
+        has(&one) && !has(&two)
+    });
+    places
+        .set(SESSION, &scratch.path_of("two"), "two")
+        .expect("place two");
+    until("the session never moved to two", || has(&two) && !has(&one));
+}
+
+/// With the rows hidden no registry is watched, and a session registering
+/// wakes nothing.
+#[test]
+fn hidden_agents_quiet() {
+    let scratch = three_trees("others-agents-hidden");
+    let state = scratch.path_of("state");
+    let (others, woken) = started_with(&scratch, Some(state.clone()));
+    others.show(true);
+    until("the registry was never watched", || {
+        others.registry_units() > 0
+    });
+    others.show(false);
+    until("the registry watch was never dropped", || {
+        others.registry_units() == 0
+    });
+    std::thread::sleep(IDLE);
+    let before = woken.load(Ordering::SeqCst);
+    register(&state, &scratch.path_of("one"), SESSION);
+    std::thread::sleep(IDLE);
+    assert_eq!(
+        woken.load(Ordering::SeqCst),
+        before,
+        "a hidden menu woke on a session"
+    );
+    assert_eq!(
+        others.registry_units(),
+        0,
+        "a hidden menu watched a registry"
+    );
+    let key = key_of(&others, "one");
+    assert!(
+        others.agents(&key).is_empty(),
+        "a hidden menu read sessions"
+    );
+}
+
+/// Another repository's registry appearing beside this one's reads nothing
+/// and wakes nothing.
+#[test]
+fn foreign_registry_quiet() {
+    let scratch = three_trees("others-agents-foreign");
+    let state = scratch.path_of("state");
+    // The sessions folder exists, and this repository's registries do not, so
+    // the folder above them is what is watched.
+    std::fs::create_dir_all(state.join("sessions")).expect("sessions");
+    let (others, woken) = started_with(&scratch, Some(state.clone()));
+    let reads = others.agent_reads();
+    others.show(true);
+    until("the sessions were never read", || {
+        others.agent_reads() > reads
+    });
+    std::thread::sleep(IDLE);
+    let (reads, before) = (others.agent_reads(), woken.load(Ordering::SeqCst));
+    let foreign = state.join("sessions").join("0123456789abcdef");
+    std::fs::create_dir_all(&foreign).expect("foreign");
+    std::fs::write(foreign.join(format!("{SESSION}.json")), "{}").expect("foreign file");
+    std::thread::sleep(IDLE);
+    assert_eq!(
+        others.agent_reads(),
+        reads,
+        "another repository's registry was read"
+    );
+    assert_eq!(
+        woken.load(Ordering::SeqCst),
+        before,
+        "another repository's registry woke the pane"
+    );
 }

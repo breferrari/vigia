@@ -1621,10 +1621,11 @@ impl Shell {
         };
         let listed = others.list();
         let branch = &self.branch;
+        let reads = others.agent_reads();
         let fresh = self
             .menu_read
             .as_mut()
-            .filter(|read| read.listed == listed && &read.branch == branch);
+            .filter(|read| read.listed == listed && &read.branch == branch && read.reads == reads);
         if let Some(read) = fresh {
             for row in &mut read.rows {
                 if let Some(other) = listed.iter().find(|other| other.key() == row.key) {
@@ -1641,12 +1642,12 @@ impl Shell {
                 .iter()
                 .map(|other| (other.clone(), others.activity(other, now)))
                 .collect();
-            // No sessions: reading them is disk work, kept off this thread.
-            let rows = worktrees::menu_rows(&own, &active, |_| Vec::new());
+            let rows = worktrees::menu_rows(&own, &active, |key| others.agents(key));
             self.menu_read = Some(MenuRead {
                 listed,
                 branch: self.branch.clone(),
                 rows,
+                reads,
             });
         }
         let rows = self
@@ -3050,6 +3051,8 @@ struct MenuRead {
     listed: Vec<vigia_core::Other>,
     branch: Option<String>,
     rows: Vec<worktrees::MenuRow>,
+    /// [`vigia_core::Others::agent_reads`] when they were.
+    reads: u64,
 }
 
 /// Watch the repository's other worktrees, waking the loop when the pulse moves.
@@ -3064,6 +3067,7 @@ fn watch_others(worktree: &Worktree, tx: &Sender<Wake>) -> vigia_core::Others {
     vigia_core::Others::start(
         worktree.workdir(),
         worktree.common_dir(),
+        state::state_root(cfg!(windows), |key| std::env::var(key).ok()),
         session,
         move || {
             let _ = tx.send(Wake::Others);
