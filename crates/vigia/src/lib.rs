@@ -615,6 +615,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         alerts: Alerts::default(),
         effects_ran: false,
         visit: 0,
+        carried: Vec::new(),
         watch_stop: None,
         kept: std::collections::HashMap::new(),
         fresh: crate::app::Kept::default(),
@@ -792,18 +793,22 @@ fn visit<'w>(
         // Untimed with nothing held, which is the whole invariant. With something
         // held the wait is only as long as the next step is away, so the loop
         // still blocks rather than spinning.
-        let wake = match shell.patience(frame, Instant::now()) {
-            None => match rx.recv() {
-                Ok(wake) => Some(wake),
-                Err(_) => break 'awake Leave::Quit,
-            },
-            Some(patience) => match rx.recv_timeout(patience) {
-                Ok(wake) => Some(wake),
-                // The repeat fell due with nothing else to do, which is the
-                // ordinary case while a button is down.
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => break 'awake Leave::Quit,
-            },
+        let wake = if !shell.carried.is_empty() {
+            Some(shell.carried.remove(0))
+        } else {
+            match shell.patience(frame, Instant::now()) {
+                None => match rx.recv() {
+                    Ok(wake) => Some(wake),
+                    Err(_) => break 'awake Leave::Quit,
+                },
+                Some(patience) => match rx.recv_timeout(patience) {
+                    Ok(wake) => Some(wake),
+                    // The repeat fell due with nothing else to do, which is the
+                    // ordinary case while a button is down.
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => break 'awake Leave::Quit,
+                },
+            }
         };
 
         // The step, folded to however many intervals actually elapsed. One `apply` and
@@ -848,11 +853,16 @@ fn visit<'w>(
         // frame costs.
         let began = Instant::now();
         drain(batch, wake, rx, DRAIN_CAP);
+        // Before anything newer: the rest of the batch the last worktree left.
+        if !shell.carried.is_empty() {
+            batch.splice(1..1, shell.carried.drain(..));
+        }
 
         // Whether any wake in the batch did something a paint could show. A repeat
         // step applied above is one.
         let mut touched = repeat.is_some();
-        for wake in batch.drain(..) {
+        let mut wakes = batch.drain(..);
+        while let Some(wake) = wakes.next() {
             let Some(wake) = current(wake, shell.visit) else {
                 continue;
             };
@@ -956,6 +966,7 @@ fn visit<'w>(
                             PositionsRoute::Through => through = true,
                         }
                         if let Some(to) = shell.app.take_switch() {
+                            shell.carried.extend(wakes);
                             break 'awake Leave::Switch(to);
                         }
                         if !through {
@@ -1646,6 +1657,8 @@ struct Shell {
     /// Which worktree the pane is in, counted from the first: a wake tagged
     /// with another came from a worktree it left.
     visit: u64,
+    /// The wakes of a batch still untaken when the pane opened another worktree.
+    carried: Vec<Wake>,
     /// Ends the tree watch's thread when the pane leaves the worktree.
     watch_stop: Option<vigia_core::Stop>,
     /// Where the reader stood and read in each worktree the pane left.
@@ -2905,6 +2918,16 @@ impl Shell {
         self.menu_read = None;
         self.store_watch = None;
         self.hider = None;
+        self.ledger = Ledger::default();
+        self.note_effects = NoteEffects::default();
+        self.box_effect = None;
+        self.notes_stale = false;
+        self.held = None;
+        self.grabbed = None;
+        self.selected = None;
+        self.noting = None;
+        self.warming = None;
+        self.written = false;
         self.app.leave_worktree();
     }
 
@@ -5034,7 +5057,7 @@ mod tests {
         let turns = &code[code.find("'awake: loop {").expect("the loop is gone")..];
 
         let drained = turns
-            .find("for wake in batch.drain(..)")
+            .find("while let Some(wake) = wakes.next()")
             .expect("the batch is no longer drained");
         let quiet = turns[drained..]
             .find("action_for(&event, regions) else {")
