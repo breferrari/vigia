@@ -445,7 +445,7 @@ match Theme::named(named) {
 }
 ```
 
-So `VIGIA_THEME=dark` **never opens the theme file**. If the view keys sat beside the colours, a reader naming a palette for one session would silently lose their view defaults, through a gesture unrelated to the settings it discards. The theme parser already refuses unknown keys to avoid that class of failure: a setting that does nothing, with no way to find out why.
+So `VIGIA_THEME=dark` **never opens the theme file**. If the view keys sat beside the colours, a reader naming a palette for one session would silently lose their view defaults, through a gesture unrelated to the settings it discards. That is a setting that does nothing, with no way to find out why.
 
 The tidiness argument points the same way and is the weaker one: a file called `theme` holding `rail on` reads as a mistake. It is recorded second because it would not be enough on its own.
 
