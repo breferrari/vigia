@@ -110,6 +110,28 @@ fn open_other(master: &mut File, seen: &Arc<Mutex<Vec<u8>>>) {
     master.write_all(b" ").expect("open");
 }
 
+/// The binary on `scratch` in a fresh terminal: the child, its keys, and what
+/// it writes.
+fn launched(scratch: &Scratch, home: &TempDir) -> (pty::Reaped, File, Arc<Mutex<Vec<u8>>>) {
+    let script = pty::Script {
+        quiet: true,
+        size: Some((100, 30, 1000, 600)),
+        ..pty::Script::default()
+    };
+    let (child, master) = pty::start(pane(scratch, home), &script);
+    let keys = master.try_clone().expect("clone");
+    (child, keys, reader(master))
+}
+
+/// `q`, and the pane leaves cleanly.
+fn quit(child: &mut pty::Reaped, keys: &mut File) {
+    keys.write_all(b"q").expect("quit");
+    let status = child
+        .exited_unread(support::ceiling(Duration::from_secs(10)))
+        .expect("the pane did not quit");
+    assert!(status.success(), "the pane quit with {status}");
+}
+
 #[test]
 fn switch_round() {
     let scratch = fixture("switch-round");
@@ -155,18 +177,12 @@ fn any_after(seen: &Arc<Mutex<Vec<u8>>>, from: usize, needles: &[&str]) {
 }
 
 #[test]
-fn removed_stays() {
-    // The worktree the pane opened is removed: it keeps running and says why.
+fn removed_returns() {
+    // The worktree the pane opened is removed: it goes back to the one it was
+    // launched in, and says so.
     let scratch = fixture("switch-removed");
     let home = TempDir::new("switch-removed-home");
-    let script = pty::Script {
-        quiet: true,
-        size: Some((100, 30, 1000, 600)),
-        ..pty::Script::default()
-    };
-    let (mut child, master) = pty::start(pane(&scratch, &home), &script);
-    let mut keys = master.try_clone().expect("clone");
-    let seen = reader(master);
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
     shown_after(&seen, 0, "alpha_edit");
 
     let from = written(&seen);
@@ -175,17 +191,43 @@ fn removed_stays() {
 
     let from = written(&seen);
     scratch.git(&["worktree", "remove", "--force", "b"]);
-    any_after(&seen, from, &["could not read", "not watching"]);
-    assert!(
-        child.exited_unread(Duration::from_millis(500)).is_none(),
-        "the pane ended when the worktree it was in was removed"
-    );
+    shown_after(&seen, from, "b was removed; back in");
+    shown_after(&seen, from, "alpha_edit");
+    quit(&mut child, &mut keys);
+}
 
-    keys.write_all(b"q").expect("quit");
-    let status = child
-        .exited_unread(support::ceiling(Duration::from_secs(10)))
-        .expect("the pane did not quit");
-    assert!(status.success(), "the pane quit with {status}");
+#[test]
+fn home_unreachable() {
+    // The worktree the pane opened is removed and the one it was launched in
+    // cannot be opened: the pane stays and says why.
+    let scratch = Scratch::new("switch-unreachable");
+    let beside = TempDir::new("switch-unreachable-b");
+    scratch.write("a.txt", "first\n");
+    scratch.commit_all("first");
+    let other = beside.path().join("b");
+    scratch.git(&["worktree", "add", "-q", "-b", "b", &other.to_string_lossy()]);
+    scratch.write("a.txt", "alpha_edit\n");
+    std::fs::write(other.join("a.txt"), "beta_edit\n").expect("write");
+    let home = TempDir::new("switch-unreachable-home");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    shown_after(&seen, 0, "alpha_edit");
+
+    let from = written(&seen);
+    open_other(&mut keys, &seen);
+    shown_after(&seen, from, "beta_edit");
+
+    let moved = scratch.root().with_extension("moved");
+    std::fs::rename(scratch.root(), &moved).expect("move home");
+    let from = written(&seen);
+    std::fs::remove_dir_all(&other).expect("remove b");
+    any_after(&seen, from, &["could not open", "can't open"]);
+    let stayed = child.exited_unread(Duration::from_millis(500)).is_none();
+    std::fs::rename(&moved, scratch.root()).expect("move home back");
+    assert!(
+        stayed,
+        "the pane ended when neither worktree could be opened"
+    );
+    quit(&mut child, &mut keys);
 }
 
 #[test]

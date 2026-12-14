@@ -615,6 +615,9 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         alerts: Alerts::default(),
         effects_ran: false,
         visit: 0,
+        home: PathBuf::new(),
+        away: false,
+        home_said: false,
         carried: Vec::new(),
         watch_stop: None,
         kept: std::collections::HashMap::new(),
@@ -724,16 +727,27 @@ pub fn run(path: &Path) -> Result<(), Failure> {
     drop(aside);
     drop(frame);
     drop(worktree);
-    while let Leave::Switch(to) = leave {
+    shell.home = here.clone();
+    loop {
+        let (to, removed) = match leave {
+            Leave::Quit => break,
+            Leave::Switch(to) => (vigia_core::worktree_key(&to), false),
+            Leave::Removed => (shell.home.clone(), true),
+        };
         shell.leave_worktree(&here);
-        let to = vigia_core::worktree_key(&to);
         let (worktree, to) = match open_tree(&to) {
             Ok(found) => (found, to),
+            // `Shell::gone` opened home a moment ago, so only a race reaches
+            // this with the worktree removed.
             Err(e) => {
                 shell.cannot_open(&to, &e);
                 (Worktree::discover(&here)?, here.clone())
             }
         };
+        if removed {
+            let (wide, narrow) = removed_alert(&short_name(&here), &short_name(&to));
+            shell.app.warn_fitted(wide, narrow);
+        }
         let mut frame = worktree.frame();
         let mut aside: Aside<'_> = None;
         if let Err(e) = shell.enter_worktree(&worktree, &mut frame, &tx) {
@@ -745,6 +759,8 @@ pub fn run(path: &Path) -> Result<(), Failure> {
             continue;
         }
         here = to;
+        shell.away = here != shell.home;
+        shell.home_said = false;
         shell.draw(&mut frame, &worktree, &mut aside, Instant::now())?;
         leave = visit(
             &mut shell, &worktree, &mut frame, &mut aside, &tx, &rx, &mut batch,
@@ -1077,6 +1093,10 @@ fn visit<'w>(
                 }
                 Wake::Moved => worktree.retry_untracked(),
                 Wake::Tick(paths) => {
+                    // First, so a pane standing at a commit notices too.
+                    if shell.gone(worktree) {
+                        break 'awake Leave::Removed;
+                    }
                     // Before anything reads the burst, because a hidden path is
                     // not a change this pane is having: it must reach neither the
                     // arrival marks below nor the history store under them.
@@ -1125,6 +1145,9 @@ fn visit<'w>(
                 // durable and goes to the header; the message says which failure it was
                 // and goes to the footer, where a notice belongs.
                 Wake::WatchLost(message) => {
+                    if shell.gone(worktree) {
+                        break 'awake Leave::Removed;
+                    }
                     shell.app.watch_lost();
                     shell.app.warn(message);
                 }
@@ -1206,6 +1229,8 @@ enum Leave {
     Quit,
     /// The reader opened this worktree from the menu.
     Switch(PathBuf),
+    /// The worktree the pane opened from the menu is gone.
+    Removed,
 }
 
 /// The wakes one worktree's sources send, tagged with its visit.
@@ -1243,6 +1268,15 @@ fn current(wake: Wake, visit: u64) -> Option<Wake> {
         }
         wake => Some(wake),
     }
+}
+
+/// Said when the worktree the pane was in is gone and the pane is back home:
+/// the wide form, then the narrow.
+fn removed_alert(name: &str, home: &str) -> (String, String) {
+    (
+        format!("{name} was removed; back in {home}"),
+        format!("{name} gone; back in {home}"),
+    )
 }
 
 /// The worktree at `to`, and not the repository above a folder that is not one.
@@ -1646,6 +1680,13 @@ struct Shell {
     /// Which worktree the pane is in, counted from the first: a wake tagged
     /// with another came from a worktree it left.
     visit: u64,
+    /// The worktree the pane was launched in, where it goes back to.
+    home: PathBuf,
+    /// Whether the pane is in a worktree other than `home`.
+    away: bool,
+    /// Whether the pane said that `home` could not be opened, since the pane's
+    /// worktree went.
+    home_said: bool,
     /// The wakes of a batch still untaken when the pane opened another worktree.
     carried: Vec<Wake>,
     /// Ends the tree watch's thread when the pane leaves the worktree.
@@ -2887,6 +2928,26 @@ impl Shell {
             self.draw(frame, worktree, aside, Instant::now())?;
         }
         Ok(())
+    }
+
+    /// Whether the worktree the pane opened is gone and home can be opened,
+    /// read only after a walk or a watch reports trouble. Home that cannot be
+    /// opened is said once, and the pane stays.
+    fn gone(&mut self, worktree: &Worktree) -> bool {
+        if !self.away || worktree.workdir().exists() {
+            return false;
+        }
+        match open_tree(&self.home) {
+            Ok(_) => true,
+            Err(e) => {
+                if !self.home_said {
+                    self.home_said = true;
+                    let home = self.home.clone();
+                    self.cannot_open(&home, &e);
+                }
+                false
+            }
+        }
     }
 
     /// Say that the worktree at `to` could not be opened, and why.

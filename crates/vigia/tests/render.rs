@@ -8273,24 +8273,31 @@ fn worktree_hover_underline() {
 fn worktree_alerts_fit() {
     // Each alert has a short form, drawn where the whole one does not fit.
     let view = a_list_of(3, 3, 0);
-    let (wide, narrow) = (
-        "could not open feat/checkout: not a git repository",
-        "can't open feat/checkout",
-    );
-    let mut chrome = pulsed("⣤⣶⣿⣤", true);
-    chrome.notice = Some(wide.to_owned());
-    chrome.notice_narrow = Some(narrow.to_owned());
-    chrome.voice = Some(vigia::Voice::Alert);
-    let footer = |width: u16| {
-        let backend = screen_on(Glyphs::Braille, width, 24, &view, &chrome);
-        row_text(&backend, 23)
-    };
-    let full = footer(110);
-    assert!(full.contains(wide), "the wide pane cut the alert: {full:?}");
-    let cut = footer(40);
-    eprintln!("40 columns: {cut:?}");
-    assert!(
-        cut.contains(narrow),
-        "the narrow pane lost the short form: {cut:?}"
-    );
+    for (wide, narrow) in [
+        (
+            "could not open feat/checkout: not a git repository",
+            "can't open feat/checkout",
+        ),
+        (
+            "feat/checkout was removed; back in main",
+            "feat/checkout gone; back in main",
+        ),
+    ] {
+        let mut chrome = pulsed("⣤⣶⣿⣤", true);
+        chrome.notice = Some(wide.to_owned());
+        chrome.notice_narrow = Some(narrow.to_owned());
+        chrome.voice = Some(vigia::Voice::Alert);
+        let footer = |width: u16| {
+            let backend = screen_on(Glyphs::Braille, width, 24, &view, &chrome);
+            row_text(&backend, 23)
+        };
+        let full = footer(110);
+        assert!(full.contains(wide), "the wide pane cut the alert: {full:?}");
+        let cut = footer(40);
+        eprintln!("40 columns: {cut:?}");
+        assert!(
+            cut.contains(narrow),
+            "the narrow pane lost the short form: {cut:?}"
+        );
+    }
 }
