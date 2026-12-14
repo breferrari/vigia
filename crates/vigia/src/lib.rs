@@ -2747,7 +2747,7 @@ impl Shell {
                 armed.draw(since, f.buffer_mut(), over);
             }
             // The menu's flipped cell, drawn after the overlay it sits on and
-            // clipped to the three columns the word takes.
+            // clipped to the columns the word takes.
             if let Some(armed) = menu_effect.as_mut()
                 && let Some(over) = render::menu_cell(area, &chrome, screen.files)
             {

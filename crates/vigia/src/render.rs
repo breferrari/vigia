@@ -3442,12 +3442,13 @@ fn spelled_age(when: i64, now: i64) -> String {
 #[must_use]
 pub fn menu_cell(area: Rect, chrome: &Chrome, files: usize) -> Option<Rect> {
     let menu = chrome.menu?;
-    let row = menu::rows(menu.caret.tab).get(menu.caret.at)?;
-    row.value(menu.settings)?;
+    let row = *menu::rows(menu.caret.tab).get(menu.caret.at)?;
+    let value = row.value(menu.settings)?;
     let footer = Footer::plan(area, chrome, files).height();
     let plan = menu_plan(area, footer, margins_of(area.width), menu)?;
     let window = menu.caret.window(plan.rows);
-    Some(plan.value_cell(menu.caret.at.checked_sub(window)?))
+    let offset = menu.caret.at.checked_sub(window)?;
+    Some(plan.drawn_value(offset, row, value.word, value.short).1)
 }
 
 /// How many rows the config menu's window has on this pane, and zero where it
@@ -3538,6 +3539,36 @@ impl MenuPlan {
         };
         sheet.overflow = self.overflow;
         sheet
+    }
+
+    /// The word a value row draws and the cells it takes. A wider value grows
+    /// left over the gap after its own label, and takes its short form where
+    /// the row has no room for it.
+    fn drawn_value(
+        &self,
+        offset: usize,
+        row: menu::Row,
+        word: &'static str,
+        short: Option<&'static str>,
+    ) -> (&'static str, Rect) {
+        let room = usize::from(self.area.width).saturating_sub(self.inset * 2 + VALUE_WIDTH);
+        let spare = room.saturating_sub(width_of(row.label()) + MENU_GAP);
+        let word = match short {
+            Some(short) if width_of(word) > VALUE_WIDTH + spare => short,
+            _ => word,
+        };
+        let cell = self.value_cell(offset);
+        let width = u16::try_from(width_of(word)).unwrap_or(0);
+        let end = cell.x + cell.width;
+        let x = end.saturating_sub(width);
+        (
+            word,
+            Rect {
+                x,
+                width: end - x,
+                ..cell
+            },
+        )
     }
 
     /// The value cell of the slot `offset` rows down the window.
@@ -4537,23 +4568,8 @@ impl Painter<'_> {
         } else {
             self.theme.removed
         };
-        // A wider value grows left over the gap after its own label, and drops
-        // its parenthesis where the row has no room for it.
-        let spare = room.saturating_sub(width_of(row.label()) + MENU_GAP);
-        let word = match short {
-            Some(short) if width_of(word) > VALUE_WIDTH + spare => short,
-            _ => word,
-        };
-        let width = width_of(word);
-        let cell = plan.value_cell(offset);
-        let end = cell.x + u16::try_from(VALUE_WIDTH).unwrap_or(0);
-        self.put(
-            end.saturating_sub(u16::try_from(width).unwrap_or(0)),
-            y,
-            word,
-            width,
-            ink,
-        );
+        let (word, cell) = plan.drawn_value(offset, row, word, short);
+        self.put(cell.x, y, word, usize::from(cell.width), ink);
     }
 
     fn positions(&mut self, plan: &PositionsPlan, list: &Positions, reading: Reading, now: i64) {
