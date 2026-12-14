@@ -998,7 +998,6 @@ fn follow(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf
 /// prompt.
 fn retitle(root: &Path, session: &str, title: Option<&str>) {
     if let Some(registry) = Registry::of_session(root, session)
-        && registry.get(session).is_some()
         && registry.title(session).as_deref() != title
     {
         let _ = registry.put_title(session, title);
