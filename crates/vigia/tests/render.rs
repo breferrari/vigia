@@ -7574,3 +7574,32 @@ fn glance_frame() {
     };
     insta::assert_snapshot!(screen(80, 16, &view, &chrome));
 }
+
+/// The sparkline cells of a row with no writes yet, with the theme field each
+/// cell's ink comes from, so the snapshot pins the track's style as well as its glyph.
+#[test]
+fn quiet_track_style() {
+    let theme = Theme::default();
+    let backend = screen(80, 6, &launched(), &chrome());
+    let buffer = backend.buffer();
+    let inks = [
+        ("spark_track", theme.spark_track.fg),
+        ("spark", theme.spark.fg),
+        ("spark_warm", theme.spark_warm.fg),
+        ("spark_hot", theme.spark_hot.fg),
+    ];
+    let slot = track_at(&backend, 1, &theme);
+    assert!(!slot.is_empty(), "the launch fixture drew no track to pin");
+    let (first, last) = (slot[0], slot[slot.len() - 1]);
+    let cells: Vec<String> = (first..=last)
+        .map(|x| {
+            let cell = &buffer[(x, 1)];
+            let ink = inks
+                .iter()
+                .find(|(_, fg)| *fg == cell.style().fg)
+                .map_or("other", |(name, _)| name);
+            format!("{} {ink}", cell.symbol())
+        })
+        .collect();
+    insta::assert_snapshot!(cells.join("\n"));
+}
