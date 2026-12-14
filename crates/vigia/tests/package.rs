@@ -3197,8 +3197,7 @@ fn release_attested() {
 #[allow(dead_code)]
 mod frames;
 
-/// Each picture draws a braille twin of a pinned scene, so a scene that changes
-/// on the default rung has a twin that changes with it.
+/// Each picture draws a braille twin, and the pinned scene it twins is still there.
 #[test]
 fn frame_twins_exist() {
     for frame in frames::FRAMES {
