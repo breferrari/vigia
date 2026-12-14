@@ -2678,28 +2678,15 @@ fn menu_columns(rows: &[MenuRow], room: usize) -> MenuColumns {
     let gap = WORKTREES_GAP;
     let [wide, tight] = WORKTREES_ACTIVITY;
     let sessions = rows.iter().any(|row| !row.sessions.is_empty());
-    if sessions && longest + gap + WORKTREES_AGENT + gap + wide <= room {
-        return MenuColumns {
-            name: longest,
-            agent: Some(longest + gap),
-            activity: longest + gap + WORKTREES_AGENT + gap,
-            narrow: false,
-        };
-    }
-    if longest + gap + wide <= room {
-        return MenuColumns {
-            name: longest,
-            agent: None,
-            activity: longest + gap,
-            narrow: false,
-        };
-    }
+    let agent = sessions && longest + gap + WORKTREES_AGENT + gap + wide <= room;
+    let narrow = longest + gap + wide > room;
     let name = longest.min(room.saturating_sub(gap + tight));
+    let agent = agent.then_some(name + gap);
     MenuColumns {
         name,
-        agent: None,
-        activity: name + gap,
-        narrow: true,
+        agent,
+        activity: agent.map_or(name, |agent| agent + WORKTREES_AGENT) + gap,
+        narrow,
     }
 }
 
@@ -2719,7 +2706,7 @@ fn menu_lines(rows: &[MenuRow], agent: bool) -> Vec<MenuLine> {
                 ));
             }
         }
-        if row.own() && at + 1 < rows.len() {
+        if row.own && at + 1 < rows.len() {
             lines.push(MenuLine::Blank);
         }
     }
@@ -2788,7 +2775,9 @@ fn worktrees_plan(
     let lines = menu_lines(&menu.rows, columns.agent.is_some());
     let fit = usize::from(body - WORKTREES_FRAME);
     let top = menu_top(&lines, menu.caret.at, fit);
-    let lines: Vec<MenuLine> = lines.into_iter().skip(top).take(fit).collect();
+    let mut lines = lines;
+    lines.truncate(top + fit);
+    lines.drain(..top);
     Some(WorktreesPlan {
         area: Rect {
             x: left,
@@ -3767,6 +3756,19 @@ fn spelled_age(when: i64, now: i64) -> String {
         }
     }
     format!("{since}s")
+}
+
+/// How long ago a write was: `now` or `4s` inside the pulse's span, then
+/// `22s ago`, `3m ago` or `2h ago`.
+fn age(since: std::time::Duration) -> String {
+    let secs = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
+    if since >= vigia_core::PULSE_SPAN {
+        format!("{} ago", spelled_age(0, secs))
+    } else if secs == 0 {
+        "now".to_owned()
+    } else {
+        format!("{secs}s")
+    }
 }
 
 /// The value cell of the row the caret is on, for its receipt to run over.
@@ -5316,79 +5318,60 @@ impl Painter<'_> {
     ) {
         let dim = self.theme.chrome_dim;
         let at = |offset: usize| x.saturating_add(u16::try_from(offset).unwrap_or(u16::MAX));
-        let room = |from: u16| usize::from(end.saturating_sub(from));
-        let agent = columns.agent.map(at);
-        match line {
-            MenuLine::Blank => {}
+        let agent = |painter: &mut Self, label: &str| {
+            if let Some(agent) = columns.agent.map(at) {
+                let room = usize::from(end.saturating_sub(agent));
+                painter.put_marked(agent, y, label, WORKTREES_AGENT.min(room), dim);
+            }
+        };
+        let row = match line {
+            MenuLine::Blank => return,
             MenuLine::Session(row, session) => {
-                if let (Some(agent), Some(label)) = (agent, menu.rows[row].sessions.get(session)) {
-                    self.put_marked(agent, y, label, WORKTREES_AGENT.min(room(agent)), dim);
-                }
+                return agent(self, &menu.rows[row].sessions[session]);
             }
-            MenuLine::More(_, more) => {
-                if let Some(agent) = agent {
-                    let label = format!("+{more} more");
-                    self.put_marked(agent, y, &label, WORKTREES_AGENT.min(room(agent)), dim);
-                }
-            }
-            MenuLine::Row(row) => {
-                let item = &menu.rows[row];
-                let on = row == menu.caret.at;
-                let live = item
-                    .activity
-                    .and_then(|activity| activity.last)
-                    .map(|last| menu.now.saturating_duration_since(last))
-                    .filter(|since| *since < worktrees::LIVE);
-                let style = if on {
-                    self.theme.path_current
-                } else if item.reason.is_some() || item.own() {
-                    dim
-                } else if live.is_some() {
-                    self.theme.path_live
-                } else {
-                    self.theme.path
-                };
-                if on {
-                    self.put(x.saturating_sub(2), y, "▸", 1, self.theme.path_current);
-                }
-                self.put_marked(x, y, &item.name, columns.name.min(room(x)), style);
-                if let (Some(agent), Some(label)) = (agent, item.sessions.first()) {
-                    self.put_marked(agent, y, label, WORKTREES_AGENT.min(room(agent)), dim);
-                }
-                self.worktree_activity(menu, item, at(columns.activity), y, (columns.narrow, end));
-            }
+            MenuLine::More(_, more) => return agent(self, &format!("+{more} more")),
+            MenuLine::Row(row) => row,
+        };
+        let item = &menu.rows[row];
+        let on = row == menu.caret.at;
+        let since = item
+            .activity
+            .and_then(|activity| activity.last)
+            .map(|last| menu.now.saturating_duration_since(last));
+        let live = since.is_some_and(|since| since < vigia_core::PULSE_SPAN);
+        let style = if on {
+            self.theme.path_current
+        } else if item.reason.is_some() || item.own {
+            dim
+        } else if live {
+            self.theme.path_live
+        } else {
+            self.theme.path
+        };
+        if on {
+            self.put(x.saturating_sub(2), y, "▸", 1, self.theme.path_current);
         }
-    }
-
-    /// A worktree's activity cell: here, its reason, its sparkline and age while
-    /// written, or how long ago it was.
-    fn worktree_activity(
-        &mut self,
-        menu: &WorktreeMenu,
-        item: &MenuRow,
-        x: u16,
-        y: u16,
-        (narrow, end): (bool, u16),
-    ) {
-        let dim = self.theme.chrome_dim;
         let room = usize::from(end.saturating_sub(x));
-        if item.own() {
-            self.put(x, y, worktrees::HERE[usize::from(narrow)], room, dim);
+        self.put_marked(x, y, &item.name, columns.name.min(room), style);
+        if let Some(label) = item.sessions.first() {
+            agent(self, label);
+        }
+        let x = at(columns.activity);
+        let room = usize::from(end.saturating_sub(x));
+        let word = if item.own {
+            fitting(&worktrees::HERE, room)
+        } else {
+            item.reason
+        };
+        if let Some(word) = word {
+            self.put(x, y, word, room, dim);
             return;
         }
-        if let Some(reason) = item.reason {
-            self.put(x, y, reason, room, dim);
-            return;
-        }
-        let Some(activity) = item.activity else {
+        let (Some(since), Some(activity)) = (since, item.activity) else {
             return;
         };
-        let Some(last) = activity.last else {
-            return;
-        };
-        let since = menu.now.saturating_duration_since(last);
-        let age = worktrees::age(since);
-        if since >= worktrees::LIVE {
+        let age = age(since);
+        if !live {
             self.put(x, y, &age, room, dim);
             return;
         }
@@ -5398,7 +5381,7 @@ impl Painter<'_> {
             .map(|&level| self.glyphs.pulse(level))
             .collect();
         let next = self.put(x, y, &cells, room, self.theme.spark_hot);
-        if !narrow {
+        if !columns.narrow {
             let room = usize::from(end.saturating_sub(next + 1));
             self.put(next + 1, y, &age, room, self.theme.path_live);
         }
@@ -7353,7 +7336,22 @@ mod menu_tests {
 
     use std::path::PathBuf;
 
-    use super::{MenuLine, MenuRow, menu_columns, menu_lines, menu_top};
+    use super::{MenuLine, MenuRow, age, menu_columns, menu_lines, menu_top};
+
+    #[test]
+    fn ages() {
+        let cases = [
+            (0, "now"),
+            (4, "4s"),
+            (16, "16s ago"),
+            (180, "3m ago"),
+            (7_200, "2h ago"),
+            (400 * 86_400, "1y ago"),
+        ];
+        for (secs, want) in cases {
+            assert_eq!(age(std::time::Duration::from_secs(secs)), want, "{secs}s");
+        }
+    }
 
     fn row(name: &str, sessions: usize, own: bool) -> MenuRow {
         MenuRow {
@@ -7365,6 +7363,7 @@ mod menu_tests {
                 cells: [0; 8],
                 last: None,
             }),
+            own,
         }
     }
 

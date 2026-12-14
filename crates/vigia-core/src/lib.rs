@@ -72,7 +72,7 @@ pub use notes::{
 };
 pub use others::{Activity, Coverage, Head, Other, Others, Reach};
 pub use picture::{Format, ImageSide, Picture, Source, Sources};
-pub use pulse::{PULSE_CELLS, ROW_CELLS};
+pub use pulse::{PULSE_CELLS, PULSE_SPAN, ROW_CELLS};
 pub use rename::{Candidate, PairKey, Rest, SideSizes, candidate_score, pair_score, pairs};
 pub use session::{Place, Registration, Registry, Whereabouts};
 pub use standing::{Reading, Standing};

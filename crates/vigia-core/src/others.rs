@@ -97,6 +97,8 @@ type Row = Arc<Mutex<Pulse<ROW_CELLS>>>;
 /// The repository's other worktrees and the pulse of what is written in them.
 pub struct Others {
     shared: Arc<Mutex<Shared>>,
+    /// The pane's own worktree, in the spelling [`Other::key`] uses.
+    own: PathBuf,
 }
 
 struct Shared {
@@ -177,7 +179,16 @@ impl Others {
             .name("vigia-others".to_owned())
             .spawn(armer);
         let _ = requests.send(Asked::Arm);
-        Self { shared }
+        Self {
+            shared,
+            own: canonical(workdir),
+        }
+    }
+
+    /// The pane's own worktree, spelled as [`Other::key`] spells the others.
+    #[must_use]
+    pub fn own_key(&self) -> &Path {
+        &self.own
     }
 
     /// The other worktrees, as last listed.

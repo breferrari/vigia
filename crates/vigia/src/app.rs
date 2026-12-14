@@ -260,10 +260,11 @@ pub struct App {
     /// Whether there is another worktree for the menu to list. Without one `W`
     /// opens nothing, and an open menu closes.
     listable: bool,
-    /// The worktree menu's rows by key, in the order drawn.
-    worktree_keys: Vec<std::path::PathBuf>,
-    /// The worktree the menu's cursor is on.
-    worktree_held: Option<std::path::PathBuf>,
+    /// The worktree menu's rows, and when their activity was read.
+    worktree_rows: (
+        std::sync::Arc<[crate::worktrees::MenuRow]>,
+        std::time::Instant,
+    ),
     /// The places it draws, walked by the shell because history is a repository
     /// question. Kept here so one frame's rows and the caret over them are one
     /// answer.
@@ -354,8 +355,7 @@ impl Default for App {
             positions: None,
             worktrees: None,
             listable: false,
-            worktree_keys: Vec::new(),
-            worktree_held: None,
+            worktree_rows: (std::sync::Arc::new([]), std::time::Instant::now()),
             positions_rows: 0,
             places: Places::default(),
             caret_owed: false,
@@ -764,8 +764,8 @@ impl App {
             }),
             worktrees: self.worktrees.map(|caret| crate::worktrees::WorktreeMenu {
                 caret,
-                rows: Vec::new(),
-                now: std::time::Instant::now(),
+                rows: std::sync::Arc::clone(&self.worktree_rows.0),
+                now: self.worktree_rows.1,
             }),
             frame: self.frames.percentile(0.99),
             memory: self.memory,
@@ -869,19 +869,20 @@ impl App {
         }
     }
 
-    /// The menu's rows by key, in order. The cursor stays on the worktree it
-    /// was on, wherever its row moved to.
-    pub fn set_worktree_keys(&mut self, keys: Vec<std::path::PathBuf>) {
+    /// The worktree menu's rows, with their activity read at `now`. The cursor
+    /// stays on the worktree it was on, wherever its row moved to.
+    pub fn set_worktree_rows(
+        &mut self,
+        rows: Vec<crate::worktrees::MenuRow>,
+        now: std::time::Instant,
+    ) {
         if let Some(caret) = self.worktrees.as_mut() {
-            let at = self
-                .worktree_held
-                .as_ref()
-                .and_then(|held| keys.iter().position(|key| key == held))
-                .unwrap_or_else(|| caret.at.min(keys.len().saturating_sub(1)));
-            caret.at = at;
-            self.worktree_held = keys.get(at).cloned();
+            let held = self.worktree_rows.0.get(caret.at).map(|row| &row.key);
+            caret.at = held
+                .and_then(|held| rows.iter().position(|row| &row.key == held))
+                .unwrap_or_else(|| caret.at.min(rows.len().saturating_sub(1)));
         }
-        self.worktree_keys = keys;
+        self.worktree_rows = (rows.into(), now);
     }
 
     /// Put every overlay away, since one is up at a time.
@@ -1359,13 +1360,11 @@ impl App {
                     None => Some(positions::Caret::default()),
                     Some(_) => None,
                 };
-                self.worktree_held = self.worktree_keys.first().cloned();
             }
             Action::ToggleWorktrees | Action::CloseWorktrees => self.worktrees = None,
             Action::WorktreesMove(rows) => {
                 if let Some(caret) = self.worktrees.as_mut() {
-                    caret.at = caret.stepped(rows, self.worktree_keys.len());
-                    self.worktree_held = self.worktree_keys.get(caret.at).cloned();
+                    caret.at = caret.stepped(rows, self.worktree_rows.0.len());
                 }
             }
             Action::PositionsMove(rows) => {

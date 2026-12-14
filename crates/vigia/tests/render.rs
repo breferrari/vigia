@@ -7890,7 +7890,7 @@ fn worktrees_frame(glyphs: Glyphs, width: u16) -> String {
     let mut chrome = pulsed("⣤⣶⣿⣤", true);
     chrome.worktrees = Some(vigia::WorktreeMenu {
         caret: Default::default(),
-        rows: Vec::new(),
+        rows: std::sync::Arc::new([]),
         now: std::time::Instant::now(),
     });
     let backend = screen_on(glyphs, width, 12, &view, &chrome);
@@ -7927,7 +7927,7 @@ fn notch_keeps_header() {
             let mut open = closed.clone();
             open.worktrees = Some(vigia::WorktreeMenu {
                 caret: Default::default(),
-                rows: Vec::new(),
+                rows: std::sync::Arc::new([]),
                 now: std::time::Instant::now(),
             });
             let before: Vec<char> = row_text(&screen(w, 12, &view, &closed), 0)
@@ -7963,6 +7963,7 @@ fn sample_menu(caret: usize) -> vigia::WorktreeMenu {
                 cells: [2, 4, 6, 4, 2, 2, 4, 2],
                 last: ago.map(|secs| now - Duration::from_secs(secs)),
             }),
+            own: false,
         };
     let mut rows = vec![MenuRow {
         key: PathBuf::from("/w/main"),
@@ -7970,6 +7971,7 @@ fn sample_menu(caret: usize) -> vigia::WorktreeMenu {
         reason: None,
         sessions: vec!["mind".to_owned()],
         activity: None,
+        own: true,
     }];
     rows.extend([
         other("docs/readme", &[], None, None),
@@ -7996,7 +7998,7 @@ fn sample_menu(caret: usize) -> vigia::WorktreeMenu {
     ]);
     vigia::WorktreeMenu {
         caret: vigia::positions::Caret { at: caret, top: 0 },
-        rows,
+        rows: rows.into(),
         now,
     }
 }

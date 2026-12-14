@@ -10,6 +10,8 @@ pub(crate) const PULSE_STEP: Duration = Duration::from_millis(700);
 pub const PULSE_CELLS: usize = 4;
 /// Cells one worktree's row keeps.
 pub const ROW_CELLS: usize = 8;
+/// How far back the header's pulse reaches.
+pub const PULSE_SPAN: Duration = Duration::from_secs(PULSE_BIN.as_secs() * PULSE_CELLS as u64);
 /// How long after a write the pulse draws hot.
 pub(crate) const PULSE_HOT: Duration = Duration::from_secs(12);
 /// The tallest a cell gets, in [`PULSE_RISE`] steps from flat.

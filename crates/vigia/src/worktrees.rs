@@ -2,24 +2,23 @@
 //! Its keys and presses take the history list's route.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::sync::Arc;
+use std::time::{Instant, SystemTime};
 
 use vigia_core::{Activity, Head, Other, Reach};
 
 /// A worktree whose folder is gone. Provisional.
-pub const MISSING: &str = "missing";
+const MISSING: &str = "missing";
 /// A worktree whose folder or `gitdir` cannot be read. Provisional.
-pub const UNREADABLE: &str = "unreadable";
+const UNREADABLE: &str = "unreadable";
 /// After the name of a worktree with no branch.
-pub const DETACHED: &str = "detached";
+const DETACHED: &str = "detached";
 /// After the name of a locked worktree that can be read. Provisional.
-pub const LOCKED: &str = "locked";
+const LOCKED: &str = "locked";
 /// The pane's own worktree, in the activity column.
 pub const HERE: [&str; 2] = ["you are here", "here"];
 /// Session lines a worktree shows before the rest fold into one. Provisional.
 pub const SESSION_LINES: usize = 3;
-/// How long a write keeps a row's sparkline drawn, the header pulse's span.
-pub const LIVE: Duration = Duration::from_secs(16);
 /// The short id's length, and the most it grows to stay unique.
 const SHORT_ID: (usize, usize) = (4, 8);
 
@@ -29,8 +28,8 @@ pub struct WorktreeMenu {
     /// Where the reader is inside it.
     pub caret: crate::positions::Caret,
     /// Its rows, the pane's own first.
-    pub rows: Vec<MenuRow>,
-    /// When the rows were read, which their ages count from.
+    pub rows: Arc<[MenuRow]>,
+    /// When the activity was read, which the ages count from.
     pub now: Instant,
 }
 
@@ -47,14 +46,8 @@ pub struct MenuRow {
     pub sessions: Vec<String>,
     /// Its writes since the pane started. `None` for the pane's own.
     pub activity: Option<Activity>,
-}
-
-impl MenuRow {
-    /// Whether this is the pane's own worktree.
-    #[must_use]
-    pub const fn own(&self) -> bool {
-        self.activity.is_none() && self.reason.is_none()
-    }
+    /// Whether it is the pane's own worktree.
+    pub own: bool,
 }
 
 /// One registered session, as the menu names it.
@@ -71,7 +64,7 @@ pub struct Session {
 /// The pane's own worktree.
 #[derive(Debug, Clone)]
 pub struct Own {
-    /// Its canonical folder.
+    /// Its folder, spelled as [`Other::key`] spells the others.
     pub key: PathBuf,
     /// Its folder.
     pub workdir: PathBuf,
@@ -93,6 +86,7 @@ pub fn menu_rows(
             reason: None,
             sessions: Vec::new(),
             activity: None,
+            own: true,
         },
         sessions(&own.workdir),
     )];
@@ -111,6 +105,7 @@ pub fn menu_rows(
                 reason,
                 sessions: Vec::new(),
                 activity: Some(*activity),
+                own: false,
             };
             let listed = if reason.is_none() {
                 sessions(&other.workdir)
@@ -183,27 +178,6 @@ fn name_of(workdir: &Path, head: &Head, locked: bool) -> String {
     }
 }
 
-/// How long ago a write was: `now` and `4s` while live, `22s ago`, `3m ago`,
-/// `2h ago` or `5d ago` after.
-#[must_use]
-pub fn age(since: Duration) -> String {
-    let secs = since.as_secs();
-    if since < LIVE {
-        return if secs == 0 {
-            "now".to_owned()
-        } else {
-            format!("{secs}s")
-        };
-    }
-    let (count, unit) = match secs {
-        0..60 => (secs, "s"),
-        60..3_600 => (secs / 60, "m"),
-        3_600..86_400 => (secs / 3_600, "h"),
-        _ => (secs / 86_400, "d"),
-    };
-    format!("{count}{unit} ago")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,23 +186,7 @@ mod tests {
         Session {
             id: id.to_owned(),
             title: title.map(str::to_owned),
-            written: SystemTime::UNIX_EPOCH + Duration::from_secs(at),
-        }
-    }
-
-    #[test]
-    fn ages() {
-        let cases = [
-            (0, "now"),
-            (4, "4s"),
-            (16, "16s ago"),
-            (59, "59s ago"),
-            (180, "3m ago"),
-            (7_200, "2h ago"),
-            (5 * 86_400, "5d ago"),
-        ];
-        for (secs, want) in cases {
-            assert_eq!(age(Duration::from_secs(secs)), want, "{secs}s");
+            written: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(at),
         }
     }
 
@@ -276,6 +234,6 @@ mod tests {
             rows[0].sessions,
             ["review pass", "session bbbb", "session cccc"]
         );
-        assert!(rows[0].own());
+        assert!(rows[0].own);
     }
 }
