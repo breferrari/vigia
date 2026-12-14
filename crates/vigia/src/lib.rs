@@ -551,6 +551,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         file: config::Watched::new(config.clone()),
         config_watch: None,
         others: None,
+        menu_rows: Vec::new(),
         pulse_due: std::cell::Cell::new(None),
         config_armed: false,
         untracked_said: None,
@@ -1418,6 +1419,8 @@ struct Shell {
     config_watch: Option<vigia_core::FileWatch>,
     /// The repository's other worktrees, watched once the tree's own watch is armed.
     others: Option<vigia_core::Others>,
+    /// The worktree menu's rows, read while it is open.
+    menu_rows: Vec<worktrees::MenuRow>,
     /// When the pulse drawn last changes with nothing written, so the wait lapses to a frame.
     pulse_due: std::cell::Cell<Option<Instant>>,
     /// Whether arming the watch was tried on a folder that exists, so a failure is
@@ -1601,6 +1604,9 @@ impl Shell {
             others.show(chrome.worktrees.is_some());
         }
         chrome.pulse = self.beat();
+        if let Some(menu) = chrome.worktrees.as_mut() {
+            menu.rows.clone_from(&self.menu_rows);
+        }
         chrome
     }
 
@@ -1608,6 +1614,36 @@ impl Shell {
     fn sync_others(&mut self) {
         let any = self.others.as_ref().is_some_and(vigia_core::Others::any);
         self.app.set_listable(any);
+        if self.app.worktrees_open() {
+            self.menu_rows = self.read_menu_rows();
+            let keys = self.menu_rows.iter().map(|row| row.key.clone()).collect();
+            self.app.set_worktree_keys(keys);
+        } else if !self.menu_rows.is_empty() {
+            self.menu_rows = Vec::new();
+        }
+    }
+
+    /// The menu's rows: every worktree, with its sessions and its activity.
+    fn read_menu_rows(&self) -> Vec<worktrees::MenuRow> {
+        let Some(others) = &self.others else {
+            return Vec::new();
+        };
+        let now = Instant::now();
+        let listed: Vec<_> = others
+            .list()
+            .into_iter()
+            .map(|other| {
+                let activity = others.activity(&other, now);
+                (other, activity)
+            })
+            .collect();
+        let workdir = PathBuf::from(&self.root);
+        let own = worktrees::Own {
+            key: workdir.canonicalize().unwrap_or_else(|_| workdir.clone()),
+            workdir,
+            branch: self.branch.clone(),
+        };
+        worktrees::menu_rows(&own, &listed, sessions_of)
     }
 
     /// The header's pulse, while the repository has another worktree.
@@ -2986,6 +3022,23 @@ type Pointer = (
 /// The sheet's page, and whether the config menu, the position list and the
 /// worktree menu are drawn.
 type Overlays = (Option<usize>, bool, bool, bool);
+
+/// The sessions registered in `tree`, with their titles.
+fn sessions_of(tree: &Path) -> Vec<worktrees::Session> {
+    let Some(Ok(registry)) = state::registry_for(tree, |key| std::env::var(key).ok()) else {
+        return Vec::new();
+    };
+    registry
+        .list()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|registration| worktrees::Session {
+            title: registry.title(&registration.session),
+            id: registration.session,
+            written: registration.written,
+        })
+        .collect()
+}
 
 /// Watch the repository's other worktrees, waking the loop when the pulse moves.
 fn watch_others(worktree: &Worktree, tx: &Sender<Wake>) -> vigia_core::Others {

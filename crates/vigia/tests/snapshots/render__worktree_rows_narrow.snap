@@ -1,0 +1,18 @@
+---
+source: crates/vigia/tests/render.rs
+assertion_line: 8007
+expression: "rows.join(\"\\n\")"
+---
+app ▴ · main · 3 changed        watching
+╭──────────────────────────────────────╮
+│   worktree                activity   │
+│                                      │
+│   main                    here       │
+│                                      │
+│   docs/readme                        │
+│ ▸ feat/checkout           ⣤⣶⣿⣶⣤⣤⣶⣤   │
+│   feat/payments-retry-›   ⣤⣶⣿⣶⣤⣤⣶⣤   │
+│   fix/invoice-pdf-foot›   22s ago    │
+│   old/spike (detached)    missing    │
+│   release/1.2 (locked)    3m ago     │
+╰ ↑↓ move · esc close ─────────────────╯

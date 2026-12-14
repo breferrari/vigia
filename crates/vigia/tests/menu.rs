@@ -1588,3 +1588,28 @@ fn worktrees_need_another() {
         );
     });
 }
+
+#[test]
+fn cursor_held() {
+    // The cursor stays on its worktree when the rows move under it.
+    use std::path::PathBuf;
+    let keys = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+    let mut pane = Pane::open("menu-cursor-held");
+    pane.with(|app, frame, _, _| {
+        app.set_listable(true);
+        app.set_worktree_keys(keys(&["main", "a", "b", "c"]));
+        apply(app, frame, area(), Action::ToggleWorktrees);
+        apply(app, frame, area(), Action::WorktreesMove(2));
+        let at = |app: &App| chrome(app).worktrees.expect("the menu is open").caret.at;
+        assert_eq!(at(app), 2, "two steps down is not `b`");
+
+        app.set_worktree_keys(keys(&["main", "0", "a", "b", "c"]));
+        assert_eq!(at(app), 3, "a row added above moved the cursor off `b`");
+
+        app.set_worktree_keys(keys(&["main", "a", "c"]));
+        assert_eq!(at(app), 2, "with `b` gone the cursor did not stay in place");
+
+        apply(app, frame, area(), Action::WorktreesMove(9));
+        assert_eq!(at(app), 2, "the cursor stepped past the last row");
+    });
+}

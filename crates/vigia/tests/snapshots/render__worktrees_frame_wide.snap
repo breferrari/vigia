@@ -1,10 +1,10 @@
 ---
 source: crates/vigia/tests/render.rs
-assertion_line: 7898
+assertion_line: 7905
 expression: "worktrees_frame(Glyphs::default(), 80)"
 ---
  ┌app ⣤⣶⣿⣤ ▴ ┐ main · current ▾ · 3 changed                           watching  
  │           └────────────────────────────────────────────────────────────────┐ 
-▸│   worktree   agent   activity                                              │ 
+▸│   worktree   activity                                                      │ 
  │                                                                            │ 
  └ ↑↓ move · esc close ───────────────────────────────────────────────────────┘

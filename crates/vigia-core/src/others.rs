@@ -74,6 +74,14 @@ pub struct Other {
     key: PathBuf,
 }
 
+impl Other {
+    /// `workdir`, canonical, with one spelling whether or not it is there.
+    #[must_use]
+    pub fn key(&self) -> &Path {
+        &self.key
+    }
+}
+
 /// How recently one worktree was written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Activity {
