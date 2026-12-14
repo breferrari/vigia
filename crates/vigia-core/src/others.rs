@@ -104,7 +104,9 @@ pub struct Others {
     own: PathBuf,
 }
 
-struct Shared {
+/// The watch on the listing. The arming thread owns it, so it is never changed
+/// under the lock a frame takes.
+struct Listing {
     /// The watch on the common dir, and on `worktrees` and its folders once they exist.
     list: Option<notify::RecommendedWatcher>,
     /// `worktrees` and its folders, which `list` watches.
@@ -112,6 +114,27 @@ struct Shared {
     /// The folders holding the worktrees, which `list` watches. Kept apart from
     /// `listed` because a relist replaces that without an arm.
     held: Vec<PathBuf>,
+}
+
+impl Listing {
+    /// Unwatch `old` and watch `wanted` without recursion, in one batch, and
+    /// return what is watched.
+    fn rewatch(&mut self, old: Vec<PathBuf>, mut wanted: Vec<PathBuf>) -> Vec<PathBuf> {
+        let Some(list) = self.list.as_mut() else {
+            return Vec::new();
+        };
+        let ops = old
+            .into_iter()
+            .map(notify::PathOp::unwatch)
+            .chain(wanted.iter().map(notify::PathOp::watch_non_recursive))
+            .collect();
+        let failed = change_paths(list, ops);
+        wanted.retain(|path| !failed.contains(path));
+        wanted
+    }
+}
+
+struct Shared {
     /// Every spelling of each listed worktree's folder. The folders holding
     /// them are watched, so a folder going or coming back is seen; a watch on
     /// the folder itself does not see it go on Windows.
@@ -145,9 +168,6 @@ impl Others {
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let beside = Arc::new(Mutex::new(Vec::new()));
         let shared = Arc::new(Mutex::new(Shared {
-            list: None,
-            listed: Vec::new(),
-            held: Vec::new(),
             beside: Arc::clone(&beside),
             others: Vec::new(),
             pulse: Pulse::new(Instant::now()),
@@ -158,8 +178,11 @@ impl Others {
             showing: false,
         }));
         let (requests, asked) = mpsc::channel::<Asked>();
-        let list = list_watch(common_dir, beside, requests.clone());
-        lock(&shared).list = list;
+        let mut listing = Listing {
+            list: list_watch(common_dir, beside, requests.clone()),
+            listed: Vec::new(),
+            held: Vec::new(),
+        };
         let armer = {
             let shared = Arc::clone(&shared);
             let workdir = workdir.to_path_buf();
@@ -169,13 +192,13 @@ impl Others {
                     // Requests that piled up while arming are one more.
                     let wanted = std::iter::once(first).chain(asked.try_iter()).max();
                     if wanted == Some(Asked::Relist) {
-                        watch_listing(&shared, &folder);
+                        watch_listing(&mut listing, &folder);
                     }
                     if wanted != Some(Asked::Arm) && refresh(&workdir, &shared, &*wake) {
                         continue;
                     }
-                    watch_listing(&shared, &folder);
-                    arm(&workdir, &session, &shared, &wake);
+                    watch_listing(&mut listing, &folder);
+                    arm(&workdir, &session, &shared, &mut listing, &wake);
                 }
             }
         };
@@ -325,6 +348,11 @@ fn lock<T>(mutex: &Mutex<T>) -> Held<'_, T> {
     Held(guard)
 }
 
+/// Apply one path, `None` when it failed.
+fn watch_one(watcher: &mut impl notify::Watcher, op: notify::PathOp) -> Option<()> {
+    change_paths(watcher, vec![op]).is_empty().then_some(())
+}
+
 /// Apply `ops` to `watcher` in one batch, going on past a path that fails, and
 /// return the paths that failed. Never under a lock: `FSEvents` restarts its
 /// stream for every batch, which takes milliseconds.
@@ -332,17 +360,23 @@ fn change_paths(watcher: &mut impl notify::Watcher, mut ops: Vec<notify::PathOp>
     if HOLDING.with(Cell::get) > 0 {
         UNDER_LOCK.fetch_add(1, Ordering::Relaxed);
     }
+    let watched = |op: &notify::PathOp| match op {
+        notify::PathOp::Watch(path, _) => Some(path.clone()),
+        _ => None,
+    };
     let mut failed = Vec::new();
     while !ops.is_empty() {
+        let wanted: Vec<PathBuf> = ops.iter().filter_map(watched).collect();
         let Err(error) = watcher.update_paths(ops) else {
             break;
         };
+        // No path to blame: the watcher did not start again, so none of it holds.
         let Some(origin) = error.origin else {
+            failed.extend(wanted);
             break;
         };
-        if let notify::PathOp::Watch(path, _) | notify::PathOp::Unwatch(path) = origin {
-            failed.push(path);
-        }
+        // An unwatch that failed leaves nothing to undo.
+        failed.extend(watched(&origin));
         ops = error.remaining;
     }
     failed
@@ -381,12 +415,10 @@ fn list_watch(
         }
     })
     .ok()?;
-    change_paths(
+    watch_one(
         &mut backend,
-        vec![notify::PathOp::watch_non_recursive(common_dir)],
-    )
-    .is_empty()
-    .then_some(())?;
+        notify::PathOp::watch_non_recursive(common_dir),
+    )?;
     Some(backend)
 }
 
@@ -420,7 +452,7 @@ fn refreshes(commons: &[PathBuf], folders: &[PathBuf], path: &Path) -> bool {
 
 /// Watch `worktrees` and each of its folders, again on every arm: inotify drops a
 /// watch with its folder, and git deletes an empty `worktrees`.
-fn watch_listing(shared: &Mutex<Shared>, folder: &Path) {
+fn watch_listing(listing: &mut Listing, folder: &Path) {
     let mut wanted = Vec::new();
     if folder.is_dir() {
         wanted.push(folder.to_path_buf());
@@ -433,34 +465,8 @@ fn watch_listing(shared: &Mutex<Shared>, folder: &Path) {
             );
         }
     }
-    // Changed outside the lock and put back: the arming thread alone uses it.
-    let (list, old) = {
-        let mut shared = lock(shared);
-        (shared.list.take(), std::mem::take(&mut shared.listed))
-    };
-    let Some(mut list) = list else {
-        return;
-    };
-    let failed = rewatch(&mut list, old, &wanted);
-    wanted.retain(|path| !failed.contains(path));
-    let mut shared = lock(shared);
-    shared.list = Some(list);
-    shared.listed = wanted;
-}
-
-/// Unwatch `old` and watch `wanted` without recursion, in one batch, and
-/// return what failed.
-fn rewatch(
-    list: &mut notify::RecommendedWatcher,
-    old: Vec<PathBuf>,
-    wanted: &[PathBuf],
-) -> Vec<PathBuf> {
-    let ops = old
-        .into_iter()
-        .map(notify::PathOp::unwatch)
-        .chain(wanted.iter().map(notify::PathOp::watch_non_recursive))
-        .collect();
-    change_paths(list, ops)
+    let old = std::mem::take(&mut listing.listed);
+    listing.listed = listing.rewatch(old, wanted);
 }
 
 /// One worktree the listing found, not the pane's own.
@@ -478,6 +484,7 @@ fn arm(
     workdir: &Path,
     session: &impl Fn(&Path) -> bool,
     shared: &Arc<Mutex<Shared>>,
+    listing: &mut Listing,
     wake: &Arc<dyn Fn() + Send + Sync>,
 ) {
     // Dropped first and outside the lock: a watcher's drop waits for its event
@@ -545,24 +552,14 @@ fn arm(
         });
     }
     others.sort_by(|a, b| a.key.cmp(&b.key));
-    // Changed outside the lock and put back, as in `watch_listing`.
-    let (list, old) = {
-        let mut shared = lock(shared);
-        (shared.list.take(), std::mem::take(&mut shared.held))
-    };
-    let mut held: Vec<PathBuf> = holders
+    let holders = holders
         .into_iter()
         .filter(|holder| holder.is_dir())
         .collect();
-    let list = list.map(|mut list| {
-        let failed = rewatch(&mut list, old, &held);
-        held.retain(|holder| !failed.contains(holder));
-        list
-    });
+    let old = std::mem::take(&mut listing.held);
+    listing.held = listing.rewatch(old, holders);
     {
         let mut shared = lock(shared);
-        shared.list = list;
-        shared.held = held;
         *lock(&shared.beside) = beside;
         shared.rows = kept;
         shared.watches = watches;
@@ -755,9 +752,7 @@ fn files_watch(
     };
     let config = notify::Config::default().with_follow_symlinks(false);
     let mut backend = notify::RecommendedWatcher::new(handler, config).ok()?;
-    change_paths(&mut backend, vec![notify::PathOp::watch_recursive(tree)])
-        .is_empty()
-        .then_some(())?;
+    watch_one(&mut backend, notify::PathOp::watch_recursive(tree))?;
     Some(backend)
 }
 
@@ -784,18 +779,10 @@ fn commits_watch(
         }
     })
     .ok()?;
-    change_paths(
-        &mut backend,
-        vec![notify::PathOp::watch_non_recursive(git_dir)],
-    )
-    .is_empty()
-    .then_some(())?;
+    watch_one(&mut backend, notify::PathOp::watch_non_recursive(git_dir))?;
     let logs = git_dir.join("logs");
     if logs.is_dir() {
-        let _ = change_paths(
-            &mut backend,
-            vec![notify::PathOp::watch_non_recursive(&logs)],
-        );
+        let _ = watch_one(&mut backend, notify::PathOp::watch_non_recursive(&logs));
     }
     Some(backend)
 }
