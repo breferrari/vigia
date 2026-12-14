@@ -1105,59 +1105,16 @@ fn the_default_base_is_ansi_so_a_file_starts_where_the_tool_does() {
 }
 
 #[test]
-fn an_unknown_key_is_refused_rather_than_ignored() {
-    // A silently dropped key is a theme that does nothing, and "it was discarded"
-    // is the one explanation a reader cannot arrive at by looking at their screen.
-    let err = theme::parse("base = dark\nadd = #ff0000\n").expect_err("refused");
-    assert_eq!(
-        err,
-        ThemeError::UnknownKey {
-            line: 2,
-            key: "add".to_owned()
-        }
-    );
-    assert!(err.to_string().contains("add"), "{err}");
-}
-
-#[test]
-fn a_bad_value_names_the_line_and_the_text() {
+fn broken_line_named() {
     // The line number is the whole point of these errors. A theme file is the one
     // input here a reader wrote by hand, and "something is wrong somewhere" is not
     // something they can act on.
     let cases: &[(&str, ThemeError)] = &[
         (
-            "added = #gg0000\n",
-            ThemeError::UnknownColour {
-                line: 1,
-                value: "#gg0000".to_owned(),
-            },
-        ),
-        (
-            "added = #ff00\n",
-            ThemeError::UnknownColour {
-                line: 1,
-                value: "#ff00".to_owned(),
-            },
-        ),
-        (
-            "\n\nadded = green blinking\n",
-            ThemeError::UnknownModifier {
-                line: 3,
-                value: "blinking".to_owned(),
-            },
-        ),
-        (
             "added\n",
             ThemeError::MissingSeparator {
                 line: 1,
                 text: "added".to_owned(),
-            },
-        ),
-        (
-            "base = solarized\n",
-            ThemeError::UnknownBase {
-                line: 1,
-                name: "solarized".to_owned(),
             },
         ),
         (
@@ -1168,15 +1125,10 @@ fn a_bad_value_names_the_line_and_the_text() {
         // which is a theme file that changes something invisibly rather than not
         // changing it, and that is the same failure as a silently dropped key.
         ("added =\n", ThemeError::MissingValue { line: 1 }),
-        // The case that made `words_of` positional. Read as a comment this parses
-        // clean and leaves `added` blank, which is worse than any error here.
-        (
-            "added = #ff00000\n",
-            ThemeError::UnknownColour {
-                line: 1,
-                value: "#ff00000".to_owned(),
-            },
-        ),
+        // Incomplete lines rather than words this version lacks.
+        ("base =\n", ThemeError::MissingValue { line: 1 }),
+        ("added = green on\n", ThemeError::MissingValue { line: 1 }),
+        ("added_row = on\n", ThemeError::MissingValue { line: 1 }),
     ];
 
     for (source, want) in cases {
@@ -1281,6 +1233,7 @@ fn a_second_base_is_refused_rather_than_silently_winning() {
 /// Every variant is named, so a new one fails to compile until it is listed here.
 /// Listing it does not add a sample to the list below; that has to be done by hand.
 #[test]
+#[allow(deprecated)]
 fn theme_error_spacing() {
     let errors = [
         ThemeError::UnknownKey {
@@ -1349,15 +1302,8 @@ fn base_takes_a_trailing_comment_like_every_other_key() {
     let theme = theme::parse("base = dark # the picture's palette\n").expect("parses");
     assert_eq!(theme, Theme::dark());
 
-    // And a base that really is unknown still says so, with the three names.
-    let err = theme::parse("base = solarized # nope\n").expect_err("refused");
-    assert_eq!(
-        err,
-        ThemeError::UnknownBase {
-            line: 1,
-            name: "solarized".to_owned()
-        }
-    );
+    // And a base this version lacks keeps the default, comment or not.
+    assert_eq!(theme::parse("base = solarized # nope\n"), Ok(Theme::ansi()));
 }
 
 #[test]
@@ -1401,9 +1347,11 @@ fn a_theme_reaches_the_renderer_resolved_whichever_source_it_came_from() {
 fn every_key_the_struct_has_is_a_key_a_file_can_set() {
     // True by construction, since one macro emits the struct and the key list from the
     // same declaration.
+    // Compared, not just parsed: the parser skips a key it does not set.
     for key in Theme::KEYS {
-        let source = format!("{key} = green\n");
-        theme::parse(&source).unwrap_or_else(|e| panic!("{key} is not settable: {e}"));
+        let source = format!("{key} = #123456 on #654321\n");
+        let set = theme::parse(&source).unwrap_or_else(|e| panic!("{key} is not settable: {e}"));
+        assert_ne!(set, Theme::ansi(), "{key} is listed and sets nothing");
     }
     assert!(
         Theme::KEYS.len() >= 30,
@@ -1503,7 +1451,7 @@ fn no_file_is_not_an_error_but_an_unreadable_one_is() {
     let broken = home_with(
         "broken",
         Some(
-            "added = #gg0000
+            "added
 ",
         ),
     );
@@ -2227,4 +2175,38 @@ fn chrome_readable() {
             );
         }
     }
+}
+
+#[test]
+fn unknown_theme_key_skipped() {
+    // A newer version's key: an older one has to start, not refuse.
+    let theme = theme::parse("base = dark\nworktree_pulse = cyan bold\nadded = #ff0000\n")
+        .expect("a newer version's key refused the theme");
+    let mut wanted = Theme::dark();
+    wanted.added = wanted.added.fg(Color::Rgb(0xff, 0, 0));
+    assert_eq!(theme, wanted, "the keys this version knows were not read");
+}
+
+#[test]
+fn unknown_theme_value() {
+    // A word this version cannot read leaves the key as the base has it.
+    for source in [
+        "base = dark\nadded = #gg0000\n",
+        "base = dark\nadded = green blinking\n",
+        "base = dark\nadded = green on mauve-ish\n",
+        "base = dark\nadded = #ff00\n",
+        // The case that made `words_of` positional: read as a comment, `added` is blank.
+        "base = dark\nadded = #ff00000\n",
+    ] {
+        assert_eq!(
+            theme::parse(source),
+            Ok(Theme::dark()),
+            "{source:?} did not keep the base's value"
+        );
+    }
+    // The base's value, not one an earlier line set.
+    assert_eq!(
+        theme::parse("base = dark\nadded = red\nadded = blinky\n"),
+        Ok(Theme::dark())
+    );
 }
