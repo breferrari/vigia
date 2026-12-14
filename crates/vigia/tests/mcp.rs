@@ -16,12 +16,15 @@ use std::time::{Duration, UNIX_EPOCH};
 use serde_json::{Value, json};
 use vigia::mcp::{
     Hooked, PROJECT_VAR, PROTOCOL_VERSIONS, Pending, RESOURCE_URI, SESSION_VAR, SOCKET_VAR, Server,
-    TOKEN_VAR, hook_payload, hooked, pending_line, pending_of, pending_with, register_with,
+    TOKEN_VAR, hook_payload, hooked, pending_line, pending_of, pending_with, register_with, sweep,
 };
 use vigia::{VERSION, state_root};
 use vigia_core::{Listing, Note, Registry, Side, Status, Store};
 
-use support::{Scratch, TempDir, budget, files_in, large_text, noise, note, numbered_lines};
+use support::{
+    Scratch, TempDir, budget, files_in, fresh_registration, large_text, noise, note,
+    numbered_lines, registration,
+};
 
 const PATH: &str = "src/watch.rs";
 const OTHER: &str = "src/other.rs";
@@ -2097,16 +2100,17 @@ impl Moves {
 
     /// Run the register hook for `event`, reported from `cwd`.
     fn register(&self, event: &str, session: &str, cwd: &Path) {
-        let payload =
-            json!({"session_id": session, "hook_event_name": event, "cwd": cwd}).to_string();
-        let _ = register_with(&payload, self.env());
+        let _ = register_with(&Self::payload(event, session, cwd, None), self.env());
     }
 
     /// Run the prompt hook from `cwd`, and return the line it puts up.
     fn prompt(&self, session: &str, cwd: &Path) -> Option<String> {
-        let payload =
-            json!({"session_id": session, "hook_event_name": "UserPromptSubmit", "cwd": cwd})
-                .to_string();
+        self.prompt_titled(session, cwd, None)
+    }
+
+    /// [`Moves::prompt`] for a session named `title`.
+    fn prompt_titled(&self, session: &str, cwd: &Path, title: Option<&str>) -> Option<String> {
+        let payload = Self::payload("UserPromptSubmit", session, cwd, title);
         // Claude Code documents the socket variables only for the hooks that
         // run before SessionStart, so a prompt hook here has neither.
         let project = self.main.root();
@@ -2215,7 +2219,7 @@ fn older_and_ended() {
     let state = state_of(moves.root.path());
     let older = Registry::open(&state, moves.main.root()).expect("registry");
     older
-        .put(&support::registration("s0", "old.sock"))
+        .put(&fresh_registration("s0", "old.sock"))
         .expect("put");
     assert_eq!(
         moves.reached(moves.main.root()),
@@ -2574,4 +2578,214 @@ fn server_announces_move() {
     );
     let (status, stderr, _) = client.finish();
     assert!(status.success(), "{status}: {stderr}");
+}
+
+impl Moves {
+    /// A hook payload for `session` from `cwd`, with its title when it has one.
+    fn payload(event: &str, session: &str, cwd: &Path, title: Option<&str>) -> String {
+        let mut payload = json!({"session_id": session, "hook_event_name": event, "cwd": cwd});
+        if let Some(title) = title {
+            payload["session_title"] = json!(title);
+        }
+        payload.to_string()
+    }
+
+    /// The title a pane in `workdir` would read for `session`.
+    fn title_in(&self, workdir: &Path, session: &str) -> Option<String> {
+        Registry::open(&state_of(self.root.path()), workdir)
+            .expect("registry")
+            .title(session)
+    }
+}
+
+/// The title the hooks carry is the one the registry keeps: written at the
+/// start, changed at the next prompt after a rename, gone when the payload has
+/// none, carried along by a move, and cleared with the session.
+#[test]
+fn title_follows_hooks() {
+    let moves = Moves::new("titles");
+    let main = moves.main.root();
+    let start = Moves::payload("SessionStart", "s1", main, Some("checkout flow"));
+    let _ = register_with(&start, moves.env());
+    assert_eq!(moves.title_in(main, "s1").as_deref(), Some("checkout flow"));
+
+    let prompt = |cwd: &Path, title| moves.prompt_titled("s1", cwd, title);
+    prompt(main, Some("payments"));
+    assert_eq!(
+        moves.title_in(main, "s1").as_deref(),
+        Some("payments"),
+        "a rename did not reach the registry at the next prompt"
+    );
+    prompt(main, None);
+    assert_eq!(moves.title_in(main, "s1"), None, "a cleared title stayed");
+
+    prompt(main, Some("payments"));
+    prompt(&moves.linked, Some("payments"));
+    assert_eq!(
+        moves.title_in(&moves.linked, "s1").as_deref(),
+        Some("payments"),
+        "the title did not move with the session"
+    );
+    assert_eq!(moves.title_in(main, "s1"), None, "the old worktree kept it");
+
+    let end = Moves::payload("SessionEnd", "s1", &moves.linked, None);
+    let _ = register_with(&end, moves.env());
+    assert_eq!(
+        moves.title_in(&moves.linked, "s1"),
+        None,
+        "ended, still named"
+    );
+}
+
+/// Claude Code sends no title to `CwdChanged`, so a directory change keeps the
+/// one the session has.
+#[test]
+fn cwd_change_keeps_title() {
+    let moves = Moves::new("titles-cwd");
+    let main = moves.main.root();
+    let start = Moves::payload("SessionStart", "s1", main, Some("payments"));
+    let _ = register_with(&start, moves.env());
+    let changed = Moves::payload("CwdChanged", "s1", &moves.linked, None);
+    let _ = register_with(&changed, moves.env());
+    assert_eq!(
+        moves.title_in(&moves.linked, "s1").as_deref(),
+        Some("payments"),
+        "a directory change dropped the title"
+    );
+}
+
+/// A prompt from a session that never registered writes no title: a reader
+/// without the register hook gets no files.
+#[test]
+fn title_needs_registration() {
+    let moves = Moves::new("titles-unregistered");
+    let main = moves.main.root();
+    moves.prompt_titled("s1", main, Some("payments"));
+    assert_eq!(
+        moves.title_in(main, "s1"),
+        None,
+        "an unregistered session got a title"
+    );
+}
+
+/// What one sweep did: the sessions left listed, how often each socket was
+/// probed, and how often it waited.
+fn swept(
+    answers: &[(&str, &[std::io::ErrorKind])],
+    young: &[&str],
+) -> (Vec<String>, Vec<(String, usize)>, usize) {
+    let scratch = Scratch::new("sweep");
+    let root = TempDir::new("sweep-state");
+    let registry = Registry::open(root.path(), scratch.root()).expect("registry");
+    for (session, _) in answers {
+        let socket = format!("{session}.sock");
+        let written = if young.contains(session) {
+            fresh_registration(session, &socket)
+        } else {
+            registration(session, &socket)
+        };
+        registry.put(&written).expect("put");
+    }
+    let probes = std::cell::RefCell::new(std::collections::HashMap::<String, usize>::new());
+    let mut waits = 0;
+    sweep(
+        &registry,
+        "own",
+        |socket| {
+            let session = socket.trim_end_matches(".sock");
+            let mut probes = probes.borrow_mut();
+            let n = probes.entry(session.to_owned()).or_default();
+            *n += 1;
+            let kinds = answers
+                .iter()
+                .find(|(s, _)| *s == session)
+                .expect("known")
+                .1;
+            match kinds.get(*n - 1) {
+                Some(kind) => Err(std::io::Error::from(*kind)),
+                None => Ok(()),
+            }
+        },
+        || waits += 1,
+    );
+    let mut left: Vec<String> = registry
+        .list()
+        .expect("list")
+        .into_iter()
+        .map(|r| r.session)
+        .collect();
+    left.sort();
+    let mut probed: Vec<(String, usize)> = probes.into_inner().into_iter().collect();
+    probed.sort();
+    (left, probed, waits)
+}
+
+/// The sweep removes a registration past the floor whose socket is gone, or
+/// refuses twice across the wait. Busy, timed out, young and its own stay.
+#[test]
+fn sweep_rules() {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound, ResourceBusy, TimedOut};
+    let (left, _, waits) = swept(
+        &[
+            ("own", &[NotFound, NotFound]),
+            ("gone", &[NotFound]),
+            ("young", &[NotFound, NotFound]),
+            ("dead", &[ConnectionRefused, ConnectionRefused]),
+            ("slow", &[ConnectionRefused]),
+            ("busy", &[ResourceBusy, ResourceBusy]),
+            ("late", &[TimedOut, TimedOut]),
+        ],
+        &["young"],
+    );
+    assert_eq!(left, ["busy", "late", "own", "slow", "young"]);
+    assert_eq!(waits, 1, "the refused ones share one wait");
+}
+
+/// A sweep with nothing past the floor probes nothing and waits for nothing,
+/// and one with only gone sockets does not wait.
+#[test]
+fn sweep_cost() {
+    use std::io::ErrorKind::NotFound;
+    let (left, probed, waits) = swept(&[("young", &[NotFound])], &["young"]);
+    assert_eq!((left.len(), probed.len(), waits), (1, 0, 0), "{probed:?}");
+    let (left, probed, waits) = swept(&[("gone", &[NotFound])], &[]);
+    assert!(left.is_empty(), "the gone socket stayed");
+    assert_eq!((probed, waits), (vec![("gone".to_owned(), 1)], 0));
+}
+
+/// A killed session leaves its socket file behind, and a connect to it is
+/// refused. The next session start in that worktree removes it.
+#[cfg(unix)]
+#[test]
+fn sweep_dead_socket() {
+    let moves = Moves::new("sweep-dead");
+    let main = moves.main.root();
+    let socket = moves.root.path().join("dead.sock");
+    drop(std::os::unix::net::UnixListener::bind(&socket).expect("bind"));
+    let registry = Registry::open(&state_of(moves.root.path()), main).expect("registry");
+    registry
+        .put(&registration("dead-0001", socket.to_str().expect("UTF-8")))
+        .expect("put");
+    moves.register("SessionStart", "s1", main);
+    assert_eq!(moves.reached(main), ["s1"], "the dead session stayed");
+}
+
+/// A live session whose registration was removed gets it back at its next
+/// prompt, from the socket variables the prompt hook sees.
+#[test]
+fn prompt_reregisters() {
+    let moves = Moves::new("reregister");
+    let main = moves.main.root();
+    moves.register("SessionStart", "s1", main);
+    let registry = Registry::open(&state_of(moves.root.path()), main).expect("registry");
+    registry.put_title("s1", Some("payments")).expect("title");
+    registry.remove("s1").expect("remove");
+    let payload = Moves::payload("UserPromptSubmit", "s1", main, Some("payments"));
+    pending_with(&payload, moves.env());
+    assert_eq!(
+        moves.reached(main),
+        ["s1"],
+        "the prompt did not register it again"
+    );
+    assert_eq!(registry.title("s1").as_deref(), Some("payments"));
 }

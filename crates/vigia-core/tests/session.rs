@@ -286,3 +286,89 @@ fn place_key_checked() {
         "a well-formed place was not read"
     );
 }
+
+/// A session's name is kept apart from its registration, and a registration
+/// file stays in the format a pane started before names existed reads.
+#[test]
+fn title_beside_registration() {
+    let (_scratch, _root, registry) = registry("session-title");
+    let session = "e4bf7fd6-1414-48d5-a559-a78958b6cbb3";
+    let written = registration(session, "/tmp/cc-msg.sock");
+    registry.put(&written).expect("put");
+    assert_eq!(registry.title(session), None, "a title from nowhere");
+
+    registry
+        .put_title(session, Some("checkout flow"))
+        .expect("title");
+    assert_eq!(registry.title(session).as_deref(), Some("checkout flow"));
+    assert_eq!(
+        registry.list().expect("list"),
+        vec![written.clone()],
+        "a title file changed what the registry lists"
+    );
+    let file = registry.dir().join(format!("{session}.session"));
+    let text = fs::read_to_string(file).expect("registration");
+    assert!(
+        text.starts_with("vigia session 1\n"),
+        "the registration left the format older panes read: {text:?}"
+    );
+
+    registry
+        .put_title(session, Some("payments"))
+        .expect("rename");
+    assert_eq!(registry.title(session).as_deref(), Some("payments"));
+    registry.put_title(session, None).expect("unname");
+    assert_eq!(
+        registry.title(session),
+        None,
+        "an unnamed session kept a name"
+    );
+
+    registry
+        .put_title(session, Some("payments"))
+        .expect("title");
+    registry.remove(session).expect("remove");
+    assert_eq!(
+        registry.title(session),
+        None,
+        "a removed session kept its name"
+    );
+    let left = files_in(registry.dir());
+    assert!(left.is_empty(), "removing left files behind: {left:?}");
+}
+
+/// Pruning forgets the registration whose socket was gone and its title. It
+/// keeps the session's place, which its notes server follows, and keeps a
+/// registration the session wrote again since.
+#[test]
+fn prune_forgets_session() {
+    let (scratch, root, registry) = registry("session-prune");
+    let whereabouts = vigia_core::Whereabouts::open(root.path());
+    let session = "e4bf7fd6-1414-48d5-a559-a78958b6cbb3";
+    let gone = registration(session, "/tmp/cc-msg.sock");
+    registry.put(&gone).expect("put");
+    registry
+        .put_title(session, Some("payments"))
+        .expect("title");
+    whereabouts
+        .set(session, scratch.root(), ".")
+        .expect("place");
+
+    let again = registration(session, "/tmp/cc-msg-resumed.sock");
+    registry.put(&again).expect("resume");
+    registry.prune(&gone).expect("prune");
+    assert_eq!(
+        registry.list().expect("list"),
+        vec![again.clone()],
+        "a prune removed the registration written after it"
+    );
+    assert!(
+        registry.title(session).is_some(),
+        "the resumed session lost its title"
+    );
+
+    registry.prune(&again).expect("prune");
+    assert!(registry.list().expect("list").is_empty(), "still listed");
+    assert_eq!(registry.title(session), None, "the title outlived it");
+    assert!(whereabouts.get(session).is_some(), "the place was cleared");
+}

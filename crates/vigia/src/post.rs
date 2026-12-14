@@ -195,6 +195,16 @@ pub fn names_a_pipe(socket: &str) -> bool {
         && segments.next().is_some_and(|name| !name.is_empty())
 }
 
+/// Open `socket` and close it again, writing nothing, to learn whether a
+/// session is there. The peer closes a connection that sends no line.
+///
+/// # Errors
+///
+/// As the connect a post makes.
+pub fn probe(socket: &str) -> io::Result<()> {
+    connect(socket).map(drop)
+}
+
 /// A unix domain socket, which is what every platform but Windows binds.
 #[cfg(unix)]
 fn connect(socket: &str) -> io::Result<impl Write> {
