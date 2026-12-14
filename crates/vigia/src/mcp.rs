@@ -969,37 +969,38 @@ fn forget(
 }
 
 /// Move a session the register hook placed to the worktree its prompt now comes
-/// from, and say where it is, or `None` for a session never placed. A prompt
-/// from where it already is costs one small read.
+/// from, bring its title up to date, and say where it is, or `None` for a
+/// session never placed. A prompt from where it already is costs two small
+/// reads.
 fn follow(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let session = hook.get("session_id").and_then(Value::as_str)?;
     let cwd = hook_cwd(hook)?;
     let root = state::state_root(cfg!(windows), env)?;
+    let title = hook_title(hook);
     let placed = Whereabouts::open(&root).get(session)?;
     if placed.cwd == cwd {
-        retitle(&root, session, hook_title(hook));
+        retitle(&Registry::of_place(&root, &placed), session, title);
         return Some(placed.workdir);
     }
     // The registration moves as it was written: the socket variables are
     // documented only for the hooks before SessionStart.
-    if let Some(registration) = Registry::of_session(&root, session)?.get(session)
+    let registry = Registry::of_place(&root, &placed);
+    if let Some(registration) = registry.get(session)
         && let Some(workdir) = hook_worktree(hook, env, &root)
         // A failed move retries on the next prompt.
-        && place(&root, &registration, hook_title(hook), &workdir, cwd).is_ok()
+        && place(&root, &registration, title, &workdir, cwd).is_ok()
     {
         return Some(workdir);
     }
-    retitle(&root, session, hook_title(hook));
+    retitle(&registry, session, title);
     Some(placed.workdir)
 }
 
 /// Bring a registered session's title up to what its prompt says. No hook runs
 /// on a rename, so this is where one shows. A failed write retries on the next
 /// prompt.
-fn retitle(root: &Path, session: &str, title: Option<&str>) {
-    if let Some(registry) = Registry::of_session(root, session)
-        && registry.title(session).as_deref() != title
-    {
+fn retitle(registry: &Registry, session: &str, title: Option<&str>) {
+    if registry.title(session).as_deref() != title {
         let _ = registry.put_title(session, title);
     }
 }
@@ -1042,10 +1043,17 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
             let Some(workdir) = hook_worktree(&hook, &env, &root) else {
                 return ExitCode::SUCCESS;
             };
+            // Only `SessionStart` of the events this runs on carries the title,
+            // so a payload without one on any other keeps what the session has.
+            let starting =
+                hook.get("hook_event_name").and_then(Value::as_str) == Some("SessionStart");
+            let kept = Registry::of_session(&root, &registration.session)
+                .filter(|_| !starting)
+                .and_then(|registry| registry.title(&registration.session));
             place(
                 &root,
                 registration,
-                hook_title(&hook),
+                hook_title(&hook).or(kept.as_deref()),
                 &workdir,
                 hook_cwd(&hook).unwrap_or_default(),
             )

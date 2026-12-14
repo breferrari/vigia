@@ -98,8 +98,13 @@ impl Registry {
     /// it placed it anywhere.
     #[must_use]
     pub fn of_session(root: &Path, session: &str) -> Option<Self> {
-        let place = Whereabouts::open(root).get(session)?;
-        Some(Self::keyed(root, place.key))
+        Some(Self::of_place(root, &Whereabouts::open(root).get(session)?))
+    }
+
+    /// The registry of the worktree `place` names, under the state `root`.
+    #[must_use]
+    pub fn of_place(root: &Path, place: &Place) -> Self {
+        Self::keyed(root, place.key.clone())
     }
 
     /// Where the files are, whether or not it exists yet.
@@ -116,18 +121,14 @@ impl Registry {
     /// cannot be created; the file cannot be written or moved into place, in
     /// which case the temporary is removed on the way out.
     pub fn put(&self, registration: &Registration) -> Result<()> {
-        let done = self.path_of(&registration.session)?;
-        fs::create_dir_all(&self.dir).map_err(|source| Error::session(&self.dir, source))?;
-        let tmp = self.dir.join(temp_name(&registration.session));
-        write_private(&tmp, &encode(registration))
-            .map_err(|source| Error::session(&tmp, source))?;
-        rename_into_place(&tmp, &done).map_err(|source| Error::session(&done, source))
+        let done = self.path_of(&registration.session, SESSION_EXT)?;
+        write_into(&self.dir, &done, &encode(registration))
     }
 
     /// The registration `session` has here, if it has one this version reads.
     #[must_use]
     pub fn get(&self, session: &str) -> Option<Registration> {
-        let bytes = fs::read(self.path_of(session).ok()?).ok()?;
+        let bytes = fs::read(self.path_of(session, SESSION_EXT).ok()?).ok()?;
         decode(&bytes).filter(|it| it.session == session)
     }
 
@@ -139,8 +140,8 @@ impl Registry {
     /// The session is not one the registry names files after, or the file exists
     /// and cannot be removed.
     pub fn remove(&self, session: &str) -> Result<()> {
-        remove_if_present(&self.path_of(session)?)?;
-        remove_if_present(&self.title_path(session)?)
+        remove_if_present(&self.path_of(session, SESSION_EXT)?)?;
+        remove_if_present(&self.path_of(session, TITLE_EXT)?)
     }
 
     /// Forget `session` as its own `SessionEnd` would: its registration, its
@@ -173,23 +174,20 @@ impl Registry {
     /// The session is not one the registry names files after, or the file
     /// cannot be written, moved into place or removed.
     pub fn put_title(&self, session: &str, title: Option<&str>) -> Result<()> {
-        let done = self.title_path(session)?;
+        let done = self.path_of(session, TITLE_EXT)?;
         let Some(title) = title.filter(|title| !title.is_empty()) else {
             return remove_if_present(&done);
         };
         let mut text = String::new();
         let _ = writeln!(text, "{TITLE_LINE}");
         block(&mut text, "title", title);
-        fs::create_dir_all(&self.dir).map_err(|source| Error::session(&self.dir, source))?;
-        let tmp = self.dir.join(temp_name(&format!("{session}.{TITLE_EXT}")));
-        write_private(&tmp, &text).map_err(|source| Error::session(&tmp, source))?;
-        rename_into_place(&tmp, &done).map_err(|source| Error::session(&done, source))
+        write_into(&self.dir, &done, &text)
     }
 
     /// The name `session` has here, if it has one this version reads.
     #[must_use]
     pub fn title(&self, session: &str) -> Option<String> {
-        let bytes = fs::read(self.title_path(session).ok()?).ok()?;
+        let bytes = fs::read(self.path_of(session, TITLE_EXT).ok()?).ok()?;
         let mut cursor = Cursor::over(&bytes);
         if cursor.line().ok()? != TITLE_LINE {
             return None;
@@ -264,14 +262,9 @@ impl Registry {
         Ok(found)
     }
 
-    fn path_of(&self, session: &str) -> Result<PathBuf> {
+    fn path_of(&self, session: &str, ext: &str) -> Result<PathBuf> {
         checked_id(&self.dir, session)?;
-        Ok(self.dir.join(format!("{session}.{SESSION_EXT}")))
-    }
-
-    fn title_path(&self, session: &str) -> Result<PathBuf> {
-        checked_id(&self.dir, session)?;
-        Ok(self.dir.join(format!("{session}.{TITLE_EXT}")))
+        Ok(self.dir.join(format!("{session}.{ext}")))
     }
 }
 
@@ -351,11 +344,7 @@ impl Whereabouts {
         let _ = writeln!(text, "key: {key}");
         block(&mut text, "workdir", path);
         block(&mut text, "cwd", cwd);
-        fs::create_dir_all(&self.dir).map_err(|source| Error::session(&self.dir, source))?;
-        let tmp = self.dir.join(temp_name(session));
-        let done = self.dir.join(session);
-        write_private(&tmp, &text).map_err(|source| Error::session(&tmp, source))?;
-        rename_into_place(&tmp, &done).map_err(|source| Error::session(&done, source))
+        write_into(&self.dir, &self.dir.join(session), &text)
     }
 
     /// Forget where `session` was. One never placed is not an error.
@@ -381,6 +370,16 @@ fn checked_id(dir: &Path, session: &str) -> Result<()> {
         format!("{session:?} is not a session id"),
     );
     Err(Error::session(dir, why))
+}
+
+/// Write `text` to `done` in `dir` through a private temporary moved into
+/// place, so a reader sees the old file or the new one and never part of one.
+fn write_into(dir: &Path, done: &Path, text: &str) -> Result<()> {
+    fs::create_dir_all(dir).map_err(|source| Error::session(dir, source))?;
+    let stem = done.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = dir.join(temp_name(&stem));
+    write_private(&tmp, text).map_err(|source| Error::session(&tmp, source))?;
+    rename_into_place(&tmp, done).map_err(|source| Error::session(done, source))
 }
 
 /// Remove the file at `path`. One already gone is not an error.

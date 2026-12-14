@@ -580,6 +580,14 @@ pub fn registration(session: &str, socket: &str) -> Registration {
     }
 }
 
+/// [`registration`] written just now, so a missing socket does not prune it.
+pub fn fresh_registration(session: &str, socket: &str) -> Registration {
+    Registration {
+        written: SystemTime::now(),
+        ..registration(session, socket)
+    }
+}
+
 /// The names in `dir`, sorted, and none when it does not exist yet.
 pub fn files_in(dir: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else {

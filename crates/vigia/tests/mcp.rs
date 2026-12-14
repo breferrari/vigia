@@ -2097,16 +2097,17 @@ impl Moves {
 
     /// Run the register hook for `event`, reported from `cwd`.
     fn register(&self, event: &str, session: &str, cwd: &Path) {
-        let payload =
-            json!({"session_id": session, "hook_event_name": event, "cwd": cwd}).to_string();
-        let _ = register_with(&payload, self.env());
+        let _ = register_with(&Self::payload(event, session, cwd, None), self.env());
     }
 
     /// Run the prompt hook from `cwd`, and return the line it puts up.
     fn prompt(&self, session: &str, cwd: &Path) -> Option<String> {
-        let payload =
-            json!({"session_id": session, "hook_event_name": "UserPromptSubmit", "cwd": cwd})
-                .to_string();
+        self.prompt_titled(session, cwd, None)
+    }
+
+    /// [`Moves::prompt`] for a session named `title`.
+    fn prompt_titled(&self, session: &str, cwd: &Path, title: Option<&str>) -> Option<String> {
+        let payload = Self::payload("UserPromptSubmit", session, cwd, title);
         // Claude Code documents the socket variables only for the hooks that
         // run before SessionStart, so a prompt hook here has neither.
         let project = self.main.root();
@@ -2578,7 +2579,7 @@ fn server_announces_move() {
 
 impl Moves {
     /// A hook payload for `session` from `cwd`, with its title when it has one.
-    fn titled(event: &str, session: &str, cwd: &Path, title: Option<&str>) -> String {
+    fn payload(event: &str, session: &str, cwd: &Path, title: Option<&str>) -> String {
         let mut payload = json!({"session_id": session, "hook_event_name": event, "cwd": cwd});
         if let Some(title) = title {
             payload["session_title"] = json!(title);
@@ -2601,18 +2602,11 @@ impl Moves {
 fn title_follows_hooks() {
     let moves = Moves::new("titles");
     let main = moves.main.root();
-    let start = Moves::titled("SessionStart", "s1", main, Some("checkout flow"));
+    let start = Moves::payload("SessionStart", "s1", main, Some("checkout flow"));
     let _ = register_with(&start, moves.env());
     assert_eq!(moves.title_in(main, "s1").as_deref(), Some("checkout flow"));
 
-    let m = &moves;
-    let prompt = |cwd: &Path, title: Option<&str>| {
-        let payload = Moves::titled("UserPromptSubmit", "s1", cwd, title);
-        pending_with(&payload, move |key: &str| match key {
-            SOCKET_VAR | TOKEN_VAR => None,
-            _ => m.env_from(m.main.root())(key),
-        })
-    };
+    let prompt = |cwd: &Path, title| moves.prompt_titled("s1", cwd, title);
     prompt(main, Some("payments"));
     assert_eq!(
         moves.title_in(main, "s1").as_deref(),
@@ -2631,12 +2625,29 @@ fn title_follows_hooks() {
     );
     assert_eq!(moves.title_in(main, "s1"), None, "the old worktree kept it");
 
-    let end = Moves::titled("SessionEnd", "s1", &moves.linked, None);
+    let end = Moves::payload("SessionEnd", "s1", &moves.linked, None);
     let _ = register_with(&end, moves.env());
     assert_eq!(
         moves.title_in(&moves.linked, "s1"),
         None,
         "ended, still named"
+    );
+}
+
+/// Claude Code sends no title to `CwdChanged`, so a directory change keeps the
+/// one the session has.
+#[test]
+fn cwd_change_keeps_title() {
+    let moves = Moves::new("titles-cwd");
+    let main = moves.main.root();
+    let start = Moves::payload("SessionStart", "s1", main, Some("payments"));
+    let _ = register_with(&start, moves.env());
+    let changed = Moves::payload("CwdChanged", "s1", &moves.linked, None);
+    let _ = register_with(&changed, moves.env());
+    assert_eq!(
+        moves.title_in(&moves.linked, "s1").as_deref(),
+        Some("payments"),
+        "a directory change dropped the title"
     );
 }
 
@@ -2646,12 +2657,7 @@ fn title_follows_hooks() {
 fn title_needs_registration() {
     let moves = Moves::new("titles-unregistered");
     let main = moves.main.root();
-    let m = &moves;
-    let payload = Moves::titled("UserPromptSubmit", "s1", main, Some("payments"));
-    pending_with(&payload, move |key: &str| match key {
-        SOCKET_VAR | TOKEN_VAR => None,
-        _ => m.env_from(m.main.root())(key),
-    });
+    moves.prompt_titled("s1", main, Some("payments"));
     assert_eq!(
         moves.title_in(main, "s1"),
         None,

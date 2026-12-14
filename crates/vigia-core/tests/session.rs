@@ -341,9 +341,7 @@ fn title_beside_registration() {
 /// registration, its name and the place that lists it here.
 #[test]
 fn prune_forgets_session() {
-    let scratch = Scratch::new("session-prune");
-    let root = TempDir::new("state");
-    let registry = Registry::open(root.path(), scratch.root()).expect("open");
+    let (scratch, root, registry) = registry("session-prune");
     let whereabouts = vigia_core::Whereabouts::open(root.path());
     let session = "e4bf7fd6-1414-48d5-a559-a78958b6cbb3";
     registry

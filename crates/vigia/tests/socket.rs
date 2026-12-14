@@ -15,13 +15,13 @@ use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::sync::{Mutex, PoisonError, mpsc};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 use vigia::post::{
     IN_FLIGHT_MAX, Posted, content, context_for, names_a_pipe, permit, post, post_each, spawn, word,
 };
 use vigia_core::{Note, Registration, Registry, Side, Store};
 
-use support::{Scratch, TempDir, linked_file, note, registration};
+use support::{Scratch, TempDir, fresh_registration, linked_file, note, registration};
 
 const PATH: &str = "src/watch.rs";
 
@@ -224,12 +224,10 @@ fn a_dead_socket_costs_one_failed_connect_and_the_note_stays_in_the_store() {
     let root = TempDir::new("state");
     let registry = Registry::open(root.path(), scratch.root()).expect("registry");
     let store = Store::open(root.path(), scratch.root()).expect("store");
-    // Written just now, so inside the floor a missing socket is pruned after.
-    let fresh = Registration {
-        written: SystemTime::now(),
-        ..registration("aaaa-1111", "gone.sock")
-    };
-    registry.put(&fresh).expect("put");
+    // A young registration is never pruned.
+    registry
+        .put(&fresh_registration("aaaa-1111", "gone.sock"))
+        .expect("put");
 
     let note = anchored("n1", "still worth saying");
     store.put(&note).expect("the store took it");
@@ -244,8 +242,6 @@ fn a_dead_socket_costs_one_failed_connect_and_the_note_stays_in_the_store() {
         vec![note],
         "the note is the reader's and survives the socket"
     );
-    // A session registers before its socket can be relied on, so a young
-    // registration is never pruned.
     assert_eq!(registry.list().expect("still registered").len(), 1);
 }
 
@@ -670,13 +666,10 @@ fn a_post_takes_its_slot_before_spawning_and_gives_it_back_when_it_ends() {
     // across a directory read that finds nothing.
     let (_empty_scratch, _empty_root, empty) = registry("socket-spawn-none", &[]);
     let (_scratch, _root, registry) = registry("socket-spawn", &[]);
-    // Written just now, so its missing socket stays inside the prune floor and
-    // every round below fails on it.
-    let fresh = Registration {
-        written: SystemTime::now(),
-        ..registration("aaaa-1111", "gone.sock")
-    };
-    registry.put(&fresh).expect("put");
+    // Young enough not to be pruned, so every round below fails on it.
+    registry
+        .put(&fresh_registration("aaaa-1111", "gone.sock"))
+        .expect("put");
     let (tx, rx) = mpsc::channel();
 
     assert!(all_slots_back(), "another test left a slot out");
