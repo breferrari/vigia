@@ -238,7 +238,7 @@ fn with_rules(failed: String, named: &[vigia_core::UnreadableRule], past_cap: bo
 }
 
 /// The alert for a rule file the search stopped before finding.
-const RULES_PAST_CAP: &str = "an ignore or attributes file could not be read, in a tree too large to search: git status names it";
+const RULES_PAST_CAP: &str = "unreadable ignore file: run git status";
 
 /// The alert for folders a walk could not read that the search did not name.
 fn more_alert(more: usize) -> String {
@@ -3927,7 +3927,7 @@ mod tests {
         );
         assert_eq!(
             super::with_rules("walk failed".to_owned(), &[], true),
-            format!("walk failed\n{}", super::RULES_PAST_CAP)
+            "walk failed\nunreadable ignore file: run git status"
         );
         assert_eq!(
             super::with_rules("walk failed".to_owned(), &[], false),
