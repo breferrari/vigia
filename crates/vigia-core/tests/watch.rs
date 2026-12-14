@@ -119,6 +119,7 @@ fn closed_secret(name: &str) -> Option<(Scratch, Restore)> {
 
 /// Write `rela` from another thread, and whether a tick named it, with the
 /// ticks that did not.
+#[cfg(unix)]
 fn write_ticks(
     watcher: &mut Watcher<'_>,
     scratch: &Scratch,
