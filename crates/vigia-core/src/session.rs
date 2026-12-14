@@ -144,20 +144,15 @@ impl Registry {
         remove_if_present(&self.path_of(session, TITLE_EXT)?)
     }
 
-    /// Forget `session` as its own `SessionEnd` would: its registration, its
-    /// title, and its place when that names this worktree.
+    /// Forget `gone` and its title, unless the session has registered again
+    /// since. The session's place stays: its notes server follows it.
     ///
     /// # Errors
     ///
-    /// As [`Registry::remove`] and [`Whereabouts::clear`].
-    pub fn prune(&self, session: &str) -> Result<()> {
-        self.remove(session)?;
-        if self
-            .whereabouts
-            .get(session)
-            .is_some_and(|place| place.key == self.key)
-        {
-            self.whereabouts.clear(session)?;
+    /// As [`Registry::remove`].
+    pub fn prune(&self, gone: &Registration) -> Result<()> {
+        if self.get(&gone.session).as_ref() == Some(gone) {
+            self.remove(&gone.session)?;
         }
         Ok(())
     }

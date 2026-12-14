@@ -276,7 +276,7 @@ pub fn post_each(
             Ok(()) => sent = true,
             Err(e) if e.kind() == io::ErrorKind::NotFound && aged(registration) => {
                 // A failed prune costs one more failed connect next time.
-                let _ = registry.prune(&registration.session);
+                let _ = registry.prune(registration);
             }
             Err(_) => {}
         }

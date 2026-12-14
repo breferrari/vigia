@@ -337,16 +337,16 @@ fn title_beside_registration() {
     assert!(left.is_empty(), "removing left files behind: {left:?}");
 }
 
-/// Pruning forgets a session the way its own `SessionEnd` would: the
-/// registration, its name and the place that lists it here.
+/// Pruning forgets the registration whose socket was gone and its title. It
+/// keeps the session's place, which its notes server follows, and keeps a
+/// registration the session wrote again since.
 #[test]
 fn prune_forgets_session() {
     let (scratch, root, registry) = registry("session-prune");
     let whereabouts = vigia_core::Whereabouts::open(root.path());
     let session = "e4bf7fd6-1414-48d5-a559-a78958b6cbb3";
-    registry
-        .put(&registration(session, "/tmp/cc-msg.sock"))
-        .expect("put");
+    let gone = registration(session, "/tmp/cc-msg.sock");
+    registry.put(&gone).expect("put");
     registry
         .put_title(session, Some("payments"))
         .expect("title");
@@ -354,8 +354,21 @@ fn prune_forgets_session() {
         .set(session, scratch.root(), ".")
         .expect("place");
 
-    registry.prune(session).expect("prune");
+    let again = registration(session, "/tmp/cc-msg-resumed.sock");
+    registry.put(&again).expect("resume");
+    registry.prune(&gone).expect("prune");
+    assert_eq!(
+        registry.list().expect("list"),
+        vec![again.clone()],
+        "a prune removed the registration written after it"
+    );
+    assert!(
+        registry.title(session).is_some(),
+        "the resumed session lost its title"
+    );
+
+    registry.prune(&again).expect("prune");
     assert!(registry.list().expect("list").is_empty(), "still listed");
-    assert_eq!(registry.title(session), None, "the name outlived it");
-    assert_eq!(whereabouts.get(session), None, "the place outlived it");
+    assert_eq!(registry.title(session), None, "the title outlived it");
+    assert!(whereabouts.get(session).is_some(), "the place was cleared");
 }
