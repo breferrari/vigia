@@ -814,7 +814,7 @@ const RULES_EVERY: Duration = Duration::from_millis(100);
 
 /// `info/exclude` in the common dir, and the file `core.excludesFile` names or,
 /// unset, the default gix falls back to.
-fn rule_files_of(repo: &gix::Repository) -> [Option<PathBuf>; 2] {
+pub(crate) fn rule_files_of(repo: &gix::Repository) -> [Option<PathBuf>; 2] {
     let excludes_file = repo
         .config_snapshot()
         .trusted_path("core.excludesFile")

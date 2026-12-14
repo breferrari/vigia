@@ -183,6 +183,9 @@ fn unreadable_alert(name: &str) -> String {
     format!("'{name}' could not be read: permission denied")
 }
 
+/// The alert for a rule file the search stopped before finding.
+const RULES_PAST_CAP: &str = "an ignore or attributes file could not be read, in a tree too large to search: git status names it";
+
 /// The alert for folders a walk could not read that the search did not name.
 fn more_alert(more: usize) -> String {
     if more == 1 {
@@ -482,6 +485,8 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         config_armed: false,
         untracked_said: None,
         unreadable_said: Vec::new(),
+        rules_said: Vec::new(),
+        past_cap_said: false,
         more_said: 0,
         config_stale: false,
         hider: None,
@@ -1327,8 +1332,12 @@ struct Shell {
     config_stale: bool,
     /// Why untracked files were last left out, as last said.
     untracked_said: Option<std::sync::Arc<str>>,
-    /// What was last said to be unreadable: folders with their slash, then files.
+    /// The folders last said to be left out because they could not be entered.
     unreadable_said: Vec<String>,
+    /// The ignore and attribute files last said to be unreadable.
+    rules_said: Vec<String>,
+    /// Whether [`RULES_PAST_CAP`] was the last thing said of them.
+    past_cap_said: bool,
     /// How many unnamed unreadable folders the last alert counted.
     more_said: usize,
     /// What tells the tree's watch the `hide` pattern changed, once it is armed.
@@ -2549,17 +2558,26 @@ impl Shell {
             }
             self.untracked_said = lost;
         }
-        let unreadable: Vec<String> = worktree
-            .unreadable()
-            .iter()
-            .map(|folder| format!("{folder}/"))
-            .chain(worktree.unreadable_rules().iter().cloned())
-            .collect();
-        if unreadable != self.unreadable_said {
+        if *worktree.unreadable() != *self.unreadable_said {
+            let unreadable = worktree.unreadable().to_vec();
             let said = std::mem::replace(&mut self.unreadable_said, unreadable.clone());
-            for name in unreadable.iter().filter(|n| !said.contains(n)) {
-                self.say(unreadable_alert(name), Voice::Alert, now);
+            for folder in unreadable.iter().filter(|f| !said.contains(f)) {
+                self.say(unreadable_alert(&format!("{folder}/")), Voice::Alert, now);
             }
+        }
+        if *worktree.unreadable_rules() != *self.rules_said {
+            let rules = worktree.unreadable_rules().to_vec();
+            let said = std::mem::replace(&mut self.rules_said, rules.clone());
+            for file in rules.iter().filter(|f| !said.contains(f)) {
+                self.say(unreadable_alert(file), Voice::Alert, now);
+            }
+        }
+        let past_cap = worktree.rules_past_cap();
+        if past_cap != self.past_cap_said {
+            if past_cap {
+                self.say(RULES_PAST_CAP.to_owned(), Voice::Alert, now);
+            }
+            self.past_cap_said = past_cap;
         }
         let more = worktree.unreadable_more();
         if more != self.more_said {

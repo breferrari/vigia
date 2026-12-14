@@ -1,5 +1,6 @@
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use gix::bstr::{BString, ByteSlice};
@@ -80,6 +81,8 @@ pub struct Worktree {
     /// Folders holding tracked files that the last walk left out because they
     /// could not be entered.
     unreadable: RefCell<LeftOut>,
+    /// The rule files a refused walk could not read; `None` until searched.
+    rule_files: RefCell<Option<RuleFiles>>,
     /// Folders the last walk could not list, counted by gix and named here.
     unlisted: RefCell<Unlisted>,
     /// How many folders the last walk could not list, as gix counts them.
@@ -283,6 +286,7 @@ impl Worktree {
             untracked_retry: Cell::new(false),
             renames_lost: Cell::new(false),
             unreadable: RefCell::default(),
+            rule_files: RefCell::default(),
             unlisted: RefCell::default(),
             read_dir_errors: Cell::new(0),
             listing_searches: Cell::new(0),
@@ -616,9 +620,6 @@ impl Worktree {
             }
             return walked;
         }
-        // Found once, until an entry moves: a walk that fails for an unreadable
-        // attributes file fails every time, and the search reads the whole tree.
-        let mut known_rules = if retry { None } else { kept.rules.clone() };
         drop(kept);
         let mut left_out = LeftOut::default();
         let mut folders = false;
@@ -634,11 +635,7 @@ impl Worktree {
                     left_out.folders = self.unenterable();
                     found |= !left_out.folders.is_empty();
                     if !found {
-                        left_out.rules = Some(
-                            known_rules
-                                .take()
-                                .unwrap_or_else(|| self.unreadable_rule_files()),
-                        );
+                        self.find_rule_files();
                     }
                 }
                 if !found && walk != Walk::Renames {
@@ -653,19 +650,15 @@ impl Worktree {
             self.renames_lost
                 .set(changes.is_ok() && walk == Walk::Sorted);
         }
+        // A whole walk read every rule file it needed.
+        if changes.is_ok() && lost.is_none() {
+            self.rule_files.borrow_mut().take();
+        }
         *self.untracked_lost.borrow_mut() = lost;
         *self.unreadable.borrow_mut() = if changes.is_ok() {
-            LeftOut {
-                rules: left_out.rules,
-                ..LeftOut::new(left_out.folders)
-            }
+            LeftOut::new(left_out.folders)
         } else {
-            // Kept through a failure that never asked, so a later walk of the
-            // same frame does not search again.
-            LeftOut {
-                rules: left_out.rules.or(known_rules),
-                ..LeftOut::default()
-            }
+            LeftOut::default()
         };
         if changes.is_ok() {
             self.note_unlisted(retry, true);
@@ -737,33 +730,52 @@ impl Worktree {
         }
     }
 
-    /// The outermost folders the walk would enter that cannot be listed: a
-    /// depth-first `read_dir` from the root, past ignored folders, nested
-    /// repositories and `skip`, stopping at `count` found or the cap. Also how
-    /// many of `skip` cannot be listed, since gix counts those too, and
-    /// whether the cap stopped it.
+    /// The outermost folders the walk would enter that cannot be listed,
+    /// stopping at `count` found or the cap. Also how many of `skip` cannot be
+    /// listed, since gix counts those too, and whether the cap stopped it.
     fn unlistable(&self, count: u32, skip: &[BString]) -> (Vec<String>, usize, bool) {
         self.listing_searches.update(|n| n + 1);
         let repo = self.repo();
         let Ok(mut excludes) = crate::watch::excludes_of(&repo) else {
             return (Vec::new(), 0, false);
         };
+        let mut found = Vec::new();
+        let mut skipped = 0;
+        let capped = self.each_folder(&repo, Some(&mut excludes), skip, |met| {
+            match met {
+                Met::Refused(folder) => found.push(folder.to_str_lossy().into_owned()),
+                Met::Skipped => skipped += 1,
+                Met::Listed(_) => {}
+            }
+            if found.len() + skipped >= count as usize {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        found.sort_unstable();
+        (found, skipped, capped)
+    }
+
+    /// A depth-first `read_dir` from the root, in git's name order, past
+    /// folders `excludes` ignores, nested repositories and `skip`, until `visit`
+    /// breaks or [`LISTING_SEARCH`] folders are read. Whether the cap stopped it.
+    fn each_folder(
+        &self,
+        repo: &gix::Repository,
+        mut excludes: Option<&mut gix::worktree::Stack>,
+        skip: &[BString],
+        mut visit: impl FnMut(Met<'_>) -> ControlFlow<()>,
+    ) -> bool {
         let precompose = repo
             .filesystem_options()
             .is_ok_and(|fs| fs.precompose_unicode);
         let cap = self.listing_cap.get();
-        let mut found = Vec::new();
-        let mut skipped = 0;
-        let mut capped = false;
         let mut stack = vec![BString::default()];
         let mut read = 0;
         while let Some(folder) = stack.pop() {
-            if found.len() + skipped >= count as usize {
-                break;
-            }
             if read >= cap {
-                capped = true;
-                break;
+                return true;
             }
             read += 1;
             let Ok(rela) = gix::path::from_byte_slice(&folder) else {
@@ -772,7 +784,9 @@ impl Worktree {
             let entries: Vec<_> = match std::fs::read_dir(self.workdir.join(rela)) {
                 Ok(entries) => entries.flatten().collect(),
                 Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                    found.push(folder.to_str_lossy().into_owned());
+                    if visit(Met::Refused(folder.as_bstr())).is_break() {
+                        return false;
+                    }
                     continue;
                 }
                 Err(_) => continue,
@@ -780,6 +794,9 @@ impl Worktree {
             // A nested repository is its own walk's, not this one's.
             if !folder.is_empty() && entries.iter().any(|entry| entry.file_name() == ".git") {
                 continue;
+            }
+            if visit(Met::Listed(folder.as_bstr())).is_break() {
+                return false;
             }
             let mut children = Vec::new();
             for entry in entries {
@@ -804,124 +821,103 @@ impl Worktree {
                     child.push(b'/');
                 }
                 child.extend_from_slice(&name);
-                let ignored = excludes
-                    .at_entry(
-                        child.as_bstr(),
-                        Some(gix::index::entry::Mode::DIR),
-                        &repo.objects,
-                    )
-                    .is_ok_and(|platform| platform.is_excluded());
+                let ignored = excludes.as_deref_mut().is_some_and(|excludes| {
+                    excludes
+                        .at_entry(
+                            child.as_bstr(),
+                            Some(gix::index::entry::Mode::DIR),
+                            &repo.objects,
+                        )
+                        .is_ok_and(|platform| platform.is_excluded())
+                });
                 if ignored {
                     continue;
                 }
                 if !skip.contains(&child) {
                     children.push(child);
-                } else if std::fs::read_dir(entry.path()).is_err() {
-                    skipped += 1;
+                } else if std::fs::read_dir(entry.path()).is_err() && visit(Met::Skipped).is_break()
+                {
+                    return false;
                 }
             }
             // Popped in name order, as git walks.
             children.sort_unstable_by(|a, b| b.cmp(a));
             stack.extend(children);
         }
-        found.sort_unstable();
-        (found, skipped, capped)
+        false
+    }
+
+    /// Search for the rule files a refused walk could not read, unless the
+    /// last search still holds: it named files and each is still refused. An
+    /// agent's writes never change that answer, and the search can read the
+    /// whole tree, so moved entries do not ask for it again.
+    fn find_rule_files(&self) {
+        let holds = self.rule_files.borrow().as_ref().is_some_and(|kept| {
+            kept.named
+                .iter()
+                .all(|name| denied_open(&self.workdir.join(name)))
+        });
+        if !holds {
+            *self.rule_files.borrow_mut() = Some(self.unreadable_rule_files());
+        }
     }
 
     /// The ignore and attribute files that cannot be read, which end a walk in
     /// `gix` where git warns and reads on. The folders the index names come
-    /// first; only when none of those holds one is the whole tree read, by a
-    /// depth-first `read_dir` past nested repositories, stopping at
-    /// [`LISTING_SEARCH`] folders.
-    fn unreadable_rule_files(&self) -> Vec<String> {
+    /// first; only when none of those holds one is the rest of the tree read.
+    fn unreadable_rule_files(&self) -> RuleFiles {
         self.listing_searches.update(|n| n + 1);
         let repo = self.repo();
-        let mut found = Vec::new();
-        for rule in ["info/exclude", "info/attributes"] {
-            let path = repo.git_dir().join(rule);
-            if denied_open(&path) {
-                let shown = path.strip_prefix(&self.workdir).unwrap_or(&path);
-                found.push(shown.to_string_lossy().into_owned());
-            }
-        }
-        if let Ok(index) = repo.index_or_empty() {
-            let mut folders = std::collections::BTreeSet::from([BString::default()]);
-            for entry in index.entries() {
-                let path = entry.path(&index);
-                for at in path.find_iter(b"/") {
-                    folders.insert(path[..at].into());
-                }
-                if folders.len() > UNENTERABLE_SEARCH {
-                    break;
-                }
-            }
-            for folder in folders {
-                let Ok(rela) = gix::path::from_byte_slice(&folder) else {
-                    continue;
-                };
-                found.extend(self.rule_files_in(rela));
-            }
-        }
-        if !found.is_empty() {
-            found.sort_unstable();
-            return found;
-        }
-        // Only the folder whose file cannot be read fails its lookup, so the
-        // rest of the ignored folders are still passed by.
-        let mut excludes = crate::watch::excludes_of(&repo).ok();
-        let mut stack = vec![std::path::PathBuf::new()];
-        let mut read = 0;
-        while let Some(folder) = stack.pop() {
-            if read >= self.listing_cap.get() {
-                break;
-            }
-            read += 1;
-            let Ok(entries) = std::fs::read_dir(self.workdir.join(&folder)) else {
-                continue;
-            };
-            let entries: Vec<_> = entries.flatten().collect();
-            if !folder.as_os_str().is_empty() && entries.iter().any(|e| e.file_name() == ".git") {
-                continue;
-            }
-            found.extend(self.rule_files_in(&folder));
-            for entry in entries {
-                if !entry.file_type().is_ok_and(|kind| kind.is_dir())
-                    || (folder.as_os_str().is_empty() && entry.file_name() == ".git")
-                {
-                    continue;
-                }
-                let child = folder.join(entry.file_name());
-                let rela: BString = child
+        let [exclude, excludes_file] = crate::watch::rule_files_of(&repo);
+        let mut named: Vec<String> = [exclude, excludes_file, Some(self.filter_sources[1].clone())]
+            .into_iter()
+            .flatten()
+            .filter(|path| denied_open(path))
+            .map(|path| {
+                path.strip_prefix(&self.workdir)
+                    .unwrap_or(&path)
                     .to_string_lossy()
-                    .replace(std::path::MAIN_SEPARATOR, "/")
-                    .into();
-                let ignored = excludes.as_mut().is_some_and(|excludes| {
-                    excludes
-                        .at_entry(
-                            rela.as_bstr(),
-                            Some(gix::index::entry::Mode::DIR),
-                            &repo.objects,
-                        )
-                        .is_ok_and(|platform| platform.is_excluded())
-                });
-                if !ignored {
-                    stack.push(child);
-                }
+                    .into_owned()
+            })
+            .collect();
+        if let Ok(index) = repo.index_or_empty()
+            && let Some(folders) = index_folders(&index)
+        {
+            for folder in std::iter::once("".as_bytes().as_bstr()).chain(folders.into_keys()) {
+                named.extend(self.rule_files_in(folder));
             }
         }
-        found.sort_unstable();
-        found
+        let mut capped = false;
+        if named.is_empty() {
+            // Only the folder whose own file cannot be read fails its lookup.
+            let mut excludes = crate::watch::excludes_of(&repo).ok();
+            capped = self.each_folder(&repo, excludes.as_mut(), &[], |met| {
+                if let Met::Listed(folder) = met {
+                    named.extend(self.rule_files_in(folder));
+                }
+                ControlFlow::Continue(())
+            });
+        }
+        named.sort_unstable();
+        RuleFiles { named, capped }
     }
 
     /// `folder`'s ignore and attribute files that cannot be read, as git shows
     /// them.
-    fn rule_files_in(&self, folder: &std::path::Path) -> impl Iterator<Item = String> {
+    fn rule_files_in<'a>(
+        &'a self,
+        folder: &'a gix::bstr::BStr,
+    ) -> impl Iterator<Item = String> + 'a {
         [".gitattributes", ".gitignore"]
             .into_iter()
-            .filter(move |rule| denied_open(&self.workdir.join(folder).join(rule)))
-            .map(move |rule| {
-                let shown = folder.join(rule).to_string_lossy().into_owned();
-                shown.replace(std::path::MAIN_SEPARATOR, "/")
+            .filter_map(move |rule| {
+                let mut shown = BString::from(folder);
+                if !shown.is_empty() {
+                    shown.push(b'/');
+                }
+                shown.extend_from_slice(rule.as_bytes());
+                let path = gix::path::from_byte_slice(&shown).ok()?;
+                denied_open(&self.workdir.join(path)).then(|| shown.to_str_lossy().into_owned())
             })
     }
 
@@ -933,24 +929,9 @@ impl Worktree {
         let Ok(index) = repo.index_or_empty() else {
             return Vec::new();
         };
-        // Sorted as bytes, so a folder comes before every folder inside it.
-        let mut folders = std::collections::BTreeMap::<&gix::bstr::BStr, &gix::bstr::BStr>::new();
-        for entry in index.entries() {
-            let path = entry.path(&index);
-            for at in path.find_iter(b"/") {
-                // The folder's own child, so a folder deeper down that cannot be
-                // entered is not taken for this one.
-                let child = path[at + 1..]
-                    .find_byte(b'/')
-                    .map_or(path.len(), |n| at + 1 + n);
-                folders
-                    .entry(path[..at].as_bstr())
-                    .or_insert(path[..child].as_bstr());
-                if folders.len() > UNENTERABLE_SEARCH {
-                    return Vec::new();
-                }
-            }
-        }
+        let Some(folders) = index_folders(&index) else {
+            return Vec::new();
+        };
         let mut found: Vec<BString> = Vec::new();
         for (folder, inside) in folders {
             let under = |outer: &BString| {
@@ -992,9 +973,19 @@ impl Worktree {
     /// names them in its warning.
     #[must_use]
     pub fn unreadable_rules(&self) -> Ref<'_, [String]> {
-        Ref::map(self.unreadable.borrow(), |left_out| {
-            left_out.rules.as_deref().unwrap_or_default()
+        Ref::map(self.rule_files.borrow(), |kept| {
+            kept.as_ref().map_or(&[][..], |kept| kept.named.as_slice())
         })
+    }
+
+    /// Whether the last failed walk could not read a rule file that the search
+    /// stopped at its cap before finding.
+    #[must_use]
+    pub fn rules_past_cap(&self) -> bool {
+        self.rule_files
+            .borrow()
+            .as_ref()
+            .is_some_and(|kept| kept.capped && kept.named.is_empty())
     }
 
     /// Let the next walk try untracked files again, after an entry moved or had
@@ -2890,8 +2881,6 @@ fn fall_back<T>(
 struct LeftOut {
     folders: Vec<BString>,
     names: Vec<String>,
-    /// Ignore and attribute files that cannot be read; `None` until searched.
-    rules: Option<Vec<String>>,
 }
 
 impl LeftOut {
@@ -2900,11 +2889,7 @@ impl LeftOut {
             .iter()
             .map(|f| f.to_str_lossy().into_owned())
             .collect();
-        Self {
-            folders,
-            names,
-            rules: None,
-        }
+        Self { folders, names }
     }
 
     fn is_empty(&self) -> bool {
@@ -2941,6 +2926,48 @@ const LISTING_SEARCH: usize = 100_000;
 
 /// Folders the index names past which [`Worktree::unenterable`] stops looking.
 const UNENTERABLE_SEARCH: usize = 100_000;
+
+/// Each folder the index names, sorted as bytes so a folder comes before every
+/// folder inside it, with the folder's own child on the way to an entry.
+/// `None` past [`UNENTERABLE_SEARCH`] folders.
+fn index_folders(
+    index: &gix::index::State,
+) -> Option<std::collections::BTreeMap<&gix::bstr::BStr, &gix::bstr::BStr>> {
+    let mut folders = std::collections::BTreeMap::new();
+    for entry in index.entries() {
+        let path = entry.path(index);
+        for at in path.find_iter(b"/") {
+            let child = path[at + 1..]
+                .find_byte(b'/')
+                .map_or(path.len(), |n| at + 1 + n);
+            folders
+                .entry(path[..at].as_bstr())
+                .or_insert(path[..child].as_bstr());
+            if folders.len() > UNENTERABLE_SEARCH {
+                return None;
+            }
+        }
+    }
+    Some(folders)
+}
+
+/// What [`Worktree::each_folder`] meets.
+enum Met<'a> {
+    /// A folder it listed.
+    Listed(&'a gix::bstr::BStr),
+    /// A folder it could not list.
+    Refused(&'a gix::bstr::BStr),
+    /// A folder of the skip list that cannot be listed.
+    Skipped,
+}
+
+/// The ignore and attribute files a failed walk could not read.
+#[derive(Clone, Default)]
+struct RuleFiles {
+    named: Vec<String>,
+    /// The search stopped at its cap, so a file may be left unnamed.
+    capped: bool,
+}
 
 /// Whether opening `path` is refused.
 fn denied_open(path: &std::path::Path) -> bool {
