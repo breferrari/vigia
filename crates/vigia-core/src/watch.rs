@@ -17,6 +17,7 @@ use notify::{EventKind, RecursiveMode, Watcher as _};
 use crate::Hidden;
 use crate::error::{Error, Result};
 use crate::frame::{Fingerprint, config_moved, followed_print};
+use crate::git;
 use crate::history::HISTORY_PATHS;
 use crate::worktree::lfs_store_of;
 
@@ -321,9 +322,9 @@ impl<'repo> Watcher<'repo> {
         // Everything that reads the repository happens before the watch is armed, so
         // the watcher never observes its own construction.
         // Stated before the stack reads them, so a write in between is seen.
-        let rule_files = crate::git::rule_files_of(repo);
+        let rule_files = git::rule_files_of(repo);
         let rule_prints = prints_of(&rule_files);
-        let excludes = crate::git::excludes_of(repo)?;
+        let excludes = git::excludes_of(repo)?;
 
         let roots = roots_of(workdir);
         // A linked worktree's common dir comes back as `<git dir>/../..`, which would
@@ -762,7 +763,7 @@ impl<'repo> Watcher<'repo> {
             return;
         }
         if self.repo.reload().is_ok() {
-            self.rule_files = crate::git::rule_files_of(&self.repo);
+            self.rule_files = git::rule_files_of(&self.repo);
             self.stack_stale = true;
             self.loaded_config = now;
             self.reload_due = false;
@@ -790,7 +791,7 @@ impl<'repo> Watcher<'repo> {
             self.stack_stale = true;
         }
         if self.stack_stale
-            && let Ok(excludes) = crate::git::excludes_of(&self.repo)
+            && let Ok(excludes) = git::excludes_of(&self.repo)
         {
             self.excludes = excludes;
             self.stack_stale = false;
@@ -798,12 +799,7 @@ impl<'repo> Watcher<'repo> {
     }
 
     fn is_ignored(&mut self, rela: &Path, mode: gix::index::entry::Mode) -> bool {
-        match self.excludes.at_path(rela, Some(mode), &self.repo.objects) {
-            Ok(platform) => platform.is_excluded(),
-            // If the rules cannot be consulted, do not filter. A wasted sweep
-            // is cheaper than a change the monitor never showed.
-            Err(_) => false,
-        }
+        git::excluded_path(&mut self.excludes, &self.repo, rela, mode)
     }
 }
 

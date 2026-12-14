@@ -9,8 +9,7 @@ use gix::status::index_worktree::{Item, RewriteSource, iter::Summary};
 use crate::change::{ChangeKind, FileChange, Origin, PathKey, Side};
 use crate::error::{Error, Result};
 use crate::frame::{Fingerprint, Frame, config_moved, followed_print, settled};
-use crate::git::filter::Filter;
-use crate::git::{self, Walk};
+use crate::git::{self, Walk, filter::Filter};
 use crate::hidden::Hidden;
 use crate::hunk::{self, FileDiff, Text};
 use crate::picture::{self, Format, ImageSide, Picture, Source, Sources};
@@ -750,7 +749,7 @@ impl Worktree {
     fn unlistable(&self, count: u32, skip: &[BString]) -> (Vec<String>, usize, bool) {
         self.listing_searches.update(|n| n + 1);
         let repo = self.repo();
-        let Ok(mut excludes) = crate::git::excludes_of(&repo) else {
+        let Ok(mut excludes) = git::excludes_of(&repo) else {
             return (Vec::new(), 0, false);
         };
         let mut found = Vec::new();
@@ -835,9 +834,14 @@ impl Worktree {
                     child.push(b'/');
                 }
                 child.extend_from_slice(&name);
-                let ignored = excludes
-                    .as_deref_mut()
-                    .is_some_and(|excludes| git::excluded_folder(excludes, repo, child.as_bstr()));
+                let ignored = excludes.as_deref_mut().is_some_and(|excludes| {
+                    git::excluded(
+                        excludes,
+                        repo,
+                        child.as_bstr(),
+                        gix::index::entry::Mode::DIR,
+                    )
+                });
                 if ignored {
                     continue;
                 }
@@ -893,7 +897,7 @@ impl Worktree {
     fn unreadable_rule_files(&self) -> RuleFiles {
         self.listing_searches.update(|n| n + 1);
         let repo = self.repo();
-        let [exclude, excludes_file] = crate::git::rule_files_of(&repo);
+        let [exclude, excludes_file] = git::rule_files_of(&repo);
         let [_, info_attributes] = &self.filter_sources;
         let attributes_file = repo
             .config_snapshot()
@@ -933,7 +937,7 @@ impl Worktree {
         let mut capped = false;
         if named.is_empty() {
             // Only the folder whose own file cannot be read fails its lookup.
-            let mut excludes = crate::git::excludes_of(&repo).ok();
+            let mut excludes = git::excludes_of(&repo).ok();
             capped = self.each_folder(&repo, excludes.as_mut(), &[], |met| {
                 if let Met::Listed(folder) = met {
                     named.extend(self.rule_files_in(folder));
@@ -2059,10 +2063,7 @@ impl Worktree {
         // place nobody can stand. The parent and the diff between them are the
         // comparison, which leaves the reader where they are.
         let repo = self.repo();
-        let commit = git::commit(&repo, at).map_err(Error::Standing)?;
-        let tree = commit.tree().map_err(|e| Error::Standing(Box::new(e)))?;
-
-        let parent = commit.parent_ids().next().map(gix::Id::detach);
+        let (tree, parent) = git::commit(&repo, at).map_err(Error::Standing)?;
         let before = parent
             .map(|parent| git::tree(&repo, parent).map_err(Error::Comparison))
             .transpose()?;
@@ -2624,8 +2625,8 @@ impl Worktree {
 
     /// What one path's `diff` attribute says about its side: as text, never as
     /// text, or nothing, which leaves it to the bytes.
-    fn verdict(&self, diff: Option<crate::git::filter::Diff>, path: &str) -> Option<bool> {
-        use crate::git::filter::Diff;
+    fn verdict(&self, diff: Option<git::filter::Diff>, path: &str) -> Option<bool> {
+        use git::filter::Diff;
         match diff? {
             Diff::Unset => Some(false),
             Diff::Set => Some(true),
@@ -2680,7 +2681,7 @@ impl Worktree {
         Ok((before, after))
     }
 
-    /// `try_into_blob`, never `into_blob`, and the difference is a panic.
+    /// Blob `id`'s bytes, or [`Error::MissingBlob`] naming `path`.
     fn blob(&self, id: gix::ObjectId, path: &str) -> Result<Vec<u8>> {
         let missing = || Error::MissingBlob {
             path: path.to_owned(),
@@ -4066,8 +4067,8 @@ mod reading {
             )
             .expect("`only` never closes")];
         let (position, comparison) = body
-            .split_once("let parent =")
-            .expect("`only` no longer takes the parent after the commit it names");
+            .split_once("let before =")
+            .expect("`only` no longer reads the parent's tree after the commit it names");
 
         // Which kinds each half names, never how many times. A count would fail the
         // day the three identical `map_err` calls in either half became one helper,
