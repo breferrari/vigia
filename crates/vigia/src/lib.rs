@@ -178,9 +178,10 @@ fn unreadable_alert(name: &str) -> String {
     format!("'{name}' could not be read: permission denied")
 }
 
-/// The names of `now` not in `said`, which becomes `now`. Nothing is copied
-/// while the two agree, which is every paint but the one that changes them.
-fn newly_said(now: &[String], said: &mut Vec<String>) -> Vec<String> {
+/// The entries of `now` not in `said`, which becomes `now`. `said` is not
+/// replaced while the two agree, which is every paint but the one that
+/// changes them.
+fn newly_said<T: Clone + PartialEq>(now: &[T], said: &mut Vec<T>) -> Vec<T> {
     if now == said.as_slice() {
         return Vec::new();
     }
@@ -191,12 +192,39 @@ fn newly_said(now: &[String], said: &mut Vec<String>) -> Vec<String> {
         .collect()
 }
 
+/// Said when the walk lists no untracked files.
+const UNTRACKED_NOT_LISTED: &str = "untracked files not listed";
+
+/// The alert for a rule file that cannot be read: what the pane leaves out
+/// because of it.
+fn rule_alert(rule: &vigia_core::UnreadableRule) -> String {
+    let name = &rule.name;
+    match &rule.cost {
+        vigia_core::RuleCost::Folder(folder) => {
+            format!("'{name}' could not be read: '{folder}/' is left out")
+        }
+        vigia_core::RuleCost::Untracked => {
+            format!("'{name}' could not be read: {UNTRACKED_NOT_LISTED}")
+        }
+        vigia_core::RuleCost::Denied => unreadable_alert(name),
+    }
+}
+
+/// The alert for untracked files the walk lost, unless a named rule file
+/// lost them and says so in its own line.
+fn untracked_line(why: &str, rules: &[vigia_core::UnreadableRule]) -> Option<String> {
+    let caused = rules
+        .iter()
+        .any(|rule| rule.cost == vigia_core::RuleCost::Untracked);
+    (!caused).then(|| format!("{UNTRACKED_NOT_LISTED}: {why}"))
+}
+
 /// A failed first walk's message, followed by the alerts for the rule files
 /// it could not read.
-fn with_rules(failed: String, named: &[String], past_cap: bool) -> String {
+fn with_rules(failed: String, named: &[vigia_core::UnreadableRule], past_cap: bool) -> String {
     let mut said = failed;
-    for file in named {
-        said = format!("{said}\n{}", unreadable_alert(file));
+    for rule in named {
+        said = format!("{said}\n{}", rule_alert(rule));
     }
     if past_cap {
         said = format!("{said}\n{RULES_PAST_CAP}");
@@ -1363,11 +1391,11 @@ struct Shell {
     /// A wake said the file changed, so the next paint reads it first.
     config_stale: bool,
     /// Why untracked files were last left out, as last said.
-    untracked_said: Option<std::sync::Arc<str>>,
+    untracked_said: Option<String>,
     /// The folders last said to be left out because they could not be entered.
     unreadable_said: Vec<String>,
     /// The ignore and attribute files last said to be unreadable.
-    rules_said: Vec<String>,
+    rules_said: Vec<vigia_core::UnreadableRule>,
     /// Whether [`RULES_PAST_CAP`] was the last thing said of them.
     past_cap_said: bool,
     /// How many unnamed unreadable folders the last alert counted.
@@ -2593,21 +2621,21 @@ impl Shell {
         // The window is rolled here because this is where every frame passes.
         self.history.record_sized([], now);
         let lost = worktree.untracked_lost();
-        if lost != self.untracked_said {
-            if let Some(why) = &lost {
-                self.say(
-                    format!("untracked files not listed: {why}"),
-                    Voice::Alert,
-                    now,
-                );
+        // Again when the named files change, which can change the cause.
+        let line = lost
+            .as_deref()
+            .and_then(|why| untracked_line(why, &worktree.unreadable_rules()));
+        if line != self.untracked_said {
+            if let Some(line) = &line {
+                self.say(line.clone(), Voice::Alert, now);
             }
-            self.untracked_said = lost;
+            self.untracked_said = line;
         }
         for folder in newly_said(&worktree.unreadable(), &mut self.unreadable_said) {
             self.say(unreadable_alert(&format!("{folder}/")), Voice::Alert, now);
         }
-        for file in newly_said(&worktree.unreadable_rules(), &mut self.rules_said) {
-            self.say(unreadable_alert(&file), Voice::Alert, now);
+        for rule in newly_said(&worktree.unreadable_rules(), &mut self.rules_said) {
+            self.say(rule_alert(&rule), Voice::Alert, now);
         }
         let past_cap = worktree.rules_past_cap();
         if past_cap != self.past_cap_said {
@@ -3899,10 +3927,15 @@ mod tests {
             "'sub/.gitignore' could not be read: permission denied"
         );
         assert_eq!(super::more_alert(1), "1 more folder could not be read");
+        use vigia_core::{RuleCost, UnreadableRule};
+        let rule = |name: &str, cost| UnreadableRule {
+            name: name.to_owned(),
+            cost,
+        };
         assert_eq!(
             super::with_rules(
                 "walk failed".to_owned(),
-                &["sub/.gitattributes".to_owned()],
+                &[rule("sub/.gitattributes", RuleCost::Denied)],
                 false
             ),
             "walk failed\n'sub/.gitattributes' could not be read: permission denied"
@@ -3914,6 +3947,26 @@ mod tests {
         assert_eq!(
             super::with_rules("walk failed".to_owned(), &[], false),
             "walk failed"
+        );
+        let left_out = rule("sub/.gitattributes", RuleCost::Folder("sub".to_owned()));
+        assert_eq!(
+            super::rule_alert(&left_out),
+            "'sub/.gitattributes' could not be read: 'sub/' is left out"
+        );
+        let ignore = rule("sub/.gitignore", RuleCost::Untracked);
+        assert_eq!(
+            super::rule_alert(&ignore),
+            "'sub/.gitignore' could not be read: untracked files not listed"
+        );
+        assert_eq!(
+            super::rule_alert(&rule(".gitattributes", RuleCost::Denied)),
+            "'.gitattributes' could not be read: permission denied"
+        );
+        // The generic line goes only when a named file is the cause.
+        assert_eq!(super::untracked_line("why", &[ignore]), None);
+        assert_eq!(
+            super::untracked_line("why", &[left_out]),
+            Some("untracked files not listed: why".to_owned())
         );
         assert_eq!(super::more_alert(3), "3 more folders could not be read");
     }

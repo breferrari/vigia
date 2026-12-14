@@ -58,11 +58,11 @@ pub(crate) fn open(git_dir: impl Into<std::path::PathBuf>) -> gix::Result<gix::R
 /// executable bit and stat are decided, and seeing a failed conversion as an
 /// `Err` from `stream_worktree_file`; and the walk checking `should_interrupt`
 /// between entries.
-pub(crate) fn status_walk(
+pub(crate) fn status_walk<'a>(
     status: &gix::Repository,
     walk: Walk,
     untracked: bool,
-    folders: &[BString],
+    folders: impl IntoIterator<Item = &'a BString>,
 ) -> Result<Walking> {
     use gix::status::plumbing::index_as_worktree_with_renames::Sorting;
     let status_err = |e: gix::Error| Error::Status(Box::new(e));
@@ -96,7 +96,7 @@ pub(crate) fn status_walk(
     // From the root, not the folder the pane started in, and literal, so a
     // folder named `*` or `a[b]` is only itself.
     let patterns: Vec<BString> = folders
-        .iter()
+        .into_iter()
         .map(|path| {
             let mut spec = BString::from(":(top,exclude,literal)");
             spec.extend_from_slice(path);
