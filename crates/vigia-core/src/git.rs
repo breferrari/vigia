@@ -387,7 +387,8 @@ pub(crate) fn without_drivers(repo: &gix::Repository) -> Result<gix::Repository>
 /// The newest commit still queued comes next, and of two at the same time the
 /// one queued first, as git's own walk does. Kept rather than walked again from
 /// the last commit shown: after a merge, the queue holds the other parent's
-/// commits, and a walk from one commit cannot reach them.
+/// commits, and a walk from one commit cannot reach them. Not `gix`'s
+/// `ByCommitTime` walk, whose queue orders commits at the same time arbitrarily.
 pub(crate) struct History {
     queue: std::collections::BinaryHeap<Queued>,
     seen: std::collections::HashSet<gix::ObjectId>,
@@ -396,6 +397,32 @@ pub(crate) struct History {
     pub(crate) tip: gix::ObjectId,
     /// The commit handed out last, which a resumed page names.
     pub(crate) last: Option<gix::ObjectId>,
+}
+
+/// Whether `from` reaches `to` within `steps` commits, each with one parent.
+///
+/// Depends on: `parent_ids` listing every parent.
+pub(crate) fn straight_to(
+    repo: &gix::Repository,
+    from: gix::ObjectId,
+    to: gix::ObjectId,
+    steps: usize,
+) -> bool {
+    let mut at = from;
+    for _ in 0..steps {
+        if at == to {
+            return true;
+        }
+        let Ok(commit) = repo.find_commit(at) else {
+            return false;
+        };
+        let mut parents = commit.parent_ids();
+        match (parents.next(), parents.next()) {
+            (Some(parent), None) => at = parent.detach(),
+            _ => return false,
+        }
+    }
+    at == to
 }
 
 /// One queued commit, ordered newest first, then first queued.
@@ -407,7 +434,7 @@ struct Queued {
 }
 
 /// One commit [`History`] handed out.
-pub(crate) struct Walked {
+pub(crate) struct Listed {
     pub(crate) id: gix::ObjectId,
     pub(crate) subject: String,
     pub(crate) time: i64,
@@ -465,19 +492,24 @@ impl History {
     pub(crate) fn next(
         &mut self,
         repo: &gix::Repository,
-    ) -> Option<std::result::Result<Walked, Failure>> {
+    ) -> Option<std::result::Result<Listed, Failure>> {
         let Queued { id, time, .. } = self.queue.pop()?;
-        let walked = (|| {
-            let commit = repo.find_commit(id)?;
-            let parents: Vec<gix::ObjectId> = commit.parent_ids().map(gix::Id::detach).collect();
-            let subject = commit.message()?.summary().to_string();
-            for parent in parents {
-                self.push(repo, parent)?;
-            }
-            Ok(Walked { id, subject, time })
-        })();
         self.last = Some(id);
-        Some(walked)
+        Some(self.list(repo, id, time))
+    }
+
+    fn list(
+        &mut self,
+        repo: &gix::Repository,
+        id: gix::ObjectId,
+        time: i64,
+    ) -> std::result::Result<Listed, Failure> {
+        let commit = repo.find_commit(id)?;
+        let subject = commit.message()?.summary().to_string();
+        for parent in commit.parent_ids() {
+            self.push(repo, parent.detach())?;
+        }
+        Ok(Listed { id, subject, time })
     }
 }
 

@@ -1769,10 +1769,11 @@ impl Worktree {
     /// `after`.
     ///
     /// The walk is kept between pages, so a page that resumes the last one costs a
-    /// page. A first page replaces it only when HEAD has moved: the list asks for one
-    /// on every write, and a reader deep in the history would otherwise pay for the
-    /// whole walk back on the next page. Any other `after` walks again from HEAD up
-    /// to it, or from `after` itself when HEAD's history does not hold it.
+    /// page. A first page leaves it in place while HEAD is where it started, or
+    /// within a page of commits straight on top of it: the list asks for one on every
+    /// write, and a reader deep in the history would otherwise pay for the whole walk
+    /// back on the next page. Any other `after` walks again from HEAD up to it, or
+    /// from `after` itself when HEAD's history does not hold it.
     ///
     /// # Errors
     ///
@@ -1805,11 +1806,8 @@ impl Worktree {
             }
             fresh = Some(walk);
         }
-        let walk = if let Some(walk) = fresh.as_mut() {
-            walk
-        } else if let Some(walk) = kept.as_mut() {
-            walk
-        } else {
+        // Resumed only when a walk is kept, so one of the two is there.
+        let Some(walk) = fresh.as_mut().or(kept.as_mut()) else {
             return Ok(page);
         };
         while page.commits.len() < want {
@@ -1827,9 +1825,13 @@ impl Worktree {
         }
         page.more = walk.more();
         if let Some(fresh) = fresh {
-            let same_tip = kept.as_ref().is_some_and(|walk| walk.tip == fresh.tip);
-            if after.is_some() || !same_tip {
-                *kept = Some(fresh);
+            let on_top = after.is_none()
+                && kept
+                    .as_ref()
+                    .is_some_and(|walk| git::straight_to(&repo, fresh.tip, walk.tip, want.max(1)));
+            match kept.as_mut() {
+                Some(walk) if on_top => walk.tip = fresh.tip,
+                _ => *kept = Some(fresh),
             }
         }
         Ok(page)

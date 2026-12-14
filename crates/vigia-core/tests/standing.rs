@@ -1092,21 +1092,6 @@ fn a_commit_whose_parent_is_gone_is_a_failed_walk_rather_than_a_lost_position() 
     );
 }
 
-fn git_at(scratch: &Scratch, date: &str, args: &[&str]) {
-    let out = std::process::Command::new("git")
-        .args(args)
-        .current_dir(scratch.root())
-        .env("GIT_AUTHOR_DATE", date)
-        .env("GIT_COMMITTER_DATE", date)
-        .output()
-        .expect("run git");
-    assert!(
-        out.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
 /// A history where `side` and `main` each merged the other's first commit, so
 /// they have two merge-bases. `main_newer` dates `main`'s base after `side`'s.
 fn criss_cross(name: &str, main_newer: bool) -> Scratch {
@@ -1118,28 +1103,22 @@ fn criss_cross(name: &str, main_newer: bool) -> Scratch {
     };
     scratch.write("f.txt", "0\n");
     scratch.git(&["add", "-A"]);
-    git_at(
-        &scratch,
-        "2020-01-01T00:00:00 +0000",
-        &["commit", "-q", "-m", "c0"],
-    );
+    scratch.git_at("2020-01-01T00:00:00 +0000", &["commit", "-q", "-m", "c0"]);
     scratch.git(&["branch", "-M", "main"]);
     scratch.git(&["checkout", "-q", "-b", "side"]);
     scratch.write("b.txt", "b\n");
     scratch.git(&["add", "-A"]);
-    git_at(&scratch, side_at, &["commit", "-q", "-m", "B1"]);
+    scratch.git_at(side_at, &["commit", "-q", "-m", "B1"]);
     scratch.git(&["checkout", "-q", "main"]);
     scratch.write("a.txt", "a\n");
     scratch.git(&["add", "-A"]);
-    git_at(&scratch, main_at, &["commit", "-q", "-m", "A1"]);
-    git_at(
-        &scratch,
+    scratch.git_at(main_at, &["commit", "-q", "-m", "A1"]);
+    scratch.git_at(
         "2020-01-04T00:00:00 +0000",
         &["merge", "-q", "--no-ff", "side", "-m", "M1"],
     );
     scratch.git(&["checkout", "-q", "side"]);
-    git_at(
-        &scratch,
+    scratch.git_at(
         "2020-01-05T00:00:00 +0000",
         &["merge", "-q", "--no-ff", "main~1", "-m", "S1"],
     );

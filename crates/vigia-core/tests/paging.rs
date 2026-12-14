@@ -3,7 +3,6 @@
 mod support;
 
 use std::cell::Cell;
-use std::process::Command;
 
 use support::Scratch;
 use vigia_core::Worktree;
@@ -36,18 +35,7 @@ impl Dated {
             self.minute.set(self.minute.get() + 1);
         }
         let date = format!("{} +0000", 1_700_000_000 + 60 * self.minute.get());
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(self.scratch.root())
-            .env("GIT_AUTHOR_DATE", &date)
-            .env("GIT_COMMITTER_DATE", &date)
-            .output()
-            .expect("git runs");
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        self.scratch.git_at(&date, args);
     }
 
     fn commit(&self, name: &str) {
@@ -206,6 +194,37 @@ fn history_refresh_keeps_walk() {
     assert_eq!(
         next.visited, 5,
         "the page after a refresh walked {} commits to hand back 5",
+        next.visited
+    );
+    assert_eq!(
+        next.commits.first().map(|c| c.subject.as_str()),
+        Some("step 9")
+    );
+}
+
+/// A commit on top, as an agent makes, leaves a walk deep in the history where it
+/// was: the next page still costs a page.
+#[test]
+fn history_commit_keeps_walk() {
+    let dated = Dated::new("history-on-top", false);
+    for nth in 0..30 {
+        dated.commit(&format!("step {nth}"));
+    }
+    let worktree = Worktree::discover(dated.scratch.root()).expect("discover");
+    let mut page = worktree.commits_from(None, 5).expect("a page");
+    for _ in 0..3 {
+        let last = page.commits.last().expect("a commit").id;
+        page = worktree.commits_from(Some(last), 5).expect("a page");
+    }
+    let last = page.commits.last().expect("a commit").id;
+    dated.commit("on top");
+    worktree
+        .commits_from(None, 5)
+        .expect("the first page from the new HEAD");
+    let next = worktree.commits_from(Some(last), 5).expect("the next page");
+    assert_eq!(
+        next.visited, 5,
+        "the page after a commit on top walked {} commits to hand back 5",
         next.visited
     );
     assert_eq!(
