@@ -12,7 +12,7 @@ use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use vigia_core::{
@@ -21,10 +21,10 @@ use vigia_core::{
     run_of,
 };
 
-use crate::VERSION;
 use crate::config::{self, Config};
 use crate::notes;
 use crate::state;
+use crate::{VERSION, post};
 
 /// The handshake revisions this server speaks, oldest first. The shapes it
 /// sends are the same in every one of them.
@@ -946,6 +946,62 @@ fn place(
     }
 }
 
+/// How old a registration must be before a sweep may remove it, so a session
+/// whose socket is not bound yet is never taken for a dead one.
+pub const SWEEP_AFTER: Duration = Duration::from_secs(5 * 60);
+
+/// How long a sweep waits before it probes a refusing socket again.
+pub const SWEEP_WAIT: Duration = Duration::from_secs(1);
+
+/// Remove the registrations in `registry`, other than `own`'s, whose session is
+/// gone: past [`SWEEP_AFTER`], and its socket not there, or refusing both
+/// before and after `wait`. A killed session leaves its unix socket behind,
+/// and a connect to it is refused. A busy one can refuse once, so one refusal
+/// is not enough. Busy and timed out are what a live session looks like.
+pub fn sweep(
+    registry: &Registry,
+    own: &str,
+    mut probe: impl FnMut(&str) -> io::Result<()>,
+    wait: impl FnOnce(),
+) {
+    let Ok(listed) = registry.list() else {
+        return;
+    };
+    let now = SystemTime::now();
+    let aged = |registration: &Registration| {
+        now.duration_since(registration.written)
+            .is_ok_and(|age| age > SWEEP_AFTER)
+    };
+    let failed = |probe: &mut dyn FnMut(&str) -> io::Result<()>, registration: &Registration| {
+        probe(&registration.socket).err().map(|e| e.kind())
+    };
+    let mut refused = Vec::new();
+    for registration in listed
+        .into_iter()
+        .filter(|registration| registration.session != own && aged(registration))
+    {
+        match failed(&mut probe, &registration) {
+            Some(io::ErrorKind::NotFound) => {
+                let _ = registry.prune(&registration);
+            }
+            Some(io::ErrorKind::ConnectionRefused) => refused.push(registration),
+            _ => {}
+        }
+    }
+    if refused.is_empty() {
+        return;
+    }
+    wait();
+    for registration in refused {
+        if matches!(
+            failed(&mut probe, &registration),
+            Some(io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused)
+        ) {
+            let _ = registry.prune(&registration);
+        }
+    }
+}
+
 /// Clear `session` from the worktree it was placed in, the one it ends in and
 /// the project's, where an older hook put it, then forget its place.
 fn forget(
@@ -969,22 +1025,24 @@ fn forget(
 }
 
 /// Move a session the register hook placed to the worktree its prompt now comes
-/// from, bring its title up to date, and say where it is, or `None` for a
-/// session never placed. A prompt from where it already is costs two small
-/// reads.
+/// from, bring its registration and title up to date, and say where it is, or
+/// `None` for a session never placed. A prompt from where it already is costs
+/// three small reads.
 fn follow(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let session = hook.get("session_id").and_then(Value::as_str)?;
     let cwd = hook_cwd(hook)?;
     let root = state::state_root(cfg!(windows), env)?;
     let title = hook_title(hook);
     let placed = Whereabouts::open(&root).get(session)?;
+    let registry = Registry::of_place(&root, &placed);
     if placed.cwd == cwd {
-        retitle(&Registry::of_place(&root, &placed), session, title);
+        restore(&registry, hook, env);
+        retitle(&registry, session, title);
         return Some(placed.workdir);
     }
     // The registration moves as it was written: the socket variables are
     // documented only for the hooks before SessionStart.
-    let registry = Registry::of_place(&root, &placed);
+    restore(&registry, hook, env);
     if let Some(registration) = registry.get(session)
         && let Some(workdir) = hook_worktree(hook, env, &root)
         // A failed move retries on the next prompt.
@@ -994,6 +1052,18 @@ fn follow(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf
     }
     retitle(&registry, session, title);
     Some(placed.workdir)
+}
+
+/// Write a placed session's registration again when its file is gone, as after
+/// a sweep took a live session for a dead one, from the socket variables the
+/// prompt hook sees (observed, not documented). A failed write retries on the
+/// next prompt.
+fn restore(registry: &Registry, hook: &Value, env: &impl Fn(&str) -> Option<String>) {
+    if let Some(Hooked::Put(registration)) = hooked(hook, env)
+        && registry.get(&registration.session).is_none()
+    {
+        let _ = registry.put(&registration);
+    }
 }
 
 /// Bring a registered session's title up to what its prompt says. No hook runs
@@ -1050,13 +1120,23 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
             let kept = Registry::of_session(&root, &registration.session)
                 .filter(|_| !starting)
                 .and_then(|registry| registry.title(&registration.session));
-            place(
+            let placed = place(
                 &root,
                 registration,
                 hook_title(&hook).or(kept.as_deref()),
                 &workdir,
                 hook_cwd(&hook).unwrap_or_default(),
-            )
+            );
+            // Written first, so a failed sweep costs nothing but a later one.
+            if placed.is_ok()
+                && starting
+                && let Ok(registry) = Registry::open(&root, &workdir)
+            {
+                sweep(&registry, &registration.session, post::probe, || {
+                    std::thread::sleep(SWEEP_WAIT);
+                });
+            }
+            placed
         }
         Hooked::Clear(session) => forget(&root, session, &hook, &env),
     };
