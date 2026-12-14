@@ -76,6 +76,29 @@ fn readme_theme_parses() {
         example.contains("base"),
         "the first ini block in the README is not the theme example:\n{example}"
     );
-    vigia::theme::parse(example)
+    let whole = vigia::theme::parse(example)
         .unwrap_or_else(|err| panic!("the README's theme file does not parse: {err}\n{example}"));
+    // The parser skips a key or word it does not know, so each line has to change
+    // something on its own. Against two bases, since a line may restate one of them.
+    let bases = ["base = ansi", "base = dark"].map(|base| {
+        let theme = vigia::theme::parse(&format!("{base}\n")).expect("the base parses");
+        (base, theme)
+    });
+    for line in example.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') || line.starts_with("base") {
+            continue;
+        }
+        let read = bases.iter().any(|(base, theme)| {
+            vigia::theme::parse(&format!("{base}\n{line}\n"))
+                .ok()
+                .as_ref()
+                != Some(theme)
+        });
+        assert!(read, "the README teaches {line:?}, which the binary skips");
+    }
+    assert_ne!(
+        whole,
+        vigia::Theme::ansi(),
+        "the README's theme file changes nothing"
+    );
 }

@@ -472,19 +472,12 @@ fn tones(row: &str, first: bool, last: bool) -> Vec<&'static str> {
         match c {
             '┌' | '┐' | '└' | '┘' | '│' | '─' | '├' | '┤' => tones[i] = "faint",
             '■' => tones[i] = "dim",
-            '▁' | '▂' | '▃' | '▄' | '▅' | '▆' | '▇' | '█' | '▸' | '▾' | '↳' | '✕' | '▲' | '▼'
-            | '●' | '▶' | '←' => tones[i] = "cyn",
+            // The empty sparkline bucket, in the track's ink.
+            '▁' => tones[i] = "faint",
+            '▂' | '▃' | '▄' | '▅' | '▆' | '▇' | '█' | '▸' | '▾' | '↳' | '✕' | '▲' | '▼' | '●'
+            | '▶' | '←' => tones[i] = "cyn",
             _ => {}
         }
-    }
-    // A run of three or more underscores is an empty sparkline, not text.
-    let mut i = 0;
-    while i < n {
-        let run = chars[i..].iter().take_while(|c| **c == '_').count();
-        if run >= 3 {
-            tones[i..i + run].fill("faint");
-        }
-        i += run.max(1);
     }
     let words = words(&chars);
     // The counts at the end of a file row, a scrollbar glyph beside them or not.

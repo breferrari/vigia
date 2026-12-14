@@ -39,11 +39,11 @@ macro_rules! palette {
             /// Every key a theme file may set, in declaration order.
             pub const KEYS: &'static [&'static str] = &[$(stringify!($field)),*];
 
-            /// Set one key, or say it is not one.
-            fn set(&mut self, key: &str, style: Style) -> bool {
+            /// Set one key; any other key sets nothing.
+            fn set(&mut self, key: &str, style: Style) {
                 match key {
-                    $(stringify!($field) => { self.$field = style; true }),*,
-                    _ => false,
+                    $(stringify!($field) => self.$field = style,)*
+                    _ => {}
                 }
             }
 
@@ -361,7 +361,7 @@ impl Theme {
         let warm = rgb(self.spark_warm)?;
         let hot = rgb(self.spark_hot)?;
         // Stops at 0, 4 and 7: the warm key sits where Band::of's middle third sits on
-        // the eight-level height ramp.
+        // an eight-step scale of the bucket's share, which no rung's heights match.
         let colour = |(r, g, b)| Color::Rgb(r, g, b);
         let mut out = [Color::Reset; 8];
         out[0] = colour(low);
@@ -865,6 +865,7 @@ impl Default for Theme {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThemeError {
     /// A key that is not one of [`Theme::KEYS`].
+    #[deprecated(since = "1.3.1", note = "never returned: an unknown key is skipped")]
     UnknownKey {
         /// Where.
         line: usize,
@@ -872,6 +873,10 @@ pub enum ThemeError {
         key: String,
     },
     /// A colour that is not a hex triple, an index, a name, or `default`.
+    #[deprecated(
+        since = "1.3.1",
+        note = "never returned: an unknown colour keeps the base"
+    )]
     UnknownColour {
         /// Where.
         line: usize,
@@ -879,6 +884,10 @@ pub enum ThemeError {
         value: String,
     },
     /// A trailing word that is not a modifier.
+    #[deprecated(
+        since = "1.3.1",
+        note = "never returned: an unknown modifier keeps the base"
+    )]
     UnknownModifier {
         /// Where.
         line: usize,
@@ -898,6 +907,10 @@ pub enum ThemeError {
         text: String,
     },
     /// A `base` naming a palette that does not exist.
+    #[deprecated(
+        since = "1.3.1",
+        note = "never returned: an unknown base keeps the default"
+    )]
     UnknownBase {
         /// Where.
         line: usize,
@@ -923,6 +936,8 @@ pub enum ThemeError {
     },
 }
 
+// The deprecated variants still have to print.
+#[allow(deprecated)]
 impl fmt::Display for ThemeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -1063,19 +1078,19 @@ pub fn load(path: &Path) -> Result<Theme, ThemeError> {
 /// shape. CLAUDE.md's rule is that a dependency reaches the spec before it reaches
 /// a manifest, and this surface does not earn the argument.
 ///
-/// An unknown key is refused rather than ignored. A silently dropped key is a
-/// theme that does nothing, and "it was discarded" is the one explanation a reader
-/// cannot arrive at by looking at their screen.
+/// A key, colour, modifier or base this version does not know is skipped: a theme
+/// written for a newer version must not stop this one starting.
 ///
 /// # Errors
 ///
-/// A line names an unknown key, colour, modifier or base, or is missing a value or its
-/// separator.
+/// A line is missing its separator or its value, or sets `base` late or twice.
 pub fn parse(source: &str) -> Result<Theme, ThemeError> {
     // A BOM is stripped, and `trim` will not do it.
     let source = source.strip_prefix('\u{FEFF}').unwrap_or(source);
 
     let mut theme = Theme::default();
+    // What a line this version cannot read falls back to.
+    let mut base = theme;
     let mut touched = false;
     let mut based = false;
 
@@ -1102,36 +1117,32 @@ pub fn parse(source: &str) -> Result<Theme, ThemeError> {
             if touched {
                 return Err(ThemeError::LateBase { line });
             }
-            // Accepting a second `base` with the last one winning is the
-            // silent-discard this parser refuses everywhere else, and `touched`
-            // does not catch it: only an ordinary key sets that.
+            // A second `base` would discard everything the first one set, and
+            // `touched` does not catch it: only an ordinary key sets that.
             if based {
                 return Err(ThemeError::RepeatedBase { line });
             }
             based = true;
             // Through `words_of` like every other value, so the documented comment
             // idiom works on the one line every theme file starts with.
-            let name = words_of(value).first().copied().unwrap_or_default();
-            theme = Theme::named(name).ok_or_else(|| ThemeError::UnknownBase {
-                line,
-                name: name.to_owned(),
-            })?;
+            // A palette this version lacks leaves the default base.
+            let Some(&name) = words_of(value).first() else {
+                return Err(ThemeError::MissingValue { line });
+            };
+            if let Some(named) = Theme::named(name) {
+                theme = named;
+                base = named;
+            }
             continue;
         }
 
+        // A key or a word this version lacks is skipped: a newer version's theme
+        // must not stop this one starting.
         let Some(current) = theme.get(key) else {
-            return Err(ThemeError::UnknownKey {
-                line,
-                key: key.to_owned(),
-            });
+            continue;
         };
-        let style = style_of(value, line, current)?;
-        if !theme.set(key, style) {
-            return Err(ThemeError::UnknownKey {
-                line,
-                key: key.to_owned(),
-            });
-        }
+        let style = style_of(value, line, current)?.unwrap_or(base.get(key).unwrap_or(current));
+        theme.set(key, style);
         touched = true;
     }
 
@@ -1157,8 +1168,9 @@ fn is_hex(word: &str) -> bool {
         && word.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
 }
 
-/// `[<colour>] [on <colour>] [<modifier>...]`.
-fn style_of(value: &str, line: usize, current: Style) -> Result<Style, ThemeError> {
+/// `[<colour>] [on <colour>] [<modifier>...]`, or `None` with a word this version
+/// cannot read.
+fn style_of(value: &str, line: usize, current: Style) -> Result<Option<Style>, ThemeError> {
     // Seeded from the key's current value, not from nothing. `added = bold` reads as
     // "make additions bold"; built from `Style::new()`, where `set` replaces the whole
     // thing, it means "make additions bold and colourless".
@@ -1174,10 +1186,7 @@ fn style_of(value: &str, line: usize, current: Style) -> Result<Style, ThemeErro
         if let Some(colour) = colour_of(word) {
             style = style.fg(colour);
         } else if !is_modifier(word) {
-            return Err(ThemeError::UnknownColour {
-                line,
-                value: word.to_owned(),
-            });
+            return Ok(None);
         } else {
             // It was a modifier all along, so put it back by applying it here.
             style = apply_modifier(style, word);
@@ -1186,24 +1195,22 @@ fn style_of(value: &str, line: usize, current: Style) -> Result<Style, ThemeErro
 
     if words.peek() == Some(&"on") {
         words.next();
-        let word = words.next().unwrap_or_default();
-        let colour = colour_of(word).ok_or_else(|| ThemeError::UnknownColour {
-            line,
-            value: word.to_owned(),
-        })?;
+        let Some(word) = words.next() else {
+            return Err(ThemeError::MissingValue { line });
+        };
+        let Some(colour) = colour_of(word) else {
+            return Ok(None);
+        };
         style = style.bg(colour);
     }
 
     for word in words {
         if !is_modifier(word) {
-            return Err(ThemeError::UnknownModifier {
-                line,
-                value: word.to_owned(),
-            });
+            return Ok(None);
         }
         style = apply_modifier(style, word);
     }
-    Ok(style)
+    Ok(Some(style))
 }
 
 fn is_modifier(word: &str) -> bool {

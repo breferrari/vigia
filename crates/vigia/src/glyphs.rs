@@ -30,11 +30,11 @@ use crate::colour::{names, override_of};
 /// Environment variable that overrides detection outright.
 pub const GLYPHS_VAR: &str = "VIGIA_GLYPHS";
 
-/// A churn bucket's height, emptiest first.
-pub(crate) const SPARK_RAMP: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+/// A churn bucket's height above the floor, lowest first.
+pub(crate) const SPARK_RAMP: [char; 7] = ['▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
-/// A bucket nothing happened in.
-const SPARK_TRACK: char = '_';
+/// A bucket nothing happened in: the floor, one eighth below the ramp's lowest.
+const SPARK_TRACK: char = '▁';
 
 /// Rows of dots a 2x4 cell has.
 const DENSE_ROWS: usize = 4;
@@ -42,7 +42,7 @@ const DENSE_ROWS: usize = 4;
 /// Which glyphs the sparkline may be drawn from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Glyphs {
-    /// The eighth-blocks `▁▂▃▄▅▆▇█`, one bucket per cell at eight levels.
+    /// The eighth-blocks `▁▂▃▄▅▆▇█`, one bucket per cell: the floor and seven levels.
     #[default]
     Block,
     /// The braille patterns U+2800..U+28FF, two buckets per cell.
@@ -179,7 +179,7 @@ impl Glyphs {
     /// Ramp levels a bucket may take, the baseline excluded.
     pub const fn levels(self) -> usize {
         match self {
-            Self::Block => 8,
+            Self::Block => SPARK_RAMP.len(),
             Self::Braille | Self::Octant => DENSE_ROWS - 1,
         }
     }
@@ -188,9 +188,6 @@ impl Glyphs {
     pub fn glyph(self, left: usize, right: usize) -> char {
         let table: &[char; 256] = match self {
             Self::Block => {
-                // The ramp has no rung for "nothing happened", by
-                // [`SPARK_TRACK`]'s own ruling, so the floor is a different
-                // glyph rather than the ramp's lowest.
                 return match left.min(self.levels()) {
                     0 => SPARK_TRACK,
                     level => SPARK_RAMP[level - 1],

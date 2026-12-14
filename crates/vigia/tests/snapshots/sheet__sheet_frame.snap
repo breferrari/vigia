@@ -1,14 +1,15 @@
 ---
 source: crates/vigia/tests/sheet.rs
+assertion_line: 4022
 expression: "text_of(&buf, at)"
 ---
   fixture · main · current ▾ · 3 changed                                                +120  -120  
                                                                                                     
-▸ M src/mod_0.rs                                             ■■■■■■■■■■■■ ____________   +40   -40  
-  M src/mod_1.rs                                             ■■■■■■■■■■■■ ____________   +40   -40  
-  M src/mod_2.rs                                             ■■■■■■■■■■■■ ____________   +40   -40  
+▸ M src/mod_0.rs                                             ■■■■■■■■■■■■ ▁▁▁▁▁▁▁▁▁▁▁▁   +40   -40  
+  M src/mod_1.rs                                             ■■■■■■■■■■■■ ▁▁▁▁▁▁▁▁▁▁▁▁   +40   -40  
+  M src/mod_2.rs                                             ■■■■■■■■■■■■ ▁▁▁▁▁▁▁▁▁▁▁▁   +40   -40  
 ──────────────┌─ gestures ─────────────────────────────────────────────────────── ✕ ┐───────────────
-  M src/mod_0.│ working tree's diff, live · it follows on its own                   │_   +40   -40 ▲
+  M src/mod_0.│ working tree's diff, live · it follows on its own                   │▁   +40   -40 ▲
   @@ -1,40 +1,│ keyboard ─────────────────────── mouse ──────────────────────────── │              █
    1 - fn befo│ j  k  ↓  ↑   scroll a row        wheel          what you point at   │              █
    2 - fn befo│ Space  PgDn  page                drag a bar     move that region    │              │
