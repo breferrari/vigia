@@ -476,6 +476,37 @@ fn folder_moved() {
     });
 }
 
+/// Entries written, renamed and removed beside the worktrees, in the folder
+/// that holds them, read nothing again, arm nothing and wake nothing.
+#[test]
+fn holder_noise() {
+    let scratch = three_trees("others-holder-noise");
+    let (others, woken) = started(&scratch);
+    std::thread::sleep(IDLE);
+    let counts = || {
+        (
+            others.refreshes(),
+            others.arms(),
+            woken.load(Ordering::SeqCst),
+        )
+    };
+    let before = counts();
+    std::fs::create_dir(scratch.path_of("sibling")).expect("mkdir");
+    std::fs::write(scratch.path_of("sibling/file.txt"), "x\n").expect("write in sibling");
+    std::fs::rename(scratch.path_of("sibling"), scratch.path_of("renamed")).expect("rename");
+    std::fs::write(scratch.path_of("loose.txt"), "x\n").expect("write loose");
+    std::fs::rename(scratch.path_of("loose.txt"), scratch.path_of("moved.txt"))
+        .expect("rename loose");
+    std::fs::remove_file(scratch.path_of("moved.txt")).expect("remove");
+    std::fs::remove_dir_all(scratch.path_of("renamed")).expect("remove dir");
+    std::thread::sleep(IDLE);
+    assert_eq!(
+        counts(),
+        before,
+        "(refreshes, arms, wakes) moved for siblings"
+    );
+}
+
 /// Whether permissions stop this process reading, which they do not for root.
 #[cfg(unix)]
 fn modes_bite(path: &std::path::Path) -> bool {

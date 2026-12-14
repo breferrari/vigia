@@ -106,6 +106,7 @@ struct Shared {
     rows: HashMap<PathBuf, Row>,
     watches: Vec<notify::RecommendedWatcher>,
     arms: u64,
+    refreshes: u64,
 }
 
 impl Others {
@@ -134,6 +135,7 @@ impl Others {
             rows: HashMap::new(),
             watches: Vec::new(),
             arms: 0,
+            refreshes: 0,
         }));
         let (requests, asked) = mpsc::channel::<Asked>();
         lock(&shared).list = list_watch(common_dir, beside, requests.clone());
@@ -204,6 +206,13 @@ impl Others {
     #[must_use]
     pub fn arms(&self) -> u64 {
         lock(&self.shared).arms
+    }
+
+    /// How many times the listing has been read again without arming.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn refreshes(&self) -> u64 {
+        lock(&self.shared).refreshes
     }
 }
 
@@ -345,16 +354,11 @@ fn arm(
             std::cmp::Reverse(written_at(&found.git_dir)),
         )
     });
-    let mut left = budget();
-    // Every worktree of one repository shares its object format.
-    let hash = git::object_hash_at(workdir);
-    let mut rows = std::mem::take(&mut lock(shared).rows);
-    let mut kept = HashMap::new();
-    let mut watches = Vec::new();
-    let mut others = Vec::new();
+    // The folders holding the worktrees, each watched without recursion, take
+    // one unit apiece before any worktree is watched.
     let mut beside = Vec::new();
     let mut holders = Vec::new();
-    for found in found {
+    for found in &found {
         if let (Some(holder), Some(name)) = (found.workdir.parent(), found.workdir.file_name()) {
             for spelling in roots_of(holder) {
                 beside.push(spelling.join(name));
@@ -363,6 +367,15 @@ fn arm(
                 }
             }
         }
+    }
+    let mut left = budget().saturating_sub(holders.len() as u64);
+    // Every worktree of one repository shares its object format.
+    let hash = git::object_hash_at(workdir);
+    let mut rows = std::mem::take(&mut lock(shared).rows);
+    let mut kept = HashMap::new();
+    let mut watches = Vec::new();
+    let mut others = Vec::new();
+    for found in found {
         let row = rows
             .remove(&found.key)
             .unwrap_or_else(|| Arc::new(Mutex::new(Pulse::new(Instant::now()))));
@@ -418,6 +431,7 @@ fn arm(
 fn refresh(workdir: &Path, shared: &Mutex<Shared>) -> bool {
     let found = others_of(workdir);
     let mut shared = lock(shared);
+    shared.refreshes += 1;
     let same = found.len() == shared.others.len()
         && found.iter().all(|found| {
             shared
