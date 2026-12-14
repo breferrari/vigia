@@ -1085,7 +1085,6 @@ impl Worktree {
 
     /// The index against `HEAD^{tree}`, collected.
     fn staged(&self, options: ChangeOptions<'_>) -> Result<Vec<FileChange>> {
-        // Unborn, detached at nothing, or an unreadable `HEAD` compare with nothing.
         let tree = git::head_tree(&self.repo());
         self.against_index(tree, options)
     }
@@ -1106,8 +1105,7 @@ impl Worktree {
             gix::status::tree_index::TrackRenames::Disabled
         };
 
-        // A sparse index yields no staged run rather than a dead pane. Asked before
-        // the walk, because the walk reports it only as a message.
+        // A sparse index yields no staged run rather than a dead pane.
         if git::is_sparse(&index) {
             return Ok(Vec::new());
         }
@@ -1853,8 +1851,6 @@ impl Worktree {
     /// put in the header.
     fn candidates(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
-        // `refs/remotes/origin/main` reads as `origin/main`, which is what a
-        // reader would type.
         out.extend(git::upstream(&self.repo()));
         for name in ["main", "master"] {
             out.push((format!("refs/heads/{name}"), name.to_owned()));
@@ -2929,11 +2925,9 @@ fn denied(failed: &Error) -> bool {
     let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(failed);
     while let Some(error) = cause {
         // gix's own error keeps its io error out of `source`.
-        let io = error.downcast_ref::<std::io::Error>().or_else(|| {
-            error
-                .downcast_ref::<gix::Error>()
-                .and_then(gix::Error::downcast_any_ref::<std::io::Error>)
-        });
+        let io = error
+            .downcast_ref::<std::io::Error>()
+            .or_else(|| git::io_error_in(error));
         if io.is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) {
             return true;
         }
@@ -3105,7 +3099,7 @@ fn touches_gitlink(change: &gix::diff::index::ChangeRef<'_, '_>) -> bool {
 /// predicate answers both, on every side each kind of change has.
 fn drawable(change: &gix::diff::tree_with_rewrites::Change) -> bool {
     use gix::diff::tree_with_rewrites::Change;
-    let content = gix::object::tree::EntryMode::is_blob_or_symlink;
+    let content = git::is_content;
     match change {
         Change::Addition { entry_mode, .. } | Change::Deletion { entry_mode, .. } => {
             content(entry_mode)

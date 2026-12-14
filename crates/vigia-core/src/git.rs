@@ -2,8 +2,9 @@
 //! [`filter`], states what this crate depends on in the call, and each budget
 //! gate states what it asserts of `gix`, so a `gix` upgrade is read against
 //! this module and those gates. The paths an open repository holds (its git
-//! dir, common dir and workdir), and the values these functions return (an
-//! index's entries, a diff's hunks), are read where they are needed.
+//! dir, common dir and workdir), the values these functions return (an index's
+//! entries, a diff's hunks), and a clone of a repository handle are used where
+//! they are needed.
 
 use std::path::{Path, PathBuf};
 
@@ -555,7 +556,7 @@ pub(crate) fn merge_base(
 }
 
 /// The remote-tracking branch HEAD's branch fetches from, in full and
-/// shortened, or `None`.
+/// shortened as a reader would type it (`origin/main`), or `None`.
 ///
 /// Depends on: `remote_tracking_ref_name` reading `branch.<name>.remote` and
 /// `branch.<name>.merge` as `git rev-parse @{upstream}` does.
@@ -676,14 +677,13 @@ pub(crate) fn normalized(dir: &Path) -> Option<std::borrow::Cow<'_, Path>> {
 
 /// The user's home folder, as git finds it.
 ///
-/// Depends on: `home_dir` reading `HOME`, and on Windows `USERPROFILE`, before
-/// falling back to `std`'s answer.
+/// Depends on: `home_dir` reading `HOME`, then falling back to `std`'s answer.
 fn home_dir() -> Option<PathBuf> {
     gix::path::env::home_dir()
 }
 
-/// `git/<name>` under `$XDG_CONFIG_HOME`, else under `~/.config`, where git
-/// looks for the user's ignore and attributes files when config names none.
+/// `git/<name>` under `$XDG_CONFIG_HOME`, else under `~/.config`: git's
+/// default place for the user's ignore and attributes files.
 pub(crate) fn user_config_file(name: &str) -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -694,12 +694,25 @@ pub(crate) fn user_config_file(name: &str) -> Option<PathBuf> {
 /// The installation and system attributes files git reads.
 ///
 /// Depends on: `storage_location` naming the files git reads for each source.
-pub(crate) fn system_attributes_files() -> [Option<PathBuf>; 2] {
-    let mut env = |name: &str| std::env::var_os(name);
+pub(crate) fn system_attributes_files() -> impl Iterator<Item = PathBuf> {
     [
-        gix::attrs::Source::GitInstallation.storage_location(&mut env),
-        gix::attrs::Source::System.storage_location(&mut env),
+        gix::attrs::Source::GitInstallation,
+        gix::attrs::Source::System,
     ]
+    .into_iter()
+    .filter_map(|source| source.storage_location(&mut |name: &str| std::env::var_os(name)))
+}
+
+/// The io error inside a `gix` error, which keeps it out of `source`.
+///
+/// Depends on: `downcast_any_ref` finding an io error anywhere in the chain
+/// `gix::Error` holds.
+pub(crate) fn io_error_in<'a>(
+    error: &'a (dyn std::error::Error + 'static),
+) -> Option<&'a std::io::Error> {
+    error
+        .downcast_ref::<gix::Error>()
+        .and_then(gix::Error::downcast_any_ref::<std::io::Error>)
 }
 
 /// The user's attributes file when `core.attributesFile` is unset.
@@ -707,6 +720,14 @@ pub(crate) fn system_attributes_files() -> [Option<PathBuf>; 2] {
 /// Depends on: `storage_location` finding it as git does.
 pub(crate) fn default_attributes_file() -> Option<PathBuf> {
     gix::attrs::Source::Git.storage_location(&mut |name: &str| std::env::var_os(name))
+}
+
+/// Whether a tree entry of `mode` holds content: a file or a link, not a
+/// folder or a submodule.
+///
+/// Depends on: `is_blob_or_symlink` counting executable files as blobs.
+pub(crate) fn is_content(mode: &gix::object::tree::EntryMode) -> bool {
+    mode.is_blob_or_symlink()
 }
 
 /// Whether the index holds sparse folder entries.
@@ -722,8 +743,8 @@ pub(crate) type Lines<'a> = gix::diff::blob::InternedInput<&'a [u8]>;
 
 /// `before` and `after` split into lines, and the diff between them.
 ///
-/// Depends on: the histogram algorithm with slider heuristics placing hunks
-/// where `git diff` places them.
+/// Depends on: the histogram algorithm with slider heuristics, whose hunk
+/// boundaries matched `git diff -U3`'s when measured.
 pub(crate) fn line_diff<'a>(
     before: &'a [u8],
     after: &'a [u8],

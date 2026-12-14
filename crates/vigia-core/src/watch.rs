@@ -930,10 +930,7 @@ fn lfs_attributes(repo: &gix::Repository, workdir: &Path, named: Option<&Path>) 
         })
     };
     let user = git::config_path(repo, "core.attributesFile").or_else(git::default_attributes_file);
-    let globals = git::system_attributes_files()
-        .into_iter()
-        .flatten()
-        .chain(user);
+    let globals = git::system_attributes_files().chain(user);
     if named.is_some_and(names_lfs)
         || names_lfs(&repo.common_dir().join("info").join("attributes"))
         || globals.into_iter().any(|path| names_lfs(&path))
