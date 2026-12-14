@@ -1,7 +1,9 @@
-//! Every call `vigia-core` makes into `gix` for opening a repository, walking
-//! its status, reading objects, and reading ignore rules and attributes. Each
-//! function, here and in [`filter`], states what this crate depends on in the
-//! call, so a `gix` upgrade is read against this module.
+//! Every call `vigia-core` makes into `gix`. Each function, here and in
+//! [`filter`], states what this crate depends on in the call, and each budget
+//! gate states what it asserts of `gix`, so a `gix` upgrade is read against
+//! this module and those gates. The paths an open repository holds (its git
+//! dir, common dir and workdir) are read where they are needed, under
+//! [`discover`]'s and [`open`]'s lines.
 
 use std::path::{Path, PathBuf};
 
@@ -513,6 +515,219 @@ pub(crate) fn excluded_path(
     excludes
         .at_path(rela, Some(mode), &repo.objects)
         .is_ok_and(|platform| platform.is_excluded())
+}
+
+/// The branch HEAD names, shortened, or `None` when HEAD is detached.
+///
+/// Depends on: `head_name` answering `None` for a detached HEAD, and `shorten`
+/// dropping `refs/heads/`.
+pub(crate) fn branch_name(repo: &gix::Repository) -> Option<String> {
+    let name = repo.head_name().ok()??;
+    Some(name.shorten().to_string())
+}
+
+/// The commit HEAD points at.
+///
+/// Depends on: `head_id` failing for an unborn HEAD.
+pub(crate) fn head(repo: &gix::Repository) -> Gix<gix::ObjectId> {
+    Ok(repo.head_id()?.detach())
+}
+
+/// HEAD's tree, or the empty tree when HEAD is unborn or cannot be read.
+///
+/// Depends on: `empty_tree` naming the empty tree whether or not it is stored.
+pub(crate) fn head_tree(repo: &gix::Repository) -> gix::ObjectId {
+    match repo.head_tree_id() {
+        Ok(id) => id.detach(),
+        Err(_) => repo.empty_tree().id().detach(),
+    }
+}
+
+/// The commit the reference `name` points at, past any tags, or `None`.
+///
+/// Depends on: `into_fully_peeled_id` following annotated tags to the object
+/// they name.
+pub(crate) fn peeled(repo: &gix::Repository, name: &str) -> Option<gix::ObjectId> {
+    let reference = repo.find_reference(name).ok()?;
+    Some(reference.into_fully_peeled_id().ok()?.detach())
+}
+
+/// The best common ancestor of `one` and `two`, or `None`.
+///
+/// Depends on: `merge_base` choosing the same base as `git merge-base`.
+pub(crate) fn merge_base(
+    repo: &gix::Repository,
+    one: gix::ObjectId,
+    two: gix::ObjectId,
+) -> Option<gix::ObjectId> {
+    Some(repo.merge_base(one, two).ok()??.detach())
+}
+
+/// The remote-tracking branch HEAD's branch fetches from, in full and
+/// shortened, or `None`.
+///
+/// Depends on: `remote_tracking_ref_name` reading `branch.<name>.remote` and
+/// `branch.<name>.merge` as `git rev-parse @{upstream}` does.
+pub(crate) fn upstream(repo: &gix::Repository) -> Option<(String, String)> {
+    let head = repo.head_ref().ok()??;
+    let upstream = head
+        .remote_tracking_ref_name(gix::remote::Direction::Fetch)?
+        .ok()?;
+    Some((
+        upstream.as_bstr().to_string(),
+        upstream.shorten().to_string(),
+    ))
+}
+
+/// Every commit reachable from `tip`, `tip` first.
+///
+/// Depends on: the default breadth-first sort handing out each commit once and
+/// the tip before its ancestors, which is all a page resumed from its last
+/// commit needs.
+pub(crate) fn history(repo: &gix::Repository, tip: gix::ObjectId) -> Gix<gix::revision::Walk<'_>> {
+    Ok(repo.rev_walk([tip]).all()?)
+}
+
+/// One walked commit's summary line and commit time in seconds.
+///
+/// Depends on: `summary` taking the subject as `git log --format=%s` does.
+pub(crate) fn summary_and_time(info: &gix::revision::walk::Info<'_>) -> Gix<(String, i64)> {
+    let commit = info.object()?;
+    let subject = commit.message()?.summary().to_string();
+    Ok((subject, commit.time()?.seconds))
+}
+
+/// The index, or an empty one when the repository has none yet.
+///
+/// Depends on: `index_or_empty` reading a missing index file as empty, which is
+/// what an unborn repository has.
+pub(crate) fn index(repo: &gix::Repository) -> Gix<gix::worktree::Index> {
+    Ok(repo.index_or_empty()?)
+}
+
+/// Where the index file is, and the hash its ids use.
+///
+/// Depends on: `index_path` naming a linked worktree's own index, in its git
+/// dir rather than the common dir.
+pub(crate) fn index_location(repo: &gix::Repository) -> (PathBuf, gix::hash::Kind) {
+    (repo.index_path(), repo.object_hash())
+}
+
+/// The index file at `path`, read without checking its trailing checksum.
+///
+/// Depends on: `skip_hash` reading the entries and keeping the stored checksum
+/// without hashing the file.
+pub(crate) fn index_at(path: &Path, hash: gix::hash::Kind) -> Option<gix::index::File> {
+    gix::index::File::at(path, hash, true, Default::default()).ok()
+}
+
+/// `key`'s value from the repository's configuration.
+///
+/// Depends on: the snapshot taking the last value of a key set more than once,
+/// as `git config --get` does.
+pub(crate) fn config_string(repo: &gix::Repository, key: &str) -> Option<BString> {
+    repo.config_snapshot().string(key)
+}
+
+/// `key`'s value as a boolean.
+///
+/// Depends on: the snapshot reading a boolean as `git config --type=bool` does.
+pub(crate) fn config_bool(repo: &gix::Repository, key: &str) -> Option<bool> {
+    repo.config_snapshot().boolean(key)
+}
+
+/// `key`'s value as a path, read from trusted configuration only.
+///
+/// Depends on: `trusted_path` expanding `~` and ignoring a value from a file
+/// this user does not own.
+pub(crate) fn config_path(repo: &gix::Repository, key: &str) -> Option<PathBuf> {
+    repo.config_snapshot().trusted_path(key).ok().flatten()
+}
+
+/// Whether file names are precomposed to NFC, as git does on macOS.
+///
+/// Depends on: `filesystem_options` reading `core.precomposeUnicode`.
+pub(crate) fn precomposes(repo: &gix::Repository) -> bool {
+    repo.filesystem_options()
+        .is_ok_and(|fs| fs.precompose_unicode)
+}
+
+/// `name` precomposed to NFC.
+///
+/// Depends on: `precompose_os_string` composing as git's `precompose_utf8`.
+pub(crate) fn precomposed(name: &std::ffi::OsStr) -> std::borrow::Cow<'_, std::ffi::OsStr> {
+    gix::utils::str::precompose_os_string(name.into())
+}
+
+/// The path git's bytes name, or `None` where the platform needs UTF-8.
+///
+/// Depends on: `from_byte_slice` taking any bytes on Unix and only UTF-8 on
+/// Windows.
+pub(crate) fn path_of(bytes: &[u8]) -> Option<&Path> {
+    gix::path::from_byte_slice(bytes).ok()
+}
+
+/// The bytes git would store for `name`, or `None` where the platform needs
+/// UTF-8.
+///
+/// Depends on: `os_str_into_bstr` taking any name on Unix and only UTF-8 on
+/// Windows.
+pub(crate) fn bytes_of(name: &std::ffi::OsStr) -> Option<&gix::bstr::BStr> {
+    gix::path::os_str_into_bstr(name).ok()
+}
+
+/// `dir` with its `.` and `..` parts resolved against itself, or `None`.
+///
+/// Depends on: `normalize` resolving `..` without touching the filesystem.
+pub(crate) fn normalized(dir: &Path) -> Option<std::borrow::Cow<'_, Path>> {
+    gix::path::normalize(dir.into(), dir)
+}
+
+/// The user's home folder, as git finds it.
+///
+/// Depends on: `home_dir` reading `HOME`, and on Windows `USERPROFILE` as well.
+pub(crate) fn home_dir() -> Option<PathBuf> {
+    gix::path::env::home_dir()
+}
+
+/// The system and installation attributes files git reads, then the user's
+/// default one when `core.attributesFile` is unset.
+///
+/// Depends on: `storage_location` naming the files git reads for each source.
+pub(crate) fn attributes_locations(
+    env: &mut dyn FnMut(&str) -> Option<std::ffi::OsString>,
+) -> [Option<PathBuf>; 3] {
+    [
+        gix::attrs::Source::GitInstallation.storage_location(env),
+        gix::attrs::Source::System.storage_location(env),
+        gix::attrs::Source::Git.storage_location(env),
+    ]
+}
+
+/// The lines of `before` and `after`, interned for [`line_diff`].
+pub(crate) type Lines<'a> = gix::diff::blob::InternedInput<&'a [u8]>;
+
+/// `before` and `after` split into lines, and the diff between them.
+///
+/// Depends on: the histogram algorithm with slider heuristics placing hunks
+/// where `git diff` places them.
+pub(crate) fn line_diff<'a>(
+    before: &'a [u8],
+    after: &'a [u8],
+) -> (Lines<'a>, gix::diff::blob::Diff) {
+    use gix::diff::blob::{Algorithm, InternedInput, diff_with_slider_heuristics};
+    let input = InternedInput::new(before, after);
+    let diff = diff_with_slider_heuristics(Algorithm::Histogram, &input);
+    (input, diff)
+}
+
+/// The SHA-1 of `bytes`, in hex.
+///
+/// Depends on: `try_finalize` failing only on a detected collision attack.
+pub(crate) fn sha1_hex(bytes: &[u8]) -> Gix<String> {
+    let mut hasher = gix::hash::hasher(gix::hash::Kind::Sha1);
+    hasher.update(bytes);
+    Ok(hasher.try_finalize()?.to_hex().to_string())
 }
 
 #[cfg(test)]

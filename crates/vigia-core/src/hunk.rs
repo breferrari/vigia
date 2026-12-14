@@ -1,5 +1,3 @@
-use gix::diff::blob::{Algorithm, InternedInput, diff_with_slider_heuristics};
-
 use crate::notes::Side;
 use crate::picture::Picture;
 
@@ -337,8 +335,7 @@ pub(crate) fn measure(before: &[u8], after: &[u8], diff: Text) -> FileSpan {
         };
     }
 
-    let input = InternedInput::new(before, after);
-    let diff = diff_with_slider_heuristics(Algorithm::Histogram, &input);
+    let (input, diff) = crate::git::line_diff(before, after);
     let before_len = input.before.len() as u32;
     let after_len = input.after.len() as u32;
 
@@ -390,11 +387,7 @@ pub(crate) fn compute(path: String, before: &[u8], after: &[u8], diff: Text) -> 
     // the index side only for a deletion, where it is the only side there is.
     let first_line = first_line_of(after).or_else(|| first_line_of(before));
 
-    let input = InternedInput::new(before, after);
-    // Histogram plus slider heuristics is what git itself produces, so hunks
-    // land on the boundaries a reader expects rather than the first
-    // mathematically valid ones.
-    let diff = diff_with_slider_heuristics(Algorithm::Histogram, &input);
+    let (input, diff) = crate::git::line_diff(before, after);
 
     let before_len = input.before.len() as u32;
     let after_len = input.after.len() as u32;

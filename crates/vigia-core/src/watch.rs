@@ -331,8 +331,7 @@ impl<'repo> Watcher<'repo> {
         // match as a path under the git dir.
         let tidy = |dir: &Path| {
             let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
-            gix::path::normalize(dir.as_path().into(), &dir)
-                .map_or_else(|| dir.clone(), std::borrow::Cow::into_owned)
+            git::normalized(&dir).map_or_else(|| dir.clone(), std::borrow::Cow::into_owned)
         };
         let (git, common) = (tidy(repo.git_dir()), tidy(repo.common_dir()));
         let git_dir = spellings_of(&git, &roots);
@@ -762,7 +761,7 @@ impl<'repo> Watcher<'repo> {
         if !config_moved(now, self.loaded_config) {
             return;
         }
-        if self.repo.reload().is_ok() {
+        if git::reload(&mut self.repo).is_ok() {
             self.rule_files = git::rule_files_of(&self.repo);
             self.stack_stale = true;
             self.loaded_config = now;
@@ -841,9 +840,10 @@ impl IndexWatch {
     /// walk and this watch arming: no event reports it, and every later refresh
     /// would match the seed.
     fn new(repo: &gix::Repository) -> Self {
+        let (path, hash) = git::index_location(repo);
         Self {
-            path: repo.index_path(),
-            hash: repo.object_hash(),
+            path,
+            hash,
             print: None,
         }
     }
@@ -859,9 +859,7 @@ impl IndexWatch {
             return false;
         }
         // Unverified: a check would hash the whole file on every refresh.
-        let fresh = gix::index::File::at(&self.path, self.hash, true, Default::default())
-            .ok()
-            .map(|file| IndexPrint::of(&file));
+        let fresh = git::index_at(&self.path, self.hash).map(|file| IndexPrint::of(&file));
         let moved = fresh.is_none()
             || self.print.as_ref().map(|p| p.digest) != fresh.as_ref().map(|p| p.digest);
         self.print = fresh;
@@ -931,33 +929,23 @@ fn lfs_attributes(repo: &gix::Repository, workdir: &Path, named: Option<&Path>) 
                 .any(|line| line.split_whitespace().any(|word| word == "filter=lfs"))
         })
     };
-    let mut env = |name: &str| std::env::var_os(name);
-    let user = repo
-        .config_snapshot()
-        .trusted_path("core.attributesFile")
-        .ok()
-        .flatten()
-        .or_else(|| gix::attrs::Source::Git.storage_location(&mut env));
-    let globals = [
-        gix::attrs::Source::GitInstallation,
-        gix::attrs::Source::System,
-    ]
-    .into_iter()
-    .filter_map(|source| source.storage_location(&mut env))
-    .chain(user);
+    let [installation, system, user_default] =
+        git::attributes_locations(&mut |name: &str| std::env::var_os(name));
+    let user = git::config_path(repo, "core.attributesFile").or(user_default);
+    let globals = [installation, system, user].into_iter().flatten();
     if named.is_some_and(names_lfs)
         || names_lfs(&repo.common_dir().join("info").join("attributes"))
         || globals.into_iter().any(|path| names_lfs(&path))
     {
         return true;
     }
-    let Ok(index) = repo.index_or_empty() else {
+    let Ok(index) = git::index(repo) else {
         return false;
     };
     index.entries().iter().any(|entry| {
         let path = entry.path(&index);
         (path == ".gitattributes" || path.ends_with(b"/.gitattributes"))
-            && gix::path::from_bstr(path).is_ok_and(|path| names_lfs(&workdir.join(path)))
+            && git::path_of(path).is_some_and(|path| names_lfs(&workdir.join(path)))
     })
 }
 

@@ -337,15 +337,11 @@ pub fn key(workdir: &Path) -> Result<String> {
         path: workdir.to_owned(),
         source,
     })?;
-    let mut hasher = gix::hash::hasher(gix::hash::Kind::Sha1);
-    hasher.update(&os_bytes(canonical.as_os_str()));
     // The only failure is a detected collision attack in the bytes hashed,
     // which are a path this process resolved; it is reported as the store
     // failing at that path because the store is what cannot be opened.
-    let id = hasher
-        .try_finalize()
-        .map_err(|why| Error::store(workdir, io::Error::other(why)))?;
-    Ok(id.to_hex().to_string())
+    crate::git::sha1_hex(&os_bytes(canonical.as_os_str()))
+        .map_err(|why| Error::store(workdir, io::Error::other(why)))
 }
 
 /// The bytes of a path as the platform holds them, so two paths that differ
