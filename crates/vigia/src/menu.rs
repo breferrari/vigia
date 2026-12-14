@@ -156,9 +156,8 @@ pub const BOX_HEIGHT: u16 = 16;
 /// note box closes it, rather than doing nothing.
 pub const OUTSIDE_CLOSES: bool = true;
 
-/// The words the protocol row steps through.
-pub const PROTOCOLS: [&str; crate::config::PICTURES.len()] =
-    ["auto", "kitty", "sixel", "iterm2", "blocks"];
+/// The words the protocol row steps through, which are the config file's.
+pub const PROTOCOLS: [&str; crate::config::PICTURES.len()] = crate::config::PICTURES;
 
 /// The Protocol row's value on `auto`, once the terminal has answered.
 pub const AUTO_PROTOCOLS: [&str; 5] = [

@@ -1343,3 +1343,12 @@ fn protocol_auto_words() {
         "half-blocks below truecolour draw nothing"
     );
 }
+
+#[test]
+fn protocol_words_are_config_words() {
+    assert_eq!(
+        vigia::menu::PROTOCOLS,
+        vigia::config::PICTURES,
+        "the row's word is the one a reader copies into the config file"
+    );
+}
