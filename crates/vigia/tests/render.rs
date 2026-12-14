@@ -7947,7 +7947,7 @@ fn notch_keeps_header() {
     }
 }
 
-/// A menu over the approved screen's worktrees, the cursor on `caret`.
+/// A menu over six other worktrees, the cursor on `caret`.
 fn sample_menu(caret: usize) -> vigia::WorktreeMenu {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};

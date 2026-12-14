@@ -1622,10 +1622,9 @@ impl Shell {
         let listed = others.list();
         let fresh = self
             .menu_read
-            .as_ref()
-            .is_some_and(|read| read.listed == listed && read.branch == self.branch);
-        if fresh {
-            let read = self.menu_read.as_mut().expect("checked above");
+            .as_mut()
+            .filter(|read| read.listed == listed && read.branch == self.branch);
+        if let Some(read) = fresh {
             for row in &mut read.rows {
                 if let Some(other) = listed.iter().find(|other| other.key() == row.key) {
                     row.activity = Some(others.activity(other, now));
@@ -1637,11 +1636,11 @@ impl Shell {
                 workdir: PathBuf::from(&self.root),
                 branch: self.branch.clone(),
             };
-            let with: Vec<_> = listed
+            let active: Vec<_> = listed
                 .iter()
                 .map(|other| (other.clone(), others.activity(other, now)))
                 .collect();
-            let rows = worktrees::menu_rows(&own, &with, sessions_of);
+            let rows = worktrees::menu_rows(&own, &active, sessions_of);
             self.menu_read = Some(MenuRead {
                 listed,
                 branch: self.branch.clone(),
@@ -1661,7 +1660,17 @@ impl Shell {
         self.pulse_due.set(None);
         let others = self.others.as_ref().filter(|others| others.any())?;
         let now = Instant::now();
-        self.pulse_due.set(others.due(now));
+        // An age in the worktree menu changes with nothing written.
+        let ages = self
+            .menu_read
+            .iter()
+            .flat_map(|read| &read.rows)
+            .filter_map(|row| {
+                let last = row.activity?.last?;
+                Some(now + render::age_due(now.saturating_duration_since(last)))
+            });
+        self.pulse_due
+            .set(others.due(now).into_iter().chain(ages).min());
         let (cells, hot) = others.cells(now);
         Some(Beat {
             cells: cells

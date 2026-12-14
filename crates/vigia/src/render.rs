@@ -3771,6 +3771,19 @@ fn age(since: std::time::Duration) -> String {
     }
 }
 
+/// How long until [`age`] says something else for a write `since` ago.
+#[must_use]
+pub fn age_due(since: std::time::Duration) -> std::time::Duration {
+    // The units `spelled_age` counts in, in milliseconds, and the second under them.
+    const UNITS: [u128; 5] = [31_536_000_000, 604_800_000, 86_400_000, 3_600_000, 60_000];
+    let unit = UNITS
+        .into_iter()
+        .find(|&unit| since.as_millis() >= unit)
+        .unwrap_or(1_000);
+    let left = unit - since.as_millis() % unit;
+    std::time::Duration::from_millis(u64::try_from(left).unwrap_or(u64::MAX))
+}
+
 /// The value cell of the row the caret is on, for its receipt to run over.
 #[must_use]
 pub fn menu_cell(area: Rect, chrome: &Chrome, files: usize) -> Option<Rect> {
@@ -5359,7 +5372,7 @@ impl Painter<'_> {
         let x = at(columns.activity);
         let room = usize::from(end.saturating_sub(x));
         let word = if item.own {
-            fitting(&worktrees::HERE, room)
+            Some(worktrees::HERE[usize::from(columns.narrow)])
         } else {
             item.reason
         };
@@ -7336,7 +7349,28 @@ mod menu_tests {
 
     use std::path::PathBuf;
 
-    use super::{MenuLine, MenuRow, age, menu_columns, menu_lines, menu_top};
+    use std::time::Duration;
+
+    use super::{MenuLine, MenuRow, age, age_due, menu_columns, menu_lines, menu_top};
+
+    #[test]
+    fn age_turns() {
+        let cases = [
+            (0, 1_000),
+            (4_300, 700),
+            (59_999, 1),
+            (60_000, 60_000),
+            (190_000, 50_000),
+            (7_200_000, 3_600_000),
+        ];
+        for (since, left) in cases {
+            let due = age_due(Duration::from_millis(since));
+            assert_eq!(due, Duration::from_millis(left), "{since}ms");
+            let before = age(Duration::from_millis(since));
+            let after = age(Duration::from_millis(since) + due);
+            assert_ne!(before, after, "{since}ms: nothing changed at the due");
+        }
+    }
 
     #[test]
     fn ages() {
