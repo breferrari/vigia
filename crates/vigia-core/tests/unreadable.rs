@@ -599,8 +599,7 @@ fn unreadable_ignore_named() {
     }
 }
 
-/// An unreadable `.gitattributes` is named, as git warns of it, though the walk
-/// still fails.
+/// An unreadable `.gitattributes` is named, as git warns of it.
 #[cfg(unix)]
 #[test]
 fn unreadable_attributes_named() {
@@ -916,7 +915,7 @@ fn ignore_folder_listed() {
 fn root_rule_kept() {
     for (rule, cost) in [
         (".gitignore", RuleCost::Untracked),
-        (".gitattributes", RuleCost::Walk),
+        (".gitattributes", RuleCost::WalkFails),
     ] {
         let Some((scratch, _locked)) = locked_rule("core-root-rule", rule, "*.log\n", true) else {
             return;
@@ -924,7 +923,12 @@ fn root_rule_kept() {
         let worktree = scratch.worktree();
         let mut frame = worktree.frame();
         let walked = frame.advance();
-        if rule == ".gitignore" {
+        if rule == ".gitattributes" {
+            assert!(
+                walked.is_err(),
+                "the walk read past an attributes file at the top"
+            );
+        } else {
             walked.expect("the tracked change still lists");
             assert!(
                 frame.files().iter().any(|c| c.path == "top.txt"),
@@ -978,37 +982,50 @@ fn rule_folder_back() {
     assert!(worktree.unreadable_rules().is_empty(), "still named");
 }
 
-/// The ignore file `core.excludesFile` names fails the whole walk, and is
-/// named.
+/// An unreadable `core.excludesFile` or `info/exclude` fails the whole walk,
+/// and is named.
 #[cfg(unix)]
 #[test]
 fn global_ignore_named() {
     use std::os::unix::fs::PermissionsExt;
-    let scratch = Scratch::new("core-global-ignore");
-    scratch.write("top.txt", "two\n");
-    scratch.commit_all("initial");
-    scratch.write("top.txt", "two, longer\n");
-    scratch.write("new.txt", "new\n");
-    let global = scratch.root().join("global.ignore");
-    std::fs::write(&global, "*.log\n").expect("write");
-    scratch.git(&["config", "core.excludesFile", &global.to_string_lossy()]);
-    let locked = Unreadable(vec![global]);
-    std::fs::set_permissions(&locked.0[0], std::fs::Permissions::from_mode(0o000)).expect("chmod");
-    if std::fs::read(&locked.0[0]).is_ok() {
-        eprintln!("skipped: the file is still readable, as it is for root");
-        return;
+    for configured in [true, false] {
+        let scratch = Scratch::new("core-global-ignore");
+        scratch.write("top.txt", "two\n");
+        scratch.commit_all("initial");
+        scratch.write("top.txt", "two, longer\n");
+        scratch.write("new.txt", "new\n");
+        let (global, name) = if configured {
+            let global = scratch.root().join("global.ignore");
+            scratch.git(&["config", "core.excludesFile", &global.to_string_lossy()]);
+            (global, "global.ignore")
+        } else {
+            (
+                scratch.root().join(".git/info/exclude"),
+                ".git/info/exclude",
+            )
+        };
+        std::fs::create_dir_all(global.parent().expect("a folder")).expect("mkdir");
+        std::fs::write(&global, "*.log\n").expect("write");
+        let locked = Unreadable(vec![global]);
+        std::fs::set_permissions(&locked.0[0], std::fs::Permissions::from_mode(0o000))
+            .expect("chmod");
+        if std::fs::read(&locked.0[0]).is_ok() {
+            eprintln!("skipped: the file is still readable, as it is for root");
+            return;
+        }
+        let worktree = scratch.worktree();
+        let mut frame = worktree.frame();
+        if frame.advance().is_ok() {
+            eprintln!("skipped: this gix reads past an unreadable {name}");
+            continue;
+        }
+        assert_eq!(
+            worktree.unreadable_rules(),
+            [UnreadableRule {
+                name: name.to_owned(),
+                cost: RuleCost::WalkFails,
+            }],
+            "{name}"
+        );
     }
-    let worktree = scratch.worktree();
-    let mut frame = worktree.frame();
-    if frame.advance().is_ok() {
-        eprintln!("skipped: this gix reads past an unreadable excludes file");
-        return;
-    }
-    assert_eq!(
-        worktree.unreadable_rules(),
-        [UnreadableRule {
-            name: "global.ignore".to_owned(),
-            cost: RuleCost::Walk,
-        }]
-    );
 }

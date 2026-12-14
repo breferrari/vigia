@@ -183,8 +183,9 @@ fn unreadable_alert(name: &str) -> String {
     format!("'{name}' could not be read: permission denied")
 }
 
-/// The names of `now` not in `said`, which becomes `now`. Nothing is copied
-/// while the two agree, which is every paint but the one that changes them.
+/// The entries of `now` not in `said`, which becomes `now`. `said` is not
+/// replaced while the two agree, which is every paint but the one that
+/// changes them.
 fn newly_said<T: Clone + PartialEq>(now: &[T], said: &mut Vec<T>) -> Vec<T> {
     if now == said.as_slice() {
         return Vec::new();
@@ -210,7 +211,7 @@ fn rule_alert(rule: &vigia_core::UnreadableRule) -> String {
         vigia_core::RuleCost::Untracked => {
             format!("'{name}' could not be read: {UNTRACKED_NOT_LISTED}")
         }
-        vigia_core::RuleCost::Walk => unreadable_alert(name),
+        vigia_core::RuleCost::WalkFails => unreadable_alert(name),
     }
 }
 
@@ -1392,7 +1393,7 @@ struct Shell {
     /// A wake said the file changed, so the next paint reads it first.
     config_stale: bool,
     /// Why untracked files were last left out, as last said.
-    untracked_said: Option<std::sync::Arc<str>>,
+    untracked_said: Option<String>,
     /// The folders last said to be left out because they could not be entered.
     unreadable_said: Vec<String>,
     /// The ignore and attribute files last said to be unreadable.
@@ -2609,14 +2610,15 @@ impl Shell {
         // The window is rolled here because this is where every frame passes.
         self.history.record_sized([], now);
         let lost = worktree.untracked_lost();
-        if lost != self.untracked_said {
-            let line = lost
-                .as_deref()
-                .and_then(|why| untracked_line(why, &worktree.unreadable_rules()));
-            if let Some(line) = line {
-                self.say(line, Voice::Alert, now);
+        // Again when the named files change, which can change the cause.
+        let line = lost
+            .as_deref()
+            .and_then(|why| untracked_line(why, &worktree.unreadable_rules()));
+        if line != self.untracked_said {
+            if let Some(line) = &line {
+                self.say(line.clone(), Voice::Alert, now);
             }
-            self.untracked_said = lost;
+            self.untracked_said = line;
         }
         for folder in newly_said(&worktree.unreadable(), &mut self.unreadable_said) {
             self.say(unreadable_alert(&format!("{folder}/")), Voice::Alert, now);
@@ -3918,7 +3920,7 @@ mod tests {
         assert_eq!(
             super::with_rules(
                 "walk failed".to_owned(),
-                &[rule("sub/.gitattributes", RuleCost::Walk)],
+                &[rule("sub/.gitattributes", RuleCost::WalkFails)],
                 false
             ),
             "walk failed\n'sub/.gitattributes' could not be read: permission denied"
@@ -3942,7 +3944,7 @@ mod tests {
             "'sub/.gitignore' could not be read: untracked files not listed"
         );
         assert_eq!(
-            super::rule_alert(&rule(".gitattributes", RuleCost::Walk)),
+            super::rule_alert(&rule(".gitattributes", RuleCost::WalkFails)),
             "'.gitattributes' could not be read: permission denied"
         );
         // The generic line goes only when a named file is the cause.

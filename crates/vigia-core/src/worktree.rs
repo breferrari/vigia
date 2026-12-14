@@ -641,8 +641,8 @@ impl Worktree {
                 if !found && !rules && refused {
                     rules = true;
                     self.find_rule_files();
-                    left_out.ruled = self.rule_folders();
-                    found |= !left_out.ruled.is_empty();
+                    left_out.attributes_folders = self.rule_folders();
+                    found |= !left_out.attributes_folders.is_empty();
                 }
                 if !found && walk != Walk::Renames {
                     return Err(failed);
@@ -657,23 +657,18 @@ impl Worktree {
                 .set(changes.is_ok() && walk == Walk::Sorted);
         }
         // A whole walk read every rule file it needed.
-        if changes.is_ok() && lost.is_none() && left_out.ruled.is_empty() {
+        if changes.is_ok() && lost.is_none() && left_out.attributes_folders.is_empty() {
             self.rule_files.borrow_mut().take();
         }
         if let Some(kept) = self.rule_files.borrow_mut().as_mut() {
             for file in &mut kept.files {
-                file.shown.cost = match &file.folder {
-                    Some(folder) if changes.is_ok() && left_out.ruled.contains(folder) => {
-                        RuleCost::Folder(folder.to_str_lossy().into_owned())
-                    }
-                    _ if file.ignore && lost.is_some() => RuleCost::Untracked,
-                    _ => RuleCost::Walk,
-                };
+                let out = &left_out.attributes_folders;
+                file.shown.cost = file.cost(changes.is_ok(), out, lost.is_some());
             }
         }
         *self.untracked_lost.borrow_mut() = lost;
         *self.unreadable.borrow_mut() = if changes.is_ok() {
-            LeftOut::new(left_out.folders, left_out.ruled)
+            LeftOut::new(left_out.folders, left_out.attributes_folders)
         } else {
             LeftOut::default()
         };
@@ -886,7 +881,10 @@ impl Worktree {
         let mut folders: Vec<BString> = kept
             .iter()
             .flat_map(|kept| &kept.files)
-            .filter_map(|file| file.folder.clone())
+            .filter_map(|file| match &file.kind {
+                RuleKind::Attributes(folder) => Some(folder.clone()),
+                _ => None,
+            })
             .collect();
         folders.sort_unstable();
         folders.dedup();
@@ -926,7 +924,7 @@ impl Worktree {
             .map(|path| {
                 let shown = path.strip_prefix(&self.workdir).unwrap_or(&path);
                 let shown = shown.to_string_lossy().into_owned();
-                RuleFile::new(path, shown, None, false)
+                RuleFile::new(path, shown, RuleKind::Whole)
             })
             .collect();
         if let Ok(index) = repo.index_or_empty()
@@ -969,11 +967,13 @@ impl Worktree {
                 }
                 shown.extend_from_slice(rule.as_bytes());
                 let path = self.workdir.join(gix::path::from_byte_slice(&shown).ok()?);
-                let ignore = rule == ".gitignore";
-                let left_out = (!ignore && !folder.is_empty()).then(|| folder.to_owned());
-                denied_open(&path).then(|| {
-                    RuleFile::new(path, shown.to_str_lossy().into_owned(), left_out, ignore)
-                })
+                let kind = match rule {
+                    ".gitignore" => RuleKind::Ignore,
+                    _ if folder.is_empty() => RuleKind::Whole,
+                    _ => RuleKind::Attributes(folder.to_owned()),
+                };
+                denied_open(&path)
+                    .then(|| RuleFile::new(path, shown.to_str_lossy().into_owned(), kind))
             })
     }
 
@@ -2940,7 +2940,7 @@ fn fall_back<T>(
 }
 
 /// Folders as they are shown.
-fn shown(folders: &[BString]) -> Vec<String> {
+fn shown_names(folders: &[BString]) -> Vec<String> {
     folders
         .iter()
         .map(|f| f.to_str_lossy().into_owned())
@@ -2953,30 +2953,33 @@ fn shown(folders: &[BString]) -> Vec<String> {
 struct LeftOut {
     folders: Vec<BString>,
     names: Vec<String>,
-    ruled: Vec<BString>,
+    attributes_folders: Vec<BString>,
 }
 
 impl LeftOut {
-    fn new(folders: Vec<BString>, ruled: Vec<BString>) -> Self {
+    fn new(folders: Vec<BString>, attributes_folders: Vec<BString>) -> Self {
         Self {
-            names: shown(&folders),
+            names: shown_names(&folders),
             folders,
-            ruled,
+            attributes_folders,
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.folders.is_empty() && self.ruled.is_empty()
+        self.folders.is_empty() && self.attributes_folders.is_empty()
     }
 
     /// Every folder the walk leaves out.
     fn all(&self) -> impl Iterator<Item = &BString> {
-        self.folders.iter().chain(&self.ruled)
+        self.folders.iter().chain(&self.attributes_folders)
     }
 
     /// The names: the folders left out and the folders the walk could not list.
     fn name_unlisted(&mut self, unlisted: Vec<String>) {
-        let mut names: Vec<String> = shown(&self.folders).into_iter().chain(unlisted).collect();
+        let mut names: Vec<String> = shown_names(&self.folders)
+            .into_iter()
+            .chain(unlisted)
+            .collect();
         names.sort_unstable();
         names.dedup();
         self.names = names;
@@ -3043,7 +3046,7 @@ pub enum RuleCost {
     /// Untracked files are not listed.
     Untracked,
     /// The walk fails, and the pane keeps its last list.
-    Walk,
+    WalkFails,
 }
 
 /// An ignore or attributes file the pane cannot read, as git names it.
@@ -3068,19 +3071,37 @@ struct RuleFile {
     shown: UnreadableRule,
     /// As opened, since a shown name may have lost bytes that are not UTF-8.
     path: PathBuf,
-    /// The worktree folder an attributes file's walk can leave out.
-    folder: Option<BString>,
-    ignore: bool,
+    kind: RuleKind,
+}
+
+#[derive(Clone)]
+enum RuleKind {
+    /// A `.gitignore` in the worktree, which costs untracked files.
+    Ignore,
+    /// A `.gitattributes` in this worktree folder, which can be left out.
+    Attributes(BString),
+    /// At the top or outside the worktree: the walk fails.
+    Whole,
 }
 
 impl RuleFile {
-    fn new(path: PathBuf, shown: String, folder: Option<BString>, ignore: bool) -> Self {
-        let cost = RuleCost::Walk;
+    fn new(path: PathBuf, name: String, kind: RuleKind) -> Self {
+        let cost = RuleCost::WalkFails;
         Self {
-            shown: UnreadableRule { name: shown, cost },
+            shown: UnreadableRule { name, cost },
             path,
-            folder,
-            ignore,
+            kind,
+        }
+    }
+
+    /// What the walk just taken cost the pane for this file.
+    fn cost(&self, walked: bool, left_out: &[BString], untracked_lost: bool) -> RuleCost {
+        match &self.kind {
+            RuleKind::Attributes(folder) if walked && left_out.contains(folder) => {
+                RuleCost::Folder(folder.to_str_lossy().into_owned())
+            }
+            RuleKind::Ignore if untracked_lost => RuleCost::Untracked,
+            _ => RuleCost::WalkFails,
         }
     }
 }
