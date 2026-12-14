@@ -3,15 +3,15 @@
 use std::time::{Duration, Instant};
 
 /// How long one cell covers.
-pub const PULSE_BIN: Duration = Duration::from_secs(4);
+pub(crate) const PULSE_BIN: Duration = Duration::from_secs(4);
 /// Writes inside one step count once, so a burst does not fill a cell.
-pub const PULSE_STEP: Duration = Duration::from_millis(700);
+pub(crate) const PULSE_STEP: Duration = Duration::from_millis(700);
 /// Cells drawn.
 pub const PULSE_CELLS: usize = 4;
 /// How long after a write the pulse draws hot.
-pub const PULSE_HOT: Duration = Duration::from_secs(12);
+pub(crate) const PULSE_HOT: Duration = Duration::from_secs(12);
 /// The tallest a cell gets, in [`PULSE_RISE`] steps from flat.
-pub const PULSE_TOP: u8 = 6;
+pub(crate) const PULSE_TOP: u8 = 6;
 /// What one written step adds to its cell.
 const PULSE_RISE: u8 = 2;
 
@@ -33,16 +33,22 @@ impl Pulse {
         }
     }
 
-    /// Record a write at `now`. True when a cell changed, so the pane redraws.
+    /// Record a write at `now`. True when the drawing changed, so the pane redraws.
     pub fn hit(&mut self, now: Instant) -> bool {
-        let step = self.step_of(now);
-        if self.steps.last() == Some(&step) {
+        if self.counted(now) {
             return false;
         }
-        self.steps.push(step);
+        let drawn = (self.cells(now), self.hot(now));
+        self.steps.push(self.step_of(now));
         let oldest = self.oldest_step(now);
         self.steps.retain(|&kept| kept >= oldest);
-        true
+        (self.cells(now), self.hot(now)) != drawn
+    }
+
+    /// Whether `now`'s step already saw a write, so another adds nothing.
+    #[must_use]
+    pub fn counted(&self, now: Instant) -> bool {
+        self.steps.last() == Some(&self.step_of(now))
     }
 
     /// Each cell's height, oldest first, from `0` (flat) to [`PULSE_TOP`].

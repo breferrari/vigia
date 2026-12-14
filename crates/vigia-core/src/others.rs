@@ -9,7 +9,7 @@ use std::time::{Instant, SystemTime};
 use notify::{RecursiveMode, Watcher as _};
 
 use crate::pulse::{PULSE_CELLS, Pulse};
-use crate::watch::{excludes_of, roots_of};
+use crate::watch::{excludes_of, roots_of, within};
 
 /// Watch units every other worktree may take together, off Linux: a `FSEvents`
 /// root or a directory handle each. Measured ceiling is 196 roots under
@@ -38,8 +38,6 @@ pub enum Coverage {
 pub struct Other {
     /// Its working tree.
     pub workdir: PathBuf,
-    /// Its own git dir, which holds its index and `HEAD`.
-    pub git_dir: PathBuf,
     /// What its watch sees.
     pub coverage: Coverage,
 }
@@ -47,7 +45,6 @@ pub struct Other {
 /// The repository's other worktrees and the pulse of what is written in them.
 pub struct Others {
     shared: Arc<Mutex<Shared>>,
-    requests: Sender<()>,
 }
 
 struct Shared {
@@ -104,7 +101,7 @@ impl Others {
             .name("vigia-others".to_owned())
             .spawn(armer);
         let _ = requests.send(());
-        Self { shared, requests }
+        Self { shared }
     }
 
     /// The other worktrees, as last armed.
@@ -137,11 +134,6 @@ impl Others {
     #[must_use]
     pub fn arms(&self) -> u64 {
         lock(&self.shared).arms
-    }
-
-    /// List and arm again, as when a worktree is added or removed.
-    pub fn rearm(&self) {
-        let _ = self.requests.send(());
     }
 }
 
@@ -195,6 +187,11 @@ fn arm(
     shared: &Arc<Mutex<Shared>>,
     wake: &Arc<dyn Fn() + Send + Sync>,
 ) {
+    // Dropped first and outside the lock: a watcher's drop waits for its event
+    // thread, which can be waiting on the lock in `pulse`. On Linux the old watches
+    // would also count against the budget twice.
+    let old = std::mem::take(&mut lock(shared).watches);
+    drop(old);
     let mut found = others_of(workdir);
     // Sessions first, then the most recently written.
     found.sort_by_cached_key(|(tree, git_dir)| {
@@ -208,11 +205,10 @@ fn arm(
     let mut others = Vec::new();
     for (tree, git_dir) in found {
         let mut coverage = Coverage::Unwatched;
-        let files = files_units(&tree, left);
-        if files.is_some_and(|units| units <= left)
+        if let Some(units) = files_units(&tree, left)
             && let Some(watch) = files_watch(&tree, shared, wake)
         {
-            left -= files.unwrap_or(0);
+            left -= units;
             watches.push(watch);
             coverage = Coverage::Files;
         } else if left >= COMMITS_UNITS
@@ -224,7 +220,6 @@ fn arm(
         }
         others.push(Other {
             workdir: tree,
-            git_dir,
             coverage,
         });
     }
@@ -324,8 +319,7 @@ fn files_watch(
     let repo = gix::open(tree).ok()?;
     let excludes = excludes_of(&repo).ok()?;
     let mut judge = Judge {
-        root: canonical(tree),
-        spelled: tree.to_path_buf(),
+        roots: roots_of(tree),
         repo,
         excludes,
         nested: HashMap::new(),
@@ -337,6 +331,10 @@ fn files_watch(
         let Ok(event) = res else {
             return;
         };
+        // A step already counted takes no judging: a build writes thousands of paths.
+        if lock(&shared).pulse.counted(Instant::now()) {
+            return;
+        }
         if event.paths.iter().any(|path| judge.listed(path)) {
             pulse(&shared, &*wake);
         }
@@ -383,8 +381,8 @@ fn pulse(shared: &Mutex<Shared>, wake: &(dyn Fn() + Send + Sync)) {
 
 /// Decides, on the watch thread, whether a written path is one the pane lists.
 struct Judge {
-    root: PathBuf,
-    spelled: PathBuf,
+    /// Every spelling of the tree, the canonical one last.
+    roots: Vec<PathBuf>,
     repo: gix::Repository,
     excludes: gix::worktree::Stack,
     /// Folders known to be, or not to be, the top of a nested repository.
@@ -393,16 +391,12 @@ struct Judge {
     ignored: HashMap<PathBuf, bool>,
 }
 
-/// Folders [`Judge::nested`] remembers before it starts again.
-const NESTED_KEPT: usize = 4096;
+/// Folders each of [`Judge`]'s caches remembers before it starts again.
+const FOLDERS_KEPT: usize = 4096;
 
 impl Judge {
     fn listed(&mut self, path: &Path) -> bool {
-        let Some(rela) = path
-            .strip_prefix(&self.spelled)
-            .or_else(|_| path.strip_prefix(&self.root))
-            .ok()
-        else {
+        let Some(rela) = within(&self.roots, path) else {
             return false;
         };
         if rela.as_os_str().is_empty()
@@ -416,7 +410,8 @@ impl Judge {
         if self.under_ignored(rela) || self.in_nested(rela) {
             return false;
         }
-        let mode = if path.is_dir() {
+        // Not `is_dir`, which follows a link: a link to a folder is a file to git.
+        let mode = if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) {
             gix::index::entry::Mode::DIR
         } else {
             gix::index::entry::Mode::FILE
@@ -429,7 +424,7 @@ impl Judge {
 
     /// Whether a folder above `rela` is excluded, which excludes everything under it.
     fn under_ignored(&mut self, rela: &Path) -> bool {
-        if self.ignored.len() > NESTED_KEPT {
+        if self.ignored.len() > FOLDERS_KEPT {
             self.ignored.clear();
         }
         let Some(parent) = rela.parent() else {
@@ -462,12 +457,12 @@ impl Judge {
 
     /// Whether a folder above `rela`, inside the tree, holds its own `.git`.
     fn in_nested(&mut self, rela: &Path) -> bool {
-        if self.nested.len() > NESTED_KEPT {
+        if self.nested.len() > FOLDERS_KEPT {
             self.nested.clear();
         }
         let mut folder = rela.parent();
         while let Some(at) = folder.filter(|at| !at.as_os_str().is_empty()) {
-            let root = &self.root;
+            let root = &self.roots[0];
             let nested = *self
                 .nested
                 .entry(at.to_path_buf())

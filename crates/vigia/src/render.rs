@@ -937,21 +937,24 @@ fn pulse_at(
     margins: (u16, u16),
     rungs: &[(String, Option<usize>)],
 ) -> Option<u16> {
-    let beat = chrome.pulse.as_ref()?;
+    chrome.pulse.as_ref()?;
+    let (text, left) = left_room(area, chrome, view, margins);
+    // The pulse rides only the widest rung, which header_left puts first.
+    let at = fitting_at(rungs.len(), |at| width_of(&rungs[at].0), left);
+    let name = width_of(&worktree_name(&chrome.worktree));
+    (at == 0).then(|| text.x + u16::try_from(name).unwrap_or(u16::MAX) + 1)
+}
+
+/// The header's text area, and the columns its right side leaves the ladder: the
+/// two steps the painter takes, laid out right side first.
+fn left_room(area: Rect, chrome: &Chrome, view: &View, margins: (u16, u16)) -> (Rect, usize) {
     let header = Rect { height: 1, ..area };
     let text = text_within(header, margins);
     let edge = counts_edge(area.width, margins.1);
     let room = usize::from(text.width);
     let right = Right::of(view, chrome, room, edge).width(chrome, edge);
     let taken = flush_right(text, right).map_or(0, |_| right + 1);
-    let at = fitting_at(
-        rungs.len(),
-        |at| width_of(&rungs[at].0),
-        room.saturating_sub(taken),
-    );
-    let name = worktree_name(&chrome.worktree);
-    let drawn = &rungs.first()?.0;
-    (at == 0 && drawn.contains(&beat.cells)).then(|| text.x + width_of(&name) as u16 + 1)
+    (text, room.saturating_sub(taken))
 }
 
 /// Where the header's position token lands, or `None` on a rung that dropped it. **The
@@ -973,15 +976,8 @@ fn token_in(
     if area.width == 0 || area.height == 0 {
         return None;
     }
-    let header = Rect { height: 1, ..area };
-    let text = text_within(header, margins);
-    let edge = counts_edge(area.width, margins.1);
-    let room = usize::from(text.width);
-    // The same two steps the painter takes: the right side is laid out first and
-    // the left side's ladder is chosen against what is left.
-    let right = Right::of(view, chrome, room, edge).width(chrome, edge);
-    let taken = flush_right(text, right).map_or(0, |_| right + 1);
-    let (drawn, at) = chosen_rung(rungs, room.saturating_sub(taken))?;
+    let (text, room) = left_room(area, chrome, view, margins);
+    let (drawn, at) = chosen_rung(rungs, room)?;
     let at = u16::try_from(at).ok()?;
     let token = token_of(chrome);
     let width = u16::try_from(width_of(&token)).ok()?;
@@ -991,7 +987,7 @@ fn token_in(
     let end = text.x.saturating_add(text.width);
     (left < end && !drawn.is_empty()).then(|| Token {
         left,
-        row: header.y,
+        row: text.y,
         width: width.min(end - left),
     })
 }

@@ -1018,7 +1018,7 @@ fn ancestor_spelling(path: &Path) -> Option<PathBuf> {
 }
 
 /// `path` relative to the first of `roots` it is under.
-fn within<'p>(roots: &[PathBuf], path: &'p Path) -> Option<&'p Path> {
+pub(crate) fn within<'p>(roots: &[PathBuf], path: &'p Path) -> Option<&'p Path> {
     roots.iter().find_map(|root| path.strip_prefix(root).ok())
 }
 

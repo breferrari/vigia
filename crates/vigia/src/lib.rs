@@ -1476,6 +1476,20 @@ impl Shell {
             return Ok(0);
         }
         let files = frame.files();
+        let chrome = self.chrome(frame);
+        let area = self.area()?;
+        Ok(diff_height(
+            area,
+            &chrome,
+            files.len(),
+            view::list_rows_wanted(files),
+        ))
+    }
+
+    /// The cell a step button is being held on, for the frame that draws it lit.
+    /// What the pointer is doing this frame, as the one value the chrome takes.
+    /// The chrome as the pane stands, pulse included.
+    fn chrome(&self, frame: &vigia_core::Frame) -> Chrome {
         let mut chrome = self.app.chrome(
             &self.name,
             self.branch.as_deref(),
@@ -1488,17 +1502,9 @@ impl Shell {
             &self.root,
         );
         chrome.pulse = self.beat();
-        let area = self.area()?;
-        Ok(diff_height(
-            area,
-            &chrome,
-            files.len(),
-            view::list_rows_wanted(files),
-        ))
+        chrome
     }
 
-    /// The cell a step button is being held on, for the frame that draws it lit.
-    /// What the pointer is doing this frame, as the one value the chrome takes.
     /// The header's pulse, while the repository has another worktree.
     fn beat(&self) -> Option<Beat> {
         self.pulse_due.set(None);
@@ -2499,18 +2505,7 @@ impl Shell {
         if self.overlays() == self.laid {
             return Ok(());
         }
-        let mut chrome = self.app.chrome(
-            &self.name,
-            self.branch.as_deref(),
-            crate::app::Stood {
-                standing: frame.standing(),
-                now: epoch_now(),
-            },
-            self.pointing(),
-            self.elsewhere,
-            &self.root,
-        );
-        chrome.pulse = self.beat();
+        let chrome = self.chrome(frame);
         let area = self.area()?;
         self.regions = render::regions(area, &chrome, &self.screen);
         self.laid = self.overlays();
@@ -2613,18 +2608,7 @@ impl Shell {
         // The chrome is built before the layout, not after, because the footer takes a
         // second line at narrow widths and `body_layout` has to know whether this frame
         // is one of those.
-        let mut chrome = self.app.chrome(
-            &self.name,
-            self.branch.as_deref(),
-            crate::app::Stood {
-                standing: frame.standing(),
-                now: epoch_now(),
-            },
-            self.pointing(),
-            self.elsewhere,
-            &self.root,
-        );
-        chrome.pulse = self.beat();
+        let chrome = self.chrome(frame);
         let area = self.area()?;
         let body = body_layout(
             area,
@@ -2701,18 +2685,7 @@ impl Shell {
         // counted, reach this frame rather than the next one. Safe to differ from
         // the chrome the height came from: neither can change how many rows the
         // footer takes, by construction.
-        let mut chrome = self.app.chrome(
-            &self.name,
-            self.branch.as_deref(),
-            crate::app::Stood {
-                standing: frame.standing(),
-                now: epoch_now(),
-            },
-            self.pointing(),
-            self.elsewhere,
-            &self.root,
-        );
-        chrome.pulse = self.beat();
+        let mut chrome = self.chrome(frame);
         // Before the draw, so the terminal drops the Kitty images of pictures that
         // left the screen, and takes those coming onto it.
         self.write_retired();
@@ -2836,22 +2809,19 @@ type Overlays = (Option<usize>, bool, bool);
 /// Forward coalesced working-tree changes onto the shell's channel.
 /// Watch the repository's other worktrees, waking the loop when the pulse moves.
 fn watch_others(worktree: &Worktree, tx: &Sender<Wake>) -> vigia_core::Others {
-    let root = state::state_root(cfg!(windows), |key| std::env::var(key).ok());
-    let session = move |tree: &Path| {
-        root.as_deref()
-            .and_then(|root| vigia_core::Registry::open(root, tree).ok())
+    let session = |tree: &Path| {
+        state::registry_for(tree, |key| std::env::var(key).ok())
+            .and_then(Result::ok)
             .and_then(|registry| registry.list().ok())
             .is_some_and(|sessions| !sessions.is_empty())
     };
-    let tx = std::sync::Mutex::new(tx.clone());
+    let tx = tx.clone();
     vigia_core::Others::start(
         worktree.workdir(),
         worktree.common_dir(),
         session,
         move || {
-            if let Ok(tx) = tx.lock() {
-                let _ = tx.send(Wake::Others);
-            }
+            let _ = tx.send(Wake::Others);
         },
     )
 }
