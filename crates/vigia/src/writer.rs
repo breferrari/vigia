@@ -949,9 +949,10 @@ mod tests {
         }
     }
 
-    /// Two bytes into the chunk after chunk `n`. The writer takes a job only
-    /// between chunks, so once these are taken it is inside that chunk.
-    fn into_after(upload: &Upload, n: usize) -> usize {
+    /// The byte offset two bytes into the chunk after chunk `n`. The writer
+    /// takes a job only between chunks, so once those bytes are taken it is
+    /// inside that chunk.
+    fn inside_next(upload: &Upload, n: usize) -> usize {
         upload.ends[n] + 2
     }
 
@@ -1016,13 +1017,13 @@ mod tests {
             ticket,
             ..three_chunks(7)
         };
-        let into_second = into_after(&upload, 0);
+        let into_second = inside_next(&upload, 0);
         // The frame queued first: a chunk the writer has begun is written
         // whole, so a frame queued after it waits for it.
         sink.write_all(b"<frame1>").expect("write");
         sink.flush().expect("flush");
         sink.upload(upload).expect("upload");
-        // Room for the frame and into the second chunk, then none: it waits.
+        // Room for the frame and two bytes of the second chunk: the rest waits.
         out.room.store(8 + into_second, Ordering::Release);
         taken_len(&out, 8 + into_second);
         // Once the image is open: the delete waits for its last chunk.
@@ -1069,7 +1070,7 @@ mod tests {
         );
         let mut sink = writer.sink();
         let upload = three_chunks(9);
-        let into_second = into_after(&upload, 0);
+        let into_second = inside_next(&upload, 0);
         sink.upload(upload).expect("upload");
         out.room.store(into_second, Ordering::Release);
         taken_len(&out, into_second);
@@ -1138,7 +1139,7 @@ mod tests {
         let mut sink = writer.sink();
         let upload = three_chunks(13);
         let data = upload.data.to_string();
-        let into_last = into_after(&upload, 1);
+        let into_last = inside_next(&upload, 1);
         sink.upload(upload).expect("upload");
         out.room.store(into_last, Ordering::Release);
         taken_len(&out, into_last);
