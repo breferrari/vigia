@@ -616,6 +616,9 @@ impl Worktree {
             }
             return walked;
         }
+        // Found once, until an entry moves: a walk that fails for an unreadable
+        // attributes file fails every time, and the search reads the whole tree.
+        let mut known_rules = if retry { None } else { kept.rules.clone() };
         drop(kept);
         let mut left_out = LeftOut::default();
         let mut folders = false;
@@ -630,6 +633,13 @@ impl Worktree {
                     folders = true;
                     left_out.folders = self.unenterable();
                     found |= !left_out.folders.is_empty();
+                    if !found {
+                        left_out.rules = Some(
+                            known_rules
+                                .take()
+                                .unwrap_or_else(|| self.unreadable_rule_files()),
+                        );
+                    }
                 }
                 if !found && walk != Walk::Renames {
                     return Err(failed);
@@ -645,9 +655,17 @@ impl Worktree {
         }
         *self.untracked_lost.borrow_mut() = lost;
         *self.unreadable.borrow_mut() = if changes.is_ok() {
-            LeftOut::new(left_out.folders)
+            LeftOut {
+                rules: left_out.rules,
+                ..LeftOut::new(left_out.folders)
+            }
         } else {
-            LeftOut::default()
+            // Kept through a failure that never asked, so a later walk of the
+            // same frame does not search again.
+            LeftOut {
+                rules: left_out.rules.or(known_rules),
+                ..LeftOut::default()
+            }
         };
         if changes.is_ok() {
             self.note_unlisted(retry, true);
@@ -810,6 +828,103 @@ impl Worktree {
         (found, skipped, capped)
     }
 
+    /// The ignore and attribute files that cannot be read, which end a walk in
+    /// `gix` where git warns and reads on. The folders the index names come
+    /// first; only when none of those holds one is the whole tree read, by a
+    /// depth-first `read_dir` past nested repositories, stopping at
+    /// [`LISTING_SEARCH`] folders.
+    fn unreadable_rule_files(&self) -> Vec<String> {
+        self.listing_searches.update(|n| n + 1);
+        let repo = self.repo();
+        let mut found = Vec::new();
+        for rule in ["info/exclude", "info/attributes"] {
+            let path = repo.git_dir().join(rule);
+            if denied_open(&path) {
+                let shown = path.strip_prefix(&self.workdir).unwrap_or(&path);
+                found.push(shown.to_string_lossy().into_owned());
+            }
+        }
+        if let Ok(index) = repo.index_or_empty() {
+            let mut folders = std::collections::BTreeSet::from([BString::default()]);
+            for entry in index.entries() {
+                let path = entry.path(&index);
+                for at in path.find_iter(b"/") {
+                    folders.insert(path[..at].into());
+                }
+                if folders.len() > UNENTERABLE_SEARCH {
+                    break;
+                }
+            }
+            for folder in folders {
+                let Ok(rela) = gix::path::from_byte_slice(&folder) else {
+                    continue;
+                };
+                found.extend(self.rule_files_in(rela));
+            }
+        }
+        if !found.is_empty() {
+            found.sort_unstable();
+            return found;
+        }
+        // Only the folder whose file cannot be read fails its lookup, so the
+        // rest of the ignored folders are still passed by.
+        let mut excludes = crate::watch::excludes_of(&repo).ok();
+        let mut stack = vec![std::path::PathBuf::new()];
+        let mut read = 0;
+        while let Some(folder) = stack.pop() {
+            if read >= self.listing_cap.get() {
+                break;
+            }
+            read += 1;
+            let Ok(entries) = std::fs::read_dir(self.workdir.join(&folder)) else {
+                continue;
+            };
+            let entries: Vec<_> = entries.flatten().collect();
+            if !folder.as_os_str().is_empty() && entries.iter().any(|e| e.file_name() == ".git") {
+                continue;
+            }
+            found.extend(self.rule_files_in(&folder));
+            for entry in entries {
+                if !entry.file_type().is_ok_and(|kind| kind.is_dir())
+                    || (folder.as_os_str().is_empty() && entry.file_name() == ".git")
+                {
+                    continue;
+                }
+                let child = folder.join(entry.file_name());
+                let rela: BString = child
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/")
+                    .into();
+                let ignored = excludes.as_mut().is_some_and(|excludes| {
+                    excludes
+                        .at_entry(
+                            rela.as_bstr(),
+                            Some(gix::index::entry::Mode::DIR),
+                            &repo.objects,
+                        )
+                        .is_ok_and(|platform| platform.is_excluded())
+                });
+                if !ignored {
+                    stack.push(child);
+                }
+            }
+        }
+        found.sort_unstable();
+        found
+    }
+
+    /// `folder`'s ignore and attribute files that cannot be read, as git shows
+    /// them.
+    fn rule_files_in(&self, folder: &std::path::Path) -> impl Iterator<Item = String> {
+        [".gitattributes", ".gitignore"]
+            .into_iter()
+            .filter(move |rule| denied_open(&self.workdir.join(folder).join(rule)))
+            .map(move |rule| {
+                let shown = folder.join(rule).to_string_lossy().into_owned();
+                shown.replace(std::path::MAIN_SEPARATOR, "/")
+            })
+    }
+
     /// The outermost folders holding tracked files that cannot be entered, found
     /// by one `lstat` of a child of each folder the index names.
     /// Empty past [`UNENTERABLE_SEARCH`] folders.
@@ -878,7 +993,7 @@ impl Worktree {
     #[must_use]
     pub fn unreadable_rules(&self) -> Ref<'_, [String]> {
         Ref::map(self.unreadable.borrow(), |left_out| {
-            left_out.rules.as_slice()
+            left_out.rules.as_deref().unwrap_or_default()
         })
     }
 
@@ -2775,7 +2890,8 @@ fn fall_back<T>(
 struct LeftOut {
     folders: Vec<BString>,
     names: Vec<String>,
-    rules: Vec<String>,
+    /// Ignore and attribute files that cannot be read; `None` until searched.
+    rules: Option<Vec<String>>,
 }
 
 impl LeftOut {
@@ -2787,7 +2903,7 @@ impl LeftOut {
         Self {
             folders,
             names,
-            rules: Vec::new(),
+            rules: None,
         }
     }
 
@@ -2826,14 +2942,22 @@ const LISTING_SEARCH: usize = 100_000;
 /// Folders the index names past which [`Worktree::unenterable`] stops looking.
 const UNENTERABLE_SEARCH: usize = 100_000;
 
+/// Whether opening `path` is refused.
+fn denied_open(path: &std::path::Path) -> bool {
+    std::fs::File::open(path).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
 /// Whether `failed` came of the system refusing access to a path.
 fn denied(failed: &Error) -> bool {
     let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(failed);
     while let Some(error) = cause {
-        if error
-            .downcast_ref::<std::io::Error>()
-            .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
-        {
+        // gix's own error keeps its io error out of `source`.
+        let io = error.downcast_ref::<std::io::Error>().or_else(|| {
+            error
+                .downcast_ref::<gix::Error>()
+                .and_then(gix::Error::downcast_any_ref::<std::io::Error>)
+        });
+        if io.is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) {
             return true;
         }
         cause = error.source();
@@ -3370,6 +3494,20 @@ pub fn indexed_extensions(root: &Path, per_extension: usize) -> Vec<Indexed> {
 mod tests {
     fn failing(why: &str) -> crate::Error {
         crate::Error::Status(why.into())
+    }
+
+    /// gix wraps some io errors in its own error type, whose chain hides them
+    /// from `source`.
+    #[test]
+    fn denied_through_gix() {
+        use gix::error::ErrorExt;
+        let io = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let wrapped = crate::Error::Status(Box::new(io.raise()));
+        assert!(super::denied(&wrapped), "a denial gix wrapped is not seen");
+        let other = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert!(!super::denied(&crate::Error::Status(Box::new(
+            other.raise()
+        ))));
     }
 
     #[test]

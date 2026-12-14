@@ -176,10 +176,11 @@ const STALE: std::time::Duration = std::time::Duration::from_millis(500);
 /// How long the first frame has to reach the terminal before the picture query.
 const QUERY_DRAIN: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// The alert for a folder the walk left out because it could not be entered,
-/// worded as git warns of it.
-fn unreadable_alert(folder: &str) -> String {
-    format!("'{folder}/' could not be read: permission denied")
+/// The alert for what the walk could not read, worded as git warns of it: a
+/// folder it left out because it could not be entered, shown with its slash,
+/// or an ignore or attributes file.
+fn unreadable_alert(name: &str) -> String {
+    format!("'{name}' could not be read: permission denied")
 }
 
 /// The alert for folders a walk could not read that the search did not name.
@@ -1326,7 +1327,7 @@ struct Shell {
     config_stale: bool,
     /// Why untracked files were last left out, as last said.
     untracked_said: Option<std::sync::Arc<str>>,
-    /// The folders last said to be left out because they could not be entered.
+    /// What was last said to be unreadable: folders with their slash, then files.
     unreadable_said: Vec<String>,
     /// How many unnamed unreadable folders the last alert counted.
     more_said: usize,
@@ -2548,11 +2549,16 @@ impl Shell {
             }
             self.untracked_said = lost;
         }
-        if *worktree.unreadable() != *self.unreadable_said {
-            let unreadable = worktree.unreadable().to_vec();
+        let unreadable: Vec<String> = worktree
+            .unreadable()
+            .iter()
+            .map(|folder| format!("{folder}/"))
+            .chain(worktree.unreadable_rules().iter().cloned())
+            .collect();
+        if unreadable != self.unreadable_said {
             let said = std::mem::replace(&mut self.unreadable_said, unreadable.clone());
-            for folder in unreadable.iter().filter(|f| !said.contains(f)) {
-                self.say(unreadable_alert(folder), Voice::Alert, now);
+            for name in unreadable.iter().filter(|n| !said.contains(n)) {
+                self.say(unreadable_alert(name), Voice::Alert, now);
             }
         }
         let more = worktree.unreadable_more();
@@ -3826,8 +3832,12 @@ mod tests {
     #[test]
     fn unreadable_words() {
         assert_eq!(
-            super::unreadable_alert("deep/a"),
+            super::unreadable_alert("deep/a/"),
             "'deep/a/' could not be read: permission denied"
+        );
+        assert_eq!(
+            super::unreadable_alert("sub/.gitignore"),
+            "'sub/.gitignore' could not be read: permission denied"
         );
         assert_eq!(super::more_alert(1), "1 more folder could not be read");
         assert_eq!(super::more_alert(3), "3 more folders could not be read");

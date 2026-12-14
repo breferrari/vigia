@@ -532,6 +532,9 @@ fn locked_rule(name: &str, rule: &str, body: &str, tracked: bool) -> Option<(Scr
         scratch.git(&["add", "sub/a.txt", "top.txt"]);
         scratch.git(&["commit", "-qm", "initial"]);
     }
+    // The same bytes again: its stat moves, so the walk reads it, and with it
+    // its folder's attributes.
+    scratch.write("sub/a.txt", "one\n");
     scratch.write("top.txt", "two, longer\n");
     scratch.write("sub/x.log", "noise\n");
     scratch.write("new.txt", "new\n");
@@ -596,6 +599,15 @@ fn unreadable_attributes_named() {
             worktree.unreadable_rules().to_vec(),
             ["sub/.gitattributes"],
             "the file is not named, tracked: {tracked}"
+        );
+        // Every walk fails the same way until an entry moves, and the search
+        // reads the whole tree.
+        let searched = worktree.listing_searches();
+        let _ = frame.advance();
+        assert_eq!(
+            worktree.listing_searches(),
+            searched,
+            "a walk that failed the same way searched again"
         );
         // Readable again: the next walk after a retry names nothing.
         drop(locked);
