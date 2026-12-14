@@ -90,6 +90,8 @@ fn cost_of_a_one_line_edit(scratch: &Scratch, files: usize) -> FrameStats {
     delta(before, frame.stats())
 }
 
+/// Of `gix`: the status walk calls a file unchanged from its `stat` alone, so
+/// an edit to one file reads that file and no other.
 #[test]
 fn a_frame_recomputes_only_what_changed() {
     // I2a, and the counts are exact rather than ratios, so this gate is
@@ -164,6 +166,8 @@ fn a_frame_recomputes_only_what_changed() {
 /// rename candidate would be most of a walk.
 const UNTRACKED: usize = 2_000;
 
+/// Of `gix`: with nothing deleted, rename tracking weighs no untracked file as
+/// a candidate.
 #[test]
 fn rename_tracking_costs_nothing_when_nothing_was_deleted() {
     let scratch = Scratch::new("budget-renames-untracked");
@@ -217,6 +221,8 @@ const TRACKED: usize = 300;
 /// Ticks counted in a row once the first has seen the deletion.
 const TICKS: usize = 5;
 
+/// Of `gix`: one walk with rename tracking reports a deletion that pairs with
+/// nothing, so no second walk is needed to find it.
 #[test]
 fn a_lasting_deletion_costs_one_walk_a_tick_not_two() {
     let scratch = Scratch::new("budget-renames-deleted");
@@ -262,6 +268,8 @@ fn a_lasting_deletion_costs_one_walk_a_tick_not_two() {
     }
 }
 
+/// Of `gix`: reading and diffing one file's blobs costs the same however many
+/// other files changed.
 #[test]
 fn diffing_one_file_costs_the_same_however_much_else_changed() {
     // Comparing one call against the sum of all calls would prove nothing: if `diff`
@@ -328,6 +336,8 @@ fn diffing_one_file_costs_the_same_however_much_else_changed() {
     );
 }
 
+/// Of `gix`: the status walk hands back its first change long before it
+/// finishes, and opening a repository fits in the startup budget.
 #[test]
 fn absolute_budgets_hold_on_a_100k_line_diff() {
     let scratch = Scratch::large_diff("budget-absolute", FILES, LINES);
@@ -433,6 +443,9 @@ fn wide_frame_budget() {
 }
 
 /// I9 over a frame of `files` changed files, one of them edited each frame.
+///
+/// Of `gix`: a status walk over `files` changed files, and the diff of the one
+/// edited, fit in the frame budget.
 fn real_frame(name: &str, files: usize) {
     if !absolute_gates_apply("cargo test --release -p vigia-core --test budgets") {
         return;
