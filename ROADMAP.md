@@ -448,7 +448,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ✅ | Choose the default view: unstaged only, or staged beside it **Ruled 2026-10-20, reader: unstaged only** | [#50](https://github.com/breferrari/vigia/issues/50) |
 | ✅ | Choose how the header draws a worktree name with invisible characters **Ruled 2026-10-20, reader: the name draws as a content row does; built** | [#89](https://github.com/breferrari/vigia/issues/89) |
 | ✅ | Rule on a CP437 fallback for the caret, pulse and elision marks **Ruled 2026-10-20, reader: substitutes accepted, no second ladder** | [#237](https://github.com/breferrari/vigia/issues/237) |
-| ⬜ | Catch a write that restores the modification time | [#16](https://github.com/breferrari/vigia/issues/16) |
+| ✅ | Catch a write that restores the modification time | [#16](https://github.com/breferrari/vigia/issues/16) |
 | ⬜ | Key the frame cache on raw path bytes, not a lossy string | [#17](https://github.com/breferrari/vigia/issues/17) |
 | ⬜ | Check whether a default tmux sends mouse events to a non-active pane | [#188](https://github.com/breferrari/vigia/issues/188) |
 | ⬜ | Follow a mid-session theme flip once crossterm can deliver it | [#332](https://github.com/breferrari/vigia/issues/332) |
@@ -530,7 +530,7 @@ Milestone: [Shelf](https://github.com/breferrari/vigia/milestone/5), closed.
 | ⬜ | The sheet's tables are audited, not derived, so the keymap can still drift into them. **Moved to Phase 13, 2026-10-19** | [#312](https://github.com/breferrari/vigia/issues/312) |
 | ✅ | A body-file path the leak guard cannot read is allowed in silence. **Found by [#508](https://github.com/breferrari/vigia/issues/508), which published a session URL past it** | [#520](https://github.com/breferrari/vigia/issues/520) |
 | ✅ | A gate can rebuild its expected value from the value under test, and one did | [#499](https://github.com/breferrari/vigia/issues/499) |
-| ⬜ | The fingerprint cannot see a timestamp-preserving write. **Moved to Phase 12, 2026-10-19** | [#16](https://github.com/breferrari/vigia/issues/16) |
+| ✅ | The fingerprint cannot see a timestamp-preserving write. **Moved to Phase 12, 2026-10-19** | [#16](https://github.com/breferrari/vigia/issues/16) |
 | ⬜ | Two paths differing outside UTF-8 collapse onto one cache key. **Moved to Phase 12, 2026-10-19** | [#17](https://github.com/breferrari/vigia/issues/17) |
 | ✅ | A frame reads a whole file to discover it is binary | [#18](https://github.com/breferrari/vigia/issues/18) |
 | ⬜ | An idle frame is one `stat` per changed file. **Moved to Phase 11, 2026-10-19** | [#19](https://github.com/breferrari/vigia/issues/19) |
