@@ -1030,6 +1030,29 @@ fn a_sparkline_track_is_told_from_a_bucket_with_no_colour_at_all() {
         "every drawn bucket but the written one failed to draw a track with \
          colour off, so nothing separates them from it on a `NO_COLOR` terminal"
     );
+
+    // The lowest bar beside the track: one eighth of a cell is all that tells them apart.
+    if let Row::File(entry) = &mut view.rows[0] {
+        entry.spark[22] = 1;
+        entry.spark[23] = 0;
+    }
+    // Against a busiest bucket of seven writes, one is the ramp's lowest rung.
+    view.scale = Scale::flat(7);
+    let backend = draw(80, 8, &view, flat);
+    let buffer = backend.buffer();
+    let row: Vec<&str> = (0..buffer.area.width)
+        .map(|x| buffer[(x, HEADING)].symbol())
+        .collect();
+    assert_eq!(
+        row.iter().filter(|s| **s == RAMP[0]).count(),
+        1,
+        "one write did not draw the lowest bar with colour off: {row:?}"
+    );
+    assert_eq!(
+        row.iter().filter(|s| **s == "▁").count(),
+        DRAWN_BUCKETS - 1,
+        "the lowest bar is drawn as a track with colour off: {row:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------

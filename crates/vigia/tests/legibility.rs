@@ -210,7 +210,7 @@ fn occupied(width: u16, height: u16, view: &View, chrome: &Chrome, y: u16) -> us
 /// rather than imported for [`CONTINUES`]' reason.
 const MIN_TEXT_WIDTH: usize = 24;
 
-/// The eighth-blocks a sparkline is drawn from, restated rather than imported.
+/// The sparkline's ramp above its track, restated rather than imported.
 const RAMP: [char; 7] = ['▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 /// The block one heat slice is drawn as, restated for the same reason as
