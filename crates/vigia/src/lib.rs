@@ -152,7 +152,7 @@ enum Wake {
     /// The config file changed, by the pane's hand or the reader's.
     Config,
     /// The tree's watch is armed, and this changes what it hides.
-    Watching(vigia_core::Hider),
+    Watching(vigia_core::Hider, vigia_core::Stop),
     /// Enter's post to the registered agent sessions came back.
     Posted(Posted),
     /// The terminal took enough of what was waiting that a skipped frame can draw.
@@ -161,6 +161,9 @@ enum Wake {
     OutputLost,
     /// The repository's other worktrees, or what is written in them, changed.
     Others,
+    /// One of these from the worktree the pane was in during visit `.0`: the
+    /// loop drops it once the pane has left.
+    Tree(u64, Box<Wake>),
 }
 
 /// The backlog below which a frame is always drawn, so a small frame never
@@ -611,7 +614,13 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         menu_effect: None,
         alerts: Alerts::default(),
         effects_ran: false,
+        visit: 0,
+        away: false,
+        watch_stop: None,
+        kept: std::collections::HashMap::new(),
+        fresh: crate::app::Kept::default(),
     };
+    shell.fresh = shell.app.kept();
 
     // Half-blocks until the picture query has answered, after the first paint.
     let truecolour = depth == Depth::Truecolor;
@@ -683,8 +692,12 @@ pub fn run(path: &Path) -> Result<(), Failure> {
     }
 
     // Armed only now.
-    spawn_watch(path.to_path_buf(), tx.clone(), shell.hide.clone());
-    shell.others = Some(watch_others(&worktree, &tx));
+    spawn_watch(
+        path.to_path_buf(),
+        TreeWakes::new(&tx, shell.visit),
+        shell.hide.clone(),
+    );
+    shell.others = Some(watch_others(&worktree, &TreeWakes::new(&tx, shell.visit)));
     if let Some(others) = &shell.others {
         others.hide(shell.hide.clone());
     }
@@ -721,9 +734,53 @@ pub fn run(path: &Path) -> Result<(), Failure> {
     let mut batch = Vec::with_capacity(DRAIN_CAP);
 
     // Every clock the loop owns is folded in `Shell::patience`.
-    let _leave = visit(
+    let mut leave = visit(
         &mut shell, &worktree, &mut frame, &mut aside, &tx, &rx, &mut batch,
     )?;
+    shell.opening(&leave, &mut frame, &worktree, &mut aside)?;
+    let launch = worktree.workdir().to_path_buf();
+    let mut here = launch.clone();
+    drop(aside);
+    drop(frame);
+    drop(worktree);
+    loop {
+        let (to, said) = match leave {
+            Leave::Quit => break,
+            Leave::Switch(to) => (to, None),
+            Leave::Removed => (
+                launch.clone(),
+                Some(removed_alert(&short_name(&here), &short_name(&launch))),
+            ),
+        };
+        shell.leave_worktree(&here);
+        let (worktree, to) = match Worktree::discover(&to) {
+            Ok(found) => (found, to),
+            Err(e) => {
+                shell.app.warn(open_alert(&short_name(&to), &e.to_string()));
+                (Worktree::discover(&here)?, here.clone())
+            }
+        };
+        if let Some(said) = said {
+            shell.app.warn(said);
+        }
+        let mut frame = worktree.frame();
+        let mut aside: Aside<'_> = None;
+        if let Err(e) = shell.enter_worktree(&worktree, &mut frame, &tx) {
+            if to == here {
+                return Err(e.to_string().into());
+            }
+            shell.app.warn(open_alert(&short_name(&to), &e.to_string()));
+            leave = Leave::Switch(here.clone());
+            continue;
+        }
+        here = to;
+        shell.away = here != launch;
+        shell.draw(&mut frame, &worktree, &mut aside, Instant::now())?;
+        leave = visit(
+            &mut shell, &worktree, &mut frame, &mut aside, &tx, &rx, &mut batch,
+        )?;
+        shell.opening(&leave, &mut frame, &worktree, &mut aside)?;
+    }
 
     // A release then `q` copies and leaves, and every arm ending the loop does so before
     // the batch reaches its send. `InputLost` returns, and carries its own.
@@ -807,6 +864,18 @@ fn visit<'w>(
         // step applied above is one.
         let mut touched = repeat.is_some();
         for wake in batch.drain(..) {
+            let wake = match wake {
+                Wake::Tree(visited, wake) if visited == shell.visit => *wake,
+                // A late arrival from a worktree the pane left. A watch that
+                // started after the pane left it is stopped here.
+                Wake::Tree(_, wake) => {
+                    if let Wake::Watching(_, stop) = *wake {
+                        stop.stop();
+                    }
+                    continue;
+                }
+                wake => wake,
+            };
             let untouched = !touched;
             touched = true;
             match wake {
@@ -885,6 +954,7 @@ fn visit<'w>(
                     // The worktree menu takes the history list's route.
                     shell.sync_others();
                     if shell.app.worktrees_open() {
+                        let mut through = false;
                         match positions_route(&event, regions.worktrees) {
                             PositionsRoute::Move(rows) => {
                                 shell.apply_menu(Action::WorktreesMove(rows), frame, worktree);
@@ -896,10 +966,20 @@ fn visit<'w>(
                             }
                             PositionsRoute::Pick => {
                                 shell.apply_menu(Action::WorktreesPick, frame, worktree);
-                                continue;
                             }
-                            PositionsRoute::Row(_) | PositionsRoute::Inert => continue,
-                            PositionsRoute::Through => {}
+                            PositionsRoute::Row(offset) => {
+                                if let Some(stop) = shell.worktree_stop(frame, offset) {
+                                    shell.apply_menu(Action::WorktreesAt(stop), frame, worktree);
+                                }
+                            }
+                            PositionsRoute::Inert => {}
+                            PositionsRoute::Through => through = true,
+                        }
+                        if let Some(to) = shell.app.take_switch() {
+                            break 'awake Leave::Switch(to);
+                        }
+                        if !through {
+                            continue;
                         }
                     }
                     // The pane's second bounded mode, and a narrow one: four keys are
@@ -1067,6 +1147,9 @@ fn visit<'w>(
                                 shell.app.follow(path, frame);
                             }
                         }
+                        Err(_) if shell.away && !worktree.workdir().exists() => {
+                            break 'awake Leave::Removed;
+                        }
                         Err(e) => shell.walk_failed(frame, &e),
                     }
                 }
@@ -1074,6 +1157,9 @@ fn visit<'w>(
                 // durable and goes to the header; the message says which failure it was
                 // and goes to the footer, where a notice belongs.
                 Wake::WatchLost(message) => {
+                    if shell.away && !worktree.workdir().exists() {
+                        break 'awake Leave::Removed;
+                    }
                     shell.app.watch_lost();
                     shell.app.warn(message);
                 }
@@ -1100,10 +1186,12 @@ fn visit<'w>(
                 // Marked for the same reason: an editor's save can be several events.
                 Wake::Config => shell.config_stale = true,
                 // A reload read before the watch was armed changed the pattern too.
-                Wake::Watching(hider) => {
+                Wake::Watching(hider, stop) => {
                     hider.hide(shell.hide.clone());
                     shell.hider = Some(hider);
+                    shell.watch_stop = Some(stop);
                 }
+                Wake::Tree(..) => {}
                 Wake::Posted(posted) => {
                     shell.say(post::word(posted).to_owned(), Voice::Said, began)
                 }
@@ -1151,6 +1239,42 @@ fn visit<'w>(
 /// Why [`visit`] returned.
 enum Leave {
     Quit,
+    /// The reader opened this worktree from the menu.
+    Switch(PathBuf),
+    /// The worktree the pane was in, not the one it was launched in, is gone.
+    Removed,
+}
+
+/// The wakes one worktree's sources send, tagged with its visit.
+#[derive(Clone)]
+struct TreeWakes {
+    tx: Sender<Wake>,
+    visit: u64,
+}
+
+impl TreeWakes {
+    fn new(tx: &Sender<Wake>, visit: u64) -> Self {
+        Self {
+            tx: tx.clone(),
+            visit,
+        }
+    }
+
+    /// Whether the loop is still there to take it.
+    fn send(&self, wake: Wake) -> bool {
+        self.tx.send(Wake::Tree(self.visit, Box::new(wake))).is_ok()
+    }
+}
+
+/// Said when a worktree the reader opened cannot be: the wide form, then the
+/// narrow.
+fn open_alert(name: &str, reason: &str) -> String {
+    format!("could not open {name}: {reason}")
+}
+
+/// Said when the worktree the pane was in is gone and the pane is back home.
+fn removed_alert(name: &str, home: &str) -> String {
+    format!("{name} was removed; back in {home}")
 }
 
 /// What each path in one wake's burst now holds, for [`vigia_core::History::record_sized`].
@@ -1533,6 +1657,18 @@ struct Shell {
     /// Whether an effect was drawing at the previous paint, which decides what the
     /// next one is told passed.
     effects_ran: bool,
+    /// Which worktree the pane is in, counted from the first: a wake tagged
+    /// with another came from a worktree it left.
+    visit: u64,
+    /// Whether the pane is in a worktree other than the one it was launched in,
+    /// so that one going returns it home.
+    away: bool,
+    /// Ends the tree watch's thread when the pane leaves the worktree.
+    watch_stop: Option<vigia_core::Stop>,
+    /// Where the reader stood and read in each worktree the pane left.
+    kept: std::collections::HashMap<PathBuf, crate::app::Kept>,
+    /// Where a worktree the pane has not been in starts.
+    fresh: crate::app::Kept,
 }
 
 // On every way out, while the screen is still this pane's: the terminal keeps
@@ -2527,9 +2663,9 @@ impl Shell {
         let Some(store) = &self.store else {
             return;
         };
-        let tx = tx.clone();
+        let wakes = TreeWakes::new(tx, self.visit);
         match store.watch(move || {
-            let _ = tx.send(Wake::Notes);
+            wakes.send(Wake::Notes);
         }) {
             Ok(watch) => self.store_watch = watch,
             Err(e) => self.say(format!("not watching the notes: {e}"), Voice::Alert, now),
@@ -2750,6 +2886,97 @@ impl Shell {
     /// Where the regions of the last painted screen were.
     fn regions(&self) -> Regions {
         self.regions
+    }
+
+    /// One paint as the pane leaves for the worktree the reader opened: the
+    /// menu closed and the header naming it, before that worktree's first walk.
+    fn opening<'w>(
+        &mut self,
+        leave: &Leave,
+        frame: &mut vigia_core::Frame<'w>,
+        worktree: &'w Worktree,
+        aside: &mut Aside<'w>,
+    ) -> Result<(), Failure> {
+        if let Leave::Switch(to) = leave {
+            self.name = short_name(to);
+            self.draw(frame, worktree, aside, Instant::now())?;
+        }
+        Ok(())
+    }
+
+    /// The caret stop of the worktree menu's line `offset` rows down, for a click.
+    fn worktree_stop(&mut self, frame: &vigia_core::Frame, offset: u16) -> Option<usize> {
+        let area = self.area().ok()?;
+        render::worktree_stop(area, &self.chrome(frame), &self.screen, offset)
+    }
+
+    /// Let go of the worktree the pane is in: keep where the reader stood in
+    /// it, stop its watches, and drop what was drawn from it.
+    fn leave_worktree(&mut self, here: &Path) {
+        self.kept.insert(here.to_path_buf(), self.app.kept());
+        self.visit += 1;
+        if let Some(stop) = self.watch_stop.take() {
+            stop.stop();
+        }
+        self.others = None;
+        self.menu_read = None;
+        self.store_watch = None;
+        self.hider = None;
+        self.app.leave_worktree();
+    }
+
+    /// Open `worktree` in the pane, as launch does: its notes, its first walk
+    /// at the standing the reader left it at, then its watches.
+    ///
+    /// # Errors
+    ///
+    /// The first walk's, which leaves the pane to go back.
+    fn enter_worktree<'w>(
+        &mut self,
+        worktree: &'w Worktree,
+        frame: &mut vigia_core::Frame<'w>,
+        tx: &Sender<Wake>,
+    ) -> Result<(), vigia_core::Error> {
+        let workdir = worktree.workdir();
+        let env = |key: &str| std::env::var(key).ok();
+        self.store = state::store_for(workdir, env).and_then(Result::ok);
+        self.registry = state::registry_for(workdir, env).and_then(Result::ok);
+        self.name = short_name(workdir);
+        self.root = workdir.to_string_lossy().into_owned();
+        self.branch = None;
+        self.branch_point = None;
+        self.elsewhere = Counted::default();
+        self.screen = View::default();
+        self.history = History::new();
+        self.served.clear();
+        self.served_quotes.clear();
+        self.untracked_said = None;
+        self.unreadable_said.clear();
+        self.rules_said.clear();
+        self.past_cap_said = false;
+        self.more_said = 0;
+        self.places_stale = true;
+        self.elsewhere_stale = true;
+        frame.show_staged(self.app.staged());
+        frame.hide(self.hide.clone());
+        frame.draw_svg(self.app.draws_pictures());
+        frame.advance()?;
+        let kept = self.kept.get(workdir).unwrap_or(&self.fresh).clone();
+        self.app.restore_asked(&kept);
+        self.stand(frame, worktree);
+        self.app.restore_place(&kept);
+        let now = Instant::now();
+        self.reload_notes(now);
+        let wakes = TreeWakes::new(tx, self.visit);
+        spawn_watch(workdir.to_path_buf(), wakes.clone(), self.hide.clone());
+        let others = watch_others(worktree, &wakes);
+        others.hide(self.hide.clone());
+        self.others = Some(others);
+        self.watch_store(tx, now);
+        self.highlighter
+            .warm_repository(workdir.to_path_buf(), Some(warmed(tx)));
+        self.request_warm(worktree, tx);
+        Ok(())
     }
 
     /// Every mark the pointer stands on, so a move that changes none of them
@@ -3103,49 +3330,49 @@ struct MenuRead {
 }
 
 /// Watch the repository's other worktrees, waking the loop when the pulse moves.
-fn watch_others(worktree: &Worktree, tx: &Sender<Wake>) -> vigia_core::Others {
+fn watch_others(worktree: &Worktree, wakes: &TreeWakes) -> vigia_core::Others {
     let session = |tree: &Path| {
         state::registry_for(tree, |key| std::env::var(key).ok())
             .and_then(Result::ok)
             .and_then(|registry| registry.list().ok())
             .is_some_and(|sessions| !sessions.is_empty())
     };
-    let tx = tx.clone();
+    let wakes = wakes.clone();
     vigia_core::Others::start(
         worktree.workdir(),
         worktree.common_dir(),
         state::state_root(cfg!(windows), |key| std::env::var(key).ok()),
         session,
         move || {
-            let _ = tx.send(Wake::Others);
+            wakes.send(Wake::Others);
         },
     )
 }
 
 /// Forward coalesced working-tree changes onto the shell's channel.
-fn spawn_watch(path: PathBuf, tx: Sender<Wake>, hide: Option<vigia_core::Hidden>) {
+fn spawn_watch(path: PathBuf, tx: TreeWakes, hide: Option<vigia_core::Hidden>) {
     std::thread::spawn(move || {
         let worktree = match Worktree::discover(&path) {
             Ok(worktree) => worktree,
             Err(e) => {
-                let _ = tx.send(Wake::WatchLost(format!("not watching: {e}")));
+                tx.send(Wake::WatchLost(format!("not watching: {e}")));
                 return;
             }
         };
         let mut watcher = match worktree.watch(WatchOptions::default()) {
             Ok(watcher) => watcher,
             Err(e) => {
-                let _ = tx.send(Wake::WatchLost(format!("not watching: {e}")));
+                tx.send(Wake::WatchLost(format!("not watching: {e}")));
                 return;
             }
         };
         watcher.hide(hide);
-        if tx.send(Wake::Watching(watcher.hider())).is_err() {
+        if !tx.send(Wake::Watching(watcher.hider(), watcher.stopper())) {
             return;
         }
         // Whether the shell is still there to be told.
         let told = |watcher: &mut vigia_core::Watcher<'_>| match watcher.take_store_notice() {
-            Some(message) => tx.send(Wake::Notice(message)).is_ok(),
+            Some(message) => tx.send(Wake::Notice(message)),
             None => true,
         };
         if !told(&mut watcher) {
@@ -3156,17 +3383,17 @@ fn spawn_watch(path: PathBuf, tx: Sender<Wake>, hide: Option<vigia_core::Hidden>
         // every tick triggers one status walk, and a walk finds whatever the events
         // missed.
         while let Some(tick) = watcher.next_tick() {
-            if tick.entries_moved && tx.send(Wake::Moved).is_err() {
+            if tick.entries_moved && !tx.send(Wake::Moved) {
                 return;
             }
-            if tx.send(Wake::Tick(tick.paths)).is_err() || !told(&mut watcher) {
+            if !tx.send(Wake::Tick(tick.paths)) || !told(&mut watcher) {
                 return;
             }
         }
 
         // Falling out of that loop should be unreachable: the only thing that ends it
         // is a `Stop`, and nothing here holds one.
-        let _ = tx.send(Wake::WatchLost(
+        tx.send(Wake::WatchLost(
             "the watch ended; this diff is no longer live".to_owned(),
         ));
     });
@@ -3546,7 +3773,7 @@ mod tests {
         git(&["add", "a.txt"]);
         git(&["commit", "-q", "-m", "initial"]);
         let (tx, rx) = mpsc::channel();
-        spawn_watch(dir.clone(), tx, None);
+        spawn_watch(dir.clone(), TreeWakes::new(&tx, 0), None);
         // Written until it ticks, since the watch arms on its own thread.
         let ticked = |round: usize| {
             for attempt in 0..10 {
@@ -3554,7 +3781,7 @@ mod tests {
                 let deadline = Instant::now() + std::time::Duration::from_secs(1);
                 while let Some(left) = deadline.checked_duration_since(Instant::now()) {
                     match rx.recv_timeout(left) {
-                        Ok(Wake::Tick(_)) => return true,
+                        Ok(Wake::Tree(0, wake)) if matches!(*wake, Wake::Tick(_)) => return true,
                         Ok(_) => {}
                         Err(_) => break,
                     }

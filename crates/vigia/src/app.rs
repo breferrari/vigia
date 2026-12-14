@@ -60,6 +60,15 @@ pub enum Asked {
     At(vigia_core::Standing),
 }
 
+/// Where the reader stood and read in one worktree, kept while the pane is in
+/// another.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Kept {
+    asked: Asked,
+    position: Position,
+    following: bool,
+}
+
 /// A track fraction resolved against a count, saturating at the last index.
 fn scaled(at: u32, count: usize) -> usize {
     if count == 0 {
@@ -271,6 +280,8 @@ pub struct App {
     worktree_folded: Vec<crate::worktrees::MenuRow>,
     /// Whether the reader opened the folded line since the menu opened.
     worktree_unfolded: bool,
+    /// The worktree the reader opened from the menu, until the shell takes it.
+    switch: Option<std::path::PathBuf>,
     /// The places it draws, walked by the shell because history is a repository
     /// question. Kept here so one frame's rows and the caret over them are one
     /// answer.
@@ -365,6 +376,7 @@ impl Default for App {
             worktree_files: None,
             worktree_folded: Vec::new(),
             worktree_unfolded: false,
+            switch: None,
             positions_rows: 0,
             places: Places::default(),
             caret_owed: false,
@@ -920,6 +932,48 @@ impl App {
         self.fold_worktrees(rows);
     }
 
+    /// The worktree the reader opened from the menu, once.
+    pub fn take_switch(&mut self) -> Option<std::path::PathBuf> {
+        self.switch.take()
+    }
+
+    /// Where the reader stands and reads in this worktree, to keep while the
+    /// pane is in another.
+    #[must_use]
+    pub fn kept(&self) -> Kept {
+        Kept {
+            asked: self.asked.clone(),
+            position: self.position,
+            following: self.following,
+        }
+    }
+
+    /// Leave the worktree the pane was in: every overlay and the note box
+    /// close, and what was drawn from it goes.
+    pub fn leave_worktree(&mut self) {
+        self.close_overlays();
+        self.note_box = None;
+        self.notes.clear();
+        self.places = Places::default();
+        self.worktree_rows.0 = std::sync::Arc::new([]);
+        self.worktree_folded.clear();
+        self.worktree_files = None;
+        self.unstep();
+    }
+
+    /// Put back where the reader stood and read in the worktree the pane is
+    /// entering. The shell walks the frame to `asked` first, then calls
+    /// [`App::restore_place`].
+    pub fn restore_asked(&mut self, kept: &Kept) {
+        self.stands(kept.asked.clone());
+    }
+
+    /// The scroll and follow kept with [`App::restore_asked`]'s standing.
+    pub fn restore_place(&mut self, kept: &Kept) {
+        self.position = kept.position;
+        self.following = kept.following;
+    }
+
     /// The caret's stops in the worktree menu: its rows, then the folded line.
     fn worktree_stops(&self) -> usize {
         self.worktree_rows.0.len() + usize::from(!self.worktree_folded.is_empty())
@@ -1438,6 +1492,16 @@ impl App {
                     self.worktree_unfolded = false;
                     let rows = self.worktree_all();
                     self.fold_worktrees(rows);
+                    // On the first worktree being written, else the pane's own.
+                    let now = self.worktree_rows.1;
+                    let written = self
+                        .worktree_rows
+                        .0
+                        .iter()
+                        .position(|row| !row.own && row.live(now));
+                    if let Some(caret) = self.worktrees.as_mut() {
+                        caret.at = written.unwrap_or(0);
+                    }
                 }
             }
             Action::ToggleWorktrees | Action::CloseWorktrees => self.worktrees = None,
@@ -1447,10 +1511,20 @@ impl App {
                     caret.at = caret.stepped(rows, stops);
                 }
             }
+            Action::WorktreesAt(stop) => {
+                if let Some(caret) = self.worktrees.as_mut() {
+                    caret.at = stop;
+                }
+                self.apply(Action::WorktreesPick, frame, height)?;
+            }
             Action::WorktreesPick => {
                 let fold = self.worktree_rows.0.len();
-                let on_fold = self.worktrees.is_some_and(|caret| caret.at == fold);
-                if on_fold && !self.worktree_folded.is_empty() {
+                let at = self.worktrees.map(|caret| caret.at);
+                let row = at.and_then(|at| self.worktree_rows.0.get(at));
+                if let Some(row) = row.filter(|row| row.opens()) {
+                    self.switch = Some(row.key.clone());
+                    self.worktrees = None;
+                } else if at == Some(fold) && !self.worktree_folded.is_empty() {
                     // Opened in place: the caret stays where the line was, on
                     // the first worktree it held.
                     self.worktree_unfolded = true;

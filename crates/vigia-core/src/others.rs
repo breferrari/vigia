@@ -290,6 +290,12 @@ struct Shared {
     requests: Sender<Asked>,
 }
 
+impl Drop for Others {
+    fn drop(&mut self) {
+        let _ = self.requests.send(Asked::Stop);
+    }
+}
+
 impl Others {
     /// Watch the other worktrees of the repository `workdir` belongs to. `session`
     /// says whether an agent session is registered in a worktree, which puts it
@@ -379,10 +385,19 @@ impl Others {
                     // the sessions, or a count, rides beside the highest, so an
                     // arm cannot swallow it.
                     let batch: Vec<Asked> = first.into_iter().chain(asked.try_iter()).collect();
+                    if batch.contains(&Asked::Stop) {
+                        // The watches' handlers hold `shared`, so they go first.
+                        let mut held = lock(&shared);
+                        held.watches.clear();
+                        held.registry = None;
+                        break;
+                    }
                     let agents = batch.contains(&Asked::Agents);
                     let wanted = batch
                         .into_iter()
-                        .filter(|asked| !matches!(asked, Asked::Agents | Asked::Tally))
+                        .filter(|asked| {
+                            !matches!(asked, Asked::Agents | Asked::Tally | Asked::Stop)
+                        })
                         .max();
                     if wanted == Some(Asked::Relist) {
                         watch_listing(&mut listing, &folder);
@@ -633,6 +648,8 @@ enum Asked {
     Agents,
     /// A worktree may need counting again. Rides beside, as `Agents` does.
     Tally,
+    /// The `Others` was dropped: let every watch go and end.
+    Stop,
 }
 
 thread_local! {

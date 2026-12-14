@@ -2617,7 +2617,8 @@ pub fn render(
 /// The worktree menu's bottom edge, widest rung first.
 const WORKTREES_HINT_RUNGS: [&str; 3] = [" ↑↓ move · esc close ", " ↑↓ · esc ", ""];
 
-/// The bottom edge while the caret is on the folded line, which `Space` opens.
+/// The bottom edge while the caret is on a line `Space` opens: another
+/// worktree, or the folded line.
 const WORKTREES_FOLD_RUNGS: [&str; 3] = [
     " ↑↓ move · space open · esc close ",
     " ↑↓ · space · esc ",
@@ -2672,6 +2673,22 @@ enum MenuLine {
     /// The worktrees with nothing changed, counted, at the caret stop after
     /// the last row.
     Fold(usize, usize),
+}
+
+impl MenuLine {
+    /// The caret stop the line belongs to: its worktree's, or the folded
+    /// line's.
+    const fn stop(self) -> Option<usize> {
+        match self {
+            MenuLine::Row(at)
+            | MenuLine::Session(at, _)
+            | MenuLine::More(at, _)
+            | MenuLine::File(at, _)
+            | MenuLine::MoreFiles(at, _)
+            | MenuLine::Fold(at, _) => Some(at),
+            MenuLine::Blank => None,
+        }
+    }
 }
 
 /// Where each column of the worktree menu starts, and how wide it is.
@@ -2766,21 +2783,24 @@ fn menu_lines(
 
 /// The first line drawn, so the cursor's worktree is whole on screen.
 fn menu_top(lines: &[MenuLine], caret: usize, room: usize) -> usize {
-    let row_of = |line: &MenuLine| match *line {
-        MenuLine::Row(at)
-        | MenuLine::Session(at, _)
-        | MenuLine::More(at, _)
-        | MenuLine::File(at, _)
-        | MenuLine::MoreFiles(at, _)
-        | MenuLine::Fold(at, _) => Some(at),
-        MenuLine::Blank => None,
-    };
+    let row_of = |line: &MenuLine| line.stop();
     let first = lines.iter().position(|line| row_of(line) == Some(caret));
     let last = lines.iter().rposition(|line| row_of(line) == Some(caret));
     match (first, last) {
         (Some(first), Some(last)) if last >= room => (last + 1 - room).min(first),
         _ => 0,
     }
+}
+
+/// The caret stop on the worktree menu's line `offset` rows below its first
+/// drawn line, for a click: a worktree's row or its lines under it, or the
+/// folded line.
+#[must_use]
+pub fn worktree_stop(area: Rect, chrome: &Chrome, view: &View, offset: u16) -> Option<usize> {
+    let menu = chrome.worktrees.as_ref()?;
+    let footer = Footer::plan(area, chrome, view.files);
+    let plan = worktrees_plan(area, footer.height(), margins_of(area.width), None, menu)?;
+    plan.lines.get(usize::from(offset))?.stop()
 }
 
 /// Where the worktree menu goes: under the header, one column out from the text
@@ -5373,9 +5393,12 @@ impl Painter<'_> {
         for (line, y) in plan.lines.iter().zip(area.y + 3..) {
             self.worktree_line(menu, *line, columns, (x, y, end));
         }
-        let on_fold = menu.folded > 0 && menu.caret.at == menu.rows.len();
+        let opens = match menu.rows.get(menu.caret.at) {
+            Some(row) => row.opens(),
+            None => menu.folded > 0,
+        };
         let hint = widest_fitting_or_last(
-            if on_fold {
+            if opens {
                 &WORKTREES_FOLD_RUNGS
             } else {
                 &WORKTREES_HINT_RUNGS

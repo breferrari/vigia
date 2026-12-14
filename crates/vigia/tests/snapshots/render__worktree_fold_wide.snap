@@ -1,6 +1,6 @@
 ---
 source: crates/vigia/tests/render.rs
-assertion_line: 8161
+assertion_line: 8162
 expression: "rows.join(\"\\n\")"
 ---
  ╭app ⣤⣶⣿⣤ ▴ ╮ main · current ▾ · 3 changed                                                         watching  
@@ -21,5 +21,5 @@ expression: "rows.join(\"\\n\")"
  │   release/1.2 (locked)                                3m ago                                             ││
  │                                                                                                          ││
  │   4 more with no changes                                                                                 ││
- ╰ ↑↓ move · esc close ─────────────────────────────────────────────────────────────────────────────────────╯│
+ ╰ ↑↓ move · space open · esc close ────────────────────────────────────────────────────────────────────────╯│
                                                                                                              │

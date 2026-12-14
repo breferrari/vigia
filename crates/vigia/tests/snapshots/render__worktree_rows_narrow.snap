@@ -1,6 +1,6 @@
 ---
 source: crates/vigia/tests/render.rs
-assertion_line: 8007
+assertion_line: 8127
 expression: "rows.join(\"\\n\")"
 ---
 app ▴ · main · 3 changed        watching
@@ -15,4 +15,4 @@ app ▴ · main · 3 changed        watching
 │   fix/invoice-pdf-foot›   22s ago    │
 │   old/spike (detached)    missing    │
 │   release/1.2 (locked)    3m ago     │
-╰ ↑↓ move · esc close ─────────────────╯
+╰ ↑↓ move · space open · esc close ────╯
