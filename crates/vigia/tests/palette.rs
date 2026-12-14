@@ -1125,6 +1125,10 @@ fn broken_line_named() {
         // which is a theme file that changes something invisibly rather than not
         // changing it, and that is the same failure as a silently dropped key.
         ("added =\n", ThemeError::MissingValue { line: 1 }),
+        // Incomplete lines rather than words this version lacks.
+        ("base =\n", ThemeError::MissingValue { line: 1 }),
+        ("added = green on\n", ThemeError::MissingValue { line: 1 }),
+        ("added_row = on\n", ThemeError::MissingValue { line: 1 }),
     ];
 
     for (source, want) in cases {

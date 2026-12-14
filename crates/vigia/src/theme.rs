@@ -1126,7 +1126,9 @@ pub fn parse(source: &str) -> Result<Theme, ThemeError> {
             // Through `words_of` like every other value, so the documented comment
             // idiom works on the one line every theme file starts with.
             // A palette this version lacks leaves the default base.
-            let name = words_of(value).first().copied().unwrap_or_default();
+            let Some(&name) = words_of(value).first() else {
+                return Err(ThemeError::MissingValue { line });
+            };
             if let Some(named) = Theme::named(name) {
                 theme = named;
                 base = named;
@@ -1193,7 +1195,9 @@ fn style_of(value: &str, line: usize, current: Style) -> Result<Option<Style>, T
 
     if words.peek() == Some(&"on") {
         words.next();
-        let word = words.next().unwrap_or_default();
+        let Some(word) = words.next() else {
+            return Err(ThemeError::MissingValue { line });
+        };
         let Some(colour) = colour_of(word) else {
             return Ok(None);
         };
