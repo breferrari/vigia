@@ -668,8 +668,15 @@ impl<'repo> Watcher<'repo> {
                 .iter()
                 .any(|folder| event.paths.contains(folder))
         {
-            self.unentered.clear();
-            let _ = self.backend.watch(&self.roots[0], RecursiveMode::Recursive);
+            let kept = std::mem::take(&mut self.unentered);
+            // A walk that failed reported nothing, so the next chmod tries again.
+            if self
+                .backend
+                .watch(&self.roots[0], RecursiveMode::Recursive)
+                .is_err()
+            {
+                self.unentered = kept;
+            }
         }
         let moved = metadata
             || matches!(
