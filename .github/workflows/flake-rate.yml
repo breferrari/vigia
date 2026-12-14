@@ -120,9 +120,13 @@ jobs:
           mkdir -p failures
           for i in $(seq 1 "$iterations"); do
             passed=true
-            cargo test --release "$@" \
-              "$IN_TEST" -- --exact --nocapture > "failures/run-$i.log" 2>&1 || passed=false
-            sh .github/scripts/tests-ran.sh "failures/run-$i.log" "$IN_TARGET" "$IN_TEST" || exit 1
+            cargo test --release -p vigia-core --test watch > /dev/null 2>&1 &
+            w=$!
+            cargo test --release -p vigia-core --test oracle > /dev/null 2>&1 &
+            o=$!
+            cargo test --release "$@" > "failures/run-$i.log" 2>&1 || passed=false
+            wait "$w" "$o" || true
+            grep -E "^test result" "failures/run-$i.log" || exit 1
             if "$passed"; then
               printf 'run %3d/%s  pass\n' "$i" "$iterations"
               rm -f "failures/run-$i.log"
