@@ -4,6 +4,19 @@ Every released version of `vigia`, newest first. The date is the day the release
 
 Each version lists the pull requests labelled `release`, one line each: what the pane shows or does, a key or gesture, a theme, installation, or the MCP tools. Internal work such as CI, tests and documentation is not listed.
 
+## [1.3.1] - 2026-12-14
+
+vigia 1.3.1 starts when its config or theme file was written by a newer version. A key or a value it does not know is skipped, and the rest of the file still applies. Versions before 1.3.1 still refuse such a file, so update every install that shares the file.
+
+It also keeps the pane up when a file or folder cannot be read. A tracked file the pane cannot read lists as changed, and a folder it cannot read is named in an alert, as git warns of it. Notes pinned in a linked worktree now reach the agent session working there.
+
+- A theme file written for a newer version no longer stops vigia from starting.
+- A config file saved by a newer version no longer stops vigia from starting.
+- A tracked file the pane cannot read, or one another program holds open on Windows, now lists as changed instead of emptying the pane.
+- A folder the pane cannot read is named in an alert, as git warns of it.
+- After a move into a worktree, the agent can resolve and reply to the notes pinned there.
+- A note pinned in a worktree's pane reaches the session working in that worktree.
+
 ## [1.3.0] - 2026-12-13
 
 vigia 1.3.0 adds how pictures are drawn and the update check to the `m` menu, and keeps the menu and the config file in step. The menu groups its settings under five tabs and saves each change as you make it, and an edit you save to the file yourself is applied at once.
