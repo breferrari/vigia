@@ -1128,7 +1128,7 @@ fn refresh_over_overlays() {
     // `Ctrl-L` redraws under any overlay and closes none, and walks nothing.
     let mut pane = Pane::open("menu-refresh");
     pane.with(|app, frame, _, _| {
-        app.set_others(true);
+        app.set_listable(true);
         for (open, shown, close) in [
             (
                 Action::ToggleMenu,
@@ -1511,7 +1511,7 @@ fn one_overlay_at_a_time() {
     // Opening any of the four closes the other three.
     let mut pane = Pane::open("menu-one-overlay");
     pane.with(|app, frame, _, _| {
-        app.set_others(true);
+        app.set_listable(true);
         let overlays: [Overlay; 4] = [
             (Action::ToggleMenu, |c| c.menu.is_some(), Action::CloseMenu),
             (
@@ -1578,10 +1578,10 @@ fn worktrees_need_another() {
         );
         apply(app, frame, area(), Action::CloseMenu);
 
-        app.set_others(true);
+        app.set_listable(true);
         apply(app, frame, area(), Action::ToggleWorktrees);
         assert!(chrome(app).worktrees.is_some(), "W did not open the menu");
-        app.set_others(false);
+        app.set_listable(false);
         assert!(
             chrome(app).worktrees.is_none(),
             "the menu stayed open with nothing to list"

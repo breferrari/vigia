@@ -861,8 +861,8 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                             PositionsRoute::Through => {}
                         }
                     }
-                    // The worktree menu's, the history list's route. Nothing can be
-                    // opened from it yet, so a pick means nothing.
+                    // The worktree menu takes the history list's route. A pick opens
+                    // nothing.
                     shell.sync_others();
                     if shell.app.worktrees_open() {
                         match positions_route(&event, regions.worktrees) {
@@ -1607,7 +1607,7 @@ impl Shell {
     /// Tell the app whether there is another worktree for its menu to list.
     fn sync_others(&mut self) {
         let any = self.others.as_ref().is_some_and(vigia_core::Others::any);
-        self.app.set_others(any);
+        self.app.set_listable(any);
     }
 
     /// The header's pulse, while the repository has another worktree.
@@ -2661,7 +2661,7 @@ impl Shell {
         )
     }
 
-    /// The sheet's page, and whether the menu and the position list are up.
+    /// The sheet's page, and which other overlay is up.
     fn overlays(&self) -> Overlays {
         (
             self.app.sheet_page(),
@@ -2983,7 +2983,8 @@ type Pointer = (
     Option<Selection>,
     Option<notes::NoteDrag>,
 );
-/// The sheet's page, and whether the menu and the position list are drawn.
+/// The sheet's page, and whether the config menu, the position list and the
+/// worktree menu are drawn.
 type Overlays = (Option<usize>, bool, bool, bool);
 
 /// Watch the repository's other worktrees, waking the loop when the pulse moves.

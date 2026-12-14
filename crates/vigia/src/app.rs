@@ -259,7 +259,7 @@ pub struct App {
     worktrees: Option<positions::Caret>,
     /// Whether there is another worktree for the menu to list. Without one `W`
     /// opens nothing, and an open menu closes.
-    others: bool,
+    listable: bool,
     /// The places it draws, walked by the shell because history is a repository
     /// question. Kept here so one frame's rows and the caret over them are one
     /// answer.
@@ -349,7 +349,7 @@ impl Default for App {
             menu_rows: 0,
             positions: None,
             worktrees: None,
-            others: false,
+            listable: false,
             positions_rows: 0,
             places: Places::default(),
             caret_owed: false,
@@ -854,14 +854,14 @@ impl App {
     }
 
     /// Say whether there is another worktree for the menu to list.
-    pub fn set_others(&mut self, any: bool) {
-        self.others = any;
+    pub fn set_listable(&mut self, any: bool) {
+        self.listable = any;
         if !any {
             self.worktrees = None;
         }
     }
 
-    /// Put every overlay away: one is up at a time. B22.
+    /// Put every overlay away, since one is up at a time.
     fn close_overlays(&mut self) {
         self.sheet = None;
         self.menu = None;
@@ -1329,7 +1329,7 @@ impl App {
                 self.settle_positions();
             }
             Action::ClosePositions => self.positions = None,
-            Action::ToggleWorktrees if self.others => {
+            Action::ToggleWorktrees if self.listable => {
                 let worktrees = self.worktrees;
                 self.close_overlays();
                 self.worktrees = match worktrees {
