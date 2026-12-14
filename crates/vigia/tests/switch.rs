@@ -1,0 +1,250 @@
+//! Opening another worktree from the worktree menu, in the real binary.
+//! `SPEC.md` §11.1.
+#![cfg(unix)]
+
+#[path = "pty/mod.rs"]
+mod pty;
+#[path = "../../vigia-core/tests/support/mod.rs"]
+mod support;
+
+use std::fs::File;
+use std::io::{Read, Write};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use support::{Scratch, TempDir};
+use vigia_core::Store;
+
+/// A main worktree and a linked one beside it, each with a change of its own.
+fn fixture(name: &str) -> Scratch {
+    let scratch = Scratch::new(name);
+    scratch.write(".gitignore", "b/\n");
+    scratch.write("a.txt", "first\n");
+    scratch.commit_all("first");
+    scratch.git(&["worktree", "add", "-q", "-b", "b", "b"]);
+    scratch.write("a.txt", "alpha_edit\n");
+    scratch.write("b/a.txt", "beta_edit\n");
+    scratch.settled()
+}
+
+fn pane(scratch: &Scratch, home: &TempDir) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vigia"));
+    command
+        .arg(scratch.root())
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join("config"))
+        .env("XDG_STATE_HOME", home.path().join("state"))
+        .env("TERM", "xterm-256color")
+        .env("VIGIA_UPDATE", "off")
+        .env("VIGIA_PICTURES", "halfblocks")
+        .env_remove("TMUX");
+    command
+}
+
+/// Everything the terminal shows, read on a thread of its own.
+fn reader(mut master: File) -> Arc<Mutex<Vec<u8>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let into = Arc::clone(&seen);
+    std::thread::spawn(move || {
+        let mut buffer = [0u8; 65536];
+        while let Ok(read) = master.read(&mut buffer) {
+            if read == 0 {
+                return;
+            }
+            into.lock()
+                .expect("seen")
+                .extend_from_slice(&buffer[..read]);
+        }
+    });
+    seen
+}
+
+/// Wait until the pane writes `needle` after byte `from` of what it wrote.
+fn shown_after(seen: &Arc<Mutex<Vec<u8>>>, from: usize, needle: &str) {
+    let until = Instant::now() + support::ceiling(Duration::from_secs(10));
+    while Instant::now() < until {
+        let held = seen.lock().expect("seen");
+        if String::from_utf8_lossy(&held[from.min(held.len())..]).contains(needle) {
+            return;
+        }
+        drop(held);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let held = seen.lock().expect("seen");
+    let tail = String::from_utf8_lossy(&held[from.min(held.len())..]).into_owned();
+    panic!("the pane never wrote {needle:?}; after the keys it wrote {tail:?}");
+}
+
+fn written(seen: &Arc<Mutex<Vec<u8>>>) -> usize {
+    seen.lock().expect("seen").len()
+}
+
+/// The worktree menu, open. `W` does nothing until the other worktrees are
+/// listed, which can be after the first paint, so it is pressed again until
+/// the menu shows.
+fn menu(master: &mut File, seen: &Arc<Mutex<Vec<u8>>>) {
+    let from = written(seen);
+    let until = Instant::now() + support::ceiling(Duration::from_secs(10));
+    while Instant::now() < until {
+        master.write_all(b"W").expect("menu");
+        let pressed = Instant::now();
+        while pressed.elapsed() < Duration::from_secs(2) {
+            let held = seen.lock().expect("seen");
+            if String::from_utf8_lossy(&held[from.min(held.len())..]).contains("esc close") {
+                return;
+            }
+            drop(held);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    panic!("the worktree menu never opened");
+}
+
+/// The menu, the row under the pane's own, open. The own row is first, so
+/// `↓` lands on the other whichever row the caret started on.
+fn open_other(master: &mut File, seen: &Arc<Mutex<Vec<u8>>>) {
+    menu(master, seen);
+    master.write_all(b"\x1b[B").expect("down");
+    std::thread::sleep(Duration::from_millis(100));
+    master.write_all(b" ").expect("open");
+}
+
+#[test]
+fn switch_round() {
+    let scratch = fixture("switch-round");
+    let home = TempDir::new("switch-round-home");
+    let script = pty::Script {
+        quiet: true,
+        size: Some((100, 30, 1000, 600)),
+        ..pty::Script::default()
+    };
+    let (mut child, master) = pty::start(pane(&scratch, &home), &script);
+    let mut keys = master.try_clone().expect("clone");
+    let seen = reader(master);
+    shown_after(&seen, 0, "alpha_edit");
+
+    let from = written(&seen);
+    open_other(&mut keys, &seen);
+    shown_after(&seen, from, "beta_edit");
+
+    let from = written(&seen);
+    open_other(&mut keys, &seen);
+    shown_after(&seen, from, "alpha_edit");
+
+    keys.write_all(b"q").expect("quit");
+    let status = child
+        .exited_unread(support::ceiling(Duration::from_secs(10)))
+        .expect("the pane did not quit");
+    assert!(status.success(), "the pane quit with {status}");
+}
+
+/// Wait until the pane writes any of `needles` after byte `from`.
+fn any_after(seen: &Arc<Mutex<Vec<u8>>>, from: usize, needles: &[&str]) {
+    let until = Instant::now() + support::ceiling(Duration::from_secs(10));
+    while Instant::now() < until {
+        let held = seen.lock().expect("seen");
+        let text = String::from_utf8_lossy(&held[from.min(held.len())..]).into_owned();
+        drop(held);
+        if needles.iter().any(|needle| text.contains(needle)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("the pane never wrote any of {needles:?}");
+}
+
+#[test]
+fn removed_stays() {
+    // The worktree the pane opened is removed: it keeps running and says why.
+    let scratch = fixture("switch-removed");
+    let home = TempDir::new("switch-removed-home");
+    let script = pty::Script {
+        quiet: true,
+        size: Some((100, 30, 1000, 600)),
+        ..pty::Script::default()
+    };
+    let (mut child, master) = pty::start(pane(&scratch, &home), &script);
+    let mut keys = master.try_clone().expect("clone");
+    let seen = reader(master);
+    shown_after(&seen, 0, "alpha_edit");
+
+    let from = written(&seen);
+    open_other(&mut keys, &seen);
+    shown_after(&seen, from, "beta_edit");
+
+    let from = written(&seen);
+    scratch.git(&["worktree", "remove", "--force", "b"]);
+    any_after(&seen, from, &["could not read", "not watching"]);
+    assert!(
+        child.exited_unread(Duration::from_millis(500)).is_none(),
+        "the pane ended when the worktree it was in was removed"
+    );
+
+    keys.write_all(b"q").expect("quit");
+    let status = child
+        .exited_unread(support::ceiling(Duration::from_secs(10)))
+        .expect("the pane did not quit");
+    assert!(status.success(), "the pane quit with {status}");
+}
+
+#[test]
+fn notes_stay_home() {
+    // A note in the worktree the pane leaves is not drawn in the one it opens.
+    let scratch = fixture("switch-notes");
+    let home = TempDir::new("switch-notes-home");
+    let store = Store::open(&home.path().join("state/vigia"), scratch.root()).expect("store");
+    let mut note = support::note("n1", 1, "alpha_edit", "alpha_note_body");
+    note.path = "a.txt".to_owned();
+    store.put(&note).expect("put");
+    let script = pty::Script {
+        quiet: true,
+        size: Some((100, 30, 1000, 600)),
+        ..pty::Script::default()
+    };
+    let (mut child, master) = pty::start(pane(&scratch, &home), &script);
+    let mut keys = master.try_clone().expect("clone");
+    let seen = reader(master);
+    shown_after(&seen, 0, "alpha_note_body");
+
+    let from = written(&seen);
+    open_other(&mut keys, &seen);
+    shown_after(&seen, from, "beta_edit");
+    std::thread::sleep(Duration::from_millis(1500));
+    let after = String::from_utf8_lossy(&seen.lock().expect("seen")[from..]).into_owned();
+    assert!(
+        !after.contains("alpha_note_body"),
+        "a note of the worktree the pane left was drawn in the one it opened"
+    );
+
+    keys.write_all(b"q").expect("quit");
+    let status = child
+        .exited_unread(support::ceiling(Duration::from_secs(10)))
+        .expect("the pane did not quit");
+    assert!(status.success(), "the pane quit with {status}");
+}
+
+#[test]
+fn keys_after_open() {
+    // A key typed with the one that opens a worktree is not lost.
+    let scratch = fixture("switch-keys");
+    let home = TempDir::new("switch-keys-home");
+    let script = pty::Script {
+        quiet: true,
+        size: Some((100, 30, 1000, 600)),
+        ..pty::Script::default()
+    };
+    let (mut child, master) = pty::start(pane(&scratch, &home), &script);
+    let mut keys = master.try_clone().expect("clone");
+    let seen = reader(master);
+    shown_after(&seen, 0, "alpha_edit");
+
+    menu(&mut keys, &seen);
+    keys.write_all(b"\x1b[B").expect("down");
+    std::thread::sleep(Duration::from_millis(100));
+    keys.write_all(b" q").expect("open and quit");
+    let status = child
+        .exited_unread(support::ceiling(Duration::from_secs(10)))
+        .expect("the key typed after Space was lost");
+    assert!(status.success(), "the pane quit with {status}");
+}

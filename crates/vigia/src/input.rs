@@ -390,7 +390,7 @@ impl Regions {
         if let Some(menu) = self.worktrees
             && menu.covers(column, row)
         {
-            return None;
+            return menu.row_at(row).map(|_| Hovered::WorktreeRow(row));
         }
         if let Some(sheet) = self.sheet
             && sheet.covers(column, row)
@@ -539,6 +539,9 @@ pub enum Hovered {
     /// A row of the position list, by the screen row, for [`Hovered::MenuRow`]'s
     /// reason.
     PositionRow(u16),
+    /// A line of the worktree menu, by the screen row, for
+    /// [`Hovered::MenuRow`]'s reason.
+    WorktreeRow(u16),
     /// The header's position token. It carries no cell, because the one
     /// derivation that says where the token is drawn is what marks it.
     Position,
@@ -654,6 +657,7 @@ pub fn scroll_mark(action: Action, regions: Regions) -> Option<(Grabbed, isize)>
         | Action::CloseWorktrees
         | Action::WorktreesMove(_)
         | Action::WorktreesPick
+        | Action::WorktreesAt(_)
         | Action::Escape
         | Action::Redraw
         | Action::Refresh
@@ -879,8 +883,10 @@ pub enum Action {
     CloseWorktrees,
     /// Move its caret by this many rows, negative for up.
     WorktreesMove(isize),
-    /// Open the line under its caret, when it is the folded line.
+    /// Open the line under its caret: another worktree, or the folded line.
     WorktreesPick,
+    /// Open the line at this caret stop, which a click names.
+    WorktreesAt(usize),
     /// Leave the frontmost thing: the gestures sheet if one is up, and the
     /// program if none is. `Esc`.
     Escape,
@@ -944,6 +950,7 @@ impl Action {
             | Self::ToggleWorktrees
             | Self::CloseWorktrees
             | Self::WorktreesPick
+            | Self::WorktreesAt(_)
             | Self::Escape
             | Self::Redraw
             | Self::Refresh
@@ -1022,6 +1029,7 @@ impl Action {
             | Self::CloseWorktrees
             | Self::WorktreesMove(_)
             | Self::WorktreesPick
+            | Self::WorktreesAt(_)
             | Self::ScrollList(_) => false,
             // Dragging the list's bar moves the map and not the diff, so it
             // is `ScrollList` by another input device. Dragging the diff's
@@ -1080,7 +1088,8 @@ impl Action {
             | Self::ToggleWorktrees
             | Self::CloseWorktrees
             | Self::WorktreesMove(_)
-            | Self::WorktreesPick => false,
+            | Self::WorktreesPick
+            | Self::WorktreesAt(_) => false,
         }
     }
 

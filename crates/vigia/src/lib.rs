@@ -152,7 +152,7 @@ enum Wake {
     /// The config file changed, by the pane's hand or the reader's.
     Config,
     /// The tree's watch is armed, and this changes what it hides.
-    Watching(vigia_core::Hider),
+    Watching(vigia_core::Hider, vigia_core::Stop),
     /// Enter's post to the registered agent sessions came back.
     Posted(Posted),
     /// The terminal took enough of what was waiting that a skipped frame can draw.
@@ -161,6 +161,9 @@ enum Wake {
     OutputLost,
     /// The repository's other worktrees, or what is written in them, changed.
     Others,
+    /// One of these from the worktree the pane was in during visit `.0`: the
+    /// loop drops it once the pane has left.
+    Tree(u64, Box<Wake>),
 }
 
 /// The backlog below which a frame is always drawn, so a small frame never
@@ -611,7 +614,13 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         menu_effect: None,
         alerts: Alerts::default(),
         effects_ran: false,
+        visit: 0,
+        carried: Vec::new(),
+        watch_stop: None,
+        kept: std::collections::HashMap::new(),
+        fresh: crate::app::Kept::default(),
     };
+    shell.fresh = shell.app.kept();
 
     // Half-blocks until the picture query has answered, after the first paint.
     let truecolour = depth == Depth::Truecolor;
@@ -683,24 +692,10 @@ pub fn run(path: &Path) -> Result<(), Failure> {
     }
 
     // Armed only now.
-    spawn_watch(path.to_path_buf(), tx.clone(), shell.hide.clone());
-    shell.others = Some(watch_others(&worktree, &tx));
-    if let Some(others) = &shell.others {
-        others.hide(shell.hide.clone());
-    }
-
-    // And the store's own, an event source beside the tree's: what the agent
-    // writes there is a wake, never a poll.
-    shell.watch_store(&tx, Instant::now());
+    shell.arm_watches(&worktree, &tx, Instant::now());
 
     // And the config file's, so an edit made outside the pane reaches it.
     shell.watch_config(Instant::now());
-
-    // What the tree is made of, which the changed set cannot say on a tree nobody has
-    // written to yet.
-    shell
-        .highlighter
-        .warm_repository(worktree.workdir().to_path_buf(), Some(warmed(&tx)));
 
     if shell.app.settings().updates {
         shell.ask_update();
@@ -721,22 +716,79 @@ pub fn run(path: &Path) -> Result<(), Failure> {
     let mut batch = Vec::with_capacity(DRAIN_CAP);
 
     // Every clock the loop owns is folded in `Shell::patience`.
-    'awake: loop {
+    let mut leave = visit(
+        &mut shell, &worktree, &mut frame, &mut aside, &tx, &rx, &mut batch,
+    )?;
+    shell.opening(&leave, &mut frame, &worktree, &mut aside)?;
+    let mut here = vigia_core::worktree_key(worktree.workdir());
+    drop(aside);
+    drop(frame);
+    drop(worktree);
+    while let Leave::Switch(to) = leave {
+        shell.leave_worktree(&here);
+        let to = vigia_core::worktree_key(&to);
+        let (worktree, to) = match open_tree(&to) {
+            Ok(found) => (found, to),
+            Err(e) => {
+                shell.cannot_open(&to, &e);
+                (Worktree::discover(&here)?, here.clone())
+            }
+        };
+        let mut frame = worktree.frame();
+        let mut aside: Aside<'_> = None;
+        if let Err(e) = shell.enter_worktree(&worktree, &mut frame, &tx) {
+            if to == here {
+                return Err(e.to_string().into());
+            }
+            shell.cannot_open(&to, &e.to_string());
+            leave = Leave::Switch(here.clone());
+            continue;
+        }
+        here = to;
+        shell.draw(&mut frame, &worktree, &mut aside, Instant::now())?;
+        leave = visit(
+            &mut shell, &worktree, &mut frame, &mut aside, &tx, &rx, &mut batch,
+        )?;
+        shell.opening(&leave, &mut frame, &worktree, &mut aside)?;
+    }
+
+    // A release then `q` copies and leaves, and every arm ending the loop does so before
+    // the batch reaches its send. `InputLost` returns, and carries its own.
+    shell.settle_send(Instant::now());
+
+    Ok(())
+}
+
+/// The pane in one worktree, until the reader quits or opens another.
+fn visit<'w>(
+    shell: &mut Shell,
+    worktree: &'w Worktree,
+    frame: &mut vigia_core::Frame<'w>,
+    aside: &mut Aside<'w>,
+    tx: &Sender<Wake>,
+    rx: &Receiver<Wake>,
+    batch: &mut Vec<Wake>,
+) -> Result<Leave, Failure> {
+    let leave = 'awake: loop {
         // Untimed with nothing held, which is the whole invariant. With something
         // held the wait is only as long as the next step is away, so the loop
         // still blocks rather than spinning.
-        let wake = match shell.patience(&frame, Instant::now()) {
-            None => match rx.recv() {
-                Ok(wake) => Some(wake),
-                Err(_) => break 'awake,
-            },
-            Some(patience) => match rx.recv_timeout(patience) {
-                Ok(wake) => Some(wake),
-                // The repeat fell due with nothing else to do, which is the
-                // ordinary case while a button is down.
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => break 'awake,
-            },
+        let wake = if !shell.carried.is_empty() {
+            Some(shell.carried.remove(0))
+        } else {
+            match shell.patience(frame, Instant::now()) {
+                None => match rx.recv() {
+                    Ok(wake) => Some(wake),
+                    Err(_) => break 'awake Leave::Quit,
+                },
+                Some(patience) => match rx.recv_timeout(patience) {
+                    Ok(wake) => Some(wake),
+                    // The repeat fell due with nothing else to do, which is the
+                    // ordinary case while a button is down.
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => break 'awake Leave::Quit,
+                },
+            }
         };
 
         // The step, folded to however many intervals actually elapsed. One `apply` and
@@ -748,10 +800,10 @@ pub fn run(path: &Path) -> Result<(), Failure> {
             // The third of three, and it joined last. `Regions::step_at` yields only
             // `Scroll` and `ScrollList` today, neither of which reads a height, so the
             // literal zero this replaced was right by accident rather than by rule.
-            let height = shell.diff_rows_for(step, &frame)?;
-            match shell.apply(step, &mut frame, &worktree, height) {
+            let height = shell.diff_rows_for(step, frame)?;
+            match shell.apply(step, frame, worktree, height) {
                 Ok(true) => {}
-                Ok(false) => break 'awake,
+                Ok(false) => break 'awake Leave::Quit,
                 Err(e) => shell.app.warn(e.to_string()),
             }
         }
@@ -765,13 +817,13 @@ pub fn run(path: &Path) -> Result<(), Failure> {
             // A departure's end, which is a deadline this frame may be the one to find.
             shell.settle_notes(began);
             // And a config file caught mid-save, read again once its window ends.
-            shell.settle_config(&mut frame, began);
+            shell.settle_config(frame, began);
             // The margin's end after a print that moved, which no filesystem event marks.
-            shell.settle_heights(&mut frame);
-            shell.settle_pairs(&mut frame);
+            shell.settle_heights(frame);
+            shell.settle_pairs(frame);
             shell.app.sample_memory();
-            shell.draw(&mut frame, &worktree, &mut aside, began)?;
-            shell.request_warm(&worktree, &tx);
+            shell.draw(frame, worktree, aside, began)?;
+            shell.request_warm(worktree, tx);
             // A timeout is a frame and belongs in the frame time the bar reports, which
             // `SPEC.md` §5.1 defines as the whole turn of this loop.
             shell.app.record_frame(began.elapsed());
@@ -780,12 +832,20 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         // Started before the drain, not after it, because the drain is part of what a
         // frame costs.
         let began = Instant::now();
-        drain(&mut batch, wake, &rx, DRAIN_CAP);
+        drain(batch, wake, rx, DRAIN_CAP);
+        // Before anything newer: the rest of the batch the last worktree left.
+        if !shell.carried.is_empty() {
+            batch.splice(1..1, shell.carried.drain(..));
+        }
 
         // Whether any wake in the batch did something a paint could show. A repeat
         // step applied above is one.
         let mut touched = repeat.is_some();
-        for wake in batch.drain(..) {
+        let mut wakes = batch.drain(..);
+        while let Some(wake) = wakes.next() {
+            let Some(wake) = current(wake, shell.visit) else {
+                continue;
+            };
             let untouched = !touched;
             touched = true;
             match wake {
@@ -799,9 +859,9 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                 // The quit key's arm without the key, so `break` and not `return`:
                 // nothing failed, and a message printed after the terminal came back
                 // would be a message the sender did not ask for.
-                Wake::Signalled => break 'awake,
+                Wake::Signalled => break 'awake Leave::Quit,
                 Wake::Input(event) => {
-                    shell.relayout(&frame)?;
+                    shell.relayout(frame)?;
                     let pointer = shell.pointer();
                     // Checked before the event is interpreted, because a release is not
                     // an action and would otherwise fall through the `else` below with
@@ -818,7 +878,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                     if shell.app.box_open() {
                         match notes::box_route(&event, shell.box_area()) {
                             BoxRoute::Send => {
-                                shell.commit_box(&tx, Instant::now());
+                                shell.commit_box(tx, Instant::now());
                                 continue;
                             }
                             BoxRoute::Cancel => {
@@ -842,23 +902,19 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                     if shell.app.positions_open() {
                         match positions::positions_route(&event, regions.positions) {
                             PositionsRoute::Move(rows) => {
-                                shell.move_positions(rows, &mut frame, &worktree);
+                                shell.move_positions(rows, frame, worktree);
                                 continue;
                             }
                             PositionsRoute::Pick => {
-                                shell.apply_menu(Action::PositionsPick, &mut frame, &worktree);
+                                shell.apply_menu(Action::PositionsPick, frame, worktree);
                                 continue;
                             }
                             PositionsRoute::Row(offset) => {
-                                shell.apply_menu(
-                                    Action::PositionsRow(offset),
-                                    &mut frame,
-                                    &worktree,
-                                );
+                                shell.apply_menu(Action::PositionsRow(offset), frame, worktree);
                                 continue;
                             }
                             PositionsRoute::Close => {
-                                shell.apply_menu(Action::ClosePositions, &mut frame, &worktree);
+                                shell.apply_menu(Action::ClosePositions, frame, worktree);
                                 continue;
                             }
                             PositionsRoute::Inert => continue,
@@ -868,25 +924,33 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                     // The worktree menu takes the history list's route.
                     shell.sync_others();
                     if shell.app.worktrees_open() {
+                        let mut through = false;
                         match positions_route(&event, regions.worktrees) {
                             PositionsRoute::Move(rows) => {
-                                shell.apply_menu(
-                                    Action::WorktreesMove(rows),
-                                    &mut frame,
-                                    &worktree,
-                                );
+                                shell.apply_menu(Action::WorktreesMove(rows), frame, worktree);
                                 continue;
                             }
                             PositionsRoute::Close => {
-                                shell.apply_menu(Action::CloseWorktrees, &mut frame, &worktree);
+                                shell.apply_menu(Action::CloseWorktrees, frame, worktree);
                                 continue;
                             }
                             PositionsRoute::Pick => {
-                                shell.apply_menu(Action::WorktreesPick, &mut frame, &worktree);
-                                continue;
+                                shell.apply_menu(Action::WorktreesPick, frame, worktree);
                             }
-                            PositionsRoute::Row(_) | PositionsRoute::Inert => continue,
-                            PositionsRoute::Through => {}
+                            PositionsRoute::Row(offset) => {
+                                if let Some(stop) = shell.worktree_stop(frame, offset) {
+                                    shell.apply_menu(Action::WorktreesAt(stop), frame, worktree);
+                                }
+                            }
+                            PositionsRoute::Inert => {}
+                            PositionsRoute::Through => through = true,
+                        }
+                        if let Some(to) = shell.app.take_switch() {
+                            shell.carried.extend(wakes);
+                            break 'awake Leave::Switch(to);
+                        }
+                        if !through {
+                            continue;
                         }
                     }
                     // The pane's second bounded mode, and a narrow one: four keys are
@@ -895,31 +959,31 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                     if shell.app.menu_open() {
                         match menu::menu_route(&event, regions.menu) {
                             MenuRoute::Move(rows) => {
-                                shell.apply_menu(Action::MenuMove(rows), &mut frame, &worktree);
+                                shell.apply_menu(Action::MenuMove(rows), frame, worktree);
                                 continue;
                             }
                             MenuRoute::Flip => {
-                                shell.flip_menu(Action::MenuFlip, &mut frame, &worktree);
+                                shell.flip_menu(Action::MenuFlip, frame, worktree);
                                 continue;
                             }
                             MenuRoute::Row(offset) => {
-                                shell.flip_menu(Action::MenuRow(offset), &mut frame, &worktree);
+                                shell.flip_menu(Action::MenuRow(offset), frame, worktree);
                                 continue;
                             }
                             MenuRoute::Tab(by) => {
-                                shell.apply_menu(Action::MenuTab(by), &mut frame, &worktree);
+                                shell.apply_menu(Action::MenuTab(by), frame, worktree);
                                 continue;
                             }
                             MenuRoute::TabTo(to) => {
-                                shell.apply_menu(Action::MenuTabTo(to), &mut frame, &worktree);
+                                shell.apply_menu(Action::MenuTabTo(to), frame, worktree);
                                 continue;
                             }
                             MenuRoute::Change(by) => {
-                                shell.flip_menu(Action::MenuChange(by), &mut frame, &worktree);
+                                shell.flip_menu(Action::MenuChange(by), frame, worktree);
                                 continue;
                             }
                             MenuRoute::Close => {
-                                shell.apply_menu(Action::CloseMenu, &mut frame, &worktree);
+                                shell.apply_menu(Action::CloseMenu, frame, worktree);
                                 continue;
                             }
                             MenuRoute::Inert => continue,
@@ -958,10 +1022,10 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                         if let Some(drag) = drag_action(&event, regions, on) {
                             // The height, because a drag on the diff's bar is a
                             // `DiffTo` and `DiffTo` reads one.
-                            let height = shell.diff_rows_for(drag, &frame)?;
-                            match shell.apply(drag, &mut frame, &worktree, height) {
+                            let height = shell.diff_rows_for(drag, frame)?;
+                            match shell.apply(drag, frame, worktree, height) {
                                 Ok(true) => continue,
-                                Ok(false) => break 'awake,
+                                Ok(false) => break 'awake Leave::Quit,
                                 Err(e) => {
                                     shell.app.warn(e.to_string());
                                     continue;
@@ -1000,14 +1064,14 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                     };
                     // Asked for only by the one action that reads it, and that is the
                     // drain's doing rather than tidiness.
-                    let height = shell.diff_rows_for(action, &frame)?;
+                    let height = shell.diff_rows_for(action, frame)?;
                     shell.note_scroll(action, Instant::now());
-                    match shell.apply(action, &mut frame, &worktree, height) {
+                    match shell.apply(action, frame, worktree, height) {
                         Ok(true) => {}
                         // Out of the batch *and* out of the loop, without the draw
                         // below: leaving was asked for, and painting one more
                         // frame on the way out is a frame nobody asked for.
-                        Ok(false) => break 'awake,
+                        Ok(false) => break 'awake Leave::Quit,
                         Err(e) => shell.app.warn(e.to_string()),
                     }
                 }
@@ -1051,10 +1115,10 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                         // walk that list is the previous frame's.
                         Ok(()) => {
                             if let Some(path) = paths.last() {
-                                shell.app.follow(path, &frame);
+                                shell.app.follow(path, frame);
                             }
                         }
-                        Err(e) => shell.walk_failed(&mut frame, &e),
+                        Err(e) => shell.walk_failed(frame, &e),
                     }
                 }
                 // Both halves, and they are not the same half twice. The mode is
@@ -1087,10 +1151,12 @@ pub fn run(path: &Path) -> Result<(), Failure> {
                 // Marked for the same reason: an editor's save can be several events.
                 Wake::Config => shell.config_stale = true,
                 // A reload read before the watch was armed changed the pattern too.
-                Wake::Watching(hider) => {
+                Wake::Watching(hider, stop) => {
                     hider.hide(shell.hide.clone());
                     shell.hider = Some(hider);
+                    shell.watch_stop = Some(stop);
                 }
+                Wake::Tree(..) => {}
                 Wake::Posted(posted) => {
                     shell.say(post::word(posted).to_owned(), Voice::Said, began)
                 }
@@ -1099,7 +1165,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
 
         // Nothing to show, unless a deadline is due: under steady motion the
         // timeout never fires, so a due one is settled and painted here.
-        if !touched && shell.patience(&frame, began) != Some(std::time::Duration::ZERO) {
+        if !touched && shell.patience(frame, began) != Some(std::time::Duration::ZERO) {
             continue;
         }
 
@@ -1108,11 +1174,11 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         // The store, read back once for the batch, and the departures due.
         shell.settle_notes(began);
         // And the config file, read back once for the batch.
-        shell.settle_config(&mut frame, began);
+        shell.settle_config(frame, began);
         // And the settle deadline, which can fall due under a drained batch too.
-        shell.settle_heights(&mut frame);
+        shell.settle_heights(frame);
         // And a rename the worker scored, which pairs on this frame.
-        shell.settle_pairs(&mut frame);
+        shell.settle_pairs(frame);
 
         // Before the paint, so the cell drawn below carries this frame's number rather
         // than the previous one's, and inside the timed region, so the read's own cost
@@ -1122,22 +1188,79 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         // Once per batch, not once per wake. That is the whole of the
         // coalescing: every wake above was handled, in arrival order, and only
         // the paint is shared. See `drain`.
-        shell.draw(&mut frame, &worktree, &mut aside, began)?;
+        shell.draw(frame, worktree, aside, began)?;
 
         // After the paint, because the paint is what raises the demand.
         // `Highlighter::wanted` describes the frame that just drew, so asking before it
         // would be acting on the previous screen's answer.
-        shell.request_warm(&worktree, &tx);
+        shell.request_warm(worktree, tx);
 
         // After the paint, because the paint is the last third of what a frame costs.
         shell.app.record_frame(began.elapsed());
+    };
+    Ok(leave)
+}
+
+/// Why [`visit`] returned.
+enum Leave {
+    Quit,
+    /// The reader opened this worktree from the menu.
+    Switch(PathBuf),
+}
+
+/// The wakes one worktree's sources send, tagged with its visit.
+#[derive(Clone)]
+struct TreeWakes {
+    tx: Sender<Wake>,
+    visit: u64,
+}
+
+impl TreeWakes {
+    fn new(tx: &Sender<Wake>, visit: u64) -> Self {
+        Self {
+            tx: tx.clone(),
+            visit,
+        }
     }
 
-    // A release then `q` copies and leaves, and every arm ending the loop does so before
-    // the batch reaches its send. `InputLost` returns, and carries its own.
-    shell.settle_send(Instant::now());
+    /// Whether the loop is still there to take it.
+    fn send(&self, wake: Wake) -> bool {
+        self.tx.send(Wake::Tree(self.visit, Box::new(wake))).is_ok()
+    }
+}
 
-    Ok(())
+/// `wake` as the loop takes it in visit `visit`, or `None` when it came from a
+/// worktree the pane has left. A watch that armed after the pane left is
+/// stopped here.
+fn current(wake: Wake, visit: u64) -> Option<Wake> {
+    match wake {
+        Wake::Tree(visited, wake) if visited == visit => Some(*wake),
+        Wake::Tree(_, wake) => {
+            if let Wake::Watching(_, stop) = *wake {
+                stop.stop();
+            }
+            None
+        }
+        wake => Some(wake),
+    }
+}
+
+/// The worktree at `to`, and not the repository above a folder that is not one.
+fn open_tree(to: &Path) -> Result<Worktree, String> {
+    let found = Worktree::discover(to).map_err(|e| e.to_string())?;
+    if vigia_core::worktree_key(found.workdir()) != vigia_core::worktree_key(to) {
+        return Err("not a worktree".to_owned());
+    }
+    Ok(found)
+}
+
+/// Said when a worktree the reader opened cannot be: the wide form, then the
+/// narrow.
+fn open_alert(name: &str, reason: &str) -> (String, String) {
+    (
+        format!("could not open {name}: {reason}"),
+        format!("can't open {name}"),
+    )
 }
 
 /// What each path in one wake's burst now holds, for [`vigia_core::History::record_sized`].
@@ -1520,6 +1643,17 @@ struct Shell {
     /// Whether an effect was drawing at the previous paint, which decides what the
     /// next one is told passed.
     effects_ran: bool,
+    /// Which worktree the pane is in, counted from the first: a wake tagged
+    /// with another came from a worktree it left.
+    visit: u64,
+    /// The wakes of a batch still untaken when the pane opened another worktree.
+    carried: Vec<Wake>,
+    /// Ends the tree watch's thread when the pane leaves the worktree.
+    watch_stop: Option<vigia_core::Stop>,
+    /// Where the reader stood and read in each worktree the pane left.
+    kept: std::collections::HashMap<PathBuf, crate::app::Kept>,
+    /// Where a worktree the pane has not been in starts.
+    fresh: crate::app::Kept,
 }
 
 // On every way out, while the screen is still this pane's: the terminal keeps
@@ -2514,9 +2648,9 @@ impl Shell {
         let Some(store) = &self.store else {
             return;
         };
-        let tx = tx.clone();
+        let wakes = TreeWakes::new(tx, self.visit);
         match store.watch(move || {
-            let _ = tx.send(Wake::Notes);
+            wakes.send(Wake::Notes);
         }) {
             Ok(watch) => self.store_watch = watch,
             Err(e) => self.say(format!("not watching the notes: {e}"), Voice::Alert, now),
@@ -2737,6 +2871,131 @@ impl Shell {
     /// Where the regions of the last painted screen were.
     fn regions(&self) -> Regions {
         self.regions
+    }
+
+    /// One paint as the pane leaves for the worktree the reader opened: the
+    /// menu closed and the header naming it, before that worktree's first walk.
+    fn opening<'w>(
+        &mut self,
+        leave: &Leave,
+        frame: &mut vigia_core::Frame<'w>,
+        worktree: &'w Worktree,
+        aside: &mut Aside<'w>,
+    ) -> Result<(), Failure> {
+        if let Leave::Switch(to) = leave {
+            self.name = short_name(to);
+            self.draw(frame, worktree, aside, Instant::now())?;
+        }
+        Ok(())
+    }
+
+    /// Say that the worktree at `to` could not be opened, and why.
+    fn cannot_open(&mut self, to: &Path, reason: &str) {
+        let (wide, narrow) = open_alert(&short_name(to), reason);
+        self.app.warn_fitted(wide, narrow);
+    }
+
+    /// The caret stop of the worktree menu's line `offset` rows down, for a click.
+    fn worktree_stop(&mut self, frame: &vigia_core::Frame, offset: u16) -> Option<usize> {
+        let area = self.area().ok()?;
+        render::worktree_stop(area, &self.chrome(frame), &self.screen, offset)
+    }
+
+    /// Let go of the worktree the pane is in: keep where the reader stood in
+    /// it, stop its watches, and drop what was drawn from it.
+    fn leave_worktree(&mut self, here: &Path) {
+        self.kept.insert(here.to_path_buf(), self.app.kept());
+        self.visit += 1;
+        if let Some(stop) = self.watch_stop.take() {
+            stop.stop();
+        }
+        self.others = None;
+        self.menu_read = None;
+        self.store_watch = None;
+        self.hider = None;
+        self.ledger = Ledger::default();
+        self.note_effects = NoteEffects::default();
+        self.box_effect = None;
+        self.notes_stale = false;
+        self.held = None;
+        self.grabbed = None;
+        self.selected = None;
+        self.noting = None;
+        self.warming = None;
+        self.written = false;
+        self.app.leave_worktree();
+    }
+
+    /// Open `worktree` in the pane, as launch does: its notes, its first walk
+    /// at the standing the reader left it at, then its watches.
+    ///
+    /// # Errors
+    ///
+    /// The first walk's, which leaves the pane to go back.
+    fn enter_worktree<'w>(
+        &mut self,
+        worktree: &'w Worktree,
+        frame: &mut vigia_core::Frame<'w>,
+        tx: &Sender<Wake>,
+    ) -> Result<(), vigia_core::Error> {
+        let workdir = worktree.workdir();
+        let env = |key: &str| std::env::var(key).ok();
+        self.store = state::store_for(workdir, env).and_then(Result::ok);
+        self.registry = state::registry_for(workdir, env).and_then(Result::ok);
+        self.name = short_name(workdir);
+        self.root = workdir.to_string_lossy().into_owned();
+        self.branch = None;
+        self.branch_point = None;
+        self.elsewhere = Counted::default();
+        self.screen = View::default();
+        self.history = History::new();
+        self.served.clear();
+        self.served_quotes.clear();
+        self.untracked_said = None;
+        self.unreadable_said.clear();
+        self.rules_said.clear();
+        self.past_cap_said = false;
+        self.more_said = 0;
+        self.places_stale = true;
+        self.elsewhere_stale = true;
+        frame.show_staged(self.app.staged());
+        frame.hide(self.hide.clone());
+        frame.draw_svg(self.app.draws_pictures());
+        frame.advance()?;
+        let kept = self
+            .kept
+            .get(&vigia_core::worktree_key(workdir))
+            .unwrap_or(&self.fresh)
+            .clone();
+        self.app.restore_asked(&kept);
+        self.stand(frame, worktree);
+        self.app.restore_place(&kept);
+        let now = Instant::now();
+        self.reload_notes(now);
+        self.arm_watches(worktree, tx, now);
+        self.request_warm(worktree, tx);
+        Ok(())
+    }
+
+    /// Watch `worktree`, the other worktrees beside it and its note store, and
+    /// warm what its tree is made of.
+    fn arm_watches(&mut self, worktree: &Worktree, tx: &Sender<Wake>, now: Instant) {
+        let wakes = TreeWakes::new(tx, self.visit);
+        spawn_watch(
+            worktree.workdir().to_path_buf(),
+            wakes.clone(),
+            self.hide.clone(),
+        );
+        let others = watch_others(worktree, &wakes);
+        others.hide(self.hide.clone());
+        self.others = Some(others);
+        // An event source beside the tree's: what the agent writes there is a
+        // wake, never a poll.
+        self.watch_store(tx, now);
+        // What the tree is made of, which the changed set cannot say on a tree
+        // nobody has written to yet.
+        self.highlighter
+            .warm_repository(worktree.workdir().to_path_buf(), Some(warmed(tx)));
     }
 
     /// Every mark the pointer stands on, so a move that changes none of them
@@ -3090,49 +3349,49 @@ struct MenuRead {
 }
 
 /// Watch the repository's other worktrees, waking the loop when the pulse moves.
-fn watch_others(worktree: &Worktree, tx: &Sender<Wake>) -> vigia_core::Others {
+fn watch_others(worktree: &Worktree, wakes: &TreeWakes) -> vigia_core::Others {
     let session = |tree: &Path| {
         state::registry_for(tree, |key| std::env::var(key).ok())
             .and_then(Result::ok)
             .and_then(|registry| registry.list().ok())
             .is_some_and(|sessions| !sessions.is_empty())
     };
-    let tx = tx.clone();
+    let wakes = wakes.clone();
     vigia_core::Others::start(
         worktree.workdir(),
         worktree.common_dir(),
         state::state_root(cfg!(windows), |key| std::env::var(key).ok()),
         session,
         move || {
-            let _ = tx.send(Wake::Others);
+            wakes.send(Wake::Others);
         },
     )
 }
 
 /// Forward coalesced working-tree changes onto the shell's channel.
-fn spawn_watch(path: PathBuf, tx: Sender<Wake>, hide: Option<vigia_core::Hidden>) {
+fn spawn_watch(path: PathBuf, tx: TreeWakes, hide: Option<vigia_core::Hidden>) {
     std::thread::spawn(move || {
         let worktree = match Worktree::discover(&path) {
             Ok(worktree) => worktree,
             Err(e) => {
-                let _ = tx.send(Wake::WatchLost(format!("not watching: {e}")));
+                tx.send(Wake::WatchLost(format!("not watching: {e}")));
                 return;
             }
         };
         let mut watcher = match worktree.watch(WatchOptions::default()) {
             Ok(watcher) => watcher,
             Err(e) => {
-                let _ = tx.send(Wake::WatchLost(format!("not watching: {e}")));
+                tx.send(Wake::WatchLost(format!("not watching: {e}")));
                 return;
             }
         };
         watcher.hide(hide);
-        if tx.send(Wake::Watching(watcher.hider())).is_err() {
+        if !tx.send(Wake::Watching(watcher.hider(), watcher.stopper())) {
             return;
         }
         // Whether the shell is still there to be told.
         let told = |watcher: &mut vigia_core::Watcher<'_>| match watcher.take_store_notice() {
-            Some(message) => tx.send(Wake::Notice(message)).is_ok(),
+            Some(message) => tx.send(Wake::Notice(message)),
             None => true,
         };
         if !told(&mut watcher) {
@@ -3143,17 +3402,17 @@ fn spawn_watch(path: PathBuf, tx: Sender<Wake>, hide: Option<vigia_core::Hidden>
         // every tick triggers one status walk, and a walk finds whatever the events
         // missed.
         while let Some(tick) = watcher.next_tick() {
-            if tick.entries_moved && tx.send(Wake::Moved).is_err() {
+            if tick.entries_moved && !tx.send(Wake::Moved) {
                 return;
             }
-            if tx.send(Wake::Tick(tick.paths)).is_err() || !told(&mut watcher) {
+            if !tx.send(Wake::Tick(tick.paths)) || !told(&mut watcher) {
                 return;
             }
         }
 
-        // Falling out of that loop should be unreachable: the only thing that ends it
-        // is a `Stop`, and nothing here holds one.
-        let _ = tx.send(Wake::WatchLost(
+        // A `Stop` from the pane opening another worktree ends it too, and then
+        // the loop drops this wake as one from a worktree it left.
+        tx.send(Wake::WatchLost(
             "the watch ended; this diff is no longer live".to_owned(),
         ));
     });
@@ -3509,6 +3768,60 @@ mod tests {
         );
     }
 
+    #[test]
+    fn open_tree_exact() {
+        // A folder inside a repository that is not itself a worktree.
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        let dir = std::env::temp_dir().join(format!("vigia-open-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(dir.join("b")).expect("dir");
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["init", "-q"])
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "git init");
+        let opened = open_tree(&dir.join("b"));
+        let whole = open_tree(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            opened.is_err(),
+            "a folder that is not a worktree opened the repository above it"
+        );
+        assert!(whole.is_ok(), "the repository's own worktree did not open");
+    }
+
+    #[test]
+    fn left_wakes_dropped() {
+        // A to B to A: the first A visit was 0, B was 1, the second A is 2.
+        let (tx, rx) = mpsc::channel();
+        for visit in 0..3 {
+            let wakes = TreeWakes::new(&tx, visit);
+            wakes.send(Wake::Tick(vec![format!("tick {visit}")]));
+            wakes.send(Wake::Notes);
+            wakes.send(Wake::Others);
+        }
+        tx.send(Wake::Config).expect("send");
+        let taken: Vec<String> = rx
+            .try_iter()
+            .filter_map(|wake| current(wake, 2))
+            .map(|wake| match wake {
+                Wake::Tick(paths) => paths.join(","),
+                Wake::Notes => "notes".to_owned(),
+                Wake::Others => "others".to_owned(),
+                Wake::Config => "config".to_owned(),
+                _ => "other".to_owned(),
+            })
+            .collect();
+        assert_eq!(
+            taken,
+            ["tick 2", "notes", "others", "config"],
+            "a wake from a worktree the pane left was taken"
+        );
+    }
+
     /// The watch thread forwards every tick, not only the first.
     #[test]
     fn watch_forwards_ticks() {
@@ -3533,7 +3846,7 @@ mod tests {
         git(&["add", "a.txt"]);
         git(&["commit", "-q", "-m", "initial"]);
         let (tx, rx) = mpsc::channel();
-        spawn_watch(dir.clone(), tx, None);
+        spawn_watch(dir.clone(), TreeWakes::new(&tx, 0), None);
         // Written until it ticks, since the watch arms on its own thread.
         let ticked = |round: usize| {
             for attempt in 0..10 {
@@ -3541,7 +3854,7 @@ mod tests {
                 let deadline = Instant::now() + std::time::Duration::from_secs(1);
                 while let Some(left) = deadline.checked_duration_since(Instant::now()) {
                     match rx.recv_timeout(left) {
-                        Ok(Wake::Tick(_)) => return true,
+                        Ok(Wake::Tree(0, wake)) if matches!(*wake, Wake::Tick(_)) => return true,
                         Ok(_) => {}
                         Err(_) => break,
                     }
@@ -3912,7 +4225,7 @@ mod tests {
             );
         }
         assert!(
-            shipped.matches("shell.walk_failed(&mut frame, &e)").count() == 1
+            shipped.matches("shell.walk_failed(frame, &e)").count() == 1
                 && shipped.contains("self.walk_failed(frame, &e);"),
             "a walk that fails no longer routes through `walk_failed`, so the tick \
              warns and parks the pane on a base that is gone"
@@ -4509,7 +4822,7 @@ mod tests {
         // Each path to a paint settles the footer on the way: an announcement
         // never taken is one this run never says.
         let paints: Vec<usize> = code
-            .match_indices("shell.draw(&mut frame, &worktree, &mut aside, began)?")
+            .match_indices("shell.draw(frame, worktree, aside, began)?")
             .map(|(at, _)| at)
             .collect();
         assert_eq!(
@@ -4525,7 +4838,7 @@ mod tests {
                 .expect("a paint with no `settle_footer` before it in the same arm");
             assert!(settled < paint);
             let walked = code[previous..paint]
-                .rfind("shell.settle_heights(&mut frame)")
+                .rfind("shell.settle_heights(frame)")
                 .map(|at| previous + at)
                 .expect(
                     "a paint with no `settle_heights` before it in the same arm, so a \
@@ -4533,7 +4846,7 @@ mod tests {
                 );
             assert!(walked < paint);
             let paired = code[previous..paint]
-                .rfind("shell.settle_pairs(&mut frame)")
+                .rfind("shell.settle_pairs(frame)")
                 .map(|at| previous + at)
                 .expect(
                     "a paint with no `settle_pairs` before it in the same arm, so a \
@@ -4553,7 +4866,7 @@ mod tests {
         }
 
         assert!(
-            code.contains("match shell.patience(&frame, Instant::now())"),
+            code.contains("match shell.patience(frame, Instant::now())"),
             "the loop no longer decides how long to wait through `Held::wait`, so \
              the one function that can answer *is there a timer at all* is not the \
              one being asked"
@@ -4638,7 +4951,7 @@ mod tests {
             .find("shell.draw(&mut frame, &worktree, &mut aside, Instant::now())?")
             .expect("`run` no longer paints before the loop");
         let armed = code
-            .find("shell.watch_store(&tx, Instant::now())")
+            .find("shell.arm_watches(&worktree, &tx, Instant::now())")
             .expect("`run` no longer arms the store watch");
         let input = code
             .find("spawn_input(tx.clone())")
@@ -4654,7 +4967,7 @@ mod tests {
             .find("Wake::Notes => shell.notes_stale = true")
             .expect("the loop no longer marks the store stale on its wake");
         let paints: Vec<usize> = code
-            .match_indices("shell.draw(&mut frame, &worktree, &mut aside, began)?")
+            .match_indices("shell.draw(frame, worktree, aside, began)?")
             .map(|(at, _)| at)
             .collect();
         assert!(
@@ -4782,7 +5095,7 @@ mod tests {
         let turns = &code[code.find("'awake: loop {").expect("the loop is gone")..];
 
         let drained = turns
-            .find("for wake in batch.drain(..)")
+            .find("while let Some(wake) = wakes.next()")
             .expect("the batch is no longer drained");
         let quiet = turns[drained..]
             .find("action_for(&event, regions) else {")
@@ -4827,7 +5140,7 @@ mod tests {
             .join("\n");
         let arm = &code[code.find("Wake::Input(event) => {").expect("no input arm")..];
         let relaid = arm
-            .find("shell.relayout(&frame)?;")
+            .find("shell.relayout(frame)?;")
             .expect("the arm no longer relays out");
         let read = arm
             .find("shell.regions()")

@@ -1007,7 +1007,7 @@ fn every_gesture_the_readme_teaches_is_named_on_the_sheet() {
 }
 
 /// One value of every [`Action`] variant, for the two gates that walk them.
-const ALL_ACTIONS: [Action; 45] = [
+const ALL_ACTIONS: [Action; 46] = [
     Action::Quit,
     Action::Escape,
     Action::Scroll(1),
@@ -1035,6 +1035,7 @@ const ALL_ACTIONS: [Action; 45] = [
     Action::CloseWorktrees,
     Action::WorktreesMove(1),
     Action::WorktreesPick,
+    Action::WorktreesAt(0),
     Action::ToggleSheet,
     Action::CloseSheet,
     Action::ToggleIcons,
@@ -1105,9 +1106,8 @@ fn reach_of(action: &Action) -> Reach {
         Action::CloseWorktrees | Action::WorktreesMove(_) => {
             Reach::Mode("the menu writes its keys on its own bottom edge")
         }
-        Action::WorktreesPick => {
-            Reach::Mode("the folded line it opens is in the menu, under the caret")
-        }
+        Action::WorktreesPick => Reach::Mode("the menu writes `space open` on its own bottom edge"),
+        Action::WorktreesAt(_) => Reach::Mode("a click on a row the menu draws"),
         // `j`/`k`/arrows, and the wheel and the step buttons.
         Action::Scroll(_) => Reach::Both,
         // `J`/`K`/`Shift`+arrows, and the list's own bar.
@@ -1303,6 +1303,7 @@ fn mouse_phrases() -> Vec<&'static str> {
             | Action::CloseWorktrees
             | Action::WorktreesMove(_)
             | Action::WorktreesPick
+            | Action::WorktreesAt(_)
             | Action::Escape
             | Action::Redraw
             | Action::Refresh => Vec::new(),
@@ -1317,6 +1318,7 @@ fn mouse_phrases() -> Vec<&'static str> {
         Hovered::MenuRow(0),
         Hovered::MenuTab(0),
         Hovered::PositionRow(0),
+        Hovered::WorktreeRow(0),
         Hovered::Position,
         Hovered::Name,
         Hovered::Gutter(0),
@@ -1332,6 +1334,7 @@ fn mouse_phrases() -> Vec<&'static str> {
             | Hovered::MenuRow(_)
             | Hovered::MenuTab(_)
             | Hovered::PositionRow(_)
+            | Hovered::WorktreeRow(_)
             | Hovered::Position
             | Hovered::Name
             | Hovered::Gutter(_)
