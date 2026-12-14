@@ -865,12 +865,8 @@ impl Worktree {
         let repo = self.repo();
         let [exclude, excludes_file] = git::rule_files_of(&repo);
         let [_, info_attributes] = &self.filter_sources;
-        let attributes_file = git::config_path(&repo, "core.attributesFile").or_else(|| {
-            std::env::var_os("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                .or_else(|| git::home_dir().map(|home| home.join(".config")))
-                .map(|config| config.join("git").join("attributes"))
-        });
+        let attributes_file = git::config_path(&repo, "core.attributesFile")
+            .or_else(|| git::user_config_file("attributes"));
         let globals = [
             exclude,
             excludes_file,
@@ -1112,7 +1108,7 @@ impl Worktree {
 
         // A sparse index yields no staged run rather than a dead pane. Asked before
         // the walk, because the walk reports it only as a message.
-        if index.is_sparse() {
+        if git::is_sparse(&index) {
             return Ok(Vec::new());
         }
 
@@ -2557,7 +2553,7 @@ impl Worktree {
         let repo = self.repo();
         // `git diff` draws the converted text whatever `binary` says; this
         // diffs the raw bytes as text.
-        if git::config_string(&repo, &format!("diff.{name}.textconv")).is_some() {
+        if git::config_has(&repo, &format!("diff.{name}.textconv")) {
             return Some(true);
         }
         git::config_bool(&repo, &format!("diff.{name}.binary")).map(|binary| !binary)
@@ -3886,8 +3882,7 @@ pub fn listing_walks(files: usize, kept: usize) -> (u64, u64) {
 
 /// Whether the configuration names Git LFS as a filter.
 fn lfs_configured(repo: &gix::Repository) -> bool {
-    git::config_string(repo, "filter.lfs.process").is_some()
-        || git::config_string(repo, "filter.lfs.clean").is_some()
+    git::config_has(repo, "filter.lfs.process") || git::config_has(repo, "filter.lfs.clean")
 }
 
 /// Whether two regular files of `len` bytes each hold the same bytes, read side

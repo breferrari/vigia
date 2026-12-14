@@ -2,8 +2,8 @@
 //! [`filter`], states what this crate depends on in the call, and each budget
 //! gate states what it asserts of `gix`, so a `gix` upgrade is read against
 //! this module and those gates. The paths an open repository holds (its git
-//! dir, common dir and workdir) are read where they are needed, under
-//! [`discover`]'s and [`open`]'s lines.
+//! dir, common dir and workdir), and the values these functions return (an
+//! index's entries, a diff's hunks), are read where they are needed.
 
 use std::path::{Path, PathBuf};
 
@@ -449,17 +449,8 @@ pub(crate) fn tree_changes(
 /// Depends on: `trusted_path` reading `core.excludesFile` from trusted config
 /// only, and gix falling back, when it is unset, to the same file as this does.
 pub(crate) fn rule_files_of(repo: &gix::Repository) -> [Option<PathBuf>; 2] {
-    let excludes_file = repo
-        .config_snapshot()
-        .trusted_path("core.excludesFile")
-        .ok()
-        .flatten()
-        .or_else(|| {
-            std::env::var_os("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                .or_else(|| gix::path::env::home_dir().map(|home| home.join(".config")))
-                .map(|config| config.join("git").join("ignore"))
-        });
+    let excludes_file =
+        config_path(repo, "core.excludesFile").or_else(|| user_config_file("ignore"));
     [
         Some(repo.common_dir().join("info").join("exclude")),
         excludes_file,
@@ -581,9 +572,10 @@ pub(crate) fn upstream(repo: &gix::Repository) -> Option<(String, String)> {
 
 /// Every commit reachable from `tip`, `tip` first.
 ///
-/// Depends on: the default breadth-first sort handing out each commit once and
-/// the tip before its ancestors, which is all a page resumed from its last
-/// commit needs.
+/// Depends on: the default breadth-first sort handing out the tip first and
+/// each commit once. It does not promise a child before its parents, so after a
+/// merge a page resumed from its last commit can miss commits queued from the
+/// other parent.
 pub(crate) fn history(repo: &gix::Repository, tip: gix::ObjectId) -> Gix<gix::revision::Walk<'_>> {
     Ok(repo.rev_walk([tip]).all()?)
 }
@@ -621,12 +613,11 @@ pub(crate) fn index_at(path: &Path, hash: gix::hash::Kind) -> Option<gix::index:
     gix::index::File::at(path, hash, true, Default::default()).ok()
 }
 
-/// `key`'s value from the repository's configuration.
+/// Whether the repository's configuration sets `key`.
 ///
-/// Depends on: the snapshot taking the last value of a key set more than once,
-/// as `git config --get` does.
-pub(crate) fn config_string(repo: &gix::Repository, key: &str) -> Option<BString> {
-    repo.config_snapshot().string(key)
+/// Depends on: the snapshot reading every file `git config --get` reads.
+pub(crate) fn config_has(repo: &gix::Repository, key: &str) -> bool {
+    repo.config_snapshot().string(key).is_some()
 }
 
 /// `key`'s value as a boolean.
@@ -676,7 +667,7 @@ pub(crate) fn bytes_of(name: &std::ffi::OsStr) -> Option<&gix::bstr::BStr> {
     gix::path::os_str_into_bstr(name).ok()
 }
 
-/// `dir` with its `.` and `..` parts resolved against itself, or `None`.
+/// `dir` with its `..` parts resolved against itself, or `None`.
 ///
 /// Depends on: `normalize` resolving `..` without touching the filesystem.
 pub(crate) fn normalized(dir: &Path) -> Option<std::borrow::Cow<'_, Path>> {
@@ -685,23 +676,45 @@ pub(crate) fn normalized(dir: &Path) -> Option<std::borrow::Cow<'_, Path>> {
 
 /// The user's home folder, as git finds it.
 ///
-/// Depends on: `home_dir` reading `HOME`, and on Windows `USERPROFILE` as well.
-pub(crate) fn home_dir() -> Option<PathBuf> {
+/// Depends on: `home_dir` reading `HOME`, and on Windows `USERPROFILE`, before
+/// falling back to `std`'s answer.
+fn home_dir() -> Option<PathBuf> {
     gix::path::env::home_dir()
 }
 
-/// The system and installation attributes files git reads, then the user's
-/// default one when `core.attributesFile` is unset.
+/// `git/<name>` under `$XDG_CONFIG_HOME`, else under `~/.config`, where git
+/// looks for the user's ignore and attributes files when config names none.
+pub(crate) fn user_config_file(name: &str) -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home_dir().map(|home| home.join(".config")))
+        .map(|config| config.join("git").join(name))
+}
+
+/// The installation and system attributes files git reads.
 ///
 /// Depends on: `storage_location` naming the files git reads for each source.
-pub(crate) fn attributes_locations(
-    env: &mut dyn FnMut(&str) -> Option<std::ffi::OsString>,
-) -> [Option<PathBuf>; 3] {
+pub(crate) fn system_attributes_files() -> [Option<PathBuf>; 2] {
+    let mut env = |name: &str| std::env::var_os(name);
     [
-        gix::attrs::Source::GitInstallation.storage_location(env),
-        gix::attrs::Source::System.storage_location(env),
-        gix::attrs::Source::Git.storage_location(env),
+        gix::attrs::Source::GitInstallation.storage_location(&mut env),
+        gix::attrs::Source::System.storage_location(&mut env),
     ]
+}
+
+/// The user's attributes file when `core.attributesFile` is unset.
+///
+/// Depends on: `storage_location` finding it as git does.
+pub(crate) fn default_attributes_file() -> Option<PathBuf> {
+    gix::attrs::Source::Git.storage_location(&mut |name: &str| std::env::var_os(name))
+}
+
+/// Whether the index holds sparse folder entries.
+///
+/// Depends on: `is_sparse` answering before a walk, which reports a sparse
+/// index only as a message.
+pub(crate) fn is_sparse(index: &gix::index::File) -> bool {
+    index.is_sparse()
 }
 
 /// The lines of `before` and `after`, interned for [`line_diff`].

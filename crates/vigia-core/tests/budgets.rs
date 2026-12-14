@@ -90,8 +90,7 @@ fn cost_of_a_one_line_edit(scratch: &Scratch, files: usize) -> FrameStats {
     delta(before, frame.stats())
 }
 
-/// Of `gix`: the status walk calls a file unchanged from its `stat` alone, so
-/// an edit to one file reads that file and no other.
+/// Of `gix`: nothing. Every count here is this crate's own.
 #[test]
 fn a_frame_recomputes_only_what_changed() {
     // I2a, and the counts are exact rather than ratios, so this gate is
@@ -166,8 +165,8 @@ fn a_frame_recomputes_only_what_changed() {
 /// rename candidate would be most of a walk.
 const UNTRACKED: usize = 2_000;
 
-/// Of `gix`: with nothing deleted, rename tracking weighs no untracked file as
-/// a candidate.
+/// Of `gix`: a walk with rename tracking weighs every untracked file as a
+/// candidate, which this crate keeps off the path while nothing is deleted.
 #[test]
 fn rename_tracking_costs_nothing_when_nothing_was_deleted() {
     let scratch = Scratch::new("budget-renames-untracked");
@@ -1330,6 +1329,9 @@ fn deletion_repo(name: &str, deleted: bool) -> Scratch {
 /// I9 over a steady frame while a deletion stands, so every tick takes the
 /// rename walk over the untracked files, interleaved with the same frame where
 /// nothing was deleted.
+///
+/// Of `gix`: a walk with rename tracking over the untracked files fits in the
+/// frame budget.
 #[test]
 fn deletion_frame() {
     let deleted = deletion_repo("budget-deletion", true);
@@ -1406,6 +1408,8 @@ fn deletion_frame() {
 
 /// I9 over a cold frame that compares one 16 MiB LFS file with its object,
 /// interleaved with the same frame where nothing has to be compared.
+///
+/// Of `gix`: nothing. The file is hashed against the LFS store without it.
 #[test]
 fn lfs_compare_frame() {
     let compared = lfs_compare_repo("budget-lfs-compare", true);
@@ -1472,6 +1476,8 @@ fn rename_repo(name: &str, moved: bool) -> Scratch {
 
 /// I9 over a cold frame that scores a binary rename with the frame's whole
 /// budget, interleaved with the same frame where nothing is scored.
+///
+/// Of `gix`: reading each side's header and blob fits in the frame budget.
 #[test]
 fn rename_frame_score() {
     let moved = rename_repo("budget-rename", true);
@@ -1537,6 +1543,8 @@ fn many_small_repo(name: &str, moved: bool) -> Scratch {
 /// I9 over each frame a burst of 1,600 small pairs brings, from a cold
 /// worktree until no side is left to weigh, timed by its slowest frame and
 /// interleaved with the same burst where nothing is weighed.
+///
+/// Of `gix`: reading each side's header and blob fits in the frame budget.
 #[test]
 fn rename_frame_many_small() {
     let moved = many_small_repo("budget-rename-many", true);

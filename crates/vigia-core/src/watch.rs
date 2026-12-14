@@ -929,10 +929,11 @@ fn lfs_attributes(repo: &gix::Repository, workdir: &Path, named: Option<&Path>) 
                 .any(|line| line.split_whitespace().any(|word| word == "filter=lfs"))
         })
     };
-    let [installation, system, user_default] =
-        git::attributes_locations(&mut |name: &str| std::env::var_os(name));
-    let user = git::config_path(repo, "core.attributesFile").or(user_default);
-    let globals = [installation, system, user].into_iter().flatten();
+    let user = git::config_path(repo, "core.attributesFile").or_else(git::default_attributes_file);
+    let globals = git::system_attributes_files()
+        .into_iter()
+        .flatten()
+        .chain(user);
     if named.is_some_and(names_lfs)
         || names_lfs(&repo.common_dir().join("info").join("attributes"))
         || globals.into_iter().any(|path| names_lfs(&path))
