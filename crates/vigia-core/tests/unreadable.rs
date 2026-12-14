@@ -374,7 +374,8 @@ impl Drop for Unreadable {
     fn drop(&mut self) {
         use std::os::unix::fs::PermissionsExt;
         for file in &self.0 {
-            let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644));
+            let mode = if file.is_dir() { 0o755 } else { 0o644 };
+            let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode));
         }
     }
 }
@@ -507,5 +508,295 @@ fn held_tracked_file() {
     assert!(
         reason.contains("os error 32"),
         "the diff names another error: {reason}"
+    );
+}
+
+/// A tree whose `sub/{rule}` cannot be read, and nothing else: the rule file is
+/// older than the index, so no walk reads it as a tracked file.
+#[cfg(unix)]
+fn locked_rule(name: &str, rule: &str, body: &str, tracked: bool) -> Option<(Scratch, Unreadable)> {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new(name);
+    let path = scratch.root().join("sub").join(rule);
+    scratch.write(&format!("sub/{rule}"), body);
+    scratch.write("sub/a.txt", "one\n");
+    scratch.write("top.txt", "two\n");
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|file| file.set_modified(old))
+        .expect("age the rule file");
+    if tracked {
+        scratch.commit_all("initial");
+    } else {
+        scratch.git(&["add", "sub/a.txt", "top.txt"]);
+        scratch.git(&["commit", "-qm", "initial"]);
+    }
+    // The same bytes again: its stat moves, so the walk reads it, and with it
+    // its folder's attributes.
+    scratch.write("sub/a.txt", "one\n");
+    scratch.write("top.txt", "two, longer\n");
+    scratch.write("sub/x.log", "noise\n");
+    scratch.write("new.txt", "new\n");
+    let locked = Unreadable(vec![path]);
+    std::fs::set_permissions(&locked.0[0], std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    if std::fs::read(&locked.0[0]).is_ok() {
+        eprintln!("skipped: the file is still readable, as it is for root");
+        return None;
+    }
+    Some((scratch, locked))
+}
+
+/// An unreadable `.gitignore` is named, as git warns of it.
+#[cfg(unix)]
+#[test]
+fn unreadable_ignore_named() {
+    for tracked in [false, true] {
+        let Some((scratch, _locked)) =
+            locked_rule("core-unreadable-ignore", ".gitignore", "*.log\n", tracked)
+        else {
+            return;
+        };
+        assert!(
+            scratch.git(&["status", "--short"]).contains("sub/x.log"),
+            "git reads the tree as if the file were absent"
+        );
+        let worktree = scratch.worktree();
+        // The folders the index names are opened whatever the cap: the tree
+        // search would stop at the root.
+        worktree.cap_listing_search(1);
+        let mut frame = worktree.frame();
+        frame
+            .advance()
+            .expect("an unreadable .gitignore takes the frame down");
+        assert!(
+            frame.files().iter().any(|c| c.path == "top.txt"),
+            "the tracked change is not listed"
+        );
+        assert_eq!(
+            worktree.unreadable_rules().to_vec(),
+            ["sub/.gitignore"],
+            "the file is not named, tracked: {tracked}"
+        );
+        // Each retry walks untracked files again, which fails again.
+        let searched = worktree.listing_searches();
+        for round in 0..3 {
+            scratch.write(&format!("written-{round}.txt"), "more\n");
+            worktree.retry_untracked();
+            frame
+                .advance()
+                .expect("an unreadable .gitignore takes the frame down");
+        }
+        assert_eq!(
+            worktree.listing_searches(),
+            searched,
+            "ordinary writes searched again"
+        );
+    }
+}
+
+/// An unreadable `.gitattributes` is named, as git warns of it, though the walk
+/// still fails.
+#[cfg(unix)]
+#[test]
+fn unreadable_attributes_named() {
+    for tracked in [false, true] {
+        let Some((scratch, locked)) = locked_rule(
+            "core-unreadable-rules",
+            ".gitattributes",
+            "*.txt text\n",
+            tracked,
+        ) else {
+            return;
+        };
+        let worktree = scratch.worktree();
+        let mut frame = worktree.frame();
+        let _ = frame.advance();
+        assert_eq!(
+            worktree.unreadable_rules().to_vec(),
+            ["sub/.gitattributes"],
+            "the file is not named, tracked: {tracked}"
+        );
+        // An agent's writes move entries on every walk and never change the
+        // answer, and the search can read the whole tree.
+        let searched = worktree.listing_searches();
+        for round in 0..3 {
+            scratch.write(&format!("written-{round}.txt"), "more\n");
+            scratch.write("top.txt", format!("two, round {round}\n"));
+            worktree.retry_untracked();
+            let _ = frame.advance();
+        }
+        assert_eq!(
+            worktree.listing_searches(),
+            searched,
+            "ordinary writes searched again"
+        );
+        // Readable again: the next walk after a retry names nothing.
+        drop(locked);
+        worktree.retry_untracked();
+        frame
+            .advance()
+            .expect("a readable tree takes the frame down");
+        assert!(
+            worktree.unreadable_rules().is_empty(),
+            "a file readable again is still named"
+        );
+    }
+}
+
+/// A rule file the search stops before finding is said to exist, not left
+/// silent and not shown as if it were named.
+#[cfg(unix)]
+#[test]
+fn unreadable_rule_past_cap() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("core-unreadable-rule-cap");
+    scratch.write("top.txt", "two\n");
+    scratch.commit_all("initial");
+    scratch.write("top.txt", "two, longer\n");
+    for folder in ["a", "b", "c"] {
+        scratch.write(&format!("{folder}/new.txt"), "new\n");
+    }
+    // In a folder the index does not name, so only the tree search finds it.
+    scratch.write("loose/.gitignore", "*.log\n");
+    scratch.write("loose/x.log", "noise\n");
+    let locked = Unreadable(vec![scratch.root().join("loose/.gitignore")]);
+    std::fs::set_permissions(&locked.0[0], std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    if std::fs::read(&locked.0[0]).is_ok() {
+        eprintln!("skipped: the file is still readable, as it is for root");
+        return;
+    }
+    let worktree = scratch.worktree();
+    worktree.cap_listing_search(1);
+    let mut frame = worktree.frame();
+    frame
+        .advance()
+        .expect("an unreadable .gitignore takes the frame down");
+    assert!(
+        worktree.unreadable_rules().is_empty(),
+        "past the cap, a file was named"
+    );
+    assert!(
+        worktree.rules_past_cap(),
+        "a search stopped at its cap says nothing"
+    );
+
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame
+        .advance()
+        .expect("an unreadable .gitignore takes the frame down");
+    assert_eq!(worktree.unreadable_rules().to_vec(), ["loose/.gitignore"]);
+    assert!(
+        !worktree.rules_past_cap(),
+        "a search that named the file says it stopped"
+    );
+}
+
+/// The attributes file `core.attributesFile` names is named too.
+#[cfg(unix)]
+#[test]
+fn unreadable_global_attributes() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("core-unreadable-global-attributes");
+    scratch.write("sub/a.txt", "one\n");
+    scratch.write("top.txt", "two\n");
+    scratch.commit_all("initial");
+    scratch.write("sub/a.txt", "one\n");
+    scratch.write("top.txt", "two, longer\n");
+    scratch.write("global.attributes", "*.txt text\n");
+    let global = scratch.root().join("global.attributes");
+    scratch.git(&["config", "core.attributesFile", &global.to_string_lossy()]);
+    let locked = Unreadable(vec![scratch.root().join("global.attributes")]);
+    std::fs::set_permissions(&locked.0[0], std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    if std::fs::read(&locked.0[0]).is_ok() {
+        eprintln!("skipped: the file is still readable, as it is for root");
+        return;
+    }
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    if frame.advance().is_ok() {
+        eprintln!("skipped: this gix reads past an unreadable global attributes file");
+        return;
+    }
+    assert_eq!(worktree.unreadable_rules().to_vec(), ["global.attributes"]);
+}
+
+/// A rule file is named when a folder that cannot be entered fails the walk
+/// first.
+#[cfg(unix)]
+#[test]
+fn rule_beside_closed_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some((scratch, mut locked)) =
+        locked_rule("core-rule-closed-folder", ".gitignore", "*.log\n", false)
+    else {
+        return;
+    };
+    scratch.write("closed/kept.txt", "kept\n");
+    scratch.git(&["add", "closed/kept.txt"]);
+    scratch.git(&["commit", "-qm", "closed"]);
+    let closed = scratch.root().join("closed");
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    locked.0.push(closed);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame
+        .advance()
+        .expect("an unreadable .gitignore takes the frame down");
+    assert_eq!(
+        worktree.unreadable().to_vec(),
+        ["closed"],
+        "the folder is not named"
+    );
+    assert_eq!(
+        worktree.unreadable_rules().to_vec(),
+        ["sub/.gitignore"],
+        "the folder hid the file"
+    );
+}
+
+/// A rule file under a name that is not UTF-8 is searched for once.
+#[cfg(target_os = "linux")]
+#[test]
+fn rule_under_raw_name() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("core-rule-raw-name");
+    scratch.write("top.txt", "two\n");
+    scratch.commit_all("initial");
+    scratch.write("top.txt", "two, longer\n");
+    let folder = scratch.root().join(std::ffi::OsStr::from_bytes(b"raw\xff"));
+    std::fs::create_dir(&folder).expect("a raw name");
+    std::fs::write(folder.join(".gitignore"), "*.log\n").expect("write");
+    let locked = Unreadable(vec![folder.join(".gitignore")]);
+    std::fs::set_permissions(&locked.0[0], std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    if std::fs::read(&locked.0[0]).is_ok() {
+        eprintln!("skipped: the file is still readable, as it is for root");
+        return;
+    }
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame
+        .advance()
+        .expect("an unreadable .gitignore takes the frame down");
+    assert_eq!(
+        worktree.unreadable_rules().len(),
+        1,
+        "the file is not named"
+    );
+    let searched = worktree.listing_searches();
+    for round in 0..3 {
+        scratch.write(&format!("written-{round}.txt"), "more\n");
+        worktree.retry_untracked();
+        frame
+            .advance()
+            .expect("an unreadable .gitignore takes the frame down");
+    }
+    assert_eq!(
+        worktree.listing_searches(),
+        searched,
+        "a raw name searched again"
     );
 }

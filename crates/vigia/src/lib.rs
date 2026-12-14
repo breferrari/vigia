@@ -176,11 +176,41 @@ const STALE: std::time::Duration = std::time::Duration::from_millis(500);
 /// How long the first frame has to reach the terminal before the picture query.
 const QUERY_DRAIN: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// The alert for a folder the walk left out because it could not be entered,
-/// worded as git warns of it.
-fn unreadable_alert(folder: &str) -> String {
-    format!("'{folder}/' could not be read: permission denied")
+/// The alert for what the walk could not read, worded as git warns of it: a
+/// folder it left out because it could not be entered, shown with its slash,
+/// or an ignore or attributes file.
+fn unreadable_alert(name: &str) -> String {
+    format!("'{name}' could not be read: permission denied")
 }
+
+/// The names of `now` not in `said`, which becomes `now`. Nothing is copied
+/// while the two agree, which is every paint but the one that changes them.
+fn newly_said(now: &[String], said: &mut Vec<String>) -> Vec<String> {
+    if now == said.as_slice() {
+        return Vec::new();
+    }
+    let before = std::mem::replace(said, now.to_vec());
+    now.iter()
+        .filter(|name| !before.contains(name))
+        .cloned()
+        .collect()
+}
+
+/// A failed first walk's message, followed by the alerts for the rule files
+/// it could not read.
+fn with_rules(failed: String, named: &[String], past_cap: bool) -> String {
+    let mut said = failed;
+    for file in named {
+        said = format!("{said}\n{}", unreadable_alert(file));
+    }
+    if past_cap {
+        said = format!("{said}\n{RULES_PAST_CAP}");
+    }
+    said
+}
+
+/// The alert for a rule file the search stopped before finding.
+const RULES_PAST_CAP: &str = "unreadable ignore file: run git status";
 
 /// The alert for folders a walk could not read that the search did not name.
 fn more_alert(more: usize) -> String {
@@ -450,7 +480,15 @@ pub fn run(path: &Path) -> Result<(), Failure> {
     // shell. `staged` is the only key that decides what the frame *walks* rather
     // than how the rows it already holds are arranged, so it must be honoured here.
     arm_frame(&mut frame, &config);
-    frame.advance()?;
+    // No pane yet to raise an alert in, so the failure carries it.
+    if let Err(failed) = frame.advance() {
+        let said = with_rules(
+            failed.to_string(),
+            &worktree.unreadable_rules(),
+            worktree.rules_past_cap(),
+        );
+        return Err(said.into());
+    }
 
     // Inert until something sends, so I1 never sees it. Built here because the
     // handler on it is armed on the next line, before the terminal is taken.
@@ -481,6 +519,8 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         config_armed: false,
         untracked_said: None,
         unreadable_said: Vec::new(),
+        rules_said: Vec::new(),
+        past_cap_said: false,
         more_said: 0,
         config_stale: false,
         hider: None,
@@ -1328,6 +1368,10 @@ struct Shell {
     untracked_said: Option<std::sync::Arc<str>>,
     /// The folders last said to be left out because they could not be entered.
     unreadable_said: Vec<String>,
+    /// The ignore and attribute files last said to be unreadable.
+    rules_said: Vec<String>,
+    /// Whether [`RULES_PAST_CAP`] was the last thing said of them.
+    past_cap_said: bool,
     /// How many unnamed unreadable folders the last alert counted.
     more_said: usize,
     /// What tells the tree's watch the `hide` pattern changed, once it is armed.
@@ -2548,12 +2592,18 @@ impl Shell {
             }
             self.untracked_said = lost;
         }
-        if *worktree.unreadable() != *self.unreadable_said {
-            let unreadable = worktree.unreadable().to_vec();
-            let said = std::mem::replace(&mut self.unreadable_said, unreadable.clone());
-            for folder in unreadable.iter().filter(|f| !said.contains(f)) {
-                self.say(unreadable_alert(folder), Voice::Alert, now);
+        for folder in newly_said(&worktree.unreadable(), &mut self.unreadable_said) {
+            self.say(unreadable_alert(&format!("{folder}/")), Voice::Alert, now);
+        }
+        for file in newly_said(&worktree.unreadable_rules(), &mut self.rules_said) {
+            self.say(unreadable_alert(&file), Voice::Alert, now);
+        }
+        let past_cap = worktree.rules_past_cap();
+        if past_cap != self.past_cap_said {
+            if past_cap {
+                self.say(RULES_PAST_CAP.to_owned(), Voice::Alert, now);
             }
+            self.past_cap_said = past_cap;
         }
         let more = worktree.unreadable_more();
         if more != self.more_said {
@@ -3826,10 +3876,30 @@ mod tests {
     #[test]
     fn unreadable_words() {
         assert_eq!(
-            super::unreadable_alert("deep/a"),
+            super::unreadable_alert("deep/a/"),
             "'deep/a/' could not be read: permission denied"
         );
+        assert_eq!(
+            super::unreadable_alert("sub/.gitignore"),
+            "'sub/.gitignore' could not be read: permission denied"
+        );
         assert_eq!(super::more_alert(1), "1 more folder could not be read");
+        assert_eq!(
+            super::with_rules(
+                "walk failed".to_owned(),
+                &["sub/.gitattributes".to_owned()],
+                false
+            ),
+            "walk failed\n'sub/.gitattributes' could not be read: permission denied"
+        );
+        assert_eq!(
+            super::with_rules("walk failed".to_owned(), &[], true),
+            "walk failed\nunreadable ignore file: run git status"
+        );
+        assert_eq!(
+            super::with_rules("walk failed".to_owned(), &[], false),
+            "walk failed"
+        );
         assert_eq!(super::more_alert(3), "3 more folders could not be read");
     }
 
