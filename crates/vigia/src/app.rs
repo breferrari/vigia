@@ -1178,8 +1178,8 @@ impl App {
             }
             Action::MenuFlip => return self.change_menu(1, frame, height),
             Action::MenuChange(by) => {
-                // Reset and cleanup are acts, not values: the arrows leave them alone.
-                if !matches!(self.menu_row(), Some(Row::Reset | Row::Cleanup)) {
+                // Reset is an act, not a value: the arrows leave it alone.
+                if self.menu_row() != Some(Row::Reset) {
                     return self.change_menu(by, frame, height);
                 }
             }
