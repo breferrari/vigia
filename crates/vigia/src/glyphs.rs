@@ -159,7 +159,7 @@ impl Glyphs {
     }
 
     /// The glyph one cell of the worktree pulse draws at `level`, from 0 (flat)
-    /// to [`vigia_core::PULSE_TOP`], which climbs in steps of two.
+    /// to 6, in steps of two.
     pub fn pulse(self, level: u8) -> char {
         const DENSE: [char; 7] = ['⣀', '⣠', '⣤', '⣴', '⣶', '⣷', '⣿'];
         const BLOCK: [char; 4] = ['▁', '▂', '▄', '█'];

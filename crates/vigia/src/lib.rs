@@ -1486,8 +1486,6 @@ impl Shell {
         ))
     }
 
-    /// The cell a step button is being held on, for the frame that draws it lit.
-    /// What the pointer is doing this frame, as the one value the chrome takes.
     /// The chrome as the pane stands, pulse included.
     fn chrome(&self, frame: &vigia_core::Frame) -> Chrome {
         let mut chrome = self.app.chrome(
@@ -1521,6 +1519,8 @@ impl Shell {
         })
     }
 
+    /// The cell a step button is being held on, for the frame that draws it lit.
+    /// What the pointer is doing this frame, as the one value the chrome takes.
     fn pointing(&self) -> Pointing {
         Pointing {
             pressed: self.pressed(),
@@ -2806,7 +2806,6 @@ type Pointer = (
 /// The sheet's page, and whether the menu and the position list are drawn.
 type Overlays = (Option<usize>, bool, bool);
 
-/// Forward coalesced working-tree changes onto the shell's channel.
 /// Watch the repository's other worktrees, waking the loop when the pulse moves.
 fn watch_others(worktree: &Worktree, tx: &Sender<Wake>) -> vigia_core::Others {
     let session = |tree: &Path| {
@@ -2826,6 +2825,7 @@ fn watch_others(worktree: &Worktree, tx: &Sender<Wake>) -> vigia_core::Others {
     )
 }
 
+/// Forward coalesced working-tree changes onto the shell's channel.
 fn spawn_watch(path: PathBuf, tx: Sender<Wake>, hide: Option<vigia_core::Hidden>) {
     std::thread::spawn(move || {
         let worktree = match Worktree::discover(&path) {

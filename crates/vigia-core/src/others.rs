@@ -150,7 +150,7 @@ fn list_watch(common_dir: &Path, requests: Sender<()>) -> Option<notify::Recomme
         .map(|common| common.join("worktrees"))
         .collect();
     let mut backend = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        let Ok(event) = res else {
+        let Some(event) = written(res) else {
             return;
         };
         if event
@@ -328,7 +328,7 @@ fn files_watch(
     let shared = Arc::clone(shared);
     let wake = Arc::clone(wake);
     let mut backend = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        let Ok(event) = res else {
+        let Some(event) = written(res) else {
             return;
         };
         // A step already counted takes no judging: a build writes thousands of paths.
@@ -353,7 +353,7 @@ fn commits_watch(
     let shared = Arc::clone(shared);
     let wake = Arc::clone(wake);
     let mut backend = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        let Ok(event) = res else {
+        let Some(event) = written(res) else {
             return;
         };
         let moved = event.paths.iter().any(|path| {
@@ -371,6 +371,13 @@ fn commits_watch(
         let _ = backend.watch(&logs, RecursiveMode::NonRecursive);
     }
     Some(backend)
+}
+
+/// The event, unless it is an error or a read. Arming reads the git dirs, so on
+/// inotify a read counted as a change re-arms the list watch without end.
+fn written(res: notify::Result<notify::Event>) -> Option<notify::Event> {
+    res.ok()
+        .filter(|event| !matches!(event.kind, notify::EventKind::Access(_)))
 }
 
 fn pulse(shared: &Mutex<Shared>, wake: &(dyn Fn() + Send + Sync)) {

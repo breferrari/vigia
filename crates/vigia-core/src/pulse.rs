@@ -21,6 +21,8 @@ pub struct Pulse {
     start: Instant,
     /// Step indices, oldest first, each once.
     steps: Vec<u64>,
+    /// The last write counted, which heat runs from.
+    last: Option<Instant>,
 }
 
 impl Pulse {
@@ -30,6 +32,7 @@ impl Pulse {
         Self {
             start,
             steps: Vec::new(),
+            last: None,
         }
     }
 
@@ -40,6 +43,7 @@ impl Pulse {
         }
         let drawn = (self.cells(now), self.hot(now));
         self.steps.push(self.step_of(now));
+        self.last = Some(now);
         let oldest = self.oldest_step(now);
         self.steps.retain(|&kept| kept >= oldest);
         (self.cells(now), self.hot(now)) != drawn
@@ -93,8 +97,7 @@ impl Pulse {
     }
 
     fn last_write(&self) -> Option<Instant> {
-        let step = *self.steps.last()?;
-        Some(self.start + PULSE_STEP * u32::try_from(step).unwrap_or(u32::MAX))
+        self.last
     }
 
     fn step_of(&self, now: Instant) -> u64 {
@@ -140,7 +143,10 @@ mod tests {
         assert_eq!(pulse.cells(at(start, 650)), [0, 0, 0, 2]);
         assert!(pulse.hit(at(start, 800)));
         assert!(pulse.hit(at(start, 1500)));
-        assert!(pulse.hit(at(start, 2200)));
+        assert!(
+            !pulse.hit(at(start, 2200)),
+            "a write past the top redrew an unchanged pulse"
+        );
         assert_eq!(
             pulse.cells(at(start, 2300)),
             [0, 0, 0, PULSE_TOP],
@@ -158,7 +164,10 @@ mod tests {
         let mut pulse = Pulse::new(start);
         assert!(!pulse.hot(start), "a pulse with no write is hot");
         pulse.hit(at(start, 1000));
-        assert!(pulse.hot(at(start, 12_000)));
+        assert!(
+            pulse.hot(at(start, 12_900)),
+            "heat counted from the step, not the write"
+        );
         assert!(
             !pulse.hot(at(start, 13_500)),
             "a write {PULSE_HOT:?} ago still draws hot"
@@ -173,7 +182,7 @@ mod tests {
         pulse.hit(at(start, 1000));
         // The next bin boundary, while a cell stands.
         assert_eq!(pulse.due(at(start, 1000)), Some(at(start, 4000)));
-        assert_eq!(pulse.due(at(start, 12_000)), Some(at(start, 12_700)));
+        assert_eq!(pulse.due(at(start, 12_000)), Some(at(start, 13_000)));
         // Cool and flat: nothing left to redraw.
         assert_eq!(pulse.due(at(start, 16_000)), None);
         assert_eq!(pulse.cells(at(start, 16_000)), [0; 4]);
