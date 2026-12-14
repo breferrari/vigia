@@ -265,6 +265,8 @@ pub struct App {
         std::sync::Arc<[crate::worktrees::MenuRow]>,
         std::time::Instant,
     ),
+    /// The changed files of the worktree under the menu's cursor.
+    worktree_files: Option<std::sync::Arc<vigia_core::Files>>,
     /// The places it draws, walked by the shell because history is a repository
     /// question. Kept here so one frame's rows and the caret over them are one
     /// answer.
@@ -356,6 +358,7 @@ impl Default for App {
             worktrees: None,
             listable: false,
             worktree_rows: (std::sync::Arc::new([]), std::time::Instant::now()),
+            worktree_files: None,
             positions_rows: 0,
             places: Places::default(),
             caret_owed: false,
@@ -766,6 +769,7 @@ impl App {
                 caret,
                 rows: std::sync::Arc::clone(&self.worktree_rows.0),
                 now: self.worktree_rows.1,
+                files: self.worktree_files.clone(),
             }),
             frame: self.frames.percentile(0.99),
             memory: self.memory,
@@ -869,10 +873,33 @@ impl App {
         }
     }
 
-    /// How many rows the worktree menu has, while it is open.
+    /// The worktree under the menu's cursor, while it is open.
     #[must_use]
-    pub fn worktree_rows(&self) -> Option<usize> {
-        self.worktrees.map(|_| self.worktree_rows.0.len())
+    pub fn worktree_at(&self) -> Option<&std::path::Path> {
+        let caret = self.worktrees?;
+        self.worktree_rows
+            .0
+            .get(caret.at)
+            .map(|row| row.key.as_path())
+    }
+
+    /// How many rows the worktree menu has, and the file lines under its
+    /// cursor, while it is open: what decides how tall it is drawn.
+    #[must_use]
+    pub fn worktree_rows(&self) -> Option<(usize, usize)> {
+        let files = self
+            .worktree_files
+            .as_deref()
+            .filter(|files| Some(files.key.as_path()) == self.worktree_at())
+            .map_or(0, |files| files.rows.len() + usize::from(files.more > 0));
+        self.worktrees.map(|_| (self.worktree_rows.0.len(), files))
+    }
+
+    /// The changed files of the worktree under the menu's cursor.
+    pub fn set_worktree_files(&mut self, files: Option<vigia_core::Files>) {
+        if self.worktree_files.as_deref() != files.as_ref() {
+            self.worktree_files = files.map(std::sync::Arc::new);
+        }
     }
 
     /// The worktree menu's rows, with their activity read at `now`. The cursor

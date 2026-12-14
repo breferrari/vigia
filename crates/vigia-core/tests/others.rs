@@ -1104,3 +1104,119 @@ fn closed_menu_idle() {
         "the arming thread kept waking with the menu closed"
     );
 }
+
+/// Set `path`'s modification time `secs` seconds into the past.
+fn aged(path: &std::path::Path, secs: u64) {
+    let file = std::fs::File::options()
+        .write(true)
+        .open(path)
+        .expect("open");
+    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(secs))
+        .expect("age");
+}
+
+/// The cursor's worktree lists its files, the most recently written first, and
+/// at most five, with the rest counted.
+#[test]
+fn files_listed() {
+    let scratch = three_trees("others-files");
+    for at in 0..7 {
+        let path = scratch.path_of(&format!("one/f{at}.txt"));
+        std::fs::write(&path, "a\nb\n").expect("write");
+        aged(&path, 100 - at * 10);
+    }
+    std::fs::write(scratch.path_of("one/a.txt"), "x\ny\n").expect("write");
+    aged(&scratch.path_of("one/a.txt"), 5);
+    let (others, _) = started(&scratch);
+    let key = key_of(&others, "one");
+    others.show(true);
+    others.focus(Some(&key));
+    until("the files were never listed", || {
+        others.files().is_some_and(|files| files.key == key)
+    });
+    let files = others.files().expect("listed");
+    let paths: Vec<&str> = files.rows.iter().map(|row| row.path.as_str()).collect();
+    assert_eq!(paths, ["a.txt", "f6.txt", "f5.txt", "f4.txt", "f3.txt"]);
+    assert_eq!(files.more, 3, "the files past five were not counted");
+    assert_eq!(files.rows[0].churn, Some((1, 0)));
+    assert_eq!(files.rows[1].kind, vigia_core::ChangeKind::Added);
+    assert_eq!(files.rows[1].churn, Some((2, 0)));
+}
+
+/// Moving the cursor lists the new worktree's files, and the pane's own lists
+/// none.
+#[test]
+fn files_follow_focus() {
+    let scratch = three_trees("others-files-focus");
+    std::fs::write(scratch.path_of("two/b.txt"), "b\n").expect("write");
+    let (others, _) = started(&scratch);
+    let (one, two) = (key_of(&others, "one"), key_of(&others, "two"));
+    others.show(true);
+    others.focus(Some(&one));
+    until("the first worktree was never listed", || {
+        others.files().is_some_and(|files| files.key == one)
+    });
+    others.focus(Some(&two));
+    until("the second worktree was never listed", || {
+        others
+            .files()
+            .is_some_and(|files| files.key == two && files.rows.len() == 1)
+    });
+    others.focus(Some(others.own_key()));
+    until("the pane's own worktree listed files", || {
+        others.files().is_none()
+    });
+}
+
+/// A write in the cursor's worktree lists its files again.
+#[test]
+fn files_refreshed() {
+    let scratch = three_trees("others-files-write");
+    let (others, _) = started(&scratch);
+    let key = key_of(&others, "one");
+    others.show(true);
+    others.focus(Some(&key));
+    until("the files were never listed", || {
+        others.files().is_some_and(|files| files.key == key)
+    });
+    std::fs::write(scratch.path_of("one/new.txt"), "n\n").expect("write");
+    until("a new file was never listed", || {
+        others
+            .files()
+            .is_some_and(|files| files.rows.iter().any(|row| row.path == "new.txt"))
+    });
+}
+
+/// Files written at the same moment are listed by path, and a binary file
+/// shows no counts.
+#[test]
+fn files_tied() {
+    let scratch = three_trees("others-files-tied");
+    let at = std::time::SystemTime::now() - Duration::from_secs(30);
+    for name in ["c.txt", "b.bin", "a2.txt"] {
+        let path = scratch.path_of(&format!("one/{name}"));
+        let body: &[u8] = if name.ends_with(".bin") {
+            b"\0\x01\x02\0"
+        } else {
+            b"t\n"
+        };
+        std::fs::write(&path, body).expect("write");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .expect("open")
+            .set_modified(at)
+            .expect("age");
+    }
+    let (others, _) = started(&scratch);
+    let key = key_of(&others, "one");
+    others.show(true);
+    others.focus(Some(&key));
+    until("the files were never listed", || {
+        others.files().is_some_and(|files| files.key == key)
+    });
+    let files = others.files().expect("listed");
+    let paths: Vec<&str> = files.rows.iter().map(|row| row.path.as_str()).collect();
+    assert_eq!(paths, ["a2.txt", "b.bin", "c.txt"]);
+    assert_eq!(files.rows[1].churn, None, "a binary file showed counts");
+}

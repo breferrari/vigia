@@ -273,6 +273,19 @@ pub struct FileSpan {
     pub bytes: u64,
 }
 
+impl FileSpan {
+    /// Whether a file of `kind` with this span draws a note where its lines
+    /// would be, and so no counts.
+    #[must_use]
+    pub fn noted(&self, kind: &crate::ChangeKind) -> bool {
+        matches!(
+            kind,
+            crate::ChangeKind::Conflict | crate::ChangeKind::TypeChange
+        ) || self.binary
+            || self.unreadable
+    }
+}
+
 impl From<&FileDiff> for FileSpan {
     /// The span a diff already in hand describes, without reading anything.
     fn from(diff: &FileDiff) -> Self {

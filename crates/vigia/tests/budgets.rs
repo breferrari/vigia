@@ -4035,6 +4035,8 @@ fn arming_frame_wait() {
                     others.agents(worktree.workdir()),
                     others.tally(others.own_key()),
                     others.tally_reads(),
+                    others.focus(Some(others.own_key())),
+                    others.files(),
                 ));
             });
             if asked > longest[0] {

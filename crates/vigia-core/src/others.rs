@@ -114,6 +114,31 @@ pub struct Tally {
     pub ahead: u32,
 }
 
+/// The most files [`Files::rows`] holds.
+pub const FILE_ROWS: usize = 5;
+
+/// The changed files of the worktree under the menu's cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Files {
+    /// The worktree, by [`Other::key`].
+    pub key: PathBuf,
+    /// Up to [`FILE_ROWS`] files, the most recently written first, then by path.
+    pub rows: Vec<FileRow>,
+    /// Changed files past those.
+    pub more: usize,
+}
+
+/// One changed file of [`Files`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileRow {
+    /// Repository-relative, with `/` separators.
+    pub path: String,
+    /// What happened to it.
+    pub kind: crate::ChangeKind,
+    /// Lines added and removed, or `None` where the pane draws a note instead.
+    pub churn: Option<(u32, u32)>,
+}
+
 /// A worktree's own pulse, shared with its watch.
 type Row = Arc<Mutex<Pulse<ROW_CELLS>>>;
 
@@ -255,6 +280,10 @@ struct Shared {
     recounts: u64,
     /// Paths the pane keeps out, kept out of the counts too.
     hide: Option<crate::Hidden>,
+    /// The worktree under the menu's cursor, whose files are listed.
+    focus: Option<PathBuf>,
+    /// The files of the worktree under the cursor, as last listed.
+    files: Option<Files>,
     /// The arming thread's requests, for a watch that marks a worktree stale.
     requests: Sender<Asked>,
 }
@@ -298,6 +327,8 @@ impl Others {
             stale: HashMap::new(),
             recounts: 0,
             hide: None,
+            focus: None,
+            files: None,
             requests: requests.clone(),
         }));
         let heard = Arc::new(Heard::default());
@@ -480,6 +511,30 @@ impl Others {
         shared.recounts += 1;
         drop(shared);
         let _ = self.requests.send(Asked::Tally);
+    }
+
+    /// List the changed files of the worktree keyed `key`, the one under the
+    /// menu's cursor, and of no other.
+    pub fn focus(&self, key: Option<&Path>) {
+        let mut shared = lock(&self.shared);
+        if shared.focus.as_deref() == key {
+            return;
+        }
+        shared.focus = key.map(Path::to_path_buf);
+        shared.files = None;
+        // Due now, not at the end of a step.
+        if let Some(key) = key {
+            shared.stale.insert(key.to_path_buf(), Instant::now());
+        }
+        drop(shared);
+        let _ = self.requests.send(Asked::Tally);
+    }
+
+    /// The files of the worktree under the cursor, as last listed while the
+    /// rows were shown.
+    #[must_use]
+    pub fn files(&self) -> Option<Files> {
+        lock(&self.shared).files.clone()
     }
 
     /// How many times a tally has been counted, so a reader can tell new ones
@@ -824,7 +879,7 @@ impl Counting {
         wake: &(dyn Fn() + Send + Sync),
     ) {
         let touched = std::mem::take(&mut *lock(&self.touched.names));
-        let (trees, recounts, hide): (Vec<Tree>, u64, Option<crate::Hidden>) = {
+        let (trees, recounts, hide, focus) = {
             let mut held = lock(shared);
             if !held.showing {
                 held.stale.clear();
@@ -833,7 +888,7 @@ impl Counting {
                 self.prints.clear();
                 return;
             }
-            let trees = held
+            let trees: Vec<Tree> = held
                 .others
                 .iter()
                 .filter(|other| other.reach == Reach::Open)
@@ -843,7 +898,7 @@ impl Counting {
                     git_dir: other.git_dir.clone(),
                 })
                 .collect();
-            (trees, held.recounts, held.hide.clone())
+            (trees, held.recounts, held.hide.clone(), held.focus.clone())
         };
         // The pane's own is watched for its `HEAD` only: the header counts its
         // changes.
@@ -864,13 +919,11 @@ impl Counting {
             for tree in trees.iter().chain([&own]) {
                 self.moved(tree);
             }
-            let counted: Vec<(PathBuf, Tally)> = trees
-                .iter()
-                .filter_map(|tree| Some((tree.key.clone(), self.tally(tree, hide.as_ref())?)))
-                .collect();
+            let (counted, files) = self.count_all(&trees, hide.as_ref(), focus.as_deref());
             let mut shared = lock(shared);
             shared.stale.clear();
             shared.tallies = counted.into_iter().collect();
+            shared.files = files;
             shared.tally_reads += 1;
             drop(shared);
             wake();
@@ -903,10 +956,7 @@ impl Counting {
         if due.is_empty() && !rebased {
             return;
         }
-        let counted: Vec<(PathBuf, Tally)> = due
-            .into_iter()
-            .filter_map(|tree| Some((tree.key.clone(), self.tally(tree, hide.as_ref())?)))
-            .collect();
+        let (counted, files) = self.count_all(due, hide.as_ref(), focus.as_deref());
         let behind: Vec<(PathBuf, u32)> = if rebased {
             trees
                 .iter()
@@ -917,6 +967,10 @@ impl Counting {
         };
         let mut shared = lock(shared);
         shared.tallies.extend(counted);
+        // Unless the cursor moved on while they were listed.
+        if let Some(files) = files.filter(|files| shared.focus.as_ref() == Some(&files.key)) {
+            shared.files = Some(files);
+        }
         for (key, ahead) in behind {
             if let Some(tally) = shared.tallies.get_mut(&key) {
                 tally.ahead = ahead;
@@ -925,6 +979,25 @@ impl Counting {
         shared.tally_reads += 1;
         drop(shared);
         wake();
+    }
+
+    /// The tallies of `trees`, and the files of the one keyed `focus`.
+    fn count_all<'t>(
+        &mut self,
+        trees: impl IntoIterator<Item = &'t Tree>,
+        hide: Option<&crate::Hidden>,
+        focus: Option<&Path>,
+    ) -> (Vec<(PathBuf, Tally)>, Option<Files>) {
+        let mut files = None;
+        let mut counted = Vec::new();
+        for tree in trees {
+            let listing = focus == Some(tree.key.as_path());
+            if let Some((tally, listed)) = self.tally(tree, hide, listing) {
+                counted.push((tree.key.clone(), tally));
+                files = files.or(listed);
+            }
+        }
+        (counted, files)
     }
 
     /// Whether the worktree's index or `HEAD` changed since it was last seen.
@@ -956,25 +1029,74 @@ impl Counting {
 
     /// The worktree's unstaged lines, as its own pane measures them, and its
     /// commits past the pane's own `HEAD`.
-    fn tally(&mut self, tree: &Tree, hide: Option<&crate::Hidden>) -> Option<Tally> {
+    /// With `list`, also its files, as [`Files`] holds them.
+    fn tally(
+        &mut self,
+        tree: &Tree,
+        hide: Option<&crate::Hidden>,
+        list: bool,
+    ) -> Option<(Tally, Option<Files>)> {
         let opened = self.open(tree)?;
         let mut tally = Tally::default();
+        let mut rows = Vec::new();
+        let mut broken = false;
         let options = crate::ChangeOptions {
             hide,
             ..crate::ChangeOptions::default()
         };
         for change in opened.changes_with(options).ok()?.flatten() {
+            let measured = opened.measure(&change);
+            if list {
+                let churn = measured
+                    .as_ref()
+                    .ok()
+                    .filter(|span| !span.noted(&change.kind))
+                    .map(|span| (span.added, span.removed));
+                let written = std::fs::symlink_metadata(change.disk_path(&tree.workdir))
+                    .and_then(|meta| meta.modified())
+                    .ok();
+                rows.push((
+                    written,
+                    FileRow {
+                        churn,
+                        path: change.path,
+                        kind: change.kind,
+                    },
+                ));
+            }
+            match measured {
+                Ok(span) => {
+                    tally.added = tally.added.saturating_add(span.added);
+                    tally.removed = tally.removed.saturating_add(span.removed);
+                }
+                Err(_) => {
+                    broken = true;
+                    if !list {
+                        break;
+                    }
+                }
+            }
+        }
+        if broken {
             // A total short one file is not the worktree's total: blank, as the
             // header's.
-            let Ok(span) = opened.measure(&change) else {
-                tally = Tally::default();
-                break;
-            };
-            tally.added = tally.added.saturating_add(span.added);
-            tally.removed = tally.removed.saturating_add(span.removed);
+            (tally.added, tally.removed) = (0, 0);
         }
         tally.ahead = self.ahead_of(tree);
-        Some(tally)
+        let files = list.then(|| {
+            // The newest first; a file gone has no time and goes last.
+            rows.sort_by(|(a, row_a), (b, row_b)| {
+                b.cmp(a).then_with(|| row_a.path.cmp(&row_b.path))
+            });
+            let more = rows.len().saturating_sub(FILE_ROWS);
+            rows.truncate(FILE_ROWS);
+            Files {
+                key: tree.key.clone(),
+                rows: rows.into_iter().map(|(_, row)| row).collect(),
+                more,
+            }
+        });
+        Some((tally, files))
     }
 
     /// The worktree's commits past the pane's own `HEAD`.

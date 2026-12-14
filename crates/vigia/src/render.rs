@@ -2637,6 +2637,11 @@ const WORKTREES_FLOOR: u16 = 20;
 /// The agent column's width.
 const WORKTREES_AGENT: usize = 14;
 
+/// Where a file row's letter and path start, from the name's column; `●` sits
+/// one in.
+const FILE_LETTER: u16 = 3;
+const FILE_PATH: u16 = 6;
+
 /// The activity column's width, and its 40-column form's, which holds the
 /// sparkline or `unreadable`.
 const WORKTREES_ACTIVITY: [usize; 2] = [13, 10];
@@ -2650,6 +2655,11 @@ enum MenuLine {
     Session(usize, usize),
     /// The sessions past the cap, counted.
     More(usize, usize),
+    /// A changed file of the worktree under the cursor, by its place in
+    /// [`WorktreeMenu::files`].
+    File(usize, usize),
+    /// The files past [`vigia_core::FILE_ROWS`], counted.
+    MoreFiles(usize, usize),
     /// The space under the pane's own worktree.
     Blank,
 }
@@ -2707,8 +2717,13 @@ fn menu_columns(rows: &[MenuRow], room: usize) -> MenuColumns {
 }
 
 /// The lines `rows` take, in order. Session lines are drawn only with the
-/// agent column.
-fn menu_lines(rows: &[MenuRow], agent: bool) -> Vec<MenuLine> {
+/// agent column. The row `files` names lists that many files, then how many
+/// more there are.
+fn menu_lines(
+    rows: &[MenuRow],
+    agent: bool,
+    files: Option<(usize, usize, usize)>,
+) -> Vec<MenuLine> {
     let mut lines = Vec::with_capacity(rows.len() + 1);
     for (at, row) in rows.iter().enumerate() {
         lines.push(MenuLine::Row(at));
@@ -2722,6 +2737,12 @@ fn menu_lines(rows: &[MenuRow], agent: bool) -> Vec<MenuLine> {
                 ));
             }
         }
+        if let Some((listed, count, more)) = files.filter(|(listed, ..)| *listed == at) {
+            lines.extend((0..count).map(|file| MenuLine::File(listed, file)));
+            if more > 0 {
+                lines.push(MenuLine::MoreFiles(listed, more));
+            }
+        }
         if row.own && at + 1 < rows.len() {
             lines.push(MenuLine::Blank);
         }
@@ -2732,7 +2753,11 @@ fn menu_lines(rows: &[MenuRow], agent: bool) -> Vec<MenuLine> {
 /// The first line drawn, so the cursor's worktree is whole on screen.
 fn menu_top(lines: &[MenuLine], caret: usize, room: usize) -> usize {
     let row_of = |line: &MenuLine| match *line {
-        MenuLine::Row(at) | MenuLine::Session(at, _) | MenuLine::More(at, _) => Some(at),
+        MenuLine::Row(at)
+        | MenuLine::Session(at, _)
+        | MenuLine::More(at, _)
+        | MenuLine::File(at, _)
+        | MenuLine::MoreFiles(at, _) => Some(at),
         MenuLine::Blank => None,
     };
     let first = lines.iter().position(|line| *line == MenuLine::Row(caret));
@@ -2788,7 +2813,13 @@ fn worktrees_plan(
     // The caret's column, the inset, and a blank and the frame on the right.
     let room = usize::from(width.saturating_sub(WORKTREES_INSET + 2));
     let columns = menu_columns(&menu.rows, room);
-    let lines = menu_lines(&menu.rows, columns.agent.is_some());
+    let at = menu.caret.at;
+    let files = menu
+        .files
+        .as_deref()
+        .filter(|files| menu.rows.get(at).is_some_and(|row| row.key == files.key))
+        .map(|files| (at, files.rows.len(), files.more));
+    let lines = menu_lines(&menu.rows, columns.agent.is_some(), files);
     let fit = usize::from(body - WORKTREES_FRAME);
     let top = menu_top(&lines, menu.caret.at, fit);
     let mut lines = lines;
@@ -5364,6 +5395,24 @@ impl Painter<'_> {
                 return agent(self, &menu.rows[row].sessions[session]);
             }
             MenuLine::More(_, more) => return agent(self, &format!("+{more} more")),
+            MenuLine::File(row, file) => {
+                // `●` marks a file being written, as on the pane's own rows.
+                let written = menu.rows[row]
+                    .activity
+                    .and_then(|activity| activity.last)
+                    .is_some_and(|last| {
+                        menu.now.saturating_duration_since(last) < vigia_core::PULSE_SPAN
+                    });
+                if let Some(listed) = menu.files.as_deref().and_then(|files| files.rows.get(file)) {
+                    self.menu_file(listed, file == 0 && written, columns, (x, y, end));
+                }
+                return;
+            }
+            MenuLine::MoreFiles(_, more) => {
+                let room = usize::from(end.saturating_sub(x + FILE_PATH));
+                self.put(x + FILE_PATH, y, &format!("+{more} more"), room, dim);
+                return;
+            }
             MenuLine::Row(row) => row,
         };
         let item = &menu.rows[row];
@@ -5424,6 +5473,46 @@ impl Painter<'_> {
         }
     }
 
+    /// One changed file under the cursor's worktree: `●` on the newest, its
+    /// letter and path, and its counts while the changes column is drawn.
+    fn menu_file(
+        &mut self,
+        file: &vigia_core::FileRow,
+        newest: bool,
+        columns: MenuColumns,
+        (x, y, end): (u16, u16, u16),
+    ) {
+        if newest {
+            self.put(x + 1, y, PULSE_RUNGS[0], 1, self.theme.pulse);
+        }
+        let letter = crate::view::letter(&file.kind).to_string();
+        self.put(x + FILE_LETTER, y, &letter, 1, self.theme.kind);
+        let path_at = x + FILE_PATH;
+        let stop = columns.commits.map_or(end, |commits| {
+            x.saturating_add(u16::try_from(commits).unwrap_or(u16::MAX))
+        });
+        let room = usize::from(stop.saturating_sub(path_at));
+        self.put(
+            path_at,
+            y,
+            &elide_head(&file.path, room),
+            room,
+            self.theme.path,
+        );
+        if columns.commits.is_none() {
+            return;
+        }
+        if file.churn.is_some() {
+            let (added, removed) = counts_of(file.churn, self.theme);
+            self.menu_pair(
+                (&added.text, added.ink),
+                (&removed.text, removed.ink),
+                y,
+                end,
+            );
+        }
+    }
+
     /// A worktree's commits from `x`, and its changes ending at `end`. Either is
     /// blank at none.
     fn menu_counts(&mut self, tally: vigia_core::Tally, (x, y, end): (u16, u16, u16), ink: Style) {
@@ -5436,17 +5525,24 @@ impl Painter<'_> {
         if tally.added == 0 && tally.removed == 0 {
             return;
         }
-        let cells = total_cells(tally.added, tally.removed);
-        let wide = u16::try_from(width_of(&cells.concat())).unwrap_or(u16::MAX);
-        let mut at = end.saturating_sub(wide);
-        let [plus, gap, minus] = cells;
-        for (text, style) in [
-            (plus, self.theme.added),
-            (gap, ink),
-            (minus, self.theme.removed),
-        ] {
-            at = self.put(at, y, &text, usize::from(end.saturating_sub(at)), style);
-        }
+        let [plus, _, minus] = total_cells(tally.added, tally.removed);
+        self.menu_pair(
+            (&plus, self.theme.added),
+            (&minus, self.theme.removed),
+            y,
+            end,
+        );
+    }
+
+    /// `+N` and `-M` ending at `end`, `-M` on the anchor the header's total and
+    /// the pane's counts cell give it; a wider `+N` grows left.
+    fn menu_pair(&mut self, plus: (&str, Style), minus: (&str, Style), y: u16, end: u16) {
+        let gap = COUNT_CELL.saturating_sub(width_of(minus.0)) + 1;
+        let wide = u16::try_from(width_of(plus.0) + gap + width_of(minus.0)).unwrap_or(u16::MAX);
+        let at = end.saturating_sub(wide);
+        let after = self.put(at, y, plus.0, usize::from(end.saturating_sub(at)), plus.1);
+        let at = after.saturating_add(u16::try_from(gap).unwrap_or(u16::MAX));
+        self.put(at, y, minus.0, usize::from(end.saturating_sub(at)), minus.1);
     }
 
     /// The frame down both edges of every interior row from `first` down.
@@ -7471,7 +7567,7 @@ mod menu_tests {
     #[test]
     fn session_cap() {
         let rows = [row("main", 0, true), row("a", 5, false), row("b", 2, false)];
-        let lines = menu_lines(&rows, true);
+        let lines = menu_lines(&rows, true, None);
         assert_eq!(
             lines,
             [
@@ -7486,7 +7582,7 @@ mod menu_tests {
             ]
         );
         assert_eq!(
-            menu_lines(&rows, false),
+            menu_lines(&rows, false, None),
             [
                 MenuLine::Row(0),
                 MenuLine::Blank,
@@ -7500,7 +7596,7 @@ mod menu_tests {
     #[test]
     fn window_follows() {
         let rows = [row("main", 0, true), row("a", 5, false), row("b", 2, false)];
-        let lines = menu_lines(&rows, true);
+        let lines = menu_lines(&rows, true, None);
         assert_eq!(menu_top(&lines, 0, 4), 0);
         // `b` and its session end on line 7, so a window of 4 starts at 4.
         assert_eq!(menu_top(&lines, 2, 4), 4);

@@ -1630,8 +1630,9 @@ impl Shell {
             .menu_read
             .as_mut()
             .filter(|read| read.listed == listed && &read.branch == branch && read.reads == reads);
+        let mut counted = true;
         if let Some(read) = fresh {
-            let counted = std::mem::replace(&mut read.tallies, tallies) != tallies;
+            counted = std::mem::replace(&mut read.tallies, tallies) != tallies;
             for row in &mut read.rows {
                 if let Some(other) = listed.iter().find(|other| other.key() == row.key) {
                     row.activity = Some(others.activity(other, now));
@@ -1677,6 +1678,11 @@ impl Shell {
             row.tally = own;
         }
         self.app.set_worktree_rows(rows, now);
+        // Read after the rows are set, since they can move the cursor.
+        others.focus(self.app.worktree_at());
+        if counted {
+            self.app.set_worktree_files(others.files());
+        }
     }
 
     /// The header's pulse, while the repository has another worktree.
@@ -3068,7 +3074,7 @@ type Pointer = (
 );
 /// The sheet's page, whether the config menu and the position list are drawn,
 /// and the worktree menu's rows while it is.
-type Overlays = (Option<usize>, bool, bool, Option<usize>);
+type Overlays = (Option<usize>, bool, bool, Option<(usize, usize)>);
 
 /// The worktree menu's rows, and what they were read from.
 struct MenuRead {
