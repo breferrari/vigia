@@ -658,25 +658,26 @@ impl<'repo> Watcher<'repo> {
         // A folder the watch left out may be readable now. Watching the root
         // again walks the tree and adds what it could not enter; one still
         // closed comes back as `Unentered`.
-        if matches!(
+        let metadata = matches!(
             event.kind,
             EventKind::Modify(notify::event::ModifyKind::Metadata(_))
-        ) && let Some(at) = self
-            .unentered
-            .iter()
-            .position(|folder| event.paths.contains(folder))
+        );
+        if metadata
+            && self
+                .unentered
+                .iter()
+                .any(|folder| event.paths.contains(folder))
         {
-            self.unentered.swap_remove(at);
+            self.unentered.clear();
             let _ = self.backend.watch(&self.roots[0], RecursiveMode::Recursive);
         }
-        let moved = matches!(
-            event.kind,
-            EventKind::Create(_)
-                | EventKind::Remove(_)
-                | EventKind::Modify(
-                    notify::event::ModifyKind::Name(_) | notify::event::ModifyKind::Metadata(_)
-                )
-        );
+        let moved = metadata
+            || matches!(
+                event.kind,
+                EventKind::Create(_)
+                    | EventKind::Remove(_)
+                    | EventKind::Modify(notify::event::ModifyKind::Name(_))
+            );
 
         // An ignored or hidden `.gitattributes` is not one git reads here.
         if self.store_deferred
@@ -984,7 +985,7 @@ fn event_backend(
             Ok(event) => {
                 let _ = tx.send(Message::Event(Box::new(event)));
             }
-            Err(error) if unentered(&error) => {
+            Err(error) if skipped_folder(&error) => {
                 for path in error.paths {
                     let _ = tx.send(Message::Unentered(path));
                 }
@@ -996,7 +997,7 @@ fn event_backend(
 
 /// Whether `error` is a folder the recursive walk could not enter, which only
 /// inotify reports: macOS and Windows watch the whole tree.
-fn unentered(error: &notify::Error) -> bool {
+fn skipped_folder(error: &notify::Error) -> bool {
     matches!(&error.kind, notify::ErrorKind::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied)
 }
 
@@ -1263,6 +1264,15 @@ mod tests {
         (base, tree)
     }
 
+    /// Only a refused folder is one the walk skipped.
+    #[test]
+    fn skipped_folder_error() {
+        let error =
+            |kind| notify::Error::io(std::io::Error::from(kind)).add_path(PathBuf::from("secret"));
+        assert!(skipped_folder(&error(std::io::ErrorKind::PermissionDenied)));
+        assert!(!skipped_folder(&error(std::io::ErrorKind::NotFound)));
+    }
+
     /// A folder the watch could not enter is kept until a metadata event names
     /// it, which watches the root again.
     #[test]
@@ -1274,14 +1284,6 @@ mod tests {
         });
         let secret = tree.join("secret");
         let other = tree.join("other");
-        std::fs::create_dir_all(&secret).expect("secret");
-        std::fs::create_dir_all(&other).expect("other");
-        let skipped = notify::Error::io(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
-            .add_path(secret.clone());
-        assert!(
-            unentered(&skipped),
-            "a denied folder was not read as left out"
-        );
         watcher
             .accept(Message::Unentered(secret.clone()))
             .expect("not a stop");

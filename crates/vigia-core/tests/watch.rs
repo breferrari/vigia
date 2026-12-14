@@ -85,51 +85,78 @@ fn the_watcher_sleeps_until_something_actually_changes() {
     );
 }
 
-/// A folder the watch cannot enter costs that folder only: the rest of the tree
-/// still ticks.
+/// Gives a folder back its permissions when the test ends.
 #[cfg(unix)]
-#[test]
-fn unreadable_folder_watch() {
+struct Restore(std::path::PathBuf);
+
+#[cfg(unix)]
+impl Drop for Restore {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// A committed tree whose `secret/` cannot be entered, or `None` where it still
+/// can be, as it can for root.
+#[cfg(unix)]
+fn closed_secret(name: &str) -> Option<(Scratch, Restore)> {
     use std::os::unix::fs::PermissionsExt;
-    let scratch = Scratch::new("watch-unreadable-folder");
+    let scratch = Scratch::new(name);
     scratch.write("a.txt", "x\n");
     scratch.write("secret/b.txt", "x\n");
     scratch.commit_all("initial");
     let scratch = scratch.settled();
     let secret = scratch.path_of("secret");
     std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).expect("chmod");
-    struct Restore(std::path::PathBuf);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
-        }
-    }
-    let _restore = Restore(secret.clone());
+    let restore = Restore(secret.clone());
     if std::fs::read_dir(&secret).is_ok() {
         eprintln!("skipped: the folder is still readable, as it is for root");
-        return;
+        return None;
     }
-    let worktree = scratch.worktree();
-    let mut watcher = worktree
-        .watch(WatchOptions::default())
-        .expect("a folder the watch cannot enter stopped the whole watch");
-    let target = scratch.path_of("a.txt");
+    Some((scratch, restore))
+}
+
+/// Write `rela` from another thread, and whether a tick named it, with the
+/// ticks that did not.
+fn write_ticks(
+    watcher: &mut Watcher<'_>,
+    scratch: &Scratch,
+    rela: &str,
+) -> (bool, Vec<Vec<String>>) {
+    let target = scratch.path_of(rela);
     let writer = std::thread::spawn(move || {
         std::thread::sleep(DELAY);
         std::fs::write(&target, "y\n").expect("write from the other thread");
     });
-    // The chmod can still arrive after the watch is armed, as a tick naming nothing.
     let deadline = Instant::now() + SETTLE;
     let mut seen = Vec::new();
     let found = loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        match tick_within(&mut watcher, left) {
-            Some(tick) if tick.paths.iter().any(|path| path == "a.txt") => break true,
+        match tick_within(watcher, left) {
+            Some(tick) if tick.paths.iter().any(|path| path == rela) => break true,
             Some(tick) if !left.is_zero() => seen.push(tick.paths),
             _ => break false,
         }
     };
     writer.join().expect("writer thread");
+    (found, seen)
+}
+
+/// A folder the watch cannot enter costs that folder only: the rest of the tree
+/// still ticks.
+#[cfg(unix)]
+#[test]
+fn unreadable_folder_watch() {
+    let Some((scratch, _restore)) = closed_secret("watch-unreadable-folder") else {
+        return;
+    };
+    let worktree = scratch.worktree();
+    let mut watcher = worktree
+        .watch(WatchOptions::default())
+        .expect("a folder the watch cannot enter stopped the whole watch");
+    // The chmod can still arrive after the watch is armed, as a tick naming nothing.
+    let (found, seen) = write_ticks(&mut watcher, &scratch, "a.txt");
     assert!(
         found,
         "a write beside a folder the watch cannot enter produced no tick; ticks seen: {seen:?}"
@@ -142,47 +169,16 @@ fn unreadable_folder_watch() {
 #[test]
 fn folder_readable_again() {
     use std::os::unix::fs::PermissionsExt;
-    let scratch = Scratch::new("watch-readable-again");
-    scratch.write("a.txt", "x\n");
-    scratch.write("secret/b.txt", "x\n");
-    scratch.commit_all("initial");
-    let scratch = scratch.settled();
-    let secret = scratch.path_of("secret");
-    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).expect("chmod");
-    struct Restore(std::path::PathBuf);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
-        }
-    }
-    let _restore = Restore(secret.clone());
-    if std::fs::read_dir(&secret).is_ok() {
-        eprintln!("skipped: the folder is still readable, as it is for root");
+    let Some((scratch, restore)) = closed_secret("watch-readable-again") else {
         return;
-    }
+    };
     let worktree = scratch.worktree();
     let mut watcher = worktree.watch(WatchOptions::default()).expect("watch");
     // Whatever the setup sent is spent before the folder opens.
     while tick_within(&mut watcher, IDLE).is_some() {}
-    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    std::fs::set_permissions(&restore.0, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     while tick_within(&mut watcher, IDLE).is_some() {}
-
-    let target = scratch.path_of("secret/b.txt");
-    let writer = std::thread::spawn(move || {
-        std::thread::sleep(DELAY);
-        std::fs::write(&target, "y\n").expect("write from the other thread");
-    });
-    let deadline = Instant::now() + SETTLE;
-    let mut seen = Vec::new();
-    let found = loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match tick_within(&mut watcher, left) {
-            Some(tick) if tick.paths.iter().any(|path| path == "secret/b.txt") => break true,
-            Some(tick) if !left.is_zero() => seen.push(tick.paths),
-            _ => break false,
-        }
-    };
-    writer.join().expect("writer thread");
+    let (found, seen) = write_ticks(&mut watcher, &scratch, "secret/b.txt");
     assert!(
         found,
         "a write inside a folder made readable after the watch armed produced no tick; \
