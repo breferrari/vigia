@@ -19,6 +19,9 @@ const LOCKED: &str = "locked";
 pub const HERE: [&str; 2] = ["you are here", "here"];
 /// Session lines a worktree shows before the rest fold into one. Provisional.
 pub const SESSION_LINES: usize = 3;
+/// How long a read of the rows, sessions and titles included, is used while
+/// the menu is open. The registry is not watched.
+pub const REREAD: std::time::Duration = std::time::Duration::from_secs(1);
 /// The short id's length, and the most it grows to stay unique.
 const SHORT_ID: (usize, usize) = (4, 8);
 
@@ -98,10 +101,14 @@ pub fn menu_rows(
                 Reach::Missing => Some(MISSING),
                 Reach::Unreadable => Some(UNREADABLE),
             };
-            let locked = other.locked.is_some() && reason.is_none();
             let row = MenuRow {
                 key: other.key().to_path_buf(),
-                name: name_of(&other.workdir, &other.head, locked),
+                name: row_name(
+                    &other.workdir,
+                    &other.head,
+                    other.reach,
+                    other.locked.is_some(),
+                ),
                 reason,
                 sessions: Vec::new(),
                 activity: Some(*activity),
@@ -156,6 +163,14 @@ fn short_len(ids: &[&str]) -> usize {
         .unwrap_or(SHORT_ID.1)
 }
 
+/// An other worktree's name. One that cannot be read is named by its folder.
+fn row_name(workdir: &Path, head: &Head, reach: Reach, locked: bool) -> String {
+    match reach {
+        Reach::Unreadable => name_of(workdir, &Head::Unknown, false),
+        Reach::Open | Reach::Missing => name_of(workdir, head, locked && reach == Reach::Open),
+    }
+}
+
 /// The branch, or the folder; then what it lacks or holds, in brackets.
 fn name_of(workdir: &Path, head: &Head, locked: bool) -> String {
     let folder = workdir
@@ -207,6 +222,18 @@ mod tests {
             "spike (detached, locked)"
         );
         assert_eq!(name_of(dir, &Head::Unknown, false), "spike");
+    }
+
+    #[test]
+    fn unreadable_name() {
+        let dir = Path::new("/w/.git/worktrees/spike");
+        let head = Head::Branch("feat/spike".into());
+        assert_eq!(row_name(dir, &head, Reach::Unreadable, true), "spike");
+        assert_eq!(row_name(dir, &head, Reach::Missing, true), "feat/spike");
+        assert_eq!(
+            row_name(dir, &head, Reach::Open, true),
+            "feat/spike (locked)"
+        );
     }
 
     #[test]

@@ -1620,10 +1620,11 @@ impl Shell {
             return;
         };
         let listed = others.list();
+        let branch = &self.branch;
         let fresh = self
             .menu_read
             .as_mut()
-            .filter(|read| read.listed == listed && read.branch == self.branch);
+            .filter(|read| read.fresh(&listed, branch, now));
         if let Some(read) = fresh {
             for row in &mut read.rows {
                 if let Some(other) = listed.iter().find(|other| other.key() == row.key) {
@@ -1645,6 +1646,7 @@ impl Shell {
                 listed,
                 branch: self.branch.clone(),
                 rows,
+                at: now,
             });
         }
         let rows = self
@@ -2722,7 +2724,7 @@ impl Shell {
             self.app.sheet_page(),
             self.app.menu_open(),
             self.app.positions_open(),
-            self.app.worktrees_open(),
+            self.app.worktree_rows(),
         )
     }
 
@@ -2730,6 +2732,7 @@ impl Shell {
     /// paint. A batch paints once, so without this a click in the same batch as
     /// `?` is judged against a screen with no sheet on it.
     fn relayout(&mut self, frame: &vigia_core::Frame) -> Result<(), Failure> {
+        self.sync_others();
         if self.overlays() == self.laid {
             return Ok(());
         }
@@ -3038,15 +3041,26 @@ type Pointer = (
     Option<Selection>,
     Option<notes::NoteDrag>,
 );
-/// The sheet's page, and whether the config menu, the position list and the
-/// worktree menu are drawn.
-type Overlays = (Option<usize>, bool, bool, bool);
+/// The sheet's page, whether the config menu and the position list are drawn,
+/// and the worktree menu's rows while it is.
+type Overlays = (Option<usize>, bool, bool, Option<usize>);
 
 /// The worktree menu's rows, and what they were read from.
 struct MenuRead {
     listed: Vec<vigia_core::Other>,
     branch: Option<String>,
     rows: Vec<worktrees::MenuRow>,
+    /// When the rows were read from disk.
+    at: Instant,
+}
+
+impl MenuRead {
+    /// Whether these rows still stand for `listed` on `branch` at `now`.
+    fn fresh(&self, listed: &[vigia_core::Other], branch: &Option<String>, now: Instant) -> bool {
+        self.listed == listed
+            && &self.branch == branch
+            && now.saturating_duration_since(self.at) < worktrees::REREAD
+    }
 }
 
 /// The sessions registered in `tree`, with their titles.
@@ -4792,6 +4806,27 @@ mod tests {
 
     /// Structural, because the loop cannot be driven: every input event is judged
     /// against regions laid out for the overlays up now, not the last paint's.
+    #[test]
+    fn menu_reread() {
+        let at = Instant::now();
+        let read = MenuRead {
+            listed: Vec::new(),
+            branch: Some("main".to_owned()),
+            rows: Vec::new(),
+            at,
+        };
+        let main = Some("main".to_owned());
+        assert!(read.fresh(&[], &main, at), "a read just made is stale");
+        assert!(
+            !read.fresh(&[], &None, at),
+            "a branch change kept the old rows"
+        );
+        assert!(
+            !read.fresh(&[], &main, at + worktrees::REREAD),
+            "the sessions are never read again while the menu is open"
+        );
+    }
+
     #[test]
     fn input_reads_fresh_regions() {
         let source = include_str!("lib.rs");

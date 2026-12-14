@@ -869,6 +869,12 @@ impl App {
         }
     }
 
+    /// How many rows the worktree menu has, while it is open.
+    #[must_use]
+    pub fn worktree_rows(&self) -> Option<usize> {
+        self.worktrees.map(|_| self.worktree_rows.0.len())
+    }
+
     /// The worktree menu's rows, with their activity read at `now`. The cursor
     /// stays on the worktree it was on, wherever its row moved to.
     pub fn set_worktree_rows(
