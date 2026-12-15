@@ -4,7 +4,7 @@ mod support;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use support::Scratch;
@@ -808,6 +808,84 @@ fn wanted_agents_read() {
     until(&others, "the registry watch was never dropped", || {
         others.registry_units() == 0
     });
+    let before = woken.load(Ordering::SeqCst);
+    assert!(!others.want_sessions(true), "the last want was kept");
+    assert!(
+        woke(&woken, before),
+        "the second box waits for a read that found nothing new"
+    );
+}
+
+/// A session whose process changed directory shows on that worktree's row with
+/// its title, and its process is asked about only while the rows are shown.
+#[test]
+fn moved_process_read() {
+    let scratch = three_trees("others-process-moved");
+    let state = scratch.path_of("state");
+    let (one, two) = (scratch.path_of("one"), scratch.path_of("two"));
+    register(&state, &one, SESSION);
+    vigia_core::Registry::open(&state, &one)
+        .expect("registry")
+        .put_title(SESSION, Some("checkout"))
+        .expect("title");
+    let places = vigia_core::Whereabouts::open(&state);
+    places.set_process(SESSION, Some(&one)).expect("process");
+    places
+        .set(SESSION, &one, one.to_str().expect("UTF-8"))
+        .expect("place");
+    let asked = Arc::new(AtomicUsize::new(0));
+    let now = Arc::new(std::sync::Mutex::new(two.clone()));
+    let directories = {
+        let (asked, now) = (Arc::clone(&asked), Arc::clone(&now));
+        vigia_core::Directories::new(move |_| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            Some(now.lock().expect("the directory").clone())
+        })
+    };
+    let woken = Arc::new(AtomicU64::new(0));
+    let counted = Arc::clone(&woken);
+    let pane = scratch.worktree();
+    let others = Others::start_reading(
+        pane.workdir(),
+        pane.common_dir(),
+        Some(state),
+        directories,
+        |_| false,
+        move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        },
+    );
+    until(&others, "the worktrees were never listed", || {
+        others.list().len() == 2
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "a hidden menu asked");
+    others.show(true);
+    let (one, two) = (key_of(&others, "one"), key_of(&others, "two"));
+    until(&others, "the session never showed in two", || {
+        others.agents(&two).iter().any(|agent| agent.id == SESSION)
+    });
+    assert!(others.agents(&one).is_empty(), "listed in both");
+    assert_eq!(others.agents(&two)[0].title.as_deref(), Some("checkout"));
+
+    // Left open: the timed read of the rows sees the next move, and wakes the
+    // pane for nothing else.
+    // The opening count wakes it too, so that comes first.
+    until(&others, "the rows were never counted", || {
+        others.tally_reads() > 0
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let reads = others.agent_reads();
+    let before = woken.load(Ordering::SeqCst);
+    until(&others, "the open menu never read again", || {
+        others.agent_reads() > reads
+    });
+    assert_eq!(woken.load(Ordering::SeqCst), before, "woken with no move");
+    *now.lock().expect("the directory") = scratch.path_of("one");
+    until(&others, "the open menu missed the move", || {
+        others.agents(&one).iter().any(|agent| agent.id == SESSION)
+    });
+    assert!(others.agents(&two).is_empty(), "listed in both");
 }
 
 /// A session placed in another worktree moves to that worktree's row, with

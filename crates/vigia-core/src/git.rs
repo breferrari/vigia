@@ -121,7 +121,8 @@ pub(crate) fn worktrees_of(workdir: &Path) -> Vec<Checkout> {
     found
 }
 
-fn same_dir(a: &Path, b: &Path) -> bool {
+/// Whether `a` and `b` are one folder, however each is spelled.
+pub(crate) fn same_dir(a: &Path, b: &Path) -> bool {
     a == b
         || a.canonicalize()
             .ok()

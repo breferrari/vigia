@@ -16,10 +16,10 @@ const CLIMBING_LITERAL: &str = concat!("\"..", "/..");
 const SIBLING_LITERAL: &str = concat!("join(\"..", "\")");
 
 /// How many of `vigia`'s test files read outside the package.
-const ESCAPING_FILES: usize = 39;
+const ESCAPING_FILES: usize = 40;
 
 /// The English spelling of [`ESCAPING_FILES`], which is how the prose says it.
-const ESCAPING_FILES_SPELLED: &str = "thirty-nine";
+const ESCAPING_FILES_SPELLED: &str = "forty";
 
 /// The repository root, two levels above this package.
 fn repo_root() -> PathBuf {
@@ -3508,4 +3508,59 @@ fn fork_check_runs_first() {
             < at("the tokens can do what the release will ask of them"),
         "the fork check runs after the token pre-flight, which writes a probe ref to the tap"
     );
+}
+
+/// The tech pack installs the hooks `docs/NOTES.md` gives as the standard
+/// block, each running the same word.
+#[test]
+fn pack_hooks_documented() {
+    let notes = repo_file("docs/NOTES.md");
+    let block = notes
+        .split("```json\n")
+        .nth(1)
+        .and_then(|rest| rest.split("```").next())
+        .expect("docs/NOTES.md gives a hook block");
+    let block: serde_json::Value = serde_json::from_str(block).expect("the block is JSON");
+    let mut told: Vec<(String, String)> = block["hooks"]
+        .as_object()
+        .expect("hooks by event")
+        .iter()
+        .map(|(event, groups)| {
+            let command = groups[0]["hooks"][0]["command"].as_str().expect("command");
+            (event.clone(), command.to_owned())
+        })
+        .collect();
+
+    let pack = repo_file("techpack.yaml");
+    let after = |line: &str, key: &str| line.trim().strip_prefix(key).map(str::to_owned);
+    let mut installed = Vec::new();
+    let mut event = None;
+    for line in pack.lines() {
+        event = after(line, "hookEvent: ").or(event);
+        if let Some(script) = after(line, "source: .techpack/hooks/") {
+            let script = repo_file(&format!(".techpack/hooks/{script}"));
+            let command = script
+                .lines()
+                .find_map(|line| {
+                    line.strip_suffix(" || exit 0")
+                        .filter(|it| it.starts_with("vigia "))
+                })
+                .expect("the script runs vigia");
+            installed.push((event.take().expect("an event"), command.to_owned()));
+        }
+    }
+    // The one event mcs does not know goes in through a settings file, which
+    // runs the script mcs installed.
+    let settings: serde_json::Value =
+        serde_json::from_str(&repo_file(".techpack/settings.json")).expect("JSON");
+    for (event, groups) in settings["hooks"].as_object().expect("hooks by event") {
+        assert_eq!(
+            groups[0]["hooks"][0]["command"],
+            "bash ~/.claude/hooks/vigia/register.sh || exit 0"
+        );
+        installed.push((event.clone(), "vigia mcp register".to_owned()));
+    }
+    told.sort();
+    installed.sort();
+    assert_eq!(installed, told, "the pack and docs/NOTES.md disagree");
 }

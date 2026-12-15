@@ -749,7 +749,7 @@ fn a_worktree_that_cannot_be_discovered_makes_every_tool_answer_one_sentence_and
         result(&mut server, "tools/list", json!({}))["tools"]
             .as_array()
             .map(Vec::len),
-        Some(3)
+        Some(4)
     );
     for (tool, args) in [
         ("notes", json!({})),
@@ -991,6 +991,8 @@ impl Client {
             Some(session) => command.env(SESSION_VAR, session),
             None => command.env_remove(SESSION_VAR),
         };
+        // A suite run inside an agent session has that session's own.
+        command.env_remove(SOCKET_VAR);
         command
             .arg("mcp")
             .stdin(Stdio::piped())
@@ -1113,7 +1115,7 @@ fn a_scripted_client_over_pipes_drives_the_handshake_and_every_method() {
         .iter()
         .map(|tool| tool["name"].as_str().expect("a name"))
         .collect();
-    assert_eq!(names, ["notes", "resolve", "reply"]);
+    assert_eq!(names, ["notes", "resolve", "reply", "worktree"]);
     for tool in tools.as_array().expect("tools") {
         assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
         let description = tool["description"].as_str().expect("a description");
@@ -2459,23 +2461,24 @@ fn server_without_session() {
     assert_eq!(ids(&mut server), ["m1"], "a server with no session moved");
 }
 
-/// After a move, a note of the worktree the session left is not found, and
-/// that is an answer, not an error.
+/// After a move, a note of the worktree the session left is still resolved,
+/// and one of a worktree never served is not found, which is not an error.
 #[test]
 fn resolve_after_move() {
     let moves = Moves::new("server-stale");
+    let second = moves.second();
     moves.pin(moves.main.root(), "m1");
+    moves.pin(&second, "n1");
     moves.register("SessionStart", "s1", moves.main.root());
     let mut server = moves.server(Some("s1"));
     assert_eq!(ids(&mut server), ["m1"]);
     let _ = moves.prompt("s1", &moves.linked);
     let answer = call(&mut server, "resolve", json!({"id": "m1", "note": "done"}));
+    assert_eq!(answer["structuredContent"]["found"], true, "{answer}");
+    let answer = call(&mut server, "resolve", json!({"id": "n1", "note": "done"}));
     assert_eq!(answer["isError"], false, "{answer}");
     assert_eq!(answer["structuredContent"]["found"], false, "{answer}");
-    assert_eq!(text_of(&answer), "no such note: m1");
-    let answer = call(&mut server, "reply", json!({"id": "m1", "text": "on it"}));
-    assert_eq!(answer["isError"], false, "{answer}");
-    assert_eq!(answer["structuredContent"]["found"], false, "{answer}");
+    assert_eq!(text_of(&answer), "no such note: n1");
 }
 
 /// A place whose worktree is gone leaves the server where it was.
@@ -2788,4 +2791,405 @@ fn prompt_reregisters() {
         "the prompt did not register it again"
     );
     assert_eq!(registry.title("s1").as_deref(), Some("payments"));
+}
+
+impl Moves {
+    /// Have the session `session`'s server name `path` as its worktree.
+    fn declare(&self, session: &str, path: &Path) -> Value {
+        call(
+            &mut self.server(Some(session)),
+            "worktree",
+            json!({ "path": path }),
+        )
+    }
+
+    /// Add a second linked worktree beside the first.
+    fn second(&self) -> PathBuf {
+        let second = self.linked.with_file_name("second");
+        let path = second.to_str().expect("UTF-8");
+        self.main
+            .git(&["worktree", "add", "-q", "-b", "second", path, "HEAD"]);
+        second
+    }
+}
+
+/// A session that names a linked worktree takes that worktree's notes and not
+/// those of the one it was launched in.
+#[test]
+fn declared_session_reached() {
+    let moves = Moves::new("declare");
+    moves.pin(moves.main.root(), "m1");
+    moves.pin(&moves.linked, "l1");
+    moves.register("SessionStart", "s1", moves.main.root());
+    let mut server = moves.server(Some("s1"));
+    assert_eq!(ids(&mut server), ["m1"]);
+
+    let said = call(&mut server, "worktree", json!({ "path": moves.linked }));
+    assert_eq!(said["isError"], false, "{said}");
+    assert_eq!(said["structuredContent"]["posted"], true, "{said}");
+    assert_eq!(
+        moves.reached(&moves.linked),
+        ["s1"],
+        "a note pinned there has no session to reach"
+    );
+    assert!(
+        moves.reached(moves.main.root()).is_empty(),
+        "the launch worktree's notes still reach it"
+    );
+    assert!(
+        server.take_moved(),
+        "the loop was not told of the new store"
+    );
+    assert_eq!(ids(&mut server), ["l1"], "notes reads another worktree's");
+}
+
+/// A named worktree holds through prompts, a compaction, a folder outside the
+/// repository and a `cd` inside the worktree the session was in.
+#[test]
+fn declaration_kept() {
+    let moves = Moves::new("declare-kept");
+    let main = moves.main.root();
+    moves.register("SessionStart", "s1", main);
+    let _ = moves.declare("s1", &moves.linked.join("src"));
+    let holds = |after: &str| {
+        assert_eq!(moves.reached(&moves.linked), ["s1"], "lost after {after}");
+        assert!(moves.reached(main).is_empty(), "listed twice after {after}");
+    };
+    holds("naming it by a subfolder");
+    let _ = moves.prompt("s1", main);
+    holds("a prompt");
+    moves.register("SessionStart", "s1", main);
+    holds("a compaction");
+    moves.register("CwdChanged", "s1", &main.join("src"));
+    holds("a cd to a subfolder");
+    let _ = moves.prompt("s1", moves.other.root());
+    holds("a prompt from another repository");
+    let _ = moves.prompt("s1", main);
+    holds("the way back");
+}
+
+/// A real move to another worktree ends a named one.
+#[test]
+fn declaration_ends() {
+    let moves = Moves::new("declare-ends");
+    let second = moves.second();
+    moves.register("SessionStart", "s1", moves.main.root());
+    let _ = moves.declare("s1", &moves.linked);
+    moves.register("PostToolUse", "s1", &second);
+    assert_eq!(moves.reached(&second), ["s1"], "the newer move lost");
+    assert!(moves.reached(&moves.linked).is_empty());
+    let _ = moves.prompt("s1", moves.main.root());
+    assert_eq!(moves.reached(moves.main.root()), ["s1"]);
+}
+
+/// A named worktree that is removed gives way to the session's directory.
+#[test]
+fn declared_worktree_removed() {
+    let moves = Moves::new("declare-removed");
+    moves.pin(moves.main.root(), "m1");
+    moves.register("SessionStart", "s1", moves.main.root());
+    let mut server = moves.server(Some("s1"));
+    let _ = call(&mut server, "worktree", json!({ "path": moves.linked }));
+    fs::remove_dir_all(&moves.linked).expect("remove the worktree");
+    assert_eq!(
+        ids(&mut server),
+        ["m1"],
+        "notes stayed with the removed one"
+    );
+    let _ = moves.prompt("s1", moves.main.root());
+    assert_eq!(moves.reached(moves.main.root()), ["s1"]);
+}
+
+/// A path the tool cannot use is refused with its reason, and moves nothing.
+#[test]
+fn declaration_refused() {
+    let moves = Moves::new("declare-refused");
+    let outside = TempDir::new("declare-refused-outside");
+    moves.register("SessionStart", "s1", moves.main.root());
+    let mut server = moves.server(Some("s1"));
+    for (args, why) in [
+        (json!({}), "needs path"),
+        (json!({ "path": "src" }), "not an absolute path"),
+        (
+            json!({ "path": outside.path() }),
+            "not inside a git worktree",
+        ),
+        (json!({ "path": moves.other.root() }), "another repository"),
+    ] {
+        let said = call(&mut server, "worktree", args);
+        assert_eq!(said["isError"], true, "{said}");
+        assert!(text_of(&said).contains(why), "{said}");
+    }
+    assert_eq!(moves.reached(moves.main.root()), ["s1"]);
+}
+
+/// With no session named, or none registered, the server serves the named
+/// worktree and says nothing can be posted.
+#[test]
+fn declared_unregistered() {
+    for session in [None, Some("s1")] {
+        let moves = Moves::new("declare-plain");
+        moves.pin(&moves.linked, "l1");
+        let mut server = moves.server(session);
+        let said = call(&mut server, "worktree", json!({ "path": moves.linked }));
+        assert_eq!(said["structuredContent"]["posted"], false, "{said}");
+        assert!(text_of(&said).contains("cannot post"), "{said}");
+        assert_eq!(ids(&mut server), ["l1"], "session {session:?}");
+    }
+}
+
+/// A registration from a hook older than places moves with the session.
+#[test]
+fn declared_older_registration() {
+    let moves = Moves::new("declare-older");
+    let state = state_of(moves.root.path());
+    let main = Registry::open(&state, moves.main.root()).expect("registry");
+    main.put(&fresh_registration("s1", "old.sock"))
+        .expect("put");
+    let _ = moves.declare("s1", &moves.linked);
+    assert_eq!(moves.reached(&moves.linked), ["s1"]);
+    assert!(main.get("s1").is_none(), "the old file was left behind");
+}
+
+/// A subagent's event names its parent's session and its own directory.
+#[test]
+fn subagent_ignored() {
+    let moves = Moves::new("declare-subagent");
+    moves.register("SessionStart", "s1", moves.main.root());
+    let payload = json!({
+        "session_id": "s1",
+        "hook_event_name": "PostToolUse",
+        "cwd": moves.linked,
+        "agent_id": "a1",
+    });
+    let _ = register_with(&payload.to_string(), moves.env());
+    assert_eq!(
+        moves.reached(moves.main.root()),
+        ["s1"],
+        "a subagent moved its parent"
+    );
+}
+
+/// A `cd` that is undone reports the launch folder, and the folder it left
+/// only as `new_cwd`.
+#[test]
+fn reset_cd_stays() {
+    let moves = Moves::new("declare-reset");
+    let main = moves.main.root();
+    moves.register("SessionStart", "s1", main);
+    let payload = json!({
+        "session_id": "s1",
+        "hook_event_name": "CwdChanged",
+        "cwd": main,
+        "old_cwd": main,
+        "new_cwd": moves.linked,
+    });
+    let _ = register_with(&payload.to_string(), moves.env());
+    assert_eq!(moves.reached(main), ["s1"]);
+    assert!(moves.reached(&moves.linked).is_empty());
+}
+
+/// After a `/clear` the hooks report a new id and the running server holds the
+/// old one: the socket they share says which session it is.
+#[test]
+fn cleared_session_found() {
+    let moves = Moves::new("declare-clear");
+    moves.pin(&moves.linked, "l1");
+    moves.register("SessionStart", "s1", moves.main.root());
+    let mut server = moves.server(Some("s1"));
+    moves.register("SessionEnd", "s1", moves.main.root());
+    moves.register("SessionStart", "s2", moves.main.root());
+    let said = call(&mut server, "worktree", json!({ "path": moves.linked }));
+    assert_eq!(said["structuredContent"]["posted"], true, "{said}");
+    assert_eq!(moves.reached(&moves.linked), ["s2"]);
+    assert!(moves.reached(moves.main.root()).is_empty());
+    assert_eq!(ids(&mut server), ["l1"]);
+}
+
+/// A server started outside any repository serves the worktree it is told.
+#[test]
+fn declared_from_outside() {
+    let moves = Moves::new("declare-outside");
+    moves.pin(&moves.linked, "l1");
+    let outside = TempDir::new("declare-outside-start");
+    let mut server = Server::open(Some(outside.path()), env_at(moves.root.path()));
+    assert!(server.refusal().is_some());
+    let said = call(&mut server, "worktree", json!({ "path": moves.linked }));
+    assert_eq!(said["isError"], false, "{said}");
+    assert_eq!(ids(&mut server), ["l1"]);
+}
+
+/// A session launched in no repository follows its directory from one
+/// repository to another.
+#[test]
+fn outside_launch_follows() {
+    let moves = Moves::new("outside-launch");
+    let launch = TempDir::new("outside-launch-folder");
+    let env = moves.env_from(launch.path());
+    for (event, cwd) in [
+        ("SessionStart", launch.path()),
+        ("CwdChanged", moves.main.root()),
+        ("CwdChanged", moves.other.root()),
+    ] {
+        let _ = register_with(&Moves::payload(event, "s1", cwd, None), &env);
+    }
+    assert_eq!(
+        moves.reached(moves.other.root()),
+        ["s1"],
+        "it stayed behind"
+    );
+    assert!(moves.reached(moves.main.root()).is_empty());
+}
+
+/// A note listed before a move is still resolved in the worktree it was pinned
+/// in, whether the session moved or its agent named another.
+#[test]
+fn moved_note_resolved() {
+    let moves = Moves::new("moved-note");
+    moves.pin(moves.main.root(), "m1");
+    moves.pin(moves.main.root(), "m2");
+    moves.register("SessionStart", "s1", moves.main.root());
+    let mut server = moves.server(Some("s1"));
+    assert_eq!(ids(&mut server), ["m1", "m2"]);
+    let _ = call(&mut server, "worktree", json!({ "path": moves.linked }));
+    let said = call(
+        &mut server,
+        "resolve",
+        json!({ "id": "m1", "note": "done" }),
+    );
+    assert_eq!(said["structuredContent"]["found"], true, "{said}");
+    let said = call(&mut server, "reply", json!({ "id": "m2", "text": "soon" }));
+    assert_eq!(said["structuredContent"]["found"], true, "{said}");
+    let kept = Store::open(&state_of(moves.root.path()), moves.main.root())
+        .expect("store")
+        .get("m1")
+        .expect("read")
+        .expect("the note");
+    assert_eq!(kept.reply.as_deref(), Some("done"));
+    assert!(
+        ids(&mut server).is_empty(),
+        "it was copied to the new worktree"
+    );
+}
+
+/// A session that never registered leaves the worktree its agent named when it
+/// goes to another.
+#[test]
+fn unregistered_declaration_ends() {
+    let moves = Moves::new("unregistered-ends");
+    let second = moves.second();
+    moves.pin(&second, "n1");
+    let mut server = moves.server(Some("s1"));
+    let _ = call(&mut server, "worktree", json!({ "path": moves.linked }));
+    assert!(ids(&mut server).is_empty());
+    assert!(
+        moves.prompt("s1", &second).is_some(),
+        "the prompt still reads the named worktree"
+    );
+    assert_eq!(ids(&mut server), ["n1"]);
+}
+
+/// After a `/clear`, an old id resumed in another terminal is not this
+/// server's session.
+#[test]
+fn resumed_elsewhere_untouched() {
+    let moves = Moves::new("resumed-elsewhere");
+    let second = moves.second();
+    let mut server = moves.server(Some("s1"));
+    moves.register("SessionStart", "s2", moves.main.root());
+    let theirs = |key: &str| match key {
+        SOCKET_VAR => Some("theirs.sock".to_owned()),
+        _ => moves.env()(key),
+    };
+    let _ = register_with(&Moves::payload("SessionStart", "s1", &second, None), theirs);
+    let _ = call(&mut server, "worktree", json!({ "path": moves.linked }));
+    assert_eq!(moves.reached(&moves.linked), ["s2"]);
+    assert_eq!(
+        moves.reached(&second),
+        ["s1"],
+        "it moved another terminal's"
+    );
+}
+
+/// A session launched in no repository takes no note store with it into
+/// another repository.
+#[test]
+fn other_repository_note_kept() {
+    let moves = Moves::new("other-repository-note");
+    let launch = TempDir::new("other-repository-launch");
+    let env = moves.env_from(launch.path());
+    let hook = |event: &str, cwd: &Path| {
+        let _ = register_with(&Moves::payload(event, "s1", cwd, None), &env);
+    };
+    moves.pin(moves.main.root(), "m1");
+    hook("SessionStart", moves.main.root());
+    let mut server = Server::open(Some(launch.path()), |key: &str| match key {
+        SESSION_VAR => Some("s1".to_owned()),
+        _ => env(key),
+    });
+    assert_eq!(ids(&mut server), ["m1"]);
+    hook("CwdChanged", moves.other.root());
+    let said = call(
+        &mut server,
+        "resolve",
+        json!({ "id": "m1", "note": "done" }),
+    );
+    assert_eq!(said["structuredContent"]["found"], false, "{said}");
+}
+
+/// A session whose launch worktree was removed stays in its repository.
+#[test]
+fn removed_launch_stays() {
+    let moves = Moves::new("removed-launch");
+    let second = moves.second();
+    let env = moves.env_from(&second);
+    let hook = |event: &str, cwd: &Path| {
+        let _ = register_with(&Moves::payload(event, "s1", cwd, None), &env);
+    };
+    hook("SessionStart", &second);
+    hook("CwdChanged", moves.main.root());
+    fs::remove_dir_all(&second).expect("remove it");
+    hook("CwdChanged", moves.other.root());
+    assert_eq!(moves.reached(moves.main.root()), ["s1"]);
+    assert!(moves.reached(moves.other.root()).is_empty());
+}
+
+/// A session resumed in another terminal is not moved by the server it left,
+/// which serves what its own agent names.
+#[test]
+fn taken_session_untouched() {
+    let moves = Moves::new("taken-session");
+    let second = moves.second();
+    moves.pin(&moves.linked, "l1");
+    moves.register("SessionStart", "s1", moves.main.root());
+    let mut server = moves.server(Some("s1"));
+    let theirs = |key: &str| match key {
+        SOCKET_VAR => Some("theirs.sock".to_owned()),
+        _ => moves.env()(key),
+    };
+    let _ = register_with(&Moves::payload("SessionStart", "s1", &second, None), theirs);
+    let said = call(&mut server, "worktree", json!({ "path": moves.linked }));
+    assert_eq!(said["structuredContent"]["posted"], false, "{said}");
+    assert_eq!(
+        moves.reached(&second),
+        ["s1"],
+        "it moved another terminal's"
+    );
+    assert_eq!(ids(&mut server), ["l1"]);
+}
+
+/// An old id swept from the registry does not take the server back from the
+/// session a `/clear` started.
+#[test]
+fn swept_session_passed_over() {
+    let moves = Moves::new("swept-session");
+    moves.register("SessionStart", "s1", &moves.linked);
+    Registry::open(&state_of(moves.root.path()), &moves.linked)
+        .expect("registry")
+        .remove("s1")
+        .expect("sweep");
+    let mut server = moves.server(Some("s1"));
+    moves.register("SessionStart", "s2", moves.main.root());
+    moves.pin(moves.main.root(), "m1");
+    assert_eq!(ids(&mut server), ["m1"]);
 }

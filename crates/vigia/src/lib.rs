@@ -39,6 +39,9 @@ pub mod positions;
 /// socket. Public because the wire is the whole subject and no drawn cell shows
 /// it, so the suite drives it as the pane does.
 pub mod post;
+/// Public because the suite drives it against a real second process, which no
+/// drawn cell shows.
+pub mod process;
 mod quote;
 mod render;
 mod signal;
@@ -2418,6 +2421,8 @@ impl Shell {
         let Some(registry) = self.registry.clone() else {
             return;
         };
+        // Asked on the posting thread, when it lists.
+        let registry = registry.reading(process::directories());
         let (root, note, tx) = (self.root.clone(), note.clone(), tx.clone());
         post::spawn(
             registry,
@@ -3612,10 +3617,11 @@ fn watch_others(worktree: &Worktree, wakes: &TreeWakes) -> vigia_core::Others {
             .is_some_and(|sessions| !sessions.is_empty())
     };
     let wakes = wakes.clone();
-    vigia_core::Others::start(
+    vigia_core::Others::start_reading(
         worktree.workdir(),
         worktree.common_dir(),
         state::state_root(cfg!(windows), |key| std::env::var(key).ok()),
+        process::directories(),
         session,
         move || {
             wakes.send(Wake::Others);

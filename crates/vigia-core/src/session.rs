@@ -18,10 +18,13 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{Error, Result};
+use crate::git::same_dir;
 use crate::notes::{Cursor, is_id, key, rename_into_place, temp_name};
+use crate::worktree::Worktree;
 
 /// The first line of every registration file. A file whose first line differs
 /// was written by a `vigia` this one does not know, and is skipped rather than
@@ -50,6 +53,40 @@ const WHERE_DIR: &str = "where";
 /// The first line of every file under [`WHERE_DIR`].
 const WHERE_LINE: &str = "vigia where 1";
 
+/// The extension of the file beside a session's place holding its process's
+/// directory. A session id has no dot, so it is never read as a place. Not a
+/// field of the place, which an older pane would then refuse to read.
+const PROCESS_EXT: &str = "process";
+
+/// The first line of every process directory file.
+const PROCESS_LINE: &str = "vigia process 1";
+
+/// Reads the directory of the process listening on a session's socket, or
+/// `None` where it cannot be told. Called wherever sessions are listed, so it
+/// must not wait.
+#[derive(Clone)]
+pub struct Directories(Arc<Reader>);
+
+type Reader = dyn Fn(&str) -> Option<PathBuf> + Send + Sync;
+
+impl Directories {
+    /// Directories as `read` gives them for a socket.
+    pub fn new(read: impl Fn(&str) -> Option<PathBuf> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(read))
+    }
+
+    /// The directory of the process listening on `socket`.
+    fn of(&self, socket: &str) -> Option<PathBuf> {
+        (self.0)(socket)
+    }
+}
+
+impl std::fmt::Debug for Directories {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Directories")
+    }
+}
+
 /// One agent session's inbox, as that session's own hook recorded it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Registration {
@@ -71,7 +108,10 @@ pub struct Registration {
 pub struct Registry {
     dir: PathBuf,
     key: String,
+    root: PathBuf,
     whereabouts: Whereabouts,
+    /// Asked where each session's process is, when given.
+    directories: Option<Directories>,
 }
 
 impl Registry {
@@ -90,8 +130,62 @@ impl Registry {
         Self {
             dir: root.join(SESSIONS_DIR).join(&key),
             key,
+            root: root.to_path_buf(),
             whereabouts: Whereabouts::open(root),
+            directories: None,
         }
+    }
+
+    /// This registry, listing each session where its process is now rather
+    /// than only where it was last placed.
+    #[must_use]
+    pub fn reading(mut self, directories: Directories) -> Self {
+        self.directories = Some(directories);
+        self
+    }
+
+    /// Where `session` is: the worktree its process moved to since it was
+    /// placed, else where it was placed. A place whose worktree is gone gives
+    /// way to the session's own directory.
+    #[must_use]
+    pub fn place_now(root: &Path, session: &str, directories: &Directories) -> Option<Place> {
+        let place = Whereabouts::open(root).get(session)?;
+        let registration = Self::of_place(root, &place).get(session);
+        Some(Self::moved(
+            root,
+            session,
+            place,
+            registration.as_ref(),
+            directories,
+        ))
+    }
+
+    /// [`Registry::place_now`] for a session already read from its files.
+    fn moved(
+        root: &Path,
+        session: &str,
+        place: Place,
+        registration: Option<&Registration>,
+        directories: &Directories,
+    ) -> Place {
+        let process = registration.and_then(|registration| directories.of(&registration.socket));
+        let from = Whereabouts::open(root)
+            .process(session)
+            .unwrap_or_else(|| PathBuf::from(&place.cwd));
+        now_at(process.as_deref(), &from, place)
+    }
+
+    /// The session registered with `socket`, the newest when several are.
+    #[must_use]
+    pub fn session_on(root: &Path, socket: &str) -> Option<String> {
+        let whereabouts = Whereabouts::open(root);
+        whereabouts
+            .sessions()
+            .into_iter()
+            .filter_map(|session| Self::of_session(root, &session)?.get(&session))
+            .filter(|registration| registration.socket == socket)
+            .max_by_key(|registration| registration.written)
+            .map(|registration| registration.session)
     }
 
     /// The registry of the worktree `whereabouts` last placed `session` in, if
@@ -179,6 +273,12 @@ impl Registry {
         write_into(&self.dir, &done, &text)
     }
 
+    /// The name `session` has, here or in the registry holding its file.
+    pub(crate) fn placed_title(&self, session: &str) -> Option<String> {
+        self.title(session)
+            .or_else(|| Self::of_session(&self.root, session)?.title(session))
+    }
+
     /// The name `session` has here, if it has one this version reads.
     #[must_use]
     pub fn title(&self, session: &str) -> Option<String> {
@@ -199,6 +299,9 @@ impl Registry {
     /// listed, so a registration left behind by a move never posts. One with no
     /// place recorded, as an older hook leaves it, is listed.
     ///
+    /// With [`Registry::reading`], a session is listed where its process is, by
+    /// [`Registry::place_now`], whichever registry holds its file.
+    ///
     /// A file that cannot be read as a registration is skipped rather than
     /// reported. Unlike a note, nothing here is the reader's words, so there is
     /// nothing to lose and nothing worth a line on the footer: a session killed
@@ -211,6 +314,45 @@ impl Registry {
     ///
     /// The directory exists and cannot be read.
     pub fn list(&self) -> Result<Vec<Registration>> {
+        match &self.directories {
+            Some(directories) => self.list_among(&Self::placed_now(&self.root, directories)),
+            None => Ok(sorted(self.held()?)),
+        }
+    }
+
+    /// Every placed session and where it is now, each asked once.
+    pub(crate) fn placed_now(root: &Path, directories: &Directories) -> Vec<(Place, Registration)> {
+        let whereabouts = Whereabouts::open(root);
+        whereabouts
+            .sessions()
+            .into_iter()
+            .filter_map(|session| {
+                let place = whereabouts.get(&session)?;
+                let registration = Self::of_place(root, &place).get(&session)?;
+                let place = Self::moved(root, &session, place, Some(&registration), directories);
+                Some((place, registration))
+            })
+            .collect()
+    }
+
+    /// [`Registry::list`] from sessions already placed, for a caller listing
+    /// several worktrees.
+    pub(crate) fn list_among(&self, placed: &[(Place, Registration)]) -> Result<Vec<Registration>> {
+        // A placed session is taken from its place alone, so it is listed once.
+        let mut found = self.held()?;
+        found.retain(|it| !placed.iter().any(|(_, other)| other.session == it.session));
+        found.extend(
+            placed
+                .iter()
+                .filter(|(place, _)| place.key == self.key)
+                .map(|(_, registration)| registration.clone()),
+        );
+        Ok(sorted(found))
+    }
+
+    /// The registrations in this registry's own folder whose session is not
+    /// placed elsewhere.
+    fn held(&self) -> Result<Vec<Registration>> {
         let mut found = Vec::new();
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
@@ -249,11 +391,6 @@ impl Registry {
                 found.push(registration);
             }
         }
-        found.sort_by(|a, b| {
-            a.written
-                .cmp(&b.written)
-                .then_with(|| a.session.cmp(&b.session))
-        });
         Ok(found)
     }
 
@@ -261,6 +398,36 @@ impl Registry {
         checked_id(&self.dir, session)?;
         Ok(self.dir.join(format!("{session}.{ext}")))
     }
+}
+
+/// `found`, oldest first.
+fn sorted(mut found: Vec<Registration>) -> Vec<Registration> {
+    found.sort_by(|a, b| {
+        a.written
+            .cmp(&b.written)
+            .then_with(|| a.session.cmp(&b.session))
+    });
+    found
+}
+
+/// Where a session placed at `place` is, with its process now in `process` and
+/// in `from` when it was placed. A place whose worktree is gone gives way to
+/// the process's directory, then to the one the session reported.
+fn now_at(process: Option<&Path>, from: &Path, place: Place) -> Place {
+    if place.stands() {
+        return process.map_or_else(|| place.clone(), |process| place.after(from, process));
+    }
+    let kin = Worktree::discover(from).ok();
+    let fallback = process
+        .into_iter()
+        .chain([Path::new(&place.cwd)])
+        .find_map(|dir| {
+            let here = Worktree::discover(dir).ok()?;
+            kin.as_ref()
+                .is_none_or(|kin| here.same_repository(kin))
+                .then(|| Place::new(here.workdir(), dir.to_str()?).ok())?
+        });
+    fallback.unwrap_or(place)
 }
 
 /// Where a session last said it works: one file per session, which a hook
@@ -282,6 +449,56 @@ pub struct Place {
     key: String,
 }
 
+impl Place {
+    /// The place of a session in the worktree rooted at `workdir`, reported from
+    /// `cwd`.
+    fn new(workdir: &Path, cwd: &str) -> Result<Self> {
+        let canonical =
+            fs::canonicalize(workdir).map_err(|source| Error::session(workdir, source))?;
+        if canonical.to_str().is_none() {
+            let why = io::Error::new(io::ErrorKind::InvalidData, "not UTF-8");
+            return Err(Error::session(&canonical, why));
+        }
+        Ok(Self {
+            key: key(&canonical)?,
+            workdir: canonical,
+            cwd: cwd.to_owned(),
+        })
+    }
+
+    /// This place once its session has gone from `from` to `now`: the worktree
+    /// `now` is in, or still this one where that is the worktree it came from
+    /// or one of another repository.
+    #[must_use]
+    pub fn after(&self, from: &Path, now: &Path) -> Self {
+        if from == now {
+            return self.clone();
+        }
+        let here = Worktree::discover(now).ok().filter(|here| {
+            Worktree::discover(&self.workdir).is_ok_and(|placed| placed.same_repository(here))
+        });
+        let (Some(here), Some(cwd)) = (here, now.to_str()) else {
+            return self.clone();
+        };
+        let stayed =
+            Worktree::discover(from).is_ok_and(|before| same_dir(before.workdir(), here.workdir()));
+        if stayed {
+            return Self {
+                cwd: cwd.to_owned(),
+                ..self.clone()
+            };
+        }
+        Self::new(here.workdir(), cwd).unwrap_or_else(|_| self.clone())
+    }
+
+    /// Whether the worktree is still there: git removes the folder, and one
+    /// left behind has no `.git`.
+    #[must_use]
+    pub fn stands(&self) -> bool {
+        self.workdir.join(".git").exists()
+    }
+}
+
 impl Whereabouts {
     /// The places under the state `root`. Creates nothing.
     #[must_use]
@@ -301,6 +518,55 @@ impl Whereabouts {
     #[must_use]
     pub fn file(&self, session: &str) -> Option<PathBuf> {
         is_id(session).then(|| self.dir.join(session))
+    }
+
+    /// Every session with a place, in no order.
+    fn sessions(&self) -> Vec<String> {
+        fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| is_id(name))
+            .collect()
+    }
+
+    /// The directory `session`'s process was in when it was placed, where it
+    /// could be read.
+    #[must_use]
+    pub fn process(&self, session: &str) -> Option<PathBuf> {
+        let bytes = fs::read(self.process_file(session)?).ok()?;
+        let mut cursor = Cursor::over(&bytes);
+        if cursor.line().ok()? != PROCESS_LINE {
+            return None;
+        }
+        let directory = cursor.block("directory").ok()?;
+        cursor.at_end().then(|| PathBuf::from(directory))
+    }
+
+    /// Record the directory `session`'s process is in, or forget it. Written
+    /// before [`Whereabouts::set`]: a process that moves later is told by the
+    /// difference.
+    ///
+    /// # Errors
+    ///
+    /// The session cannot name a file, or the file cannot be written, moved
+    /// into place or removed.
+    pub fn set_process(&self, session: &str, directory: Option<&Path>) -> Result<()> {
+        checked_id(&self.dir, session)?;
+        let Some(file) = self.process_file(session) else {
+            return Ok(());
+        };
+        let Some(directory) = directory.and_then(Path::to_str) else {
+            return remove_if_present(&file);
+        };
+        let mut text = String::new();
+        let _ = writeln!(text, "{PROCESS_LINE}");
+        block(&mut text, "directory", directory);
+        write_into(&self.dir, &file, &text)
+    }
+
+    fn process_file(&self, session: &str) -> Option<PathBuf> {
+        is_id(session).then(|| self.dir.join(format!("{session}.{PROCESS_EXT}")))
     }
 
     /// Where `session` was placed, or `None` when it never was, or the file is
@@ -333,17 +599,11 @@ impl Whereabouts {
     /// not UTF-8, or the file cannot be written and moved into place.
     pub fn set(&self, session: &str, workdir: &Path, cwd: &str) -> Result<()> {
         checked_id(&self.dir, session)?;
-        let key = key(workdir)?;
-        let canonical =
-            fs::canonicalize(workdir).map_err(|source| Error::session(workdir, source))?;
-        let Some(path) = canonical.to_str() else {
-            let why = io::Error::new(io::ErrorKind::InvalidData, "not UTF-8");
-            return Err(Error::session(&canonical, why));
-        };
+        let place = Place::new(workdir, cwd)?;
         let mut text = String::new();
         let _ = writeln!(text, "{WHERE_LINE}");
-        let _ = writeln!(text, "key: {key}");
-        block(&mut text, "workdir", path);
+        let _ = writeln!(text, "key: {}", place.key);
+        block(&mut text, "workdir", &place.workdir.to_string_lossy());
         block(&mut text, "cwd", cwd);
         write_into(&self.dir, &self.dir.join(session), &text)
     }
@@ -357,7 +617,9 @@ impl Whereabouts {
         if !is_id(session) {
             return Ok(());
         }
-        remove_if_present(&self.dir.join(session))
+        remove_if_present(&self.dir.join(session))?;
+        self.process_file(session)
+            .map_or(Ok(()), |file| remove_if_present(&file))
     }
 }
 

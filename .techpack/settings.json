@@ -1,0 +1,11 @@
+{
+  "hooks": {
+    "CwdChanged": [
+      {
+        "hooks": [
+          { "type": "command", "command": "bash ~/.claude/hooks/vigia/register.sh || exit 0" }
+        ]
+      }
+    ]
+  }
+}

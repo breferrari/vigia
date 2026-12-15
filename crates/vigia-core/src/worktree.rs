@@ -330,6 +330,12 @@ impl Worktree {
         &self.common_dir
     }
 
+    /// Whether `other` is a worktree of the same repository.
+    #[must_use]
+    pub fn same_repository(&self, other: &Self) -> bool {
+        crate::git::same_dir(&self.common_dir, &other.common_dir)
+    }
+
     fn repo(&self) -> Ref<'_, gix::Repository> {
         self.live.borrow()
     }
