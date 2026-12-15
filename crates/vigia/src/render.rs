@@ -7567,12 +7567,27 @@ mod tests {
     /// reads and the bar the painter draws cannot part.
     #[test]
     fn bars_decided_once() {
-        let source = include_str!("render.rs");
-        let code = source
-            .split("#[cfg(test)]")
-            .next()
-            .expect("the file has code");
-        let calls = code.matches("bar_for(").count();
+        fn calls_in(path: &std::path::Path) -> usize {
+            if path.is_dir() {
+                return std::fs::read_dir(path)
+                    .expect("a folder of modules")
+                    .map(|entry| calls_in(&entry.expect("an entry").path()))
+                    .sum();
+            }
+            if path.extension().is_none_or(|kind| kind != "rs") {
+                return 0;
+            }
+            let source = std::fs::read_to_string(path).expect("a module");
+            let code = source.split("#[cfg(test)]").next().expect("code");
+            code.matches("bar_for(").count()
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        // The folder is absent until a module moves into it.
+        let calls = [src.join("render.rs"), src.join("render")]
+            .iter()
+            .filter(|path| path.exists())
+            .map(|path| calls_in(path))
+            .sum::<usize>();
         assert_eq!(
             calls, 2,
             "`bar_for(` appears {calls} times outside the tests; a second caller \

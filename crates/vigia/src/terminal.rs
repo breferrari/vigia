@@ -1352,7 +1352,7 @@ mod tests {
     }
 
     /// Every source file the crate ships, for the scans below.
-    const SOURCES: [(&str, &str); 31] = [
+    const SOURCES: [(&str, &str); 32] = [
         ("lib.rs", include_str!("lib.rs")),
         ("main.rs", include_str!("main.rs")),
         ("app.rs", include_str!("app.rs")),
@@ -1371,6 +1371,7 @@ mod tests {
         ("motion.rs", include_str!("motion.rs")),
         ("notes.rs", include_str!("notes.rs")),
         ("pictures.rs", include_str!("pictures.rs")),
+        ("pictures/pdf.rs", include_str!("pictures/pdf.rs")),
         ("positions.rs", include_str!("positions.rs")),
         ("post.rs", include_str!("post.rs")),
         ("process.rs", include_str!("process.rs")),
@@ -1428,36 +1429,34 @@ mod tests {
         // The structural half of "the terminal is restored on every exit". What makes
         // that true is that every exit drops `Shell`, which owns the `Session`.
 
-        // The list above is checked against `lib.rs` rather than trusted, so a
-        // module added later cannot be quietly exempt from the scan.
-        let lib = SOURCES
-            .iter()
-            .find(|(name, _)| *name == "lib.rs")
-            .map(|(_, source)| *source)
-            .expect("lib.rs");
-        let declared: Vec<&str> = lib
-            .lines()
-            .map(str::trim)
-            // Visibility stripped first, or `pub mod foo;` slips past the check
-            // that keeps this list honest and the module is silently exempt from
-            // the scan below. That is the one way this gate rots quietly.
-            .map(|line| {
-                line.strip_prefix("pub(crate) ")
-                    .or_else(|| line.strip_prefix("pub "))
-                    .unwrap_or(line)
-            })
-            .filter_map(|line| line.strip_prefix("mod "))
-            .filter_map(|rest| rest.strip_suffix(';'))
-            .collect();
-        assert!(!declared.is_empty(), "no modules found in lib.rs");
-        for module in &declared {
-            assert!(
-                SOURCES
-                    .iter()
-                    .any(|(name, _)| name.strip_suffix(".rs") == Some(module)),
-                "`mod {module};` is not scanned; add it to SOURCES"
-            );
+        // The list above is checked against the modules each file declares rather
+        // than trusted, so a module added later cannot be quietly exempt from the
+        // scan.
+        let mut declared = 0;
+        for (name, source) in SOURCES {
+            let folder = match name {
+                "lib.rs" | "main.rs" => String::new(),
+                _ => format!("{}/", name.strip_suffix(".rs").expect("a .rs file")),
+            };
+            for module in source
+                .lines()
+                .map(str::trim)
+                // Any visibility counts, or `pub mod foo;` slips past the check that
+                // keeps this list honest and the module is silently exempt from the
+                // scan below. That is the one way this gate rots quietly.
+                .filter_map(|line| line.split_once("mod "))
+                .filter(|(seen, _)| seen.is_empty() || seen.starts_with("pub"))
+                .filter_map(|(_, rest)| rest.strip_suffix(';'))
+            {
+                declared += 1;
+                let file = format!("{folder}{module}.rs");
+                assert!(
+                    SOURCES.iter().any(|(name, _)| *name == file),
+                    "`mod {module};` in {name} is not scanned; add {file} to SOURCES"
+                );
+            }
         }
+        assert!(declared > 0, "no modules found");
 
         for (name, source) in SOURCES {
             // Only what ships.
