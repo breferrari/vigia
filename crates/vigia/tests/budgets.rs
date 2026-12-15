@@ -505,9 +505,10 @@ fn frame_budget_on(
             Some(rung),
         )),
         Overlay::Menu => Some((vigia::Action::ToggleMenu, vigia::MENU_SPLICE.trim(), None)),
+        // The caret opens on now, whose show line names it.
         Overlay::Positions => Some((
             vigia::Action::TogglePositions,
-            vigia_core::Reading::default().word(),
+            "current",
             None,
         )),
     };
