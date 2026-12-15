@@ -3711,6 +3711,9 @@ const HISTORY_SUBJECT: [usize; 2] = [50, 20];
 /// The narrowest menu drawn at all.
 const HISTORY_FLOOR: u16 = 30;
 
+/// How far an open commit's files sit in from its subject.
+const HISTORY_FILE_INDENT: u16 = 2;
+
 /// The files column's width, which is its label's.
 const HISTORY_FILES: usize = 5;
 
@@ -3819,7 +3822,7 @@ fn show_facts(list: &Positions) -> Option<positions::Facts> {
 }
 
 /// The columns for `list` in a box `width` wide.
-fn history_columns(list: &Positions, width: u16) -> HistoryColumns {
+fn history_columns(list: &Positions, width: u16, shown: std::ops::Range<usize>) -> HistoryColumns {
     let tight = width < HISTORY_TIGHT;
     let form = usize::from(tight);
     let gap = HISTORY_GAP[form];
@@ -3828,7 +3831,7 @@ fn history_columns(list: &Positions, width: u16) -> HistoryColumns {
     let commit = first + at(HISTORY_WHEN + gap);
     let subject = commit + at(POSITIONS_ID + gap);
     let end = width.saturating_sub(2);
-    let changes_width = changes_width(list);
+    let changes_width = changes_width(list, shown);
     let floor = usize::from(subject) + longest_subject(list).min(HISTORY_SUBJECT[1]);
     let with_changes = floor + gap + changes_width <= usize::from(end);
     let with_files =
@@ -3849,14 +3852,30 @@ fn history_columns(list: &Positions, width: u16) -> HistoryColumns {
 }
 
 /// The changes column's width: its label, or the widest pair a row draws.
-fn changes_width(list: &Positions) -> usize {
+fn changes_width(list: &Positions, shown: std::ops::Range<usize>) -> usize {
+    let places = &list.places;
+    // Only the lines in the window: a count scrolled past or gone from the list
+    // would cut the subjects drawn.
+    let counts = shown.filter_map(|line| match places.line(line) {
+        positions::Line::Row(at) => match places.row_at(at)? {
+            positions::Row::Commit(nth) => {
+                let facts = places.counted_of(nth)?.facts;
+                Some((facts.added, facts.removed))
+            }
+            positions::Row::Current | positions::Row::Point => None,
+        },
+        positions::Line::File(nth, file) => places.counted_of(nth)?.rows.get(file)?.churn,
+        positions::Line::Blank | positions::Line::More(_) => None,
+    });
     [
-        list.places.current,
-        list.places.point.as_ref().and_then(|point| point.1),
+        places.current,
+        places.point.as_ref().and_then(|point| point.1),
     ]
     .into_iter()
     .flatten()
-    .map(|facts| width_of(&total_cells(facts.added, facts.removed).concat()))
+    .map(|facts| (facts.added, facts.removed))
+    .chain(counts)
+    .map(|(added, removed)| width_of(&total_cells(added, removed).concat()))
     .chain([width_of(HISTORY_LABELS[4])])
     .max()
     .unwrap_or(0)
@@ -3874,7 +3893,7 @@ fn longest_subject(list: &Positions) -> usize {
 
 /// The width the menu would take with room to spare: every subject whole up to
 /// the cap, then the counts.
-fn history_wanted(list: &Positions) -> usize {
+fn history_wanted(list: &Positions, shown: std::ops::Range<usize>) -> usize {
     let [_, _, first] = HISTORY_INSETS[0];
     let gap = HISTORY_GAP[0];
     let longest = longest_subject(list).min(HISTORY_SUBJECT[0]);
@@ -3887,7 +3906,7 @@ fn history_wanted(list: &Positions) -> usize {
         + gap
         + HISTORY_FILES
         + gap
-        + changes_width(list)
+        + changes_width(list, shown)
         + 2
 }
 
@@ -3916,16 +3935,16 @@ fn positions_plan(
         .map(|token| token.left - 1)
         .filter(|hang| right.saturating_sub(*hang) >= HISTORY_TIGHT);
     let reach = notch.map_or(0, |token| token.left + token.width + 2 - left);
-    let wanted = u16::try_from(history_wanted(list)).unwrap_or(u16::MAX);
+    let fit = usize::from(body - HISTORY_FRAME);
+    let rows = list.places.lines().min(fit);
+    let top = list.places.window(list.caret, rows);
+    let wanted = u16::try_from(history_wanted(list, top..top + rows)).unwrap_or(u16::MAX);
     let (left, width) = match hung {
         Some(hang) => (hang, right - hang),
         None => (left, wanted.max(reach).max(HISTORY_FLOOR).min(room)),
     };
     let notch = notch.filter(|token| token.left + token.width + 1 < left + width);
-    let columns = history_columns(list, width);
-    let fit = usize::from(body - HISTORY_FRAME);
-    let rows = list.places.lines().min(fit);
-    let top = list.places.window(list.caret, rows);
+    let columns = history_columns(list, width, top..top + rows);
     let height = HISTORY_FRAME + u16::try_from(rows).unwrap_or(0);
     let area = Rect {
         x: left,
@@ -5220,20 +5239,31 @@ impl Painter<'_> {
                 self.put(x + offset, area.y + 1, label, room(x + offset), frame);
             }
         }
+        // The row a line belongs to: its own, or for a file line the commit's.
+        let owner = |line: usize| match list.places.line(line) {
+            positions::Line::Row(at) => Some(at),
+            positions::Line::File(nth, _) | positions::Line::More(nth) => Some(nth + 1),
+            positions::Line::Blank => None,
+        };
         for (line, y) in (plan.top..plan.top + plan.rows).zip(area.y + 3..) {
-            match list.places.row_of_line(line) {
-                Some(at) => self.history_row(plan, list, at, y, now),
-                None => {
+            match list.places.line(line) {
+                positions::Line::Row(at) => self.history_row(plan, list, at, y, now),
+                positions::Line::Blank => {
                     // A blank line carries the rail, lit where both its rows are.
-                    let lit = list
-                        .places
-                        .row_of_line(line - 1)
+                    let lit = line
+                        .checked_sub(1)
+                        .and_then(owner)
                         .is_some_and(|at| list.lit(at))
-                        && list
-                            .places
-                            .row_of_line(line + 1)
-                            .is_some_and(|at| list.lit(at));
+                        && owner(line + 1).is_some_and(|at| list.lit(at));
                     self.history_rail(x, y, columns.tight, lit, false);
+                }
+                positions::Line::File(nth, file) => {
+                    self.history_rail(x, y, columns.tight, list.lit(nth + 1), false);
+                    self.history_file(plan, list, nth, file, y);
+                }
+                positions::Line::More(nth) => {
+                    self.history_rail(x, y, columns.tight, list.lit(nth + 1), false);
+                    self.history_more(plan, list, nth, y);
                 }
             }
         }
@@ -5398,9 +5428,67 @@ impl Painter<'_> {
                 self.put(x + columns.when, y, &age, width_of(&age), dim);
                 self.put(x + columns.commit, y, &commit.named, POSITIONS_ID, dim);
                 self.put_marked(subject_at, y, &commit.subject, subject_room, ink);
+                if let Some(counted) = list.places.counted_of(nth) {
+                    self.history_facts(columns, x, y, counted.facts);
+                }
             }
             None => {}
         }
+    }
+
+    /// Where an open commit's file lines start, and how far they may run.
+    fn history_file_room(plan: &PositionsPlan) -> (u16, usize) {
+        let columns = plan.columns;
+        let x = plan.area.x;
+        let stop = columns
+            .files
+            .or(columns.changes)
+            .map_or(x + columns.end, |from| x + from)
+            .saturating_sub(u16::try_from(HISTORY_GAP[usize::from(columns.tight)]).unwrap_or(0));
+        let from = x + columns.subject + HISTORY_FILE_INDENT;
+        (from, usize::from(stop.saturating_sub(from)))
+    }
+
+    /// One file an open commit changed, under its subject, with its own changes
+    /// where the changes column is drawn.
+    fn history_file(
+        &mut self,
+        plan: &PositionsPlan,
+        list: &Positions,
+        nth: usize,
+        file: usize,
+        y: u16,
+    ) {
+        let Some(row) = list
+            .places
+            .counted_of(nth)
+            .and_then(|counted| counted.rows.get(file))
+        else {
+            return;
+        };
+        let (from, room) = Self::history_file_room(plan);
+        self.put_marked(from, y, &row.path, room, self.theme.chrome_dim);
+        if plan.columns.changes.is_some()
+            && let Some((added, removed)) = row.churn
+        {
+            let [plus, _, minus] = total_cells(added, removed);
+            self.menu_pair(
+                (&plus, self.theme.added),
+                (&minus, self.theme.removed),
+                y,
+                plan.area.x + plan.columns.end,
+            );
+        }
+    }
+
+    /// The open commit's files past those drawn.
+    fn history_more(&mut self, plan: &PositionsPlan, list: &Positions, nth: usize, y: u16) {
+        let Some(counted) = list.places.counted_of(nth) else {
+            return;
+        };
+        let (from, room) = Self::history_file_room(plan);
+        let more = format!("+{} more", counted.more);
+        self.put(from, y, &more, room, self.theme.chrome_dim);
     }
 
     /// A row's files count and changes, under their columns where drawn.
