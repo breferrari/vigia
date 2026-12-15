@@ -3686,9 +3686,6 @@ const HISTORY_POINT: &str = "where this branch began";
 /// The mark on a commit made since the list last closed.
 const HISTORY_NEW: &str = "new";
 
-/// The least subject room that still takes [`HISTORY_NEW`] beside the subject.
-const HISTORY_NEW_ROOM: usize = 10;
-
 /// How far the branch point's ref has moved past it, or `None` at zero.
 fn ahead_clause(named: &str, ahead: u32) -> Option<String> {
     match ahead {
@@ -5456,12 +5453,13 @@ impl Painter<'_> {
                 self.put(x + columns.when, y, &age, width_of(&age), dim);
                 self.put(x + columns.commit, y, &commit.named, POSITIONS_ID, dim);
                 let gap = HISTORY_GAP[usize::from(columns.tight)];
-                let marked = list.places.is_new(nth) && subject_room >= HISTORY_NEW_ROOM;
-                let room = if marked {
+                // The subject column is never narrower than `not committed
+                // yet`, so `new` always fits beside some of the subject.
+                let room = if list.places.is_new(nth) {
                     let word = width_of(HISTORY_NEW);
-                    let at = stop - u16::try_from(word).unwrap_or(0);
+                    let at = stop.saturating_sub(u16::try_from(word).unwrap_or(0));
                     self.put(at, y, HISTORY_NEW, word, self.theme.path_live);
-                    subject_room - word - gap
+                    subject_room.saturating_sub(word + gap)
                 } else {
                     subject_room
                 };
