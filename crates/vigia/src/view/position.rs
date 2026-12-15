@@ -1,7 +1,8 @@
 //! A place in the diff, and turning it into a row and back.
 
+use super::FileEntry;
 use super::blocks::Room;
-use super::{BoxPin, FileEntry, Pin};
+use super::notes::{BoxPin, Pin};
 
 /// Where the top of the viewport sits.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
