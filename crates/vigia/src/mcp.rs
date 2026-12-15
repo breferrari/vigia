@@ -11,7 +11,7 @@ use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, Weak, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -1478,7 +1478,11 @@ fn follow(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf
     };
     let registry = Registry::of_place(&root, &placed);
     if placed.cwd == cwd && placed.stands() {
-        restore(&registry, hook, env);
+        if restore(&registry, hook, env) {
+            // The sweep took the server's record too. The server watches this
+            // file, and writes its record again when the file is written.
+            let _ = places.set(session, &placed.workdir, cwd);
+        }
         retitle(&registry, session, title);
         // None is recorded by an older hook, or where the read failed.
         if places.process(session).is_none()
@@ -1525,13 +1529,10 @@ fn enroll(hook: &Value, env: &impl Fn(&str) -> Option<String>, root: &Path) -> O
 /// Write a placed session's registration again when its file is gone, as after
 /// a sweep took a live session for a dead one, from the socket variables the
 /// prompt hook sees (observed, not documented). A failed write retries on the
-/// next prompt.
-fn restore(registry: &Registry, hook: &Value, env: &impl Fn(&str) -> Option<String>) {
-    if let Some(Hooked::Put(registration)) = hooked(hook, env)
-        && registry.get(&registration.session).is_none()
-    {
-        let _ = registry.put(&registration);
-    }
+/// next prompt. Returns whether it wrote the registration.
+fn restore(registry: &Registry, hook: &Value, env: &impl Fn(&str) -> Option<String>) -> bool {
+    matches!(hooked(hook, env), Some(Hooked::Put(registration))
+        if registry.get(&registration.session).is_none() && registry.put(&registration).is_ok())
 }
 
 /// Bring a registered session's title up to what its prompt says. No hook runs
@@ -1781,7 +1782,7 @@ pub fn serve() -> ExitCode {
     if let Some(why) = server.refusal() {
         eprintln!("vigia mcp: {why}");
     }
-    let offered = server.offer();
+    let offered = server.offer().map(Arc::new);
     let out = Arc::new(Mutex::new(io::stdout()));
     let mut armed = Armed::NotYet;
     // The watch on the session's place, so a move is announced and a client that
@@ -1836,9 +1837,19 @@ pub fn serve() -> ExitCode {
             *armed != file || (file.is_some() && (unarmed(watch) || unarmed(bell)))
         });
         if server.initialised() && stale {
-            let watch = file
-                .as_deref()
-                .and_then(|file| vigia_core::watch_file(file, announcer(&out)).ok().flatten());
+            let watch = file.as_deref().and_then(|file| {
+                let announce = announcer(&out);
+                // Weak, so the record goes with this server and not with
+                // its watch.
+                let offered = offered.as_ref().map(Arc::downgrade);
+                let placed = move || {
+                    if let Some(offered) = offered.as_ref().and_then(Weak::upgrade) {
+                        offered.keep();
+                    }
+                    announce();
+                };
+                vigia_core::watch_file(file, placed).ok().flatten()
+            });
             let bell = server.bell().and_then(|bell| {
                 vigia_core::watch_file(&bell, announcer(&out))
                     .ok()

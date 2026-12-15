@@ -206,6 +206,45 @@ pub fn own_sessions(
     labelled(mine, short)
 }
 
+/// The agents working outside the pane's own worktree, as the notes list offers
+/// them: each by its title or short id, with its folder, the one prompted last
+/// first and those that cannot be picked at the end.
+#[must_use]
+pub fn agents_away(mut away: Vec<vigia_core::Away>) -> Vec<crate::outbox::Agent> {
+    away.sort_by_key(|it| (!it.answers, std::cmp::Reverse(it.agent.active)));
+    let agents: Vec<Agent> = away.iter().map(|it| it.agent.clone()).collect();
+    let ids: Vec<&str> = agents
+        .iter()
+        .filter(|agent| agent.title.is_none())
+        .map(|agent| agent.id.as_str())
+        .collect();
+    let named = labelled(agents.clone(), short_len(&ids));
+    let last = |path: &Path| {
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        name.to_string_lossy().into_owned()
+    };
+    away.iter()
+        .map(|it| {
+            let folder = last(&it.workdir);
+            // Two checkouts of one name are told apart by what holds them.
+            let shared = away
+                .iter()
+                .any(|other| other.workdir != it.workdir && last(&other.workdir) == folder);
+            let folder = match it.workdir.parent().filter(|_| shared) {
+                Some(parent) => format!("{}/{folder}", last(parent)),
+                None => folder,
+            };
+            let name = named.iter().find(|named| named.id == it.agent.id);
+            crate::outbox::Agent {
+                id: it.agent.id.clone(),
+                name: name.map_or_else(String::new, |named| named.label.clone()),
+                elsewhere: Some(folder),
+                outdated: !it.answers,
+            }
+        })
+        .collect()
+}
+
 /// `listed`, oldest first, each named by its title or its short id.
 fn labelled(mut listed: Vec<Agent>, short: usize) -> Vec<crate::notes::Recipient> {
     listed.sort_by(|a, b| a.written.cmp(&b.written).then_with(|| a.id.cmp(&b.id)));
@@ -279,6 +318,50 @@ mod tests {
             written: std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(at),
             active: std::time::SystemTime::UNIX_EPOCH,
         }
+    }
+
+    #[test]
+    fn away_named() {
+        let away = |id: &str, title, tree: &str, answers| vigia_core::Away {
+            agent: session(id, title, 1),
+            workdir: tree.into(),
+            answers,
+        };
+        let agents = agents_away(vec![
+            away("aaaa", Some("fix the login"), "/w/one/api", true),
+            away("bbbb", None, "/w/two/api", true),
+            away("cccc", None, "/w/web", false),
+            vigia_core::Away {
+                agent: Agent {
+                    active: std::time::UNIX_EPOCH + std::time::Duration::from_secs(9),
+                    ..session("dddd", None, 1)
+                },
+                workdir: "/w/last".into(),
+                answers: true,
+            },
+            vigia_core::Away {
+                agent: Agent {
+                    active: std::time::UNIX_EPOCH + std::time::Duration::from_secs(99),
+                    ..session("eeee", None, 1)
+                },
+                workdir: "/w/old".into(),
+                answers: false,
+            },
+        ]);
+        let shown: Vec<_> = agents
+            .iter()
+            .map(|it| (it.name.as_str(), it.elsewhere.as_deref(), it.outdated))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("session dddd", Some("last"), false),
+                ("fix the login", Some("one/api"), false),
+                ("session bbbb", Some("two/api"), false),
+                ("session eeee", Some("old"), true),
+                ("session cccc", Some("web"), true),
+            ]
+        );
     }
 
     #[test]

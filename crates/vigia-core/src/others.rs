@@ -14,7 +14,7 @@ use notify::Watcher as _;
 
 use crate::git::{self, excludes_of};
 use crate::pulse::{PULSE_CELLS, PULSE_STEP, Pulse, ROW_CELLS};
-use crate::session::{Directories, Place, Registration, Registry, Whereabouts};
+use crate::session::{Directories, Place, Registration, Registry, Servers, Whereabouts};
 use crate::watch::{IndexWatch, roots_of, within};
 use crate::worktree::Worktree;
 
@@ -170,6 +170,20 @@ pub struct Agent {
     pub active: SystemTime,
 }
 
+/// A running agent session that works in no worktree of the pane's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Away {
+    /// The session.
+    pub agent: Agent,
+    /// The worktree it works in.
+    pub workdir: PathBuf,
+    /// Whether its notes server can answer a note sent from here.
+    pub answers: bool,
+}
+
+/// Says whether a session listens on a socket.
+type Live = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// The repository's other worktrees and the pulse of what is written in them.
 pub struct Others {
     shared: Arc<Mutex<Shared>>,
@@ -280,6 +294,10 @@ struct Shared {
     agents: HashMap<PathBuf, Vec<Agent>>,
     /// How many times the sessions have been read.
     agent_reads: u64,
+    /// The running sessions outside the pane's own worktree, as last read.
+    away: Vec<Away>,
+    /// What [`Others::offer_away`] was given.
+    live: Option<Live>,
     /// Each other worktree's tally by canonical tree, as counted while the rows
     /// were last shown.
     tallies: HashMap<PathBuf, Tally>,
@@ -357,6 +375,8 @@ impl Others {
             registry: None,
             agents: HashMap::new(),
             agent_reads: 0,
+            away: Vec::new(),
+            live: None,
             tallies: HashMap::new(),
             tally_reads: 0,
             stale: HashMap::new(),
@@ -588,6 +608,21 @@ impl Others {
             .get(key)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// Read the sessions outside the pane's own worktree too, anywhere on the
+    /// machine, while sessions are wanted. `live` says whether one listens on a
+    /// socket, and is called from the watching thread.
+    pub fn offer_away(&self, live: impl Fn(&str) -> bool + Send + Sync + 'static) {
+        lock(&self.shared).live = Some(Arc::new(live));
+        let _ = self.requests.send(Asked::Agents);
+    }
+
+    /// The running sessions [`Others::offer_away`] asked for, as last read,
+    /// oldest first.
+    #[must_use]
+    pub fn away(&self) -> Vec<Away> {
+        lock(&self.shared).away.clone()
     }
 
     /// How many times the sessions have been read, so a reader can tell new
@@ -1430,7 +1465,7 @@ fn read_agents(
     asked: bool,
     wake: &(dyn Fn() + Send + Sync),
 ) {
-    let (reading, left, trees) = {
+    let (reading, wanted, left, trees) = {
         let shared = lock(shared);
         let trees: Vec<(PathBuf, PathBuf)> =
             std::iter::once((canonical(workdir), workdir.to_path_buf()))
@@ -1442,7 +1477,8 @@ fn read_agents(
                         .map(|other| (other.key.clone(), other.workdir.clone())),
                 )
                 .collect();
-        (shared.showing || shared.sessions, shared.left, trees)
+        let reading = shared.showing || shared.sessions;
+        (reading, shared.sessions, shared.left, trees)
     };
     let registries: Vec<(PathBuf, Registry)> = match state.filter(|_| reading) {
         Some(root) => trees
@@ -1486,10 +1522,20 @@ fn read_agents(
         .iter()
         .map(|(key, registry)| (key.clone(), agents_of(registry, &placed)))
         .collect();
+    let live = lock(shared).live.clone().filter(|_| wanted);
+    // Asked with no lock held: a frame takes it.
+    let away = live
+        .zip(state)
+        .zip(registries.first())
+        .map(|((live, root), (_, own))| away_of(root, own, &placed, &live));
     let mut shared = lock(shared);
     // A box waits for the read it asked for, changed or not.
-    let changed = asked || shared.agents != agents;
+    let changed =
+        asked || shared.agents != agents || away.as_ref().is_some_and(|it| *it != shared.away);
     shared.agents = agents;
+    if let Some(away) = away {
+        shared.away = away;
+    }
     shared.agent_reads += 1;
     drop(shared);
     if changed {
@@ -1575,13 +1621,54 @@ fn agents_of(registry: &Registry, placed: &[(Place, Registration)]) -> Vec<Agent
         .list_among(placed)
         .unwrap_or_default()
         .into_iter()
-        .map(|registration| Agent {
-            title: registry.placed_title(&registration.session),
-            active: registry
-                .placed_prompt(&registration.session)
-                .unwrap_or(registration.written),
-            id: registration.session,
-            written: registration.written,
+        .map(|registration| agent_of(registry, registration))
+        .collect()
+}
+
+fn agent_of(registry: &Registry, registration: Registration) -> Agent {
+    Agent {
+        title: registry.placed_title(&registration.session),
+        active: registry
+            .placed_prompt(&registration.session)
+            .unwrap_or(registration.written),
+        id: registration.session,
+        written: registration.written,
+    }
+}
+
+/// The sessions `placed` outside the worktree of `own` that are `live`, oldest
+/// first. One socket is one session: a `/clear` leaves its old id registered
+/// beside the new one, and the last to register has it.
+fn away_of(
+    root: &Path,
+    own: &Registry,
+    placed: &[(Place, Registration)],
+    live: &Live,
+) -> Vec<Away> {
+    let here = own.list_among(placed).unwrap_or_default();
+    let servers = Servers::open(root);
+    let mut found: Vec<&(Place, Registration)> = placed
+        .iter()
+        .filter(|(place, one)| {
+            let later = |other: &Registration| {
+                other.socket == one.socket
+                    && (other.written, &other.session) > (one.written, &one.session)
+            };
+            place.workdir.is_dir()
+                && !here
+                    .iter()
+                    .any(|own| own.session == one.session || later(own))
+                && !placed.iter().any(|(_, other)| later(other))
+        })
+        .collect();
+    found.sort_by(|(_, a), (_, b)| (a.written, &a.session).cmp(&(b.written, &b.session)));
+    found
+        .into_iter()
+        .filter(|(_, one)| live(&one.socket))
+        .map(|(place, one)| Away {
+            agent: agent_of(own, one.clone()),
+            workdir: place.workdir.clone(),
+            answers: servers.answers(&one.socket),
         })
         .collect()
 }

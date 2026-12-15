@@ -744,3 +744,62 @@ fn failed_move_not_sent() {
     );
     quit(&mut child, &mut keys);
 }
+
+#[test]
+fn box_agent_elsewhere() {
+    // A note with an agent in another repository: an edit goes to that agent,
+    // not to the one here, until it has ended.
+    let scratch = fixture("box-far");
+    let far = Scratch::new("box-far-repo");
+    far.write("a.txt", "far\n");
+    far.commit_all("first");
+    let home = TempDir::new("box-far-home");
+    let state = home.path().join("state/vigia");
+    let store = Store::open(&state, scratch.root()).expect("store");
+    let here = Agent::new(&state, scratch.root(), "fa");
+    let there = Agent::new(&state, far.root(), "fb");
+    let place = far.root().to_str().expect("UTF-8");
+    vigia_core::Whereabouts::open(&state)
+        .set("fb", far.root(), place)
+        .expect("place");
+    let mut note = support::note("n1", 1, "alpha_edit", "alpha_note_body");
+    note.path = "a.txt".to_owned();
+    store.hold(&note).expect("hold");
+    let agent = vigia_core::Holder {
+        session: "fb".to_owned(),
+        name: "session fb".to_owned(),
+    };
+    store.send("n1", Some(&agent)).expect("send");
+
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    let row = on_screen(&seen, "alpha_edit");
+    let click = format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m");
+    let edit = |keys: &mut File, typed: &[u8]| {
+        keys.write_all(click.as_bytes()).expect("click");
+        on_screen(&seen, "Enter sends");
+        std::thread::sleep(Duration::from_millis(1500));
+        keys.write_all(typed).expect("edit");
+    };
+    edit(&mut keys, b"_again\r");
+    wait_for("the edit did not reach the agent elsewhere", || {
+        there.messages().len() == 1
+    });
+    let said = &there.messages()[0];
+    assert!(said.contains("alpha_note_body_again"), "{said}");
+    let root = std::fs::canonicalize(scratch.root()).expect("canonical");
+    assert!(said.contains(root.to_str().expect("UTF-8")), "{said}");
+    assert_eq!(store.list().expect("list").holders["n1"].session, "fb");
+
+    Registry::open(&state, far.root())
+        .expect("registry")
+        .remove("fb")
+        .expect("end");
+    edit(&mut keys, b"_more\r");
+    on_screen(&seen, "ended; note not sent");
+    assert_eq!(there.messages().len(), 1);
+    assert_eq!(here.messages(), [""; 0], "sent to the agent here");
+    // The refused note is still in the box.
+    keys.write_all(b"\x1b").expect("close");
+    std::thread::sleep(Duration::from_millis(500));
+    quit(&mut child, &mut keys);
+}

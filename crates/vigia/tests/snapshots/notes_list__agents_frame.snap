@@ -13,8 +13,8 @@ expression: "pane.paint().join(\"\\n\")"
    1 - o│   about c9           │                                            ││ │
    2 - o│   about c2           │   Elsewhere                                ││ │
    3 - o│                      │   agent-3          other-tree              ││ │
-   4 - o│   Show notes in the c└ ↑↓ move · Space pick · Esc back ───────────┘│ │
-   5 - o│   Send each note as I write it                                 on  │ │
+   4 - o│   Show notes in the c│   agent-4          needs a new session     ││ │
+   5 - o│   Send each note as I└ ↑↓ move · Space pick · Esc back ───────────┘│ │
    6 - o└ ↑↓ move · Space send · Tab changes who · Esc close ────────────────┘ │
    7 - old 7                                                                   │
    8 - old 8                                                                   │

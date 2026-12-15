@@ -3793,6 +3793,20 @@ fn swept_server_returns() {
     assert!(!servers.answers("inbox.sock"), "a swept session's");
     client.request(2, "ping", json!({}));
     assert!(servers.answers("inbox.sock"));
+
+    // The next prompt brings it back too, with nothing asked of the server.
+    registry.put(&gone).expect("put");
+    registry.prune(&gone).expect("prune");
+    assert!(!servers.answers("inbox.sock"), "swept again");
+    // With the socket variables, which the prompt hook has as observed.
+    let prompt = Moves::payload("UserPromptSubmit", "s1", moves.main.root(), None);
+    let _ = pending_with(&prompt, moves.env());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !servers.answers("inbox.sock") && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(servers.answers("inbox.sock"), "a prompt left it unrecorded");
+    assert!(registry.get("s1").is_some(), "not registered again");
     let (status, stderr, _) = client.finish();
     assert!(status.success(), "{status}: {stderr}");
     assert!(!servers.answers("inbox.sock"), "it ended");

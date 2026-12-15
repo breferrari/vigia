@@ -421,7 +421,9 @@ impl NotesList {
     }
 
     fn pick(&mut self, outbox: &mut Outbox) -> Routed {
-        let Some(to) = self.picking.take() else {
+        let refused =
+            |to: &To| choice_of(to, outbox.agents()).is_some_and(|choice| outbox.refuses(choice));
+        let Some(to) = self.picking.take_if(|to| !refused(to)) else {
             return Routed::Taken;
         };
         let gone = choice_of(&to, outbox.agents()).is_none();

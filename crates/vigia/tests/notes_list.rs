@@ -75,11 +75,16 @@ fn agents() -> Vec<Agent> {
         id: id.to_owned(),
         name: format!("agent-{id}"),
         elsewhere: elsewhere.map(str::to_owned),
+        outdated: false,
     };
     vec![
         agent("1", None),
         agent("2", None),
         agent("3", Some("other-tree")),
+        Agent {
+            outdated: true,
+            ..agent("4", Some("api"))
+        },
     ]
 }
 
@@ -534,6 +539,25 @@ fn elsewhere_clicked() {
     assert_eq!(*pane.app.outbox().to(), To::Auto, "the heading was picked");
     let (x, y) = pane.find("agent-3");
     assert_eq!(pane.click(x, y), asked(Wish::Chose));
+    assert_eq!(*pane.app.outbox().to(), To::Named("3".into()));
+}
+
+/// An agent whose server is an older one is shown and cannot be picked.
+#[test]
+fn outdated_not_picked() {
+    pane!(pane, "notes-list-outdated");
+    pane.key(KeyCode::Tab);
+    let (x, y) = pane.find("agent-4");
+    assert_eq!(pane.click(x, y), Routed::Taken);
+    for key in [KeyCode::Char(' '), KeyCode::Enter] {
+        assert_eq!(pane.key(key), Routed::Taken);
+    }
+    assert_eq!(*pane.app.outbox().to(), To::Auto);
+    let drawn = pane.paint().join("\n");
+    assert!(drawn.contains("needs a new session"), "{drawn}");
+    assert!(!drawn.contains("Space pick"), "{drawn}");
+    pane.key(KeyCode::Up);
+    assert_eq!(pane.key(KeyCode::Char(' ')), asked(Wish::Chose));
     assert_eq!(*pane.app.outbox().to(), To::Named("3".into()));
 }
 

@@ -43,6 +43,9 @@ pub struct Agent {
     pub name: String,
     /// The folder it works in, for one outside this worktree.
     pub elsewhere: Option<String>,
+    /// It works elsewhere with a notes server that cannot answer from there, so
+    /// it cannot be picked.
+    pub outdated: bool,
 }
 
 /// Who the next send goes to.
@@ -138,6 +141,12 @@ impl Reads {
         }
         self.taken = Some(reads);
         true
+    }
+
+    /// Whether a read landed since one was asked for.
+    #[must_use]
+    pub const fn landed(&self) -> bool {
+        self.taken.is_some()
     }
 
     /// Hand the last read over again, once the one asked for has landed.
@@ -280,6 +289,14 @@ impl Outbox {
             .iter()
             .filter(|entry| entry.post == Post::Held)
             .count()
+    }
+
+    /// Whether the agent list's row `choice` is an agent that cannot be sent a
+    /// note yet. Row 0 is Auto.
+    #[must_use]
+    pub fn refuses(&self, choice: usize) -> bool {
+        let agent = choice.checked_sub(1).and_then(|at| self.agents().get(at));
+        agent.is_some_and(|agent| agent.outdated)
     }
 
     /// The agents to offer: this worktree's, then the others.
@@ -437,6 +454,7 @@ mod tests {
             id: id.to_owned(),
             name: id.to_owned(),
             elsewhere: elsewhere.map(str::to_owned),
+            outdated: false,
         }
     }
 
@@ -522,6 +540,8 @@ mod tests {
         );
         outbox.set_agents(Vec::new());
         assert_eq!(outbox.recipient(), Ok(None));
+        outbox.set_agents(vec![agent("far", Some("web"))]);
+        assert_eq!(outbox.recipient(), Ok(None), "Auto took one elsewhere");
         outbox.show(true);
         assert!(
             outbox.recipient().is_err(),
