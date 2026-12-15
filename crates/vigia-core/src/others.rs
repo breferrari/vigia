@@ -14,7 +14,7 @@ use notify::Watcher as _;
 
 use crate::git::{self, excludes_of};
 use crate::pulse::{PULSE_CELLS, PULSE_STEP, Pulse, ROW_CELLS};
-use crate::session::{Registry, Whereabouts};
+use crate::session::{Directories, Place, Registration, Registry, Whereabouts};
 use crate::watch::{IndexWatch, roots_of, within};
 use crate::worktree::Worktree;
 
@@ -316,6 +316,21 @@ impl Others {
         session: impl Fn(&Path) -> bool + Send + 'static,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
+        let nowhere = Directories::new(|_| None);
+        Self::start_reading(workdir, common_dir, state, nowhere, session, wake)
+    }
+
+    /// [`Others::start`], with each session shown where its process is by
+    /// `directories`, read on the arming thread with the sessions.
+    #[must_use]
+    pub fn start_reading(
+        workdir: &Path,
+        common_dir: &Path,
+        state: Option<PathBuf>,
+        directories: Directories,
+        session: impl Fn(&Path) -> bool + Send + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let beside = Arc::new(Mutex::new(Vec::new()));
         let touched = Arc::new(Touched::default());
@@ -451,7 +466,14 @@ impl Others {
                         }
                     };
                     if agents || armed {
-                        read_agents(&workdir, state.as_deref(), &shared, &requests, &*wake);
+                        read_agents(
+                            &workdir,
+                            state.as_deref(),
+                            &directories,
+                            &shared,
+                            &requests,
+                            &*wake,
+                        );
                     }
                     counting.count(&workdir, &shared, armed, &*wake);
                     if asked_reread {
@@ -1343,6 +1365,7 @@ fn arm(
 fn read_agents(
     workdir: &Path,
     state: Option<&Path>,
+    directories: &Directories,
     shared: &Mutex<Shared>,
     requests: &Sender<Asked>,
     wake: &(dyn Fn() + Send + Sync),
@@ -1398,9 +1421,10 @@ fn read_agents(
     if !reading {
         return;
     }
+    let placed = state.map_or_else(Vec::new, |root| Registry::placed_now(root, directories));
     let agents = registries
         .iter()
-        .map(|(key, registry)| (key.clone(), agents_of(registry)))
+        .map(|(key, registry)| (key.clone(), agents_of(registry, &placed)))
         .collect();
     let mut shared = lock(shared);
     shared.agents = agents;
@@ -1480,14 +1504,15 @@ fn registry_watch(
     })
 }
 
-/// The sessions in `registry`, each with its title.
-fn agents_of(registry: &Registry) -> Vec<Agent> {
+/// The sessions in `registry`'s worktree, of those `placed`, each with its
+/// title.
+fn agents_of(registry: &Registry, placed: &[(Place, Registration)]) -> Vec<Agent> {
     registry
-        .list()
+        .list_among(placed)
         .unwrap_or_default()
         .into_iter()
         .map(|registration| Agent {
-            title: registry.title(&registration.session),
+            title: registry.placed_title(&registration.session),
             id: registration.session,
             written: registration.written,
         })

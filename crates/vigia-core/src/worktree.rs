@@ -330,6 +330,13 @@ impl Worktree {
         &self.common_dir
     }
 
+    /// Whether `other` is a worktree of the same repository.
+    #[must_use]
+    pub fn same_repository(&self, other: &Self) -> bool {
+        let common = |worktree: &Self| std::fs::canonicalize(&worktree.common_dir).ok();
+        common(self).is_some_and(|dir| Some(dir) == common(other))
+    }
+
     fn repo(&self) -> Ref<'_, gix::Repository> {
         self.live.borrow()
     }

@@ -4,10 +4,11 @@
 mod support;
 
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use support::{Scratch, TempDir, files_in, registration};
-use vigia_core::{Registry, Store};
+use vigia_core::{Directories, Registry, Store, Whereabouts};
 
 /// A registry on a fresh state root for a fresh repository.
 fn registry(name: &str) -> (Scratch, TempDir, Registry) {
@@ -371,4 +372,172 @@ fn prune_forgets_session() {
     assert!(registry.list().expect("list").is_empty(), "still listed");
     assert_eq!(registry.title(session), None, "the title outlived it");
     assert!(whereabouts.get(session).is_some(), "the place was cleared");
+}
+
+/// A repository with two linked worktrees beside it, and a state root.
+struct Trees {
+    main: Scratch,
+    a: PathBuf,
+    b: PathBuf,
+    root: TempDir,
+    _beside: TempDir,
+}
+
+impl Trees {
+    fn new(name: &str) -> Self {
+        let main = Scratch::new(&format!("{name}-main"));
+        main.write("src/lib.rs", "one\n");
+        main.commit_all("initial");
+        let beside = TempDir::new(&format!("{name}-beside"));
+        let [a, b] = ["a", "b"].map(|branch| {
+            let tree = beside.path().join(branch);
+            let path = tree.to_str().expect("UTF-8");
+            main.git(&["worktree", "add", "-q", "-b", branch, path, "HEAD"]);
+            tree
+        });
+        Self {
+            main,
+            a,
+            b,
+            root: TempDir::new(&format!("{name}-state")),
+            _beside: beside,
+        }
+    }
+
+    /// Place `s1` in `workdir`, reported from `cwd`, its process in `process`.
+    fn place(&self, workdir: &Path, cwd: &Path, process: Option<&Path>) {
+        let registry = Registry::open(self.root.path(), workdir).expect("registry");
+        registry.put(&registration("s1", "s1.sock")).expect("put");
+        registry.put_title("s1", Some("checkout")).expect("title");
+        let places = Whereabouts::open(self.root.path());
+        places.set_process("s1", process).expect("process");
+        places
+            .set("s1", workdir, cwd.to_str().expect("UTF-8"))
+            .expect("place");
+    }
+
+    /// Which of main, `a` and `b` list `s1` while its process is in `process`.
+    fn listed(&self, process: Option<&Path>) -> Vec<&'static str> {
+        let process = process.map(Path::to_path_buf);
+        let read = Directories::new(move |_| process.clone());
+        [("main", self.main.root()), ("a", &self.a), ("b", &self.b)]
+            .into_iter()
+            .filter(|(_, tree)| {
+                let sessions = Registry::open(self.root.path(), tree)
+                    .expect("registry")
+                    .reading(read.clone())
+                    .list()
+                    .expect("list");
+                !sessions.is_empty()
+            })
+            .map(|(name, _)| name)
+            .collect()
+    }
+}
+
+/// A process that changed directory to another worktree moves its session
+/// there, and to one worktree only.
+#[test]
+fn process_moves_session() {
+    let trees = Trees::new("now-moves");
+    let main = trees.main.root();
+    trees.place(main, main, Some(main));
+    assert_eq!(
+        trees.listed(Some(main)),
+        ["main"],
+        "a session at rest moved"
+    );
+    assert_eq!(trees.listed(Some(&trees.a)), ["a"], "the move was not read");
+    assert_eq!(
+        trees.listed(Some(&main.join("src"))),
+        ["main"],
+        "a subfolder moved it"
+    );
+    assert_eq!(trees.listed(None), ["main"], "no answer lost the place");
+}
+
+/// A place written before processes were read is judged from the directory its
+/// hook reported.
+#[test]
+fn older_place_moves() {
+    let trees = Trees::new("now-older");
+    let main = trees.main.root();
+    trees.place(main, main, None);
+    assert_eq!(trees.listed(Some(main)), ["main"]);
+    assert_eq!(trees.listed(Some(&trees.a)), ["a"]);
+}
+
+/// A place that differs from the process's directory holds until the process
+/// goes to another worktree.
+#[test]
+fn named_place_holds() {
+    let trees = Trees::new("now-named");
+    let main = trees.main.root();
+    trees.place(&trees.a, main, Some(main));
+    assert_eq!(trees.listed(Some(main)), ["a"], "the named place was lost");
+    assert_eq!(trees.listed(None), ["a"]);
+    assert_eq!(
+        trees.listed(Some(&trees.b)),
+        ["b"],
+        "a real move did not win over the named place"
+    );
+}
+
+/// Another repository, or a folder in none, is not a move.
+#[test]
+fn process_elsewhere_stays() {
+    let trees = Trees::new("now-elsewhere");
+    let main = trees.main.root();
+    let other = Scratch::new("now-elsewhere-other");
+    other.write("a.txt", "a\n");
+    other.commit_all("initial");
+    let outside = TempDir::new("now-elsewhere-outside");
+    trees.place(&trees.a, main, Some(main));
+    assert_eq!(trees.listed(Some(other.root())), ["a"]);
+    assert_eq!(trees.listed(Some(outside.path())), ["a"]);
+}
+
+/// A removed worktree gives way to the process's directory, then to the one
+/// the hook reported.
+#[test]
+fn removed_place_falls_back() {
+    let trees = Trees::new("now-removed");
+    let main = trees.main.root();
+    trees.place(&trees.a, main, Some(main));
+    std::fs::remove_dir_all(&trees.a).expect("remove");
+    let of = |process: Option<&Path>| {
+        let process = process.map(Path::to_path_buf);
+        Registry::place_now(
+            trees.root.path(),
+            "s1",
+            &Directories::new(move |_| process.clone()),
+        )
+        .expect("a place")
+        .workdir
+    };
+    let main = std::fs::canonicalize(main).expect("canonical");
+    assert_eq!(of(Some(&main)), main, "the process's directory");
+    assert_eq!(of(None), main, "the reported directory");
+}
+
+/// A session is found by its socket.
+#[test]
+fn session_found_by_socket() {
+    let trees = Trees::new("now-whole");
+    let main = trees.main.root();
+    trees.place(main, main, Some(main));
+    let on = |socket| Registry::session_on(trees.root.path(), socket);
+    assert_eq!(on("s1.sock").as_deref(), Some("s1"));
+    assert_eq!(on("other.sock"), None);
+}
+
+/// Forgetting a place forgets the process's directory with it.
+#[test]
+fn cleared_place_leaves_nothing() {
+    let trees = Trees::new("now-cleared");
+    let main = trees.main.root();
+    trees.place(main, main, Some(main));
+    let places = Whereabouts::open(trees.root.path());
+    places.clear("s1").expect("clear");
+    assert!(files_in(places.dir()).is_empty(), "a file was left behind");
 }
