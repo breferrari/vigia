@@ -1007,7 +1007,7 @@ fn every_gesture_the_readme_teaches_is_named_on_the_sheet() {
 }
 
 /// One value of every [`Action`] variant, for the two gates that walk them.
-const ALL_ACTIONS: [Action; 50] = [
+const ALL_ACTIONS: [Action; 51] = [
     Action::Quit,
     Action::Escape,
     Action::Scroll(1),
@@ -1044,6 +1044,7 @@ const ALL_ACTIONS: [Action; 50] = [
     Action::CloseSheet,
     Action::ToggleIcons,
     Action::ToggleLinks,
+    Action::ToggleAutoSend,
     Action::MenuReset,
     Action::ToggleMenu,
     Action::CloseMenu,
@@ -1153,7 +1154,7 @@ fn reach_of(action: &Action) -> Reach {
         | Action::MenuChange(_) => Reach::Mode("the config menu's own, named on its bottom edge"),
         // B18's two settings reach no key of their own, and the menu is the one
         // gesture that flips them.
-        Action::ToggleIcons | Action::ToggleLinks | Action::MenuReset => {
+        Action::ToggleIcons | Action::ToggleLinks | Action::ToggleAutoSend | Action::MenuReset => {
             Reach::Mode("a row of the config menu, and no key at all")
         }
         // Dragging or clicking a bar. No key seeks to a fraction.
@@ -1300,6 +1301,7 @@ fn mouse_phrases() -> Vec<&'static str> {
             | Action::ToggleSheet
             | Action::ToggleIcons
             | Action::ToggleLinks
+            | Action::ToggleAutoSend
             | Action::MenuReset
             | Action::ToggleMenu
             | Action::CloseMenu

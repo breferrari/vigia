@@ -173,6 +173,10 @@ pub fn place_of(action: &Action) -> Place {
             key: "notes",
             gesture: "c",
         },
+        Action::ToggleAutoSend => Place::Key {
+            key: "auto-send",
+            gesture: "m",
+        },
         // The exclusion list.
         Action::ToggleStanding => Place::Excluded(
             "the pane opens on what the agent in the other pane just wrote, and a \

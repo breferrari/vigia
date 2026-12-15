@@ -2755,6 +2755,7 @@ impl Shell {
             }
             Wish::Open(id) => self.open_note(&id, frame, worktree, now),
             Wish::Shown => self.flip_menu(Action::ToggleNotes, frame, worktree),
+            Wish::AutoSend => self.flip_menu(Action::ToggleAutoSend, frame, worktree),
             Wish::Chose => self.arm_receipt(),
             Wish::Close => self.app.close_notes_list(),
         }

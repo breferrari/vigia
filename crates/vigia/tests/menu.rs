@@ -269,7 +269,9 @@ fn m_is_what_opens_the_config_menu() {
 fn every_row_names_its_setting_in_at_most_three_words() {
     // A settings list names each setting, and prose describing what it does
     // is what these rows read as before.
-    for label in SETTINGS.map(Setting::label).into_iter().chain([RESET]) {
+    // The one row that reads as it does in the notes list.
+    let named = SETTINGS.into_iter().filter(|it| *it != Setting::AutoSend);
+    for label in named.map(Setting::label).chain([RESET]) {
         assert!(
             label.split_whitespace().count() <= 3,
             "{label:?} is a phrase, not a setting's name"
@@ -749,9 +751,9 @@ fn forty_columns() {
         for (text, (_, rows)) in tabs.iter().zip(TABS) {
             for row in rows {
                 assert!(
-                    text.contains(row.label()),
+                    text.contains(row.short()),
                     "{:?} is cut at forty columns:\n{text}",
-                    row.label()
+                    row.short()
                 );
             }
         }
@@ -911,6 +913,7 @@ fn the_menus_own_actions_move_nothing_but_the_menu() {
         Action::MenuRow(0),
         Action::ToggleIcons,
         Action::ToggleLinks,
+        Action::ToggleAutoSend,
     ];
     for action in every {
         assert!(

@@ -555,7 +555,10 @@ fn every_row_kind() -> View {
                 },
             },
             Row::Box {
-                part: BoxPart::Bottom { aimed: false },
+                part: BoxPart::Bottom {
+                    aimed: false,
+                    keeps: false,
+                },
             },
         ];
         view.files = 3;

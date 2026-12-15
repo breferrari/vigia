@@ -29,6 +29,8 @@ pub struct Config {
     pub wrap: bool,
     /// Draw the rows of the reader's notes under their lines. `c`.
     pub notes: bool,
+    /// Send each note as it is written, rather than keep it. Config and menus only.
+    pub auto_send: bool,
     /// Draw a file-type icon before every listed path. No gesture; config only.
     pub icons: bool,
     /// Wrap every listed path in an OSC 8 hyperlink to its file. Config only.
@@ -44,7 +46,7 @@ pub struct Config {
     pub hide: Option<Hidden>,
 }
 
-/// Every toggle off but follow, the notes and the links, which is the shipped pane.
+/// Every toggle off but follow, the notes, their sending and the links, which is the shipped pane.
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -55,6 +57,7 @@ impl Default for Config {
             staged: false,
             wrap: false,
             notes: true,
+            auto_send: true,
             icons: false,
             links: true,
             pictures: 0,
@@ -66,8 +69,17 @@ impl Default for Config {
 }
 
 /// Every toggle this file accepts, in the order the gestures sheet lists them.
-pub const KEYS: [&str; 9] = [
-    "follow", "rail", "single", "overview", "staged", "wrap", "notes", "icons", "links",
+pub const KEYS: [&str; 10] = [
+    "follow",
+    "rail",
+    "single",
+    "overview",
+    "staged",
+    "wrap",
+    "notes",
+    "auto-send",
+    "icons",
+    "links",
 ];
 
 /// Every setting that takes a value rather than `on` or `off`.
@@ -97,6 +109,7 @@ impl Config {
             "staged" => self.staged = on,
             "wrap" => self.wrap = on,
             "notes" => self.notes = on,
+            "auto-send" => self.auto_send = on,
             "icons" => self.icons = on,
             "links" => self.links = on,
             _ => {}
@@ -489,6 +502,7 @@ pub fn word_for(key: &str, config: &Config) -> Option<&'static str> {
         "staged" => config.staged,
         "wrap" => config.wrap,
         "notes" => config.notes,
+        "auto-send" => config.auto_send,
         "icons" => config.icons,
         "links" => config.links,
         "pictures" => return PICTURES.get(config.pictures).copied(),

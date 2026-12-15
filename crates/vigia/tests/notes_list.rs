@@ -388,6 +388,10 @@ fn keys_ask() {
     for _ in 0..9 {
         pane.key(KeyCode::Down);
     }
+    assert!(pane.caret().contains("Send each note as I write it"));
+    assert_eq!(pane.key(KeyCode::Char(' ')), asked(Wish::AutoSend));
+    assert_eq!(pane.key(KeyCode::Right), asked(Wish::AutoSend));
+    pane.key(KeyCode::Up);
     assert!(pane.caret().contains("Show notes in the code"));
     assert_eq!(pane.key(KeyCode::Char(' ')), asked(Wish::Shown));
     assert_eq!(pane.key(KeyCode::Left), asked(Wish::Shown));
@@ -801,14 +805,19 @@ fn notes_reorder() {
 #[test]
 fn setting_keeps_caret() {
     pane!(pane, "notes-list-setting");
-    for _ in 0..9 {
-        pane.key(KeyCode::Down);
-    }
-    assert!(pane.caret().contains("Show notes"));
     let mut more = four();
-    more.push(entry("a1", "auth.rs", 1, Post::Held));
-    pane.app.outbox_mut().fill(more, agents());
-    assert!(pane.caret().contains("Show notes"));
+    for (up, said) in ["Send each note", "Show notes"].into_iter().enumerate() {
+        for _ in 0..9 {
+            pane.key(KeyCode::Down);
+        }
+        for _ in 0..up {
+            pane.key(KeyCode::Up);
+        }
+        assert!(pane.caret().contains(said));
+        more.push(entry(&format!("a{up}"), "auth.rs", 1, Post::Held));
+        pane.app.outbox_mut().fill(more.clone(), agents());
+        assert!(pane.caret().contains(said));
+    }
 }
 
 /// `N` with no notes leaves another overlay open.
@@ -862,4 +871,30 @@ fn renamed_note_reached() {
         reached.expect("jump"),
         "a renamed file's note is not reached"
     );
+}
+
+/// The row says where the setting stands, and its word is what arrives.
+#[test]
+fn auto_send_row() {
+    pane!(pane, "notes-list-auto-send");
+    for _ in 0..9 {
+        pane.key(KeyCode::Down);
+    }
+    assert!(pane.caret().trim_end().contains("  on  "));
+    pane.app
+        .apply(Action::ToggleAutoSend, &mut pane.frame, 0)
+        .expect("flip");
+    assert!(pane.caret().contains(" off  "));
+    let chrome = pane.chrome();
+    let body = body_layout(pane.at, &chrome, FILES, FILES);
+    let view = pane
+        .app
+        .view(&mut pane.frame, &mut pane.highlighter, &pane.history, body)
+        .expect("view");
+    let cell = notes_list_cell(pane.at, &chrome, &view).expect("the word has no cells");
+    let (_, y) = pane.find("Send each note");
+    assert_eq!((cell.y, cell.width), (y, 3));
+
+    pane!(narrow, "notes-list-auto-narrow", 34 x 20, four());
+    narrow.find("Send as I write");
 }

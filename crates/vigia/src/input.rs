@@ -731,6 +731,7 @@ pub fn scroll_mark(action: Action, regions: Regions) -> Option<(Grabbed, isize)>
         | Action::ToggleStaged
         | Action::ToggleWrap
         | Action::ToggleNotes
+        | Action::ToggleAutoSend
         | Action::ToggleStanding
         | Action::ToggleReading
         | Action::ToggleIcons
@@ -936,6 +937,8 @@ pub enum Action {
     ToggleWrap,
     /// Draw the rows of the reader's notes under their lines, or only the marks.
     ToggleNotes,
+    /// Send each note as it is written, or keep it.
+    ToggleAutoSend,
     /// Stand at the branch point, or come back.
     ToggleStanding,
     /// Read the commit the pane stands at the other way. `SPEC.md` §11.1.
@@ -1041,6 +1044,7 @@ impl Action {
             | Self::ToggleStaged
             | Self::ToggleWrap
             | Self::ToggleNotes
+            | Self::ToggleAutoSend
             | Self::ToggleStanding
             | Self::ToggleReading
             | Self::ToggleIcons
@@ -1113,6 +1117,7 @@ impl Action {
             | Self::ToggleWrap
             // Display rows too, so hiding them moves nothing the bar counts.
             | Self::ToggleNotes
+            | Self::ToggleAutoSend
             // Standing elsewhere remakes the body and moves no viewport, and
             // reading the same place the other way is the same shape.
             | Self::ToggleStanding
@@ -1185,6 +1190,7 @@ impl Action {
             | Self::ToggleStaged
             | Self::ToggleWrap
             | Self::ToggleNotes
+            | Self::ToggleAutoSend
             | Self::ToggleStanding
             | Self::ToggleReading
             | Self::ToggleIcons

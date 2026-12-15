@@ -252,6 +252,8 @@ pub struct App {
     notes: Vec<Note>,
     /// Whether the note rows are drawn under their lines (`c`); the marks stay.
     notes_shown: bool,
+    /// Whether Enter sends a new note, rather than keep it.
+    auto_send: bool,
     /// The box the reader is typing a note into, or one still drawn while it
     /// leaves; `None` when the pane has no mode.
     note_box: Option<NoteBox>,
@@ -385,6 +387,7 @@ impl Default for App {
             wrap: false,
             notes: Vec::new(),
             notes_shown: true,
+            auto_send: true,
             note_box: None,
             notes_list: None,
             outbox: crate::outbox::Outbox::default(),
@@ -486,6 +489,7 @@ impl App {
             overview: config.overview,
             wrap: config.wrap,
             notes_shown: config.notes,
+            auto_send: config.auto_send,
             shown: 0,
             steps: Vec::new(),
             rise: None,
@@ -739,7 +743,15 @@ impl App {
     /// already carries a note. From here until Enter, Esc or a press elsewhere,
     /// every key but `Ctrl+L` is the box's.
     pub fn open_box(&mut self, anchor: Anchor, existing: Option<&Note>) {
-        self.note_box = Some(NoteBox::open(anchor, existing));
+        let keeps = match existing {
+            Some(note) => {
+                let entries = self.outbox.entries();
+                let entry = entries.iter().find(|entry| entry.note.id == note.id);
+                entry.is_some_and(|entry| entry.post == crate::outbox::Post::Held)
+            }
+            None => !self.auto_send,
+        };
+        self.note_box = Some(NoteBox::open(anchor, existing).keeping(keeps));
     }
 
     /// Whether the reader's hand is in the box, so the keys are its and follow
@@ -914,6 +926,7 @@ impl App {
                     list: list.clone(),
                     outbox: self.outbox.clone(),
                     shown: self.notes_shown,
+                    auto_send: self.auto_send,
                 }),
             frame: self.frames.percentile(0.99),
             memory: self.memory,
@@ -943,6 +956,7 @@ impl App {
             staged: self.staged,
             wrap: self.wrap,
             notes: self.notes_shown,
+            auto_send: self.auto_send,
             icons: self.icons,
             links: self.links,
             protocol: self.protocol,
@@ -1455,6 +1469,7 @@ impl App {
             staged: it.staged,
             wrap: it.wrap,
             notes: it.notes,
+            auto_send: it.auto_send,
             icons: it.icons,
             links: it.links,
             pictures: it.protocol,
@@ -1488,6 +1503,7 @@ impl App {
             staged,
             wrap,
             notes,
+            auto_send,
             icons,
             links,
             pictures,
@@ -1502,6 +1518,7 @@ impl App {
             ("overview", &mut self.overview, overview),
             ("wrap", &mut self.wrap, wrap),
             ("notes", &mut self.notes_shown, notes),
+            ("auto-send", &mut self.auto_send, auto_send),
             ("icons", &mut self.icons, icons),
             ("links", &mut self.links, links),
         ] {
@@ -1755,6 +1772,7 @@ impl App {
             // Display rows too, and the marks stay: a hidden note is still on its
             // line, and a click there still withdraws it.
             Action::ToggleNotes => self.notes_shown = !self.notes_shown,
+            Action::ToggleAutoSend => self.auto_send = !self.auto_send,
             // The other toggle that changes what the frame walks, and the only
             // one that changes what it walks *against*. It moves nothing here: the
             // walk is the shell's, because a branch point is a repository question,
