@@ -127,14 +127,23 @@ impl Places {
     pub fn before(&self, at: usize) -> std::collections::HashSet<usize> {
         let drawn = &self.commits[..self.branch()];
         let chosen = at.checked_sub(1).and_then(|nth| drawn.get(nth));
-        let first = chosen.and_then(|commit| commit.parents.first().copied());
-        let mut reached: std::collections::HashSet<_> = first.into_iter().collect();
+        let row_of: std::collections::HashMap<_, _> = drawn
+            .iter()
+            .enumerate()
+            .map(|(nth, commit)| (commit.id, nth + 1))
+            .collect();
         let mut rows = std::collections::HashSet::new();
-        // Children are listed before their parents, so one pass reaches them all.
-        for (nth, commit) in drawn.iter().enumerate() {
-            if reached.contains(&commit.id) {
-                reached.extend(&commit.parents);
-                rows.insert(nth + 1);
+        // Followed and not read down the list, which goes by time: a parent made
+        // in the same second can be listed first.
+        let mut next: Vec<_> = chosen
+            .and_then(|it| it.parents.first())
+            .into_iter()
+            .collect();
+        while let Some(id) = next.pop() {
+            if let Some(&row) = row_of.get(id)
+                && rows.insert(row)
+            {
+                next.extend(&drawn[row - 1].parents);
             }
         }
         rows

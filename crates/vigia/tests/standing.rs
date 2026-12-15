@@ -2850,6 +2850,21 @@ fn rail_lit_merge() {
     );
 }
 
+/// Commits of one second can be listed above their own children.
+#[test]
+fn rail_lit_same_second() {
+    let scratch = deep("standing-rail-second", 3);
+    let walk = scratch.worktree().commits_from(None, 3).expect("a page");
+    let [newest, middle, oldest] = walk.commits.try_into().expect("three commits");
+    let places = vigia::Places {
+        commits: vec![newest, oldest, middle],
+        ..Default::default()
+    };
+    assert_eq!(places.before(1), [2, 3].into());
+    assert_eq!(places.before(3), [2].into());
+    assert_eq!(places.before(2), [].into(), "its parent is not listed");
+}
+
 /// A click maps through the blank line under now to the row drawn there.
 #[test]
 fn click_past_blank() {
