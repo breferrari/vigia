@@ -2782,7 +2782,7 @@ impl Shell {
                 self.app.close_notes_list();
             }
             Wish::SendOne(id) => self.send_notes(&[id], true, tx, now),
-            Wish::Remove(id) => self.withdraw_note(&id, now),
+            Wish::Remove(id) => self.remove_listed(&id, now),
             Wish::Clear => {
                 let notes = self.app.outbox().entries().len();
                 self.clear_notes(now);
@@ -3094,11 +3094,14 @@ impl Shell {
             self.say(told, Voice::Alert, now);
         }
         if let Ok(listing) = listing {
-            self.app
-                .outbox_mut()
-                .set_entries(outbox::entries_of(&listing));
+            let mut entries = outbox::entries_of(&listing);
             let all = listing.notes.into_iter().chain(listing.held).collect();
             let changes = self.ledger.reload(all, now);
+            // A resolved note is listed for as long as it is drawn.
+            entries.retain(|entry| {
+                !outbox::is_resolved(&entry.note) || self.ledger.is_departing(&entry.note.id)
+            });
+            self.app.outbox_mut().set_entries(entries);
             self.note_effects.arm(changes, &self.theme, now);
             self.publish_notes();
         }
@@ -3173,18 +3176,33 @@ impl Shell {
         }
     }
 
+    /// Remove the note on the list's row. A resolved one has nothing more to
+    /// answer, so its file can go now.
+    fn remove_listed(&mut self, id: &str, now: Instant) {
+        let mut entries = self.app.outbox().entries().iter();
+        if !entries.any(|it| it.note.id == id && outbox::is_resolved(&it.note)) {
+            return self.withdraw_note(id, now);
+        }
+        self.remove_notes(&[id.to_owned()], now);
+    }
+
     /// Remove every note the list shows, sent or not.
     fn clear_notes(&mut self, now: Instant) {
+        let entries = self.app.outbox().entries();
+        let ids: Vec<String> = entries.iter().map(|it| it.note.id.clone()).collect();
+        self.remove_notes(&ids, now);
+    }
+
+    fn remove_notes(&mut self, ids: &[String], now: Instant) {
         let Some(store) = self.store.clone() else {
             return;
         };
-        let entries = self.app.outbox().entries();
-        let ids: Vec<String> = entries.iter().map(|it| it.note.id.clone()).collect();
-        for done in store.remove_all(&ids) {
+        for done in store.remove_all(ids) {
             if let Err(e) = done {
                 self.say(format!("could not remove a note: {e}"), Voice::Alert, now);
             }
         }
+        self.ledger.dismiss(ids, now);
         self.reload_notes(now);
     }
 
@@ -3201,6 +3219,7 @@ impl Shell {
         if settled.changed {
             self.publish_notes();
         }
+        self.app.outbox_mut().forget(&settled.prune);
         self.app.settle_notes_list();
         // A wake later than the one that read the resolve, because `RESOLVE_BEAT`
         // separates them and the ledger is what holds the clock across it.

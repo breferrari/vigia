@@ -952,6 +952,16 @@ impl Ledger {
         }
     }
 
+    /// Sweep the leaving notes `ids` names now, not at the end of their hold.
+    pub fn dismiss(&mut self, ids: &[String], now: Instant) {
+        for gone in &mut self.departing {
+            if gone.holds.is_some() && ids.contains(&gone.note.id) {
+                gone.holds = Some(now);
+                gone.ends = now + LEAVING;
+            }
+        }
+    }
+
     /// When a beat next runs out or a departure next ends, which is the next
     /// frame something here changes on its own; `None` with nothing leaving, so
     /// an idle pane owns no clock for this.
@@ -974,7 +984,9 @@ impl Ledger {
             .collect()
     }
 
-    fn is_departing(&self, id: &str) -> bool {
+    /// Whether the note `id` is drawn while it leaves.
+    #[must_use]
+    pub fn is_departing(&self, id: &str) -> bool {
         self.departing.iter().any(|gone| gone.note.id == id)
     }
 }

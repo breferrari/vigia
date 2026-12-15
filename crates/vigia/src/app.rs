@@ -2341,7 +2341,9 @@ impl App {
             .or_else(|| (self.kept == Some(self.position)).then_some((self.position, 0)));
         let auto = self.outbox.auto();
         let words = self.outbox.entries().iter();
+        // A resolved note's rows are the agent's line, under its own word.
         let words = words
+            .filter(|entry| !crate::outbox::is_resolved(&entry.note))
             .map(|entry| (entry.note.id.clone(), entry.word(auto)))
             .collect();
         let view = View::collect_noted(

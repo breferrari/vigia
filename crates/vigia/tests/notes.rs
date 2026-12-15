@@ -8349,3 +8349,23 @@ fn saves_without_agent() {
     let one = bottom(&mut rig);
     assert!(one.contains(" Enter sends · Esc cancels "), "{one}");
 }
+
+/// Removing a resolved note from the list ends its stay at once.
+#[test]
+fn dismissed_answer_leaves() {
+    let now = Instant::now();
+    let mut ledger = Ledger::default();
+    let resolved = |id| left_as(id, "short", Status::Resolved, Some(REPLY));
+    ledger.reload(vec![resolved("n1"), resolved("n2")], now);
+    let pressed = now + RESOLVE_ARRIVING;
+    ledger.dismiss(&["n1".to_owned()], pressed);
+    assert_eq!(ledger.settle(pressed).sweeping, ["n1"]);
+    // A second press while it leaves starts nothing over.
+    ledger.dismiss(&["n1".to_owned()], pressed + LEAVING / 2);
+    let ended = ledger.settle(pressed + LEAVING);
+    assert_eq!(
+        (ended.sweeping.len(), ended.prune),
+        (0, vec!["n1".to_owned()])
+    );
+    assert!(ledger.is_departing("n2"), "the other one left too");
+}
