@@ -91,8 +91,15 @@ impl Hook {
         Self::Tool,
     ];
 
-    /// The tools [`Hook::Tool`] runs after.
-    const TOOLS: [&str; 2] = ["EnterWorktree", "ExitWorktree"];
+    /// What its matcher must cover, empty where Claude Code ignores one.
+    fn needs(self) -> &'static [&'static str] {
+        match self {
+            Self::Start => &["startup", "resume", "clear", "compact", "fork"],
+            Self::End => &["clear", "resume", "logout", "prompt_input_exit", "other"],
+            Self::Prompt | Self::Moved => &[],
+            Self::Tool => &["EnterWorktree", "ExitWorktree"],
+        }
+    }
 
     fn event(self) -> &'static str {
         match self {
@@ -119,7 +126,7 @@ impl Hook {
             self.word()
         );
         if self == Self::Tool {
-            format!(r#"{{ "matcher": "{}", {hooks} }}"#, Self::TOOLS.join("|"))
+            format!(r#"{{ "matcher": "{}", {hooks} }}"#, self.needs().join("|"))
         } else {
             format!("{{ {hooks} }}")
         }
@@ -379,7 +386,8 @@ pub fn answer(mut command: Command, patience: Duration) -> Result<(), Refused> {
                 let said = said.unwrap_or_default();
                 let said = String::from_utf8_lossy(&said);
                 let line = said.lines().map(str::trim).find(|line| !line.is_empty());
-                return Err(Refused::Said(line.unwrap_or_default().to_owned()));
+                let line = line.unwrap_or_default();
+                return Err(Refused::Said(line.replace(char::is_control, "")));
             }
             Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
             _ => {
@@ -426,9 +434,13 @@ fn serves(files: &Files, parsed: &mut impl FnMut(&Path) -> Option<Value>) -> boo
             .is_some_and(|servers| servers.values().any(is_server))
     };
     let state = parsed(&files.state);
+    // One spelling of a path on Windows, which has two.
+    let plain = |path: &str| path.replace('\\', "/");
     let local = state.as_ref().and_then(|state| {
-        let projects = state.get("projects")?;
-        projects.get(files.workdir.to_str()?)
+        let here = plain(files.workdir.to_str()?);
+        let projects = state.get("projects")?.as_object()?;
+        let found = projects.iter().find(|(path, _)| plain(path) == here);
+        found.map(|(_, project)| project)
     });
     state.as_ref().is_some_and(any)
         || local.is_some_and(any)
@@ -475,14 +487,19 @@ fn runs_hook(settings: &Value, hook: Hook, files: &Files) -> bool {
         .filter(runs)
         .map(|group| group.get("matcher").and_then(Value::as_str).unwrap_or(""))
         .collect();
-    let every = |matcher: &&str| matches!(*matcher, "" | "*" | ".*");
-    matchers.iter().any(every)
-        || hook == Hook::Tool
-            && Hook::TOOLS.iter().all(|tool| {
-                matchers
-                    .iter()
-                    .any(|matcher| matcher.split('|').any(|one| one == *tool))
-            })
+    // Of the patterns, only an anchored list is read; any other counts as no.
+    let covers = |matcher: &str, value: &str| {
+        matches!(matcher, "" | "*" | ".*")
+            || matcher
+                .trim_matches(['^', '$', '(', ')'])
+                .split(['|', ','])
+                .any(|one| one.trim() == value)
+    };
+    !matchers.is_empty()
+        && hook
+            .needs()
+            .iter()
+            .all(|value| matchers.iter().any(|matcher| covers(matcher, value)))
 }
 
 /// Whether a hook's handler runs `vigia mcp <word>`, itself or in its script.
@@ -490,6 +507,10 @@ fn calls(handler: &Value, word: &str, files: &Files) -> bool {
     let Some(command) = handler.get("command").and_then(Value::as_str) else {
         return false;
     };
+    // On a tool's event it narrows the hook, and on any other stops it.
+    if handler.get("if").is_some() {
+        return false;
+    }
     let mut said = words(command);
     said.extend(strings(handler.get("args")).map(str::to_owned));
     says(&said, word)
@@ -535,13 +556,10 @@ fn script(word: &str, files: &Files) -> Option<String> {
     if !fs::metadata(&path).ok()?.is_file() {
         return None;
     }
-    let mut text = String::new();
-    fs::File::open(&path)
-        .ok()?
-        .take(SCRIPT_MAX)
-        .read_to_string(&mut text)
-        .ok()?;
-    Some(text)
+    let mut text = Vec::new();
+    let file = fs::File::open(&path).ok()?;
+    file.take(SCRIPT_MAX).read_to_end(&mut text).ok()?;
+    Some(String::from_utf8_lossy(&text).into_owned())
 }
 
 /// `line` split as a shell would, near enough to find a command in it: quotes
@@ -742,7 +760,8 @@ fn land(path: &Path, before: Option<&str>, after: &str) -> io::Result<()> {
     };
     let temp = target.with_extension(format!("vigia-{}", std::process::id()));
     let written = (|| {
-        let mut file = fs::File::create(&temp)?;
+        let _ = fs::remove_file(&temp);
+        let mut file = fs::File::create_new(&temp)?;
         // Before the content, which the old file may keep from other users.
         if let Some(mode) = mode {
             file.set_permissions(mode)?;
