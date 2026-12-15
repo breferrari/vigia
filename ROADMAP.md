@@ -460,7 +460,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ✅ | Move the caret with the wheel in every menu | [#981](https://github.com/breferrari/vigia/issues/981) |
 | ✅ | List a worktree made while its folder was watched again | [#953](https://github.com/breferrari/vigia/issues/953) |
 | ✅ | Count a commit whose file event was lost | [#998](https://github.com/breferrari/vigia/issues/998) |
-| 🔨 | Show and fix the Claude Code setup in the config menu | [#984](https://github.com/breferrari/vigia/issues/984) |
+| ✅ | Show and fix the Claude Code setup in the config menu | [#984](https://github.com/breferrari/vigia/issues/984) |
 | ✅ | Register an open session at its next prompt | [#986](https://github.com/breferrari/vigia/issues/986) |
 | ⬜ | Fall back from the file-list symbol in terminals whose fonts lack it | [#772](https://github.com/breferrari/vigia/issues/772) |
 | ⬜ | Set the picture protocol and the update check in the config file, and regroup the config menu **Moved out of 1.2.1 by the reader, 2026-10-21; draft #773 parked** | [#768](https://github.com/breferrari/vigia/issues/768) |
