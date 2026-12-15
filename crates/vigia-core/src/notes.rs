@@ -413,13 +413,14 @@ pub struct StoreWatch {
 
 /// Whether an event at `path` is about the store at `dir`: the directory
 /// itself appearing, or a note file inside it. A temporary in flight is not,
-/// so one write is one event rather than two.
+/// so one write is one event rather than two, and neither is an agent's file,
+/// which is never written without its note.
 fn concerns(dir: &Path, path: &Path) -> bool {
     path == dir
         || (path.starts_with(dir)
             && path
                 .extension()
-                .is_some_and(|ext| [NOTE_EXT, HELD_EXT, HOLDER_EXT].iter().any(|it| ext == *it)))
+                .is_some_and(|ext| [NOTE_EXT, HELD_EXT].iter().any(|it| ext == *it)))
 }
 
 /// The agent a note was sent to.

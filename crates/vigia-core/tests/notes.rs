@@ -817,6 +817,10 @@ fn a_write_from_another_handle_wakes_the_store_watch() {
     other.remove("w-1").expect("remove");
     rx.recv_timeout(support::ceiling(budget(Duration::from_secs(5))))
         .expect("a removal was reported");
+    while rx.try_recv().is_ok() {}
+    other.hold(&note("w-2", 5, "x", "held")).expect("hold");
+    rx.recv_timeout(support::ceiling(budget(Duration::from_secs(5))))
+        .expect("a held note was reported");
     drop(watch);
 }
 
@@ -1079,6 +1083,9 @@ fn hold_takes_back() {
         "a removed note left a file: {:?}",
         files_in(store.dir())
     );
+    store.hold(&named("a")).expect("hold");
+    store.remove("a").expect("remove");
+    assert!(store.list().expect("list").held.is_empty());
 }
 
 #[test]
@@ -1116,7 +1123,11 @@ fn cut_send_stays_held() {
 fn torn_holder_is_anyone() {
     let (_scratch, _root, store) = store("notes-torn-holder");
     store.put(&named("a")).expect("put");
-    for torn in ["", "vigia holder 2\n", "vigia holder 1\nsession 99\none\n"] {
+    for torn in [
+        "",
+        "vigia holder 2\nsession 3\ntwo\nname 3\ntwo\n",
+        "vigia holder 1\nsession 99\ntwo\n",
+    ] {
         fs::write(store.dir().join("a.with"), torn).expect("write");
         assert_eq!(
             store.list().expect("list").of_session("one").notes.len(),
