@@ -1229,15 +1229,6 @@ impl App {
     pub fn positions_caret(&self) -> Option<positions::Caret> {
         self.positions
     }
-
-    /// Rows its window has on the pane last drawn for, which is what a page of the
-    /// walk is measured in: a page tied to the window extends on a resize rather
-    /// than re-walking, where a fixed chunk would draw blank rows on a tall pane.
-    #[must_use]
-    pub const fn positions_rows(&self) -> usize {
-        self.positions_rows
-    }
-
     /// Put the places the list draws where the shell walked them.
     ///
     /// The caret is settled with them, because a page that grew or a branch point

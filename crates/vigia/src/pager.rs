@@ -523,16 +523,53 @@ fn facts_at<'w>(
 }
 
 #[cfg(test)]
-#[path = "../../vigia-core/tests/support/mod.rs"]
-mod support;
-
-#[cfg(test)]
 mod tests {
-    use super::support::Scratch;
     use super::*;
     use crate::Action;
     use crate::app::Asked;
     use crate::positions::Row;
+
+    /// A temporary repository, removed on drop. The crates' shared one is outside
+    /// this package, where a test in `src` cannot reach it once published.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("vigia-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("create");
+            let scratch = Self(path.canonicalize().expect("canonicalize"));
+            scratch.git(&["init", "-q", "-b", "main"]);
+            scratch.git(&["config", "core.autocrlf", "false"]);
+            scratch
+        }
+
+        fn git(&self, args: &[&str]) {
+            let ran = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(&self.0)
+                .env("GIT_CONFIG_GLOBAL", self.0.join("no-config"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .expect("run git");
+            assert!(ran.status.success(), "git {args:?}: {ran:?}");
+        }
+
+        fn write(&self, file: &str, text: impl AsRef<[u8]>) {
+            std::fs::write(self.0.join(file), text).expect("write");
+        }
+
+        fn worktree(&self) -> Worktree {
+            Worktree::discover(&self.0).expect("discover")
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     /// A pane whose reads are answered by the test, when the test says.
     struct Pane<'w> {
@@ -658,7 +695,6 @@ mod tests {
         for nth in 0..4 {
             commit(&scratch, &format!("main {nth}"));
         }
-        scratch.git(&["branch", "-M", "main"]);
         scratch.git(&["checkout", "-b", "work"]);
         commit(&scratch, "work 0");
         commit(&scratch, "work 1");
