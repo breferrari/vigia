@@ -892,11 +892,56 @@ impl App {
     /// The same, for the position list, whose row count is its own.
     fn settle_positions(&mut self) {
         let (rows, of) = (self.positions_rows, self.places.rows());
+        let mut open = None;
         if let Some(mut caret) = self.positions {
             caret.at = caret.at.min(of.saturating_sub(1));
+            if let Some(positions::Row::Commit(nth)) = self.places.row_at(caret.at) {
+                open = Some(nth);
+            }
+            self.places.open_on(open);
             caret.top = self.places.window(caret, rows);
             self.positions = Some(caret);
+        } else {
+            self.places.open_on(open);
         }
+    }
+
+    /// The commits counted so far, by full id.
+    pub fn set_counted(
+        &mut self,
+        counted: std::collections::HashMap<String, crate::commits::Counted>,
+    ) {
+        self.places.counted = counted;
+        self.settle_positions();
+    }
+
+    /// The commits whose counts the list draws: those in its window, and the
+    /// caret's.
+    #[must_use]
+    pub fn uncounted(&self) -> Vec<vigia_core::Landmark> {
+        let fit = self.positions_rows;
+        let Some(caret) = self.positions else {
+            return Vec::new();
+        };
+        let places = &self.places;
+        let top = places.window(caret, fit);
+        let mut wanted: Vec<vigia_core::Landmark> = Vec::new();
+        let mut take = |at: usize| {
+            if let Some(positions::Row::Commit(nth)) = places.row_at(at)
+                && let Some(commit) = places.commits.get(nth)
+                && !places.counted.contains_key(&commit.id.to_string())
+                && !wanted.iter().any(|held| held.id == commit.id)
+            {
+                wanted.push(commit.clone());
+            }
+        };
+        take(caret.at);
+        for line in top..top + fit {
+            if let Some(at) = places.row_of_line(line) {
+                take(at);
+            }
+        }
+        wanted
     }
 
     /// The page of the gestures sheet, when it is drawn.

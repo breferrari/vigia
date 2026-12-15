@@ -6,6 +6,7 @@
 mod app;
 mod clipboard;
 mod colour;
+pub mod commits;
 /// What the pane starts as, which `SPEC.md` §11.2 B6 puts in a file.
 pub mod config;
 mod glyphs;
@@ -161,6 +162,8 @@ enum Wake {
     OutputLost,
     /// The repository's other worktrees, or what is written in them, changed.
     Others,
+    /// A listed commit's files and changes were counted.
+    Counted,
     /// One of these from the worktree the pane was in during visit `.0`: the
     /// loop drops it once the pane has left.
     Tree(u64, Box<Wake>),
@@ -556,6 +559,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         others: None,
         menu_read: None,
         asked_reread: None,
+        counter: None,
         pulse_due: std::cell::Cell::new(None),
         config_armed: false,
         untracked_said: None,
@@ -1179,7 +1183,7 @@ fn visit<'w>(
                     }
                 }
                 // Deliberately nothing.
-                Wake::Warmed | Wake::Pictured | Wake::Cells | Wake::Others => {}
+                Wake::Warmed | Wake::Pictured | Wake::Cells | Wake::Others | Wake::Counted => {}
                 Wake::OutputLost => {
                     return Err(
                         "the terminal stopped taking output, so nothing could be drawn".into(),
@@ -1613,6 +1617,9 @@ struct Shell {
     /// The re-reads done when `W` found nothing listed, until the one it asked
     /// for is done.
     asked_reread: Option<u64>,
+    /// Counts each listed commit while the history list is open, and how many
+    /// of its counts the list holds.
+    counter: Option<(commits::Counter, u64)>,
     /// When the pulse drawn last changes with nothing written, so the wait lapses to a frame.
     pulse_due: std::cell::Cell<Option<Instant>>,
     /// Whether arming the watch was tried on a folder that exists, so a failure is
@@ -1813,6 +1820,53 @@ impl Shell {
         }
         chrome.pulse = self.beat();
         chrome
+    }
+
+    /// Start, feed and read the commit counter while the history list is open,
+    /// and drop it and its counts when the list closes.
+    fn sync_counts(&mut self, worktree: &Worktree) {
+        if !self.app.positions_open() {
+            // Kept, idle, for the next open: a worker per open would leave one
+            // still counting behind each close.
+            if let Some((counter, seen)) = self.counter.as_mut()
+                && !counter.is_clear()
+            {
+                counter.reset();
+                *seen = counter.counts();
+                self.app.set_counted(std::collections::HashMap::new());
+            }
+            return;
+        }
+        let svg = self.app.draws_pictures();
+        if self
+            .counter
+            .as_ref()
+            .is_some_and(|(counter, _)| counter.svg != svg)
+        {
+            self.counter = None;
+        }
+        // A new counter starts from nothing, so nothing counted before is kept.
+        if self.counter.is_none() {
+            self.app.set_counted(std::collections::HashMap::new());
+        }
+        let (counter, seen) = self.counter.get_or_insert_with(|| {
+            let wakes = TreeWakes::new(&self.wakes, self.visit);
+            let under = commits::Under {
+                hide: self.hide.clone(),
+                svg,
+            };
+            let counter =
+                commits::Counter::start(worktree.workdir().to_path_buf(), under, move || {
+                    wakes.send(Wake::Counted);
+                });
+            (counter, 0)
+        });
+        if counter.counts() != *seen {
+            let (counted, counts) = counter.counted();
+            *seen = counts;
+            self.app.set_counted(counted);
+        }
+        counter.ask(&self.app.uncounted());
     }
 
     /// Tell the app whether there is another worktree for its menu to list.
@@ -2651,6 +2705,7 @@ impl Shell {
         let hidden = keys.contains(&"hide");
         if hidden {
             self.hide.clone_from(&to.hide);
+            self.counter = None;
             frame.hide(to.hide.clone());
             if let Some(hider) = &self.hider {
                 hider.hide(to.hide.clone());
@@ -3012,6 +3067,7 @@ impl Shell {
         self.others = None;
         self.menu_read = None;
         self.asked_reread = None;
+        self.counter = None;
         self.store_watch = None;
         self.hider = None;
         self.ledger = Ledger::default();
@@ -3299,6 +3355,9 @@ impl Shell {
         // Beside `elsewhere` and for its reason: both say what a run this pane is not
         // drawing holds, and both are owed only by the frames that draw the answer.
         self.refresh_places(frame, worktree, aside);
+        // After the walk, so the commits it just loaded are asked for on this
+        // frame.
+        self.sync_counts(worktree);
 
         // On a frame with nothing to draw, where the work went, which for a commit
         // that changed nothing is not whatever happens to be staged now.

@@ -714,6 +714,7 @@ fn opened(worktree: &Worktree, frame: &mut Frame, app: &mut App, page: usize) {
                 removed: 0,
             }),
         )),
+        ..Default::default()
     });
 }
 
@@ -1171,6 +1172,7 @@ fn the_list_extends_before_the_caret_reaches_its_end() {
         more: walk.more,
         current: None,
         point: None,
+        ..Default::default()
     };
 
     let top = vigia::positions::Caret { at: 0, top: 0 };
@@ -1426,6 +1428,7 @@ fn the_caret_lands_on_the_branch_point_once_its_row_is_walked() {
         more: walk.more,
         current: Some(vigia::Facts::default()),
         point: Some((Standing::Since { at, named }, Some(vigia::Facts::default()))),
+        ..Default::default()
     });
     assert_eq!(
         app.positions_caret().expect("no caret").at,
@@ -1473,6 +1476,7 @@ fn a_commit_grows_the_list_and_a_checkout_replaces_it() {
         more: first.more,
         current: None,
         point: None,
+        ..Default::default()
     };
     let from = first.commits.last().expect("three commits").id;
     places.extend(worktree.commits_from(Some(from), 3).expect("a second page"));
@@ -1565,6 +1569,7 @@ fn a_standing_commit_the_list_does_not_hold_opens_on_the_first_row() {
         more: walk.more,
         current: None,
         point: None,
+        ..Default::default()
     });
     app.stands(Asked::At(Standing::Since {
         at: held.id,
@@ -1925,6 +1930,7 @@ fn only_keeps_ends() {
         more: page.more,
         current: Some(vigia::Facts::default()),
         point: None,
+        ..Default::default()
     };
     assert_eq!(
         places.rows(),
@@ -1980,6 +1986,7 @@ fn a_chosen_row_keeps_the_reading() {
         more: page.more,
         current: None,
         point: None,
+        ..Default::default()
     });
     app.apply(Action::TogglePositions, &mut frame, 0)
         .expect("open the list");
@@ -2443,6 +2450,7 @@ fn a_caret_never_marks_a_row_the_pane_is_not_standing_on() {
         more: page.more,
         current: None,
         point: None,
+        ..Default::default()
     });
     app.apply(Action::TogglePositions, &mut frame, 0)
         .expect("open the list");
@@ -2583,6 +2591,7 @@ fn closed_list_kept() {
         more: first.more,
         current: None,
         point: None,
+        ..Default::default()
     };
     for _ in 0..2 {
         let from = places.commits.last().expect("commits").id;
@@ -2862,4 +2871,403 @@ fn history_hung() {
 #[test]
 fn history_spanning() {
     insta::assert_snapshot!(history_picture(60));
+}
+
+/// A branch whose newest commit adds eight text files and one binary one.
+fn wide(name: &str) -> Scratch {
+    let scratch = deep(name, 2);
+    for nth in 0..7 {
+        scratch.write(&format!("src/f{nth}.rs"), "a\nb\n");
+    }
+    std::fs::write(scratch.path_of("logo.bin"), b"\0\x01\x02\0").expect("write");
+    scratch.git(&["add", "-A"]);
+    scratch.git(&["commit", "-m", "wide"]);
+    scratch
+}
+
+/// Wait for `counter` to hold `want` counts.
+fn counts_reach(
+    counter: &vigia::commits::Counter,
+    want: usize,
+) -> std::collections::HashMap<String, vigia::commits::Counted> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let (counted, _) = counter.counted();
+        if counted.len() >= want {
+            return counted;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{} of {want} commits counted",
+            counted.len()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn empty_ask() {
+    // Every commit counted leaves nothing to ask, which the worker takes and
+    // keeps counting after.
+    let scratch = deep("standing-empty-ask", 2);
+    let worktree = scratch.worktree();
+    let walk = worktree.commits_from(None, 20).expect("a page");
+    let mut counter = vigia::commits::Counter::start(
+        worktree.workdir().to_path_buf(),
+        vigia::commits::Under {
+            hide: None,
+            svg: false,
+        },
+        || {},
+    );
+    counter.ask(&walk.commits[..1]);
+    counts_reach(&counter, 1);
+    counter.ask(&[]);
+    // Long enough for the worker to take the empty ask by itself.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    counter.ask(&walk.commits);
+    counts_reach(&counter, walk.commits.len());
+}
+
+/// Each commit counted by the worker, by full id.
+fn counted_all(worktree: &Worktree) -> std::collections::HashMap<String, vigia::commits::Counted> {
+    let walk = worktree.commits_from(None, 20).expect("a page");
+    let mut counter = vigia::commits::Counter::start(
+        worktree.workdir().to_path_buf(),
+        vigia::commits::Under {
+            hide: None,
+            svg: false,
+        },
+        || {},
+    );
+    counter.ask(&walk.commits);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let (counted, _) = counter.counted();
+        if counted.len() == walk.commits.len() {
+            return counted;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{} of {} commits counted",
+            counted.len(),
+            walk.commits.len()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn commit_counts() {
+    let scratch = wide("standing-commit-counts");
+    let worktree = scratch.worktree();
+    let walk = worktree.commits_from(None, 20).expect("a page");
+    let counted = counted_all(&worktree);
+    let of = |subject: &str| {
+        let commit = walk
+            .commits
+            .iter()
+            .find(|commit| commit.subject == subject)
+            .expect("the commit");
+        counted[&commit.id.to_string()].clone()
+    };
+    let wide = of("wide");
+    assert_eq!(wide.facts.files, 9, "the wide commit's files");
+    assert_eq!(wide.facts.added, 15, "the wide commit's added lines");
+    assert_eq!(wide.rows.len(), vigia_core::FILE_ROWS, "rows past five");
+    assert_eq!(wide.more, 4, "the files past five were not counted");
+    let binary = wide
+        .rows
+        .iter()
+        .find(|row| row.path == "logo.bin")
+        .expect("the binary file is not among the first five");
+    assert_eq!(binary.churn, None, "a binary file showed counts");
+    let step = of("step 1");
+    assert_eq!(
+        (step.facts.files, step.facts.added, step.facts.removed),
+        (1, 1, 1),
+        "a commit is not counted against its first parent"
+    );
+    let root = of("init");
+    assert_eq!(
+        (root.facts.files, root.facts.added, root.facts.removed),
+        (1, 1, 0),
+        "a root commit is not counted against the empty tree"
+    );
+}
+
+/// The list with `wide`'s counts, its caret on the commit `subject` names.
+fn counted_list(width: u16, subject: &str) -> (Vec<String>, Vec<String>) {
+    let scratch = wide("standing-commit-open");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    let view = drawn(&mut frame, Standing::Current);
+    opened(&worktree, &mut frame, &mut app, 8);
+    app.set_counted(counted_all(&worktree));
+    let at = app
+        .places()
+        .commits
+        .iter()
+        .position(|commit| commit.subject == subject)
+        .expect("the commit");
+    app.apply(
+        Action::PositionsMove(isize::try_from(at + 1).expect("row")),
+        &mut frame,
+        20,
+    )
+    .expect("move");
+    let buffer = screen(&view, &app, width, 30);
+    (list_rows(&buffer), rows_of(&buffer))
+}
+
+#[test]
+fn commit_opens() {
+    let (rows, _) = counted_list(110, "wide");
+    let at = rows
+        .iter()
+        .position(|row| row.contains("wide"))
+        .expect("the wide commit's row");
+    assert!(
+        rows[at].contains(" 9 ") && rows[at].contains("+15"),
+        "the commit row does not carry its counts: {:?}",
+        rows[at]
+    );
+    let cells = |row: &str| row.chars().collect::<Vec<char>>();
+    let commit = cells(&rows[at]);
+    let subject = (0..commit.len())
+        .find(|at| commit[*at..].starts_with(&['w', 'i', 'd', 'e']))
+        .expect("subject");
+    let files: Vec<&String> = rows[at + 1..at + 7].iter().collect();
+    for row in &files[..5] {
+        let row = cells(row);
+        assert!(
+            row[subject..subject + 2] == [' ', ' '] && row[subject + 2] != ' ',
+            "a file row does not start two columns past the subject: {:?}",
+            row.iter().collect::<String>()
+        );
+    }
+    assert!(
+        files[5].contains("+4 more"),
+        "no `+4 more` after five files: {:?}",
+        files[5]
+    );
+    assert!(
+        files
+            .iter()
+            .any(|row| row.contains("src/f0.rs") && row.contains("+2")),
+        "a file row does not carry its own changes: {files:#?}"
+    );
+    assert!(
+        rows[at + 7].contains("step 1"),
+        "the rows under the open commit were not pushed down: {rows:#?}"
+    );
+}
+
+#[test]
+fn caret_leaves_files() {
+    let (rows, _) = counted_list(110, "step 1");
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.contains("src/f0.rs") || row.contains("more")),
+        "the commit the caret left still shows its files: {rows:#?}"
+    );
+    let at = rows
+        .iter()
+        .position(|row| row.contains("step 1"))
+        .expect("the row");
+    assert!(
+        rows[at + 1].contains("src/base.rs"),
+        "the caret's commit does not open: {rows:#?}"
+    );
+}
+
+#[test]
+fn narrow_files_names() {
+    // Where the changes column is dropped, file rows are names alone.
+    let (rows, _) = counted_list(44, "wide");
+    let at = rows
+        .iter()
+        .position(|row| row.contains("wide"))
+        .expect("the wide commit's row");
+    assert!(
+        rows[at + 1..at + 6].iter().all(|row| !row.contains('+')),
+        "a file row drew changes with the column dropped: {rows:#?}"
+    );
+}
+
+#[test]
+fn uncounted_first() {
+    // The caret's commit is asked for first, and a counted one is not asked again.
+    let scratch = wide("standing-uncounted");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    opened(&worktree, &mut frame, &mut app, 8);
+    app.apply(Action::PositionsMove(2), &mut frame, 20)
+        .expect("move");
+    let asked = app.uncounted();
+    assert_eq!(
+        asked.first().map(|commit| commit.subject.as_str()),
+        Some("step 1"),
+        "the caret's commit is not asked first"
+    );
+    let mut counted = std::collections::HashMap::new();
+    counted.insert(
+        asked[0].id.to_string(),
+        vigia::commits::Counted {
+            facts: vigia::Facts::default(),
+            rows: Vec::new(),
+            more: 0,
+        },
+    );
+    app.set_counted(counted);
+    assert!(
+        !app.uncounted()
+            .iter()
+            .any(|commit| commit.id == asked[0].id),
+        "a counted commit was asked for again"
+    );
+}
+
+#[test]
+fn open_files_in_view() {
+    // A window too short for the list keeps the caret's commit and its files.
+    let scratch = wide("standing-open-view");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    opened(&worktree, &mut frame, &mut app, 8);
+    app.set_counted(counted_all(&worktree));
+    app.apply(Action::PositionsMove(1), &mut frame, 20)
+        .expect("move");
+    let mut places = app.places().clone();
+    places.open_on(Some(0));
+    let (_, lines) = places.opened().expect("the wide commit opens");
+    let caret = vigia::positions::Caret { at: 1, top: 0 };
+    let fit = 4;
+    let top = places.window(caret, fit);
+    let at = places.line_of(1);
+    assert!(
+        top <= at && at < top + fit,
+        "the caret's row left the window: top {top}, row {at}"
+    );
+    let caret = vigia::positions::Caret { at: 1, top: 0 };
+    let tall = places.window(caret, 8);
+    assert!(
+        tall <= at && at + lines < tall + 8,
+        "the caret's files left a window that fits them: top {tall}, row {at}, {lines} lines"
+    );
+}
+
+#[test]
+fn wide_counts_fit() {
+    // A commit's changes wider than now's widen the column instead of
+    // running over its files count.
+    let scratch = wide("standing-wide-counts");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    let view = drawn(&mut frame, Standing::Current);
+    opened(&worktree, &mut frame, &mut app, 8);
+    let mut counted = counted_all(&worktree);
+    let id = app.places().commits[1].id.to_string();
+    counted.get_mut(&id).expect("counted").facts = vigia::Facts {
+        files: 3,
+        added: 1_234_567,
+        removed: 7_654_321,
+    };
+    app.set_counted(counted.clone());
+    let rows = list_rows(&screen(&view, &app, 110, 30));
+    let row = rows
+        .iter()
+        .find(|row| row.contains("+1234567"))
+        .expect("the wide counts are drawn");
+    assert!(
+        row.contains(" 3 ") && row.contains("-7654321"),
+        "the changes ran over the files count: {row:?}"
+    );
+
+    // The same for a file of the open commit.
+    counted.get_mut(&id).expect("counted").facts.added = 1;
+    counted.get_mut(&id).expect("counted").facts.removed = 1;
+    let open = app.places().commits[0].id.to_string();
+    counted.get_mut(&open).expect("counted").rows[1].churn = Some((1_234_567, 7_654_321));
+    app.set_counted(counted);
+    app.apply(Action::PositionsMove(1), &mut frame, 20)
+        .expect("move");
+    let boxed = box_rows(&screen(&view, &app, 110, 30));
+    let row = boxed
+        .iter()
+        .find(|row| row.contains("+1234567"))
+        .expect("the wide file counts are drawn");
+    let at = |row: &str, word: &str| row.find(word).map(|byte| row[..byte].chars().count());
+    let header = boxed
+        .iter()
+        .find(|row| row.contains("files"))
+        .expect("the header");
+    assert!(
+        at(row, "+1234567") >= at(header, "files").map(|start| start + "files".len()),
+        "a file's changes ran into the files column:\n{header}\n{row}"
+    );
+}
+
+#[test]
+fn unshown_counts_unsized() {
+    // A count for a commit the window does not show sizes nothing.
+    let scratch = wide("standing-unshown-counts");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    let view = drawn(&mut frame, Standing::Current);
+    opened(&worktree, &mut frame, &mut app, 8);
+    let mut counted = counted_all(&worktree);
+    app.set_counted(counted.clone());
+    let before = box_rows(&screen(&view, &app, 110, 30));
+    let gone = vigia::commits::Counted {
+        facts: vigia::Facts {
+            files: 1,
+            added: 1_234_567,
+            removed: 7_654_321,
+        },
+        rows: Vec::new(),
+        more: 0,
+    };
+    counted.insert("0".repeat(40), gone);
+    app.set_counted(counted);
+    assert_eq!(
+        box_rows(&screen(&view, &app, 110, 30)),
+        before,
+        "a count for a commit not in the list moved the columns"
+    );
+}
+
+#[test]
+fn reset_drops_late() {
+    // A count still running when the list closes is not kept.
+    let scratch = deep("standing-reset-late", 1);
+    for nth in 0..6000 {
+        scratch.write(&format!("bulk/f{nth}.rs"), "a\nb\nc\n");
+    }
+    scratch.git(&["add", "-A"]);
+    scratch.git(&["commit", "-qm", "bulk"]);
+    let worktree = scratch.worktree();
+    let walk = worktree.commits_from(None, 1).expect("a page");
+    let mut counter = vigia::commits::Counter::start(
+        worktree.workdir().to_path_buf(),
+        vigia::commits::Under {
+            hide: None,
+            svg: false,
+        },
+        || {},
+    );
+    counter.ask(&walk.commits);
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    counter.reset();
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert!(
+        counter.counted().0.is_empty(),
+        "a count begun before the reset was kept"
+    );
 }

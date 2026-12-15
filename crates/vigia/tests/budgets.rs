@@ -540,6 +540,7 @@ fn frame_budget_on(
                     removed: 100,
                 }),
             )),
+            ..Default::default()
         });
     }
 
