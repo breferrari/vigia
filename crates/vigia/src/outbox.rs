@@ -125,7 +125,11 @@ impl Entry {
         };
         match &self.post {
             Post::Held => "to send".to_owned(),
-            Post::With { agent, ended: true } if state != "answered" => named(agent, " ", "ended"),
+            Post::With { agent, ended: true }
+                if !is_answered(&self.note) && !is_resolved(&self.note) =>
+            {
+                named(agent, " ", "ended")
+            }
             Post::With { agent, .. } if auto.is_none_or(|auto| auto.id != agent.session) => {
                 named(agent, " · ", state)
             }
@@ -151,6 +155,12 @@ pub(crate) fn name_within(name: &str, room: usize) -> Option<String> {
 #[must_use]
 pub fn is_answered(note: &Note) -> bool {
     note.reply.is_some() && note.status != Status::Open
+}
+
+/// Whether the agent closed `note`. The list shows it until the pane drops it.
+#[must_use]
+pub fn is_resolved(note: &Note) -> bool {
+    note.status == Status::Resolved
 }
 
 /// Which reads of the agents were handed over.
@@ -204,7 +214,12 @@ pub fn entries_of(listing: &Listing) -> Vec<Entry> {
                 agent: agent.clone(),
             },
             // No agent is shown it, and sending it again repairs it.
-            None if listing.unplaced.contains(&note.id) && !is_answered(note) => Post::Held,
+            None if listing.unplaced.contains(&note.id)
+                && !is_answered(note)
+                && !is_resolved(note) =>
+            {
+                Post::Held
+            }
             None => Post::Open,
         };
         (note, post)
@@ -240,7 +255,6 @@ impl Outbox {
                 self.ended.remove(&agent.session);
             }
         }
-        entries.retain(|entry| entry.note.status != Status::Resolved);
         for entry in &mut entries {
             if let Post::With { agent, ended } = &mut entry.post {
                 *ended |= self.ended.contains(&agent.session);
@@ -248,7 +262,9 @@ impl Outbox {
         }
         entries.sort_by(|a, b| {
             let held = |entry: &Entry| entry.post == Post::Held;
-            held(b).cmp(&held(a)).then_with(|| {
+            let done = |entry: &Entry| is_resolved(&entry.note);
+            let group = done(a).cmp(&done(b)).then(held(b).cmp(&held(a)));
+            group.then_with(|| {
                 if held(a) {
                     by_line(&a.note, &b.note)
                 } else {
@@ -261,6 +277,11 @@ impl Outbox {
         });
         self.entries = entries;
         self.name_agents();
+    }
+
+    /// Leave out the notes `ids` names, which the pane has dropped.
+    pub fn forget(&mut self, ids: &[String]) {
+        self.entries.retain(|entry| !ids.contains(&entry.note.id));
     }
 
     /// Whether the list is open, which is when its agents are kept up to date.
@@ -376,7 +397,7 @@ impl Outbox {
     }
 
     /// The notes as the list orders them: the held by file and line, then the
-    /// sent, newest first.
+    /// sent, newest first, then the resolved.
     #[must_use]
     pub fn entries(&self) -> &[Entry] {
         &self.entries
@@ -492,6 +513,7 @@ impl Outbox {
         let mut due: Vec<&Entry> = self
             .entries
             .iter()
+            .filter(|entry| !is_resolved(&entry.note))
             .filter(|entry| match &entry.post {
                 Post::Held => true,
                 Post::With { agent, ended } => {
@@ -597,6 +619,36 @@ mod tests {
             ["held-a", "held-b", "sent-new", "open", "gone", "sent-old"]
         );
         assert_eq!(outbox.held(), 2);
+    }
+
+    #[test]
+    fn resolved_last() {
+        let mut outbox = filled();
+        let mut entries = outbox.entries().to_vec();
+        for id in ["sent-new", "gone"] {
+            let done = entries.iter_mut().find(|it| it.note.id == id);
+            done.expect("listed").note.status = Status::Resolved;
+        }
+        outbox.set_entries(entries);
+        let ids = |outbox: &Outbox| -> Vec<String> {
+            let all = outbox.entries().iter();
+            all.map(|it| it.note.id.clone()).collect()
+        };
+        assert_eq!(
+            ids(&outbox),
+            ["held-a", "held-b", "open", "sent-old", "sent-new", "gone"]
+        );
+        let gone = outbox.entries().last().expect("listed");
+        assert_eq!(gone.word(None), "ended · resolved", "its agent's end won");
+        assert_eq!(outbox.due().ids, ["held-a", "held-b"], "auto took one");
+        outbox.choose(To::Named("far".to_owned()));
+        assert_eq!(
+            outbox.due().ids,
+            ["sent-old", "held-a", "held-b", "open"],
+            "a named agent took one"
+        );
+        outbox.forget(&["gone".to_owned()]);
+        assert_eq!(ids(&outbox).last().map(String::as_str), Some("sent-new"));
     }
 
     #[test]

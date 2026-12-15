@@ -10,7 +10,7 @@ use ratatui::crossterm::event::{
 };
 
 use crate::input::NotesCells;
-use crate::outbox::{Agent, Entry, Outbox, Post, To, is_answered};
+use crate::outbox::{Agent, Entry, Outbox, Post, To, is_answered, is_resolved};
 
 /// How long after a click opened the agent list a second click on the same word
 /// is the rest of a double click.
@@ -212,6 +212,7 @@ fn line_at(at: usize, notes: usize) -> Line {
 pub fn can_go(entry: &Entry, outbox: &Outbox) -> bool {
     let keeps = *outbox.to() == To::Auto && is_answered(&entry.note);
     match &entry.post {
+        _ if is_resolved(&entry.note) => false,
         Post::Held => true,
         _ if keeps => false,
         Post::With { agent, .. } => outbox

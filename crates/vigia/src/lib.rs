@@ -89,7 +89,7 @@ pub use notes::{
     Alerts, BoxRoute, Change, Committed, ENDED_NARROW, Enter, Ledger, NoteBox, NoteDrag,
     NoteEffects, Recipient, SWEEP, Settled, TRANSITION, box_entrance, box_exit, box_route, commit,
     drag_after, edge_at, ended_narrow, ended_said, has_room, leaving, opening, press_at,
-    resolve_arrival, withdraw, word_arrival,
+    resolve_arrival, take_back, withdraw, word_arrival,
 };
 pub use positions::{Facts, Places, Positions, PositionsRoute, positions_route, resume_from};
 pub use post::Posted;
@@ -3085,7 +3085,8 @@ impl Shell {
     }
 
     /// Take a note back: remove its file and read the store back, so the next
-    /// frame draws it leaving. A note the agent resolved between the frame this
+    /// frame draws it leaving. A resolved one goes with its answer, and the list's
+    /// `x` comes here too. A note the agent resolved between the frame this
     /// press landed on and the press itself is left alone and nothing is said,
     /// since the reader is being answered rather than refused. A removal the
     /// store refuses is one footer alert, as every other write of B21's is.
@@ -3093,7 +3094,7 @@ impl Shell {
         let Some(store) = &self.store else {
             return;
         };
-        match notes::withdraw(store, id) {
+        match notes::take_back(store, &mut self.ledger, id, now) {
             Ok(true) => self.reload_notes(now),
             Ok(false) => {}
             Err(e) => self.say(
@@ -3117,11 +3118,14 @@ impl Shell {
             self.say(told, Voice::Alert, now);
         }
         if let Ok(listing) = listing {
-            self.app
-                .outbox_mut()
-                .set_entries(outbox::entries_of(&listing));
+            let mut entries = outbox::entries_of(&listing);
             let all = listing.notes.into_iter().chain(listing.held).collect();
             let changes = self.ledger.reload(all, now);
+            // A resolved note is listed for as long as it is drawn.
+            entries.retain(|entry| {
+                !outbox::is_resolved(&entry.note) || self.ledger.is_departing(&entry.note.id)
+            });
+            self.app.outbox_mut().set_entries(entries);
             self.note_effects.arm(changes, &self.theme, now);
             self.publish_notes();
         }
@@ -3198,16 +3202,21 @@ impl Shell {
 
     /// Remove every note the list shows, sent or not.
     fn clear_notes(&mut self, now: Instant) {
+        let entries = self.app.outbox().entries();
+        let ids: Vec<String> = entries.iter().map(|it| it.note.id.clone()).collect();
+        self.remove_notes(&ids, now);
+    }
+
+    fn remove_notes(&mut self, ids: &[String], now: Instant) {
         let Some(store) = self.store.clone() else {
             return;
         };
-        let entries = self.app.outbox().entries();
-        let ids: Vec<String> = entries.iter().map(|it| it.note.id.clone()).collect();
-        for done in store.remove_all(&ids) {
+        for done in store.remove_all(ids) {
             if let Err(e) = done {
                 self.say(format!("could not remove a note: {e}"), Voice::Alert, now);
             }
         }
+        self.ledger.dismiss(ids, now);
         self.reload_notes(now);
     }
 
@@ -3224,6 +3233,7 @@ impl Shell {
         if settled.changed {
             self.publish_notes();
         }
+        self.app.outbox_mut().forget(&settled.prune);
         self.app.settle_notes_list();
         // A wake later than the one that read the resolve, because `RESOLVE_BEAT`
         // separates them and the ledger is what holds the clock across it.
@@ -4960,7 +4970,7 @@ mod tests {
             })
             .expect("`withdraw_note` is gone");
         assert!(
-            withdraw.contains("notes::withdraw(store, id)"),
+            withdraw.contains("notes::take_back(store, &mut self.ledger, id, now)"),
             "`withdraw_note` no longer goes through the store's own read-back, so a              resolve that landed since the frame is deleted with the note"
         );
         assert!(

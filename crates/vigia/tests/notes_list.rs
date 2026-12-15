@@ -1021,3 +1021,47 @@ fn state_rows(width: u16) -> String {
 fn states_drawn() {
     insta::assert_snapshot!(format!("{}\n\n{}", state_rows(80), state_rows(40)));
 }
+
+/// A note the agent closed stays listed while the pane draws it.
+#[test]
+fn resolved_row() {
+    let scratch = fixture("list-resolved");
+    let worktree = scratch.worktree();
+    let mut entries = four();
+    entries[3].note.status = Status::Resolved;
+    entries[3].note.reply = Some("done".to_owned());
+    let mut pane = Pane::new(&worktree, 80, 30).filled(entries);
+    pane.open();
+    let rows = pane.paint();
+    let shown = rows.iter().find(|row| row.contains("about c2"));
+    let shown = shown.expect("the resolved note is not listed");
+    assert!(
+        shown.contains("cart.rs:2") && shown.contains("resolved"),
+        "{shown}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("Send 2 notes")),
+        "{rows:#?}"
+    );
+
+    let (_, row) = pane.find("about c2");
+    pane.app.outbox_mut().choose(To::Named("2".to_owned()));
+    for _ in 0..5 {
+        pane.key(KeyCode::Down);
+    }
+    let rows = pane.paint();
+    assert!(rows[usize::from(row)].contains("▸ about c2"), "{rows:#?}");
+    assert!(!rows.iter().any(|row| row.contains("s send")), "{rows:#?}");
+    assert_eq!(pane.key(KeyCode::Char('s')), Routed::Taken, "it was sent");
+    assert_eq!(
+        pane.key(KeyCode::Char('x')),
+        Routed::Wish(Wish::Remove("c2".to_owned()))
+    );
+
+    pane.app.outbox_mut().forget(&["c2".to_owned()]);
+    let rows = pane.paint();
+    assert!(
+        !rows.iter().any(|row| row.contains("about c2")),
+        "{rows:#?}"
+    );
+}

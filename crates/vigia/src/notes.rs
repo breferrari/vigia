@@ -604,6 +604,22 @@ pub fn withdraw(store: &Store, id: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// What a press on a note's `✕` and `x` on its row in the list both do:
+/// [`withdraw`] it, or end a resolved one's stay with its answer. `false` as
+/// there, which a resolve the pane has not read yet also gets.
+///
+/// # Errors
+///
+/// The store could not remove the file.
+pub fn take_back(store: &Store, ledger: &mut Ledger, id: &str, now: Instant) -> Result<bool> {
+    if !ledger.is_answer(id) {
+        return withdraw(store, id);
+    }
+    store.remove(id)?;
+    ledger.dismiss(&[id.to_owned()], now);
+    Ok(true)
+}
+
 /// Put `note`, which is not in the store, with the agent the box is aimed at, or
 /// keep it. One that cannot be sent is not left behind, so Enter can try again.
 fn place(store: &Store, note: &Note, open: &NoteBox) -> Result<()> {
@@ -952,6 +968,16 @@ impl Ledger {
         }
     }
 
+    /// Sweep the leaving notes `ids` names now, not at the end of their hold.
+    pub fn dismiss(&mut self, ids: &[String], now: Instant) {
+        for gone in &mut self.departing {
+            if gone.holds.is_some() && ids.contains(&gone.note.id) {
+                gone.holds = Some(now);
+                gone.ends = now + LEAVING;
+            }
+        }
+    }
+
     /// When a beat next runs out or a departure next ends, which is the next
     /// frame something here changes on its own; `None` with nothing leaving, so
     /// an idle pane owns no clock for this.
@@ -974,7 +1000,16 @@ impl Ledger {
             .collect()
     }
 
-    fn is_departing(&self, id: &str) -> bool {
+    /// Whether the note `id` is resolved and its answer is still being held.
+    fn is_answer(&self, id: &str) -> bool {
+        let resolved = |gone: &Departing| gone.note.status == Status::Resolved;
+        let mut held = self.departing.iter().filter(|gone| gone.holds.is_some());
+        held.any(|gone| gone.note.id == id && resolved(gone))
+    }
+
+    /// Whether the note `id` is drawn while it leaves.
+    #[must_use]
+    pub fn is_departing(&self, id: &str) -> bool {
         self.departing.iter().any(|gone| gone.note.id == id)
     }
 }
