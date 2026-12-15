@@ -4078,7 +4078,7 @@ fn hooks_take_turns() {
 
 #[test]
 fn old_prompt_leaves_clear() {
-    // A prompt hook that waited while a `/clear` ended its session.
+    // Hooks that waited while two clears ended their session and the next.
     let (moves, store, _) = held_rig("clear-overtakes");
     give(&store, "n1", "s1");
     let root = state_of(moves.root.path());
@@ -4086,7 +4086,7 @@ fn old_prompt_leaves_clear() {
     let turn = lineage.turn(true, Duration::from_secs(5)).expect("a turn");
     thread::scope(|scope| {
         let cwd = moves.main.root().to_str().expect("a path");
-        for event in ["UserPromptSubmit", "CwdChanged"] {
+        for event in ["UserPromptSubmit", "CwdChanged", "SessionStart"] {
             let cwd = json!({ "cwd": cwd });
             scope.spawn(|| moves.hook(event, "s1", "inbox.sock", cwd));
         }
@@ -4099,7 +4099,8 @@ fn old_prompt_leaves_clear() {
         let cwd = moves.main.root().to_string_lossy();
         let places = Whereabouts::open(&root);
         places.set("s3", moves.main.root(), &cwd).expect("place");
-        lineage.put("s1", "s3").expect("link");
+        lineage.put("s1", "s2").expect("link");
+        lineage.put("s2", "s3").expect("link");
         let registry = Registry::of_session(&root, "s1").expect("placed");
         registry.remove("s1").expect("remove");
         Whereabouts::open(&root).clear("s1").expect("clear");

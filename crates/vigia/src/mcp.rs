@@ -1611,9 +1611,9 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
             let asked = Asked::before(&root, &registration.socket, None);
             let lineage = Lineage::open(&root);
             let turn = lineage.turn(true, TURN_WAIT);
-            let starts =
-                hook.get("hook_event_name").and_then(Value::as_str) == Some("SessionStart");
-            if !starts && went_on(&root, registration, began) {
+            // A resumed one runs again, whatever it went on as.
+            let resumes = hook.get("source").and_then(Value::as_str) == Some("resume");
+            if !resumes && went_on(&root, registration, began) {
                 return ExitCode::SUCCESS;
             }
             let Some((workdir, cwd)) = hook_place(&hook, &env, &root) else {
@@ -1754,8 +1754,10 @@ fn carry_on(root: &Path, socket: &str, session: &str, asked: &Asked) -> vigia_co
 /// socket since, so the hook is out of date.
 fn went_on(root: &Path, here: &Registration, began: SystemTime) -> bool {
     let lineage = Lineage::open(root);
-    let on_this = |next: String| registered(root, &next).is_some_and(|it| it.socket == here.socket);
-    lineage.went_on_since(&here.session, began) && lineage.next(&here.session).is_some_and(on_this)
+    let now = lineage.now(&here.session);
+    now != here.session
+        && lineage.went_on_since(&here.session, began)
+        && registered(root, &now).is_some_and(|it| it.socket == here.socket)
 }
 
 /// The sockets a hook may have to ask, asked before its turn: one that refuses is
