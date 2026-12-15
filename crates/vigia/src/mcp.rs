@@ -568,7 +568,8 @@ impl Follows {
     /// that is another terminal's now.
     fn now(&self) -> Option<String> {
         let Some(socket) = self.socket.as_deref() else {
-            return self.session.clone();
+            let session = self.session.as_deref()?;
+            return Some(Lineage::open(&self.root).now(session));
         };
         Registry::session_on(&self.root, socket)
             .or_else(|| Some(Lineage::open(&self.root).now(self.session.as_deref()?)))
@@ -1639,8 +1640,9 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
         Hooked::Clear(session) => {
             let here = env(SOCKET_VAR).filter(|socket| !socket.is_empty());
             let registered = registered(&root, session).map(|it| it.socket);
-            if here.is_some() && registered.is_some() && here != registered {
-                // It runs on in another terminal, whose registration this is.
+            if let (Some(here), Some(there)) = (&here, &registered)
+                && runs_on(there, here)
+            {
                 return ExitCode::SUCCESS;
             }
             let closed = here
@@ -1667,10 +1669,11 @@ fn opens(root: &Path, new: &Registration, hook: &Value) -> vigia_core::Result<()
         Some("compact") => Ok(()),
         Some("clear") => match before {
             // Its end was not reported.
-            Some(before) if lineage.cleared(&new.socket).is_none() => {
+            Some(before) => {
+                // In place of a mark a late end left, whose session is known.
                 lineage.put_cleared(&new.socket, &before)
             }
-            _ => Ok(()),
+            None => Ok(()),
         },
         _ => {
             lineage.forget_cleared(&new.socket)?;
@@ -1688,7 +1691,9 @@ fn closes(root: &Path, socket: &str, session: &str, hook: &Value) -> vigia_core:
     let lineage = Lineage::open(root);
     // For a start that was never reported.
     let continued = carry_on(root, socket, session);
-    if hook.get("reason").and_then(Value::as_str) == Some("clear") {
+    let cleared = hook.get("reason").and_then(Value::as_str) == Some("clear");
+    // The next one can have started first, and taken this one over.
+    if cleared && lineage.next(session).is_none() {
         lineage.put_cleared(socket, session)?;
     }
     continued
@@ -1703,13 +1708,35 @@ fn carry_on(root: &Path, socket: &str, session: &str) -> vigia_core::Result<()> 
         return Ok(());
     };
     let there = registered(root, &old).map(|it| it.socket);
-    if there.as_deref().is_none_or(|there| there == socket) {
+    if there.as_deref().is_none_or(|there| !runs_on(there, socket)) {
         lineage.put(&old, session)?;
         if there.is_some() {
             unregister(root, &old)?;
         }
     }
     lineage.forget_cleared(socket)
+}
+
+/// Whether a session registered at `there` runs on in another terminal than the
+/// one on `here`. One that was killed left its registration behind.
+fn runs_on(there: &str, here: &str) -> bool {
+    let gone = || {
+        let failed = post::probe(there).err().map(|e| e.kind());
+        match failed {
+            Some(io::ErrorKind::NotFound) => Some(true),
+            Some(io::ErrorKind::ConnectionRefused) => None,
+            _ => Some(false),
+        }
+    };
+    if there == here {
+        return false;
+    }
+    let gone = gone().or_else(|| {
+        // Busy, or killed: as in `sweep`, one refusal does not tell.
+        std::thread::sleep(SWEEP_WAIT);
+        gone()
+    });
+    gone == Some(false)
 }
 
 /// Forget that `session` is registered, for one whose end was not reported.

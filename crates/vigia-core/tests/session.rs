@@ -743,6 +743,9 @@ fn lineage_swept() {
     sent("b1").add(scratch.root()).expect("add");
     lineage.put("b1", "b2").expect("put");
     lineage.put("b2", "b3").expect("put");
+    // One was sent to what it goes on as.
+    sent("e2").add(scratch.root()).expect("add");
+    lineage.put("e1", "e2").expect("put");
     // What it goes on as runs.
     lineage.put("c1", "c2").expect("put");
     let registry = Registry::open(root.path(), scratch.root()).expect("registry");
@@ -755,7 +758,29 @@ fn lineage_swept() {
     assert_eq!(lineage.now("a1"), "a1");
     assert_eq!(lineage.now("b1"), "b3");
     assert_eq!(lineage.now("c1"), "c2");
+    assert_eq!(lineage.now("e1"), "e2");
     assert_eq!(lineage.cleared("d.sock").as_deref(), Some("d1"), "too new");
     lineage.sweep(Duration::ZERO);
     assert_eq!(lineage.cleared("d.sock"), None);
+}
+
+#[test]
+fn record_outlives_clear() {
+    // The end's cleanup can run once the next session is known.
+    let scratch = Scratch::new("record-clear");
+    let root = TempDir::new("record-clear-state");
+    let store = Store::open(root.path(), scratch.root()).expect("store");
+    store.hold(&note("n1", 1, "a", "look")).expect("hold");
+    let agent = Holder {
+        session: "s1".to_owned(),
+        name: "s1".to_owned(),
+    };
+    store.send("n1", Some(&agent)).expect("send");
+    let sent = |id: &str| SentFrom::open(root.path(), id).expect("an id");
+    Lineage::open(root.path()).put("s1", "s2").expect("put");
+    sent("s1").prune().expect("prune");
+    assert_eq!(sent("s2").stores().expect("stores").len(), 1);
+    store.remove("n1").expect("remove");
+    sent("s2").prune().expect("prune");
+    assert!(!sent("s1").dir().exists(), "left behind");
 }

@@ -14,6 +14,7 @@
 //!
 //! [`Store::watch`]: crate::Store::watch
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
@@ -820,12 +821,17 @@ impl SentFrom {
     ///
     /// The directory exists and cannot be read, or a file cannot be removed.
     pub fn prune(&self) -> Result<()> {
-        let now = Lineage::open(&self.root).now(&self.session);
-        for (dir, key) in self.records()? {
-            let record = dir.join(&key);
-            Store::keyed(&self.root, &key).when_none_with(&now, || remove_if_present(&record))?;
+        let mut ended = Lineage::open(&self.root).before(&self.session);
+        ended.push(self.session.clone());
+        for session in ended {
+            let sent = Self::open(&self.root, &session)?;
+            for key in sent.keys()? {
+                let record = sent.dir.join(&key);
+                Store::keyed(&self.root, &key)
+                    .when_none_sent_to(&session, || remove_if_present(&record))?;
+            }
             // Refused while anything is left in it.
-            let _ = fs::remove_dir(&dir);
+            let _ = fs::remove_dir(&sent.dir);
         }
         Ok(())
     }
@@ -1017,37 +1023,29 @@ impl Lineage {
     /// was none.
     #[must_use]
     pub fn now(&self, session: &str) -> String {
-        let mut seen = vec![session.to_owned()];
-        while let Some(next) = seen.last().and_then(|last| self.next(last)) {
-            if seen.contains(&next) {
-                break;
-            }
-            seen.push(next);
-        }
-        seen.pop().unwrap_or_default()
+        last_of(session, |session| self.next(session))
     }
 
     /// The sessions that go on as `session`, without itself.
     #[must_use]
     pub fn before(&self, session: &str) -> Vec<String> {
-        let mut before = self.recorded();
-        before.retain(|old| old != session && self.now(old) == session);
-        before
+        ends_at(&self.links(), session)
     }
 
     /// Forget each that no note needs: what it goes on as is not registered, and
-    /// none that goes on as that one was sent any. And each `/clear` recorded longer
+    /// neither that one nor any that goes on as it was sent one. And each `/clear` recorded longer
     /// than `aged` ago that no session went on from.
     pub fn sweep(&self, aged: Duration) {
         let sent = |session: &String| {
             SentFrom::open(&self.root, session).is_ok_and(|sent| sent.dir().exists())
         };
-        for old in self.recorded() {
-            let now = self.now(&old);
+        let links = self.links();
+        for old in links.keys() {
+            let now = last_of(old, |session| links.get(session).cloned());
             let live = Registry::of_session(&self.root, &now)
                 .is_some_and(|registry| registry.get(&now).is_some());
-            if !live && !self.before(&now).iter().any(sent) {
-                let _ = self.forget(&old);
+            if !live && !sent(&now) && !ends_at(&links, &now).iter().any(sent) {
+                let _ = self.forget(old);
             }
         }
         for entry in fs::read_dir(&self.dir).into_iter().flatten().flatten() {
@@ -1083,18 +1081,24 @@ impl Lineage {
         remove_if_present(&self.cleared_file(socket)?)
     }
 
-    fn next(&self, session: &str) -> Option<String> {
+    /// What `session` went on as, when a `/clear` ended it.
+    #[must_use]
+    pub fn next(&self, session: &str) -> Option<String> {
         checked_id(&self.dir, session).ok()?;
         self.read(&self.dir.join(session))
     }
 
-    fn recorded(&self) -> Vec<String> {
+    /// Every session recorded, and the one it goes on as.
+    fn links(&self) -> HashMap<String, String> {
         let Ok(entries) = fs::read_dir(&self.dir) else {
-            return Vec::new();
+            return HashMap::new();
         };
         entries
             .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-            .filter(|name| is_id(name))
+            .filter_map(|name| {
+                let next = self.next(&name)?;
+                Some((name, next))
+            })
             .collect()
     }
 
@@ -1118,6 +1122,27 @@ impl Lineage {
         block(&mut text, "session", session);
         write_into(&self.dir, file, &text)
     }
+}
+
+/// The last session `next` leads to from `session`.
+fn last_of(session: &str, next: impl Fn(&str) -> Option<String>) -> String {
+    let mut seen = vec![session.to_owned()];
+    while let Some(next) = seen.last().and_then(|last| next(last)) {
+        if seen.contains(&next) {
+            break;
+        }
+        seen.push(next);
+    }
+    seen.pop().unwrap_or_default()
+}
+
+/// The sessions in `links` that lead to `session`.
+fn ends_at(links: &HashMap<String, String>, session: &str) -> Vec<String> {
+    let last = |old: &String| last_of(old, |session| links.get(session).cloned());
+    let found = links
+        .keys()
+        .filter(|old| *old != session && last(old) == session);
+    found.cloned().collect()
 }
 
 /// Whether `file` was written `aged` ago or longer.

@@ -4082,13 +4082,19 @@ fn resume_takes_notes_back() {
     assert_eq!(with(&store, "n1"), "s1");
 }
 
+#[cfg(unix)]
 #[test]
 fn clear_beside_twin() {
     // One conversation in two terminals, and a `/clear` in the first.
     let (moves, store, _) = held_rig("clear-twin");
+    // Short, because a socket's address holds about a hundred bytes.
+    let twin = PathBuf::from("/tmp").join(format!("vigia-{}-twin.sock", std::process::id()));
+    let _ = fs::remove_file(&twin);
+    let listening = std::os::unix::net::UnixListener::bind(&twin).expect("bind");
+    let twin = twin.to_str().expect("a path");
     give(&store, "n1", "s1");
     let resumed = json!({"source": "resume"});
-    moves.hook("SessionStart", "s1", "twin.sock", resumed);
+    moves.hook("SessionStart", "s1", twin, resumed);
     moves.clear("s1", "s3");
     assert_eq!(with(&store, "n1"), "s1", "taken from the one still running");
     let reached = moves.reached(moves.main.root());
@@ -4101,10 +4107,65 @@ fn clear_beside_twin() {
     let cleared = json!({"reason": "clear"});
     moves.hook("SessionEnd", "s3", "inbox.sock", cleared);
     let resumed = json!({"source": "resume"});
-    moves.hook("SessionStart", "s3", "twin.sock", resumed);
+    moves.hook("SessionStart", "s3", twin, resumed);
     let started = json!({"source": "clear"});
     moves.hook("SessionStart", "s4", "inbox.sock", started);
     assert_eq!(with(&store, "n2"), "s3");
+
+    // The second terminal is killed after it took over the registration.
+    let (moves, store, _) = held_rig("clear-twin-killed");
+    give(&store, "n1", "s1");
+    let resumed = json!({"source": "resume"});
+    moves.hook("SessionStart", "s1", twin, resumed);
+    drop(listening);
+    // A server another test is starting holds a copy until it runs.
+    let until = std::time::Instant::now() + support::ceiling(Duration::from_secs(10));
+    while vigia::post::probe(twin).is_ok() {
+        assert!(std::time::Instant::now() < until, "the socket never closed");
+        thread::sleep(Duration::from_millis(5));
+    }
+    moves.clear("s1", "s3");
+    assert_eq!(with(&store, "n1"), "s3", "kept for a killed terminal");
+    let _ = fs::remove_file(twin);
+}
+
+#[test]
+fn clear_again_after_late_end() {
+    // The first end ran last, and no prompt came before the second clear.
+    for end_lost in [false, true] {
+        let (moves, store, _) = held_rig("clear-late-end");
+        let cleared = json!({"reason": "clear"});
+        let started = json!({"source": "clear"});
+        give(&store, "n1", "s1");
+        moves.hook("SessionStart", "s3", "inbox.sock", started.clone());
+        moves.hook("SessionEnd", "s1", "inbox.sock", cleared.clone());
+        let lineage = vigia_core::Lineage::open(&state_of(moves.root.path()));
+        assert_eq!(lineage.cleared("inbox.sock"), None, "a mark nobody claims");
+        // As one that looked just before the start wrote the lineage leaves it.
+        lineage.put_cleared("inbox.sock", "s1").expect("mark");
+        give(&store, "n2", "s3");
+        moves.hook("SessionStart", "s4", "inbox.sock", started);
+        if !end_lost {
+            moves.hook("SessionEnd", "s3", "inbox.sock", cleared);
+        }
+        assert_eq!(with(&store, "n1"), "s4");
+        assert_eq!(with(&store, "n2"), "s4");
+    }
+}
+
+#[test]
+fn clear_without_server_socket() {
+    // The client gives its server the session and no socket.
+    let (moves, store, _) = held_rig("clear-no-socket");
+    give(&store, "n1", "s1");
+    let env = moves.env();
+    let mut server = Server::open(Some(moves.main.root()), |key: &str| match key {
+        SESSION_VAR => Some("s1".to_owned()),
+        SOCKET_VAR => None,
+        _ => env(key),
+    });
+    moves.clear("s1", "s3");
+    assert_eq!(ids(&mut server), ["n1"]);
 }
 
 #[test]
