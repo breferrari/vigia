@@ -833,6 +833,28 @@ fn the_profile_that_ships_is_the_profile_the_budgets_measure() {
     );
 }
 
+/// `cargo install` reads the profile of the crate it builds and no other.
+#[test]
+fn installs_release_profile() {
+    let release = |manifest: &str| -> Vec<String> {
+        let manifest = without_comments(&repo_file(manifest));
+        let mut tables = manifest.split("\n[");
+        let table = tables.find_map(|table| table.strip_prefix("profile.release]"));
+        let settings = table.unwrap_or_default().lines().map(str::trim);
+        settings
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let shipped = release("Cargo.toml");
+    assert!(!shipped.is_empty(), "the workspace sets no release profile");
+    assert_eq!(
+        release("crates/vigia/Cargo.toml"),
+        shipped,
+        "an install from crates.io is built with other settings than a release"
+    );
+}
+
 /// The release pipeline actually sends both crates to the registry.
 #[test]
 fn the_release_pipeline_publishes_to_the_registry() {

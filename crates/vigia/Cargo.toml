@@ -136,3 +136,11 @@ windows-sys = { workspace = true, features = ["Win32_System_WindowsProgramming"]
 [lints.clippy]
 undocumented_unsafe_blocks = "warn"
 doc_markdown = "warn"
+
+# `Cargo.toml` at the root, repeated: an install from crates.io reads only this
+# one, and a checkout reads only that one. Cargo says it ignores this table on
+# each command in a checkout, which is expected.
+[profile.release]
+lto = "thin"
+codegen-units = 2
+panic = "unwind"
