@@ -1549,6 +1549,11 @@ fn the_bump_writes_the_changelog_it_publishes() {
          bodies, so a PR title always becomes the note: {step}"
     );
     assert!(
+        step.contains("sed -n 's/^Release-note:/Description-note:/p'"),
+        "bump.yml's changelog step does not pass the description's notes beside \
+         the commit's, so a note the squash lost goes unseen: {step}"
+    );
+    assert!(
         step.contains("--json labels") && step.contains("\\t%s\\t%s\\n"),
         "bump.yml's changelog step does not pass each pull request's labels to \
          the script, so the label cannot decide what the release says: {step}"
@@ -1780,7 +1785,6 @@ fn note_repeated() {
                    #807\trelease\tRelease-note: Highlights COBOL, CUE, Caddyfile and JCL, and colours async and await in Rust as keywords.\n\
                    #31\trelease\tRelease-note: Pairs a large move\n\
                    #31\trelease\tRelease-note: Sizes a deleted file\n\
-                   #32\trelease\tRelease-note: Highlights COBOL, CUE, Caddyfile and JCL, and colours async and await in Rust as keywords.\n\
                    #33\trelease\tRelease-note: Lists a moved file (#9)\n\
                    #33\trelease\tRelease-note: Lists a moved file\n";
     let (passed, left, said) = changelog_entry("repeated", "0.2.0", records, CHANGELOG_BEFORE);
@@ -1791,16 +1795,83 @@ fn note_repeated() {
             "- Highlights COBOL, CUE, Caddyfile and JCL, and colours async and await in Rust as keywords.",
             "- Pairs a large move",
             "- Sizes a deleted file",
-            "- Highlights COBOL, CUE, Caddyfile and JCL, and colours async and await in Rust as keywords.",
             "- Lists a moved file",
         ],
         "a note repeated within one pull request was written twice, or a \
-         different note or another pull request's was dropped:\n{left}"
+         different note was dropped:\n{left}"
     );
     assert!(
         said.contains("skipped, repeated note: #807"),
         "the log does not name the pull request whose note repeated:\n{said}"
     );
+}
+
+/// The squash of a stacked pull request lists the notes of those below it. Each
+/// is written once, for the oldest, and never counts as the upper one's own.
+#[cfg(unix)]
+#[test]
+fn stacked_notes() {
+    let records = "#53\tinternal\tRelease-note: none\n\
+                   #53\tinternal\tRelease-note: Shows an ended agent\n\
+                   #53\tinternal\tDescription-note: none\n\
+                   #52\trelease\tRelease-note: Shows an ended agent\n\
+                   #52\trelease\tDescription-note: Lists your notes\n\
+                   #51\trelease\tRelease-note: Shows an ended agent (#9)\n\
+                   #51\trelease\tRelease-note: Sends to one agent\n\
+                   #51\trelease\tDescription-note: Sends to one agent\n\
+                   #51\trelease\tDescription-note: Sends to an agent\n\
+                   #50\trelease\tRelease-note: Shows an ended agent\n";
+    let (passed, left, said) = changelog_entry("stacked", "0.2.0", records, CHANGELOG_BEFORE);
+    assert!(passed, "the generator refused a stacked range:\n{said}");
+    let mut lines = bullets(&left, "0.2.0");
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        [
+            "- Lists your notes",
+            "- Sends to one agent",
+            "- Shows an ended agent",
+        ],
+        "a stacked note was written twice, or a pull request lost its own:\n{left}"
+    );
+    for line in [
+        "skipped, the note of #50: #53",
+        "written from the description: #52",
+        "::warning::#51 has a note in its description that its commit lacks: Sends to an agent",
+    ] {
+        assert!(said.contains(line), "the log lacks `{line}`:\n{said}");
+    }
+    assert!(
+        !said.contains("lacks: Sends to one agent") && !said.contains("::warning::#52"),
+        "the log warns about a note that was written:\n{said}"
+    );
+
+    for (case, records, why) in [
+        (
+            "stacked-empty",
+            "#52\trelease\tRelease-note: Shows an ended agent\n\
+             #52\trelease\tDescription-note: Shows an ended agent\n\
+             #50\trelease\tRelease-note: Shows an ended agent\n",
+            "::error::#52 carries only notes of other pull requests",
+        ),
+        (
+            "stacked-replaced",
+            "#52\tinternal\tRelease-note: Shows an ended agent\n\
+             #51\trelease\tRelease-note: Sends to one agent\n\
+             #51\trelease\tRelease-note-replaces: #50\n\
+             #50\trelease\tRelease-note: Shows an ended agent\n",
+            "::error::#52 is labelled internal",
+        ),
+        (
+            "stacked-unlabelled",
+            "#52\t\tRelease-note: Shows an ended agent\n\
+             #50\trelease\tRelease-note: Shows an ended agent\n",
+            "::error::#52 carries Release-note:",
+        ),
+    ] {
+        let (passed, _, said) = changelog_entry(case, "0.2.0", records, CHANGELOG_BEFORE);
+        assert!(!passed && said.contains(why), "{case} passed:\n{said}");
+    }
 }
 
 /// `Release-note-replaces:` drops the named pull requests' entries, keeps the

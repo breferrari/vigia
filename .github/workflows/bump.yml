@@ -436,6 +436,13 @@ jobs:
               printf '%s\n' "$notes" | while IFS= read -r note; do
                 printf '%s\t%s\t%s\n' "$who" "$labels" "$note"
               done
+              # What the description says beside them, for a squash that lost it.
+              described=$(printf '%s\n' "$body" | tr -d '\r' | sed -n 's/^Release-note:/Description-note:/p')
+              if [ -n "$described" ]; then
+                printf '%s\n' "$described" | while IFS= read -r note; do
+                  printf '%s\t%s\t%s\n' "$who" "$labels" "$note"
+                done
+              fi
             else
               printf '%s\t%s\t%s\n' "$who" "$labels" "$subject"
             fi
