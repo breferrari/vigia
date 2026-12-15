@@ -1432,7 +1432,18 @@ impl App {
                 .is_some_and(|commit| Some(commit.id) == standing.at()),
             _ => false,
         };
-        (0..self.places.rows()).find(|at| wanted(*at))
+        (0..self.places.rows()).find(|at| wanted(*at)).or_else(|| {
+            // A commit under the branch point has no row, and the point's stands
+            // for what is below it.
+            let Asked::At(standing) = &self.asked else {
+                return None;
+            };
+            let hidden = self.places.commits.get(self.places.branch()..)?;
+            hidden
+                .iter()
+                .any(|commit| Some(commit.id) == standing.at())
+                .then(|| self.places.rows() - 1)
+        })
     }
 
     /// What standing the row at `at` asks for, under the reading the list is titled

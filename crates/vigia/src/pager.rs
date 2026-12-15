@@ -321,7 +321,9 @@ impl Pager {
                 if point.is_none() {
                     *point = found;
                 }
-                if !this_opening {
+                // An earlier opening's counts too: the next ask carries the point,
+                // so nothing answers with it again.
+                if !self.open {
                     return;
                 }
                 if let Some(hold) = self.hold.as_mut() {
@@ -518,7 +520,8 @@ fn facts_at<'w>(
     held.show_staged(under.staged);
     held.hide(under.hide.clone());
     held.draw_svg(under.svg);
-    held.advance().ok()?;
+    // No worker scores what a frame's budget leaves, so this walk does.
+    held.advance_whole().ok()?;
     let churn = held.churn().ok()?.unwrap_or_default();
     Some(Facts {
         files: held.files().len(),
@@ -621,7 +624,9 @@ mod tests {
 
         /// Read the page asked for, as the thread does, and hold the answer.
         fn read_page(&self, rows: usize) -> (Stamp, Read) {
-            let (stamp, ask) = self.ends.pages.try_recv().expect("no page was asked for");
+            let (stamp, ask) = std::iter::from_fn(|| self.ends.pages.try_recv().ok())
+                .find(|(_, ask)| !matches!(ask, PageAsk::Drop))
+                .expect("no page was asked for");
             let read = match ask {
                 PageAsk::Head(_) => {
                     Read::Head(self.tree.head_page(rows).map_err(|e| e.to_string()))
@@ -631,7 +636,7 @@ mod tests {
                         .commits_from(Some(from.id), rows)
                         .map_err(|e| e.to_string()),
                 ),
-                PageAsk::Drop => panic!("the walk was dropped, not read"),
+                PageAsk::Drop => unreachable!("passed over above"),
             };
             (stamp, read)
         }
@@ -1123,6 +1128,96 @@ mod tests {
             pane.app.places().point,
             Some((point, None)),
             "one commit's facts were drawn as the whole branch's"
+        );
+    }
+
+    #[test]
+    fn reopened_point_lands() {
+        let scratch = branched("pager-reopen");
+        let tree = scratch.worktree();
+        let mut pane = Pane::new(&tree);
+        pane.toggle();
+        pane.page(8);
+        let (stamp, _) = pane.ends.runs.try_recv().expect("no point was asked for");
+        pane.toggle();
+        pane.toggle();
+        let (at, named) = tree.branch_point().expect("a branch point");
+        pane.land((stamp, Read::Point(Some(Standing::Since { at, named }))));
+        pane.page(8);
+        assert_eq!(
+            pane.app.places().point_name(),
+            Some("main"),
+            "the branch point found for the last opening has no row in this one"
+        );
+        assert_eq!(pane.subjects(), ["work 1", "work 0"]);
+        assert!(!pane.pager.holds(pane.now), "a full list is still held");
+    }
+
+    #[test]
+    fn hidden_pick_opens_on_point() {
+        let scratch = branched("pager-hidden");
+        let tree = scratch.worktree();
+        let mut pane = Pane::new(&tree);
+        pane.toggle();
+        pane.page(8);
+        pane.act(Action::PositionsMove(5));
+        pane.act(Action::PositionsPick);
+        let Asked::At(picked) = pane.app.asked().clone() else {
+            panic!("nothing was picked");
+        };
+        pane.frame.stand(picked);
+        pane.sync();
+        pane.find_point();
+        while pane.app.positions_open() {
+            pane.toggle();
+        }
+        // The point is known from the first frame of every opening after it.
+        for _ in 0..3 {
+            pane.toggle();
+        }
+        assert_eq!(
+            pane.caret_row(),
+            Some(Row::Point),
+            "the caret opens on now while the pane stands at an older commit"
+        );
+    }
+
+    #[test]
+    fn moved_files_counted_once() {
+        const MOVED: usize = 40;
+        let scratch = Scratch::new("pager-renames");
+        let body = |nth: usize, last: &str| {
+            let lines: String = (0..800)
+                .map(|line| format!("file {nth} line {line}\n"))
+                .collect();
+            lines + last
+        };
+        for nth in 0..MOVED {
+            scratch.write(&format!("old{nth}"), body(nth, "before\n"));
+        }
+        scratch.git(&["add", "-A"]);
+        scratch.git(&["commit", "-q", "-m", "base"]);
+        scratch.git(&["checkout", "-q", "-b", "work"]);
+        commit(&scratch, "work 0");
+        for nth in 0..MOVED {
+            scratch.git(&["mv", &format!("old{nth}"), &format!("new{nth}")]);
+            scratch.write(&format!("new{nth}"), body(nth, "after\n"));
+        }
+        scratch.git(&["add", "-A"]);
+        scratch.git(&["commit", "-q", "-m", "moved"]);
+        let tree = scratch.worktree();
+        let (at, named) = tree.branch_point().expect("a branch point");
+        let facts = facts_at(
+            &tree,
+            &mut None,
+            &Standing::Since { at, named },
+            &here(Standing::Current).under,
+        )
+        .expect("counted");
+        assert_eq!(
+            facts.files,
+            MOVED + 1,
+            "files moved and edited are counted as removed and added"
         );
     }
 
