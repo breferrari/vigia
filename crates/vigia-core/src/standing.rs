@@ -17,7 +17,8 @@ pub enum Standing {
     /// a state git would not agree with, the way `working tree clean` would.
     #[default]
     Current,
-    /// Everything since a commit: that commit's tree against the working tree.
+    /// Everything since the branch point: that commit's tree against the working
+    /// tree.
     Since {
         /// The commit the diff is measured from.
         at: ObjectId,
@@ -116,7 +117,7 @@ impl Standing {
 
     /// The commit this position names, or `None` for the live pane.
     ///
-    /// A commit is the left end under `since` and the right end under `only`, so
+    /// Whether the diff holds that commit's own changes depends on the variant, so
     /// this says *which* commit and never which end. A caller that needs the end
     /// matches on the variant.
     #[must_use]
@@ -127,12 +128,8 @@ impl Standing {
         }
     }
 
-    /// The same position under the other reading, or `None` where no commit is
-    /// named and there is nothing for a reading to be about.
-    ///
-    /// The name crosses over, so a caller holding a position named by a *branch*
-    /// must refuse before reaching here: `only main` would claim a whole branch
-    /// where the reading draws one commit on it.
+    /// The same commit under the other reading. `None` where none is named, and at
+    /// the branch point, a commit this branch did not make.
     #[must_use]
     pub fn flipped(&self) -> Option<Self> {
         match self {
