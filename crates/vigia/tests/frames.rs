@@ -536,6 +536,18 @@ impl Shot {
         }
         for x in 0..width {
             let mid = left + (f64::from(x) + 0.5) * W;
+            let heavy = |y: u16| self.glyph(x, y) == '┃' && self.covered(x, y) == over;
+            for from in (0..height).filter(|y| heavy(*y) && (*y == 0 || !heavy(*y - 1))) {
+                let rows = (from..height).take_while(|y| heavy(*y)).count();
+                let (top, end) = (tops[usize::from(from)], tops[usize::from(from) + rows]);
+                let _ = writeln!(
+                    out,
+                    r#"<rect x="{:.1}" y="{top:.1}" width="3" height="{:.1}" fill="{}"/>"#,
+                    mid - 1.5,
+                    end - top,
+                    ink(x, from)
+                );
+            }
             let mut y = 0;
             while y < height {
                 let from = y;
@@ -797,7 +809,8 @@ fn mark(glyph: char, x: f64, middle: f64, ink: &str, track: bool) -> Option<Stri
                 if level > 1.0 { 1.5 } else { 1.0 },
             )
         }
-        '┃' => block(mid - 1.5, middle - ROW / 2.0, 3.0, ROW, 0.0),
+        // Drawn with the lines, a run of them as one bar.
+        '┃' => Some(String::new()),
         '╎' => line(format!(
             "M{mid:.1} {:.1}v4.6m0 4v4.6m0 4v4.6",
             middle - 10.9

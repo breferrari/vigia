@@ -70,6 +70,7 @@
 <rect x="729.9" y="194.0" width="6" height="48.0" rx="3" fill="#8b949e"/>
 </g>
 <rect x="149.8" y="54.0" width="575.1" height="411.0" rx="4" fill="#11161d"/>
+<rect x="180.7" y="114.0" width="3" height="78.0" fill="#39c5cf"/>
 <rect x="230.8" y="17.0" width="81.0" height="38.0" rx="4" fill="#11161d"/>
 <path d="M178.1 387.0L186.2 387.0" fill="none" stroke="#484f58"/>
 <path d="M182.2 374.0L182.2 387.0" fill="none" stroke="#484f58"/>
@@ -84,7 +85,6 @@
 <text x="388.7" y="79.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#8b949e">did</text>
 <text x="575.0" y="79.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#8b949e">files</text>
 <text x="656.0" y="79.8" textLength="56.7" lengthAdjust="spacingAndGlyphs" fill="#8b949e">changes</text>
-<rect x="180.7" y="114.0" width="3.0" height="26.0" rx="0" fill="#39c5cf"/>
 <text x="194.3" y="131.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">now</text>
 <text x="323.9" y="131.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#8b949e">not</text>
 <text x="356.3" y="131.8" textLength="72.9" lengthAdjust="spacingAndGlyphs" fill="#8b949e">committed</text>
@@ -92,8 +92,6 @@
 <text x="607.4" y="131.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">3</text>
 <text x="647.9" y="131.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+8</text>
 <text x="696.5" y="131.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#f85149">-6</text>
-<rect x="180.7" y="140.0" width="3.0" height="26.0" rx="0" fill="#39c5cf"/>
-<rect x="180.7" y="166.0" width="3.0" height="26.0" rx="0" fill="#39c5cf"/>
 <text x="194.3" y="183.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#8b949e">20m</text>
 <text x="251.0" y="183.8" textLength="48.6" lengthAdjust="spacingAndGlyphs" fill="#8b949e">8c41d2</text>
 <text x="323.9" y="183.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">Group</text>
