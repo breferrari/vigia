@@ -1,0 +1,1227 @@
+//! The gesture sheet: every key and mouse gesture, and which rows a short pane gives up.
+
+use std::sync::LazyLock;
+
+use ratatui::layout::Rect;
+
+use super::overlay_target;
+use crate::glyphs::Glyphs;
+use crate::input::Sheet;
+use crate::render::Painter;
+use crate::render::scrollbar::RULE;
+use crate::render::text::{widest_fitting_or_last, width_of};
+
+/// One row of the gestures sheet: how to ask for a thing, and what it does.
+struct Gesture {
+    /// The keys cell. Aliases live inside it rather than in rows of their own.
+    keys: [&'static str; 2],
+    /// What the gesture does.
+    verb: [&'static str; 2],
+}
+
+/// The keyboard half, in the order a reader reads it, which is not the order
+/// the ladder drops it in.
+const KEYBOARD: [Gesture; 19] = [
+    Gesture {
+        keys: ["j  k  ↓  ↑", "j  k  ↓  ↑"],
+        verb: ["scroll a row", "scroll a row"],
+    },
+    Gesture {
+        keys: ["Space  PgDn  PgUp", "Space  PgDn"],
+        verb: ["page", "page"],
+    },
+    Gesture {
+        keys: ["d  u", "d  u"],
+        verb: ["half a page", "half a page"],
+    },
+    Gesture {
+        keys: ["g  Home  /  G  End", "g  /  G"],
+        verb: ["first / last changed file", "first / last file"],
+    },
+    Gesture {
+        // The arrows at the wide spelling and not at the tight one, and that is
+        // measured rather than preferred.
+        keys: ["n  →  /  p  ←", "n  /  p"],
+        verb: ["next / previous changed file", "next / prev file"],
+    },
+    Gesture {
+        keys: ["1  to  6", "1  to  6"],
+        verb: ["jump to that row of the list", "jump to a list row"],
+    },
+    Gesture {
+        keys: ["J  K  Shift+↑  Shift+↓", "J  K"],
+        verb: ["scroll the pinned file list", "scroll the list"],
+    },
+    Gesture {
+        keys: ["f", "f"],
+        verb: ["follow the newest change", "follow the newest"],
+    },
+    Gesture {
+        keys: ["r", "r"],
+        verb: ["show or hide the left rail", "the left rail"],
+    },
+    // Both cells sit inside the field maxima this table already had, so no rung's width
+    // moves: the wide verb field is 28 on `next / previous changed file` and the tight
+    // one is 19 on the mouse group's `a row, held repeats`, where these are 27 and 13.
+    Gesture {
+        keys: ["s", "s"],
+        verb: ["one file, or the whole diff", "one file only"],
+    },
+    // The two spellings share `list alone`, so one token names this row at every rung.
+    Gesture {
+        keys: ["o", "o"],
+        verb: ["the file list alone, no diff", "the list alone"],
+    },
+    // Both cells sit inside the field maxima this table already had, for the reason
+    // B16's row above states: the wide verb field is 28 on `next / previous changed
+    // file` and the tight one is 19 on the mouse group's `a row, held repeats`, where
+    // these are 26 and 14.
+    Gesture {
+        keys: ["a", "a"],
+        verb: ["show or hide staged changes", "staged changes"],
+    },
+    // Three senses of one concept in one row, the shape `g  Home  /  G  End` already
+    // has: a row of its own would grow a table whose rung figures are ruled. The tight
+    // keys cell drops the separators rather than a key, because twelve columns is what
+    // §11.1's *71 narrowest two-column* is measured from and `Space  PgDn` spends
+    // them all. The tight verb keeps `branch point`, the half both spellings share.
+    Gesture {
+        keys: ["b  /  B  /  O", "b  B  O"],
+        verb: ["branch point, list, reading", "branch point"],
+    },
+    Gesture {
+        keys: ["w", "w"],
+        verb: ["wrap a long line, or clip it", "wrap long lines"],
+    },
+    // Both cells sit inside the field maxima above, so no rung's width moves.
+    Gesture {
+        keys: ["c", "c"],
+        verb: ["show or hide the note rows", "the note rows"],
+    },
+    // Reach nothing while the box is closed, and are the whole keymap while it is open.
+    Gesture {
+        keys: ["Enter  Esc", "Enter  Esc"],
+        verb: ["send the note, or cancel", "send the note"],
+    },
+    // Both cells sit inside the field maxima this table already had, so no rung's
+    // width moves: the wide verb field is 28 on `next / previous changed file` and the
+    // tight one is 19 on the mouse group's `a row, held repeats`, where these are 25
+    // and 5.
+    Gesture {
+        keys: ["m  W  -  Esc", "m  W  -"],
+        verb: ["menus · previous worktree", "menus"],
+    },
+    // `Ctrl+L` shares this row to keep 80 by 24 one page; tight drops it.
+    Gesture {
+        keys: ["?  Esc  Ctrl+L", "?  Esc"],
+        verb: ["this sheet · redraw the pane", "this sheet"],
+    },
+    // `Esc` sits a row up, where it leaves the frontmost thing rather than quitting
+    // outright.
+    Gesture {
+        keys: ["q  Ctrl+C  Ctrl+D", "q"],
+        verb: ["quit", "quit"],
+    },
+];
+
+/// The order the width ladder gives keyboard rows up, first to go, as indices
+/// into [`KEYBOARD`].
+///
+/// The two toggles that change what the frame *walks* outlive the body's other
+/// rows, and between them the older outlives the newer. **The config menu's row
+/// outlives every view toggle**, on the rule the ladder is sorted by: the rail
+/// cannot fire below `RAIL_FROM` and the menu draws wherever its box fits, so a
+/// narrow pane keeping `r` over `m` would keep the one it cannot honour.
+///
+/// The box's keys rank second for the reason `q` ranks first: the box writes
+/// `Enter sends · Esc cancels` along its own bottom edge, so the moment they can be
+/// pressed is the moment they are on screen. They are also the widest keys cell a
+/// dropping rung keeps, so ranking them later costs a narrow pane `J K`.
+const DROP_ORDER: [usize; KEYBOARD.len()] = [
+    18, 15, 0, 1, 2, 3, 4, 5, 6, 14, 8, 9, 10, 13, 12, 16, 11, 7, 17,
+];
+
+/// The keyboard rows a rung with `from` dropped still draws, in display order.
+fn kept_keyboard(from: usize) -> impl Iterator<Item = &'static Gesture> {
+    KEYBOARD
+        .iter()
+        .enumerate()
+        .filter(move |(i, _)| !DROP_ORDER[..from].contains(i))
+        .map(|(_, row)| row)
+}
+
+/// The mouse half, which is the first thing the width ladder drops.
+const MOUSE: [Gesture; 13] = [
+    Gesture {
+        keys: ["wheel", "wheel"],
+        verb: ["scroll what you point at", "what you point at"],
+    },
+    Gesture {
+        keys: ["drag a scrollbar", "drag a bar"],
+        verb: ["move that region", "move that region"],
+    },
+    Gesture {
+        keys: ["click a track", "click a track"],
+        verb: ["send that region there", "send it there"],
+    },
+    Gesture {
+        keys: ["click  ▲ ▼", "click  ▲ ▼"],
+        verb: ["one row, and repeats held", "a row, held repeats"],
+    },
+    Gesture {
+        keys: ["click a listed file", "click a file"],
+        verb: ["jump the diff to it", "jump the diff to it"],
+    },
+    // Eighteen columns at the wide rung against the nineteen `click a listed file`
+    // above already set, and eleven at the tight one against a field of thirteen. One
+    // verb at both rungs, which three rows here already do, so the verb is the half
+    // both spellings share: the keys cell cannot be, `position` not fitting the
+    // narrow one.
+    Gesture {
+        keys: ["click the position", "click where"],
+        verb: ["where it stands", "where it stands"],
+    },
+    Gesture {
+        keys: ["click the name", "click name"],
+        verb: ["the worktree menu", "worktrees"],
+    },
+    Gesture {
+        keys: ["drag the diff", "drag the diff"],
+        verb: ["copy those rows", "copy rows"],
+    },
+    // Both spellings name the number, not the icon: the glyph cells above earn theirs by
+    // being on screen at rest, where the icon exists only under a pointer. The article is
+    // what comes out, at fourteen columns to a tight keys field of thirteen.
+    Gesture {
+        keys: ["click a line number", "click number"],
+        verb: ["open a note there", "open a note"],
+    },
+    // Nineteen columns because `click a listed file` set that maximum and a twentieth
+    // widens every rung, so `left` is the document's word and not this cell's.
+    Gesture {
+        keys: ["click a note's side", "click a note"],
+        verb: ["take it back", "take it back"],
+    },
+    // The tail is the three rows this table most easily omits, and `README.md`'s Mouse
+    // table is the other place each is named; a gate holds the two against each other.
+    // The last is the only row here the pane does not answer, since the terminal hands
+    // selection back while the modifier is held, and it keeps one spelling at both rungs
+    // because a gesture token has to be a substring of each.
+    Gesture {
+        keys: ["click  ✕", "click  ✕"],
+        verb: ["close the sheet", "close the sheet"],
+    },
+    Gesture {
+        keys: ["just point", "just point"],
+        verb: ["it marks itself", "it marks itself"],
+    },
+    Gesture {
+        keys: ["Shift+drag", "Shift+drag"],
+        verb: ["the terminal selects text", "select text"],
+    },
+];
+
+/// Which rows a [`Section`] heads.
+#[derive(Debug, Clone, Copy)]
+enum Rows {
+    /// `KEYBOARD[from..to]`.
+    Keyboard {
+        /// First row of the run.
+        from: usize,
+        /// One past the last.
+        to: usize,
+    },
+    /// The whole of [`MOUSE`].
+    Mouse,
+}
+
+impl Rows {
+    /// The rows themselves.
+    fn rows(self) -> &'static [Gesture] {
+        match self {
+            Rows::Keyboard { from, to } => &KEYBOARD[from..to],
+            Rows::Mouse => &MOUSE,
+        }
+    }
+}
+
+/// One labelled run of the sheet's table, which the roomy rung draws as a section
+/// and every other rung draws unlabelled.
+#[derive(Debug, Clone, Copy)]
+struct Section {
+    /// What the heading spells. Plain text on the roomy rung, standing back from
+    /// its own rows rather than ruled to the frame.
+    label: &'static str,
+    /// The rows under it.
+    rows: Rows,
+}
+
+/// The reader's own sections, in the order the roomy rung's mock draws them.
+const SECTIONS: [Section; 6] = [
+    Section {
+        label: "moving",
+        rows: Rows::Keyboard { from: 0, to: 3 },
+    },
+    Section {
+        label: "files",
+        rows: Rows::Keyboard { from: 3, to: 7 },
+    },
+    Section {
+        label: "view",
+        rows: Rows::Keyboard { from: 7, to: 14 },
+    },
+    Section {
+        label: "notes",
+        rows: Rows::Keyboard { from: 14, to: 16 },
+    },
+    Section {
+        label: "mouse",
+        rows: Rows::Mouse,
+    },
+    Section {
+        label: "leaving",
+        rows: Rows::Keyboard { from: 16, to: 19 },
+    },
+];
+
+// What [`SECTIONS`]' *shape* promises, asserted where nothing that runs can reach it.
+const _: () = {
+    let (mut at, mut i, mut mice) = (0usize, 0usize, 0usize);
+    while i < SECTIONS.len() {
+        match SECTIONS[i].rows {
+            Rows::Keyboard { from, to } => {
+                assert!(
+                    from == at,
+                    "the sections leave a gap in KEYBOARD or overlap in it, which \
+                     is a row drawn twice or not at all"
+                );
+                assert!(from < to, "a section names an empty run of KEYBOARD");
+                at = to;
+            }
+            Rows::Mouse => mice += 1,
+        }
+        i += 1;
+    }
+    assert!(
+        at == KEYBOARD.len(),
+        "the sections do not reach the end of KEYBOARD, so the roomy rung draws \
+         fewer gestures than the ladder promises"
+    );
+    assert!(mice == 1, "the mouse group is not named exactly once");
+
+    // [`DROP_ORDER`] is a permutation of the table's rows. A repeated index leaves one
+    // row undroppable and gives another up twice, so a rung's row count and the rows it
+    // draws come apart.
+    let mut seen = [false; KEYBOARD.len()];
+    let mut i = 0;
+    while i < DROP_ORDER.len() {
+        assert!(
+            !seen[DROP_ORDER[i]],
+            "DROP_ORDER names a row twice, so another row can never be given up"
+        );
+        seen[DROP_ORDER[i]] = true;
+        i += 1;
+    }
+};
+
+/// Blank columns between the roomy rung's frame and its keys cells.
+const ROOMY_INSET: usize = 4;
+
+/// Blank columns between the roomy rung's frame and its section headings.
+const ROOMY_HEADING_INSET: usize = 2;
+
+/// Blank columns between a roomy row's keys cell and its verb.
+const ROOMY_GAP: usize = 8;
+
+/// The keyboard rows the width ladder never drops, by their first key. The
+/// last entries of [`DROP_ORDER`] are these, in this order.
+const SHEET_KEEP: [&str; 3] = ["a", "f", "?  Esc  Ctrl+L"];
+
+/// The fewest body rows a sheet page is worth drawing.
+const SHEET_FLOOR: usize = 3;
+
+/// Rows the sheet's frame costs, one border at each end.
+const SHEET_FRAME: usize = 2;
+
+/// What the sheet's own title bar spells, corner excluded.
+const SHEET_TITLE: &str = "─ gestures ";
+
+/// What the rounded rungs splice into the top border, `┐` and `┌` either side.
+pub const SHEET_SPLICE: &str = " gestures ";
+
+/// What the sheet says the pane is, above the gestures, widest spelling first.
+pub const SHEET_PURPOSE: [&str; 2] = [
+    "working tree's diff, live · it follows on its own",
+    "working tree's diff, live",
+];
+
+/// Rows [`SHEET_PURPOSE`] costs a one-column rung, the line and a blank under it.
+/// `SPEC.md` §11.1 says what each of the three rungs pays and why.
+const PURPOSE_ROWS: usize = 2;
+
+/// What the mouse group's heading spells, spaces included.
+const SHEET_MOUSE_LABEL: &str = " mouse ";
+
+/// What the keyboard group's heading spells, and it is drawn only on the
+/// two-column rung.
+const SHEET_KEYBOARD_LABEL: &str = " keyboard ";
+
+/// The widest keys cell and the widest verb over a group, at one spelling.
+fn fields_of<'a>(rows: impl IntoIterator<Item = &'a Gesture>, level: usize) -> (usize, usize) {
+    let (mut keys, mut verb) = (0, 0);
+    for row in rows {
+        keys = keys.max(width_of(row.keys[level]));
+        verb = verb.max(width_of(row.verb[level]));
+    }
+    (keys, verb)
+}
+
+/// The three widths a one-column rung needs: keys field, verb field, and the
+/// whole sheet.
+fn sheet_fields(level: usize, from: usize, mouse: bool) -> (usize, usize, usize) {
+    let (mut keys, mut verb) = fields_of(kept_keyboard(from), level);
+    if mouse {
+        let (mk, mv) = fields_of(&MOUSE, level);
+        keys = keys.max(mk);
+        verb = verb.max(mv);
+    }
+    // Border, space, keys, two of gap, verb, space, border. Floored at the width the
+    // title bar needs, so a narrow table cannot draw a truncated heading.
+    let total = sheet_floor(sheet_span(keys, verb) - SHEET_GAP + 4);
+    (keys, verb, total)
+}
+
+/// Columns a group's own block occupies: its keys field, two of gap, its verb
+/// field, and the two columns of separation that follow it.
+const fn sheet_span(keys: usize, verb: usize) -> usize {
+    keys + SHEET_GAP + verb + SHEET_GAP
+}
+
+/// Blank columns between a keys cell and its verb, and between one group's block
+/// and the next.
+const SHEET_GAP: usize = 2;
+
+/// The floor every rung's width takes, so a narrow table cannot draw a truncated
+/// heading. Named once because all three rung shapes charge it.
+fn sheet_floor(total: usize) -> usize {
+    total.max(width_of(SHEET_TITLE) + *SHEET_COUNTER_FLOOR + 6)
+}
+
+/// The two-column rung's groups and the whole sheet's width.
+fn sheet_beside(level: usize) -> (Group, Group, usize) {
+    let (kb_keys, kb_verb) = fields_of(&KEYBOARD, level);
+    let (ms_keys, ms_verb) = fields_of(&MOUSE, level);
+    // Border and the space inside it, then each group's block in turn, then the
+    // space and border that close the row.
+    let keyboard = Group {
+        at: 1,
+        keys: kb_keys,
+        verb: kb_verb,
+        gap: SHEET_GAP,
+    };
+    // The heading row is measured too, not only the gesture rows.
+    let mouse = Group {
+        at: (keyboard.at + sheet_span(kb_keys, kb_verb))
+            .max(keyboard.at + width_of(SHEET_KEYBOARD_LABEL)),
+        keys: ms_keys,
+        verb: ms_verb,
+        gap: SHEET_GAP,
+    };
+    // The mouse group's block, then the space and the border that close the row.
+    // `Group::at` points at the space *before* a group's keys, so the span from it
+    // is one wider than the span the block itself occupies.
+    let total = sheet_floor(mouse.at + sheet_span(ms_keys, ms_verb) + 1);
+    (keyboard, mouse, total)
+}
+
+/// The roomy rung's one placed group and the whole sheet's width.
+fn sheet_roomy() -> (Group, usize) {
+    // Over [`SECTIONS`], not over the two tables.
+    let (keys, verb) = fields_of(SECTIONS.iter().flat_map(|s| s.rows.rows()), 0);
+    let group = Group {
+        at: ROOMY_INSET,
+        keys,
+        verb,
+        gap: ROOMY_GAP,
+    };
+    // Border, the inset, the keys field, the gap, the verb field, the inset again, and
+    // the border, summed from the group that was just placed rather than from the
+    // constants it was built out of.
+    let mut total = group.at + group.keys + group.gap + group.verb + ROOMY_INSET + 2;
+    for section in SECTIONS.iter() {
+        total = total.max(ROOMY_HEADING_INSET + width_of(section.label) + 2);
+    }
+    (group, sheet_floor(total))
+}
+
+/// Rows the roomy rung draws, frame excluded.
+fn sheet_roomy_rows() -> usize {
+    // Walked rather than summed as `2 * SECTIONS.len() + KEYBOARD.len() +
+    // MOUSE.len()`, for `sheet_roomy`'s reason one measurement over: the painter
+    // walks the sections, and a formula agreeing with it by arithmetic is a second
+    // copy of the number rather than the same one.
+    // The line is unconditional here, where the paged rungs weigh it, because it
+    // costs this rung nothing: it goes in the blank row already kept under the
+    // title bar, and this rung has no row to spare at the pane it is pinned to.
+    1 + SECTIONS
+        .iter()
+        .map(|section| section.rows.rows().len() + 2)
+        .sum::<usize>()
+}
+
+/// One group of gestures, placed: where its block starts inside the sheet, and
+/// the two fields its rows are drawn in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Group {
+    /// Columns in from the sheet's left edge where this group's frame-relative
+    /// block begins. The keys cells start one further in.
+    at: usize,
+    /// The keys field's width.
+    keys: usize,
+    /// The verb field's width.
+    verb: usize,
+    /// Blank columns between this group's keys cells and its verbs.
+    gap: usize,
+}
+
+impl Group {
+    /// The screen column this group's keys cells start in.
+    fn keys_at(self, left: u16) -> u16 {
+        left + self.at as u16 + 1
+    }
+
+    /// The screen column this group's verb cells start in.
+    fn verb_at(self, left: u16) -> u16 {
+        self.keys_at(left) + self.keys as u16 + self.gap as u16
+    }
+}
+
+/// Rows a one-column rung draws, frame excluded.
+fn sheet_rows(from: usize, mouse: bool, purpose: bool) -> usize {
+    column_lines(from, mouse, purpose).count()
+}
+
+/// One drawn line of a one-column rung.
+#[derive(Clone, Copy)]
+enum Line {
+    /// A gesture.
+    Row(&'static Gesture),
+    /// The mouse group's heading, which costs a row and is not a gesture.
+    Heading(&'static str),
+    /// What the pane is, and the blank under it. Neither is a gesture.
+    Said,
+    Blank,
+}
+
+/// Every line a one-column rung draws, in the order it draws them.
+fn column_lines(from: usize, mouse: bool, purpose: bool) -> impl Iterator<Item = Line> {
+    let said = purpose
+        .then_some([Line::Said, Line::Blank])
+        .into_iter()
+        .flatten();
+    said.chain(kept_keyboard(from).map(Line::Row)).chain(
+        mouse
+            .then(|| {
+                std::iter::once(Line::Heading(SHEET_MOUSE_LABEL)).chain(MOUSE.iter().map(Line::Row))
+            })
+            .into_iter()
+            .flatten(),
+    )
+}
+
+/// Columns a sheet `total` wide leaves for text `at` columns in from its frame.
+const fn sheet_room(total: usize, at: usize) -> usize {
+    total.saturating_sub(at + 2)
+}
+
+/// Whether a page of `capacity` rows may spend [`PURPOSE_ROWS`] of them saying
+/// what the pane is, given the `bare` rows its gestures need. Width takes
+/// gestures away two ways, a keyboard row at a time through [`DROP_ORDER`] and
+/// the mouse group all at once, and height takes them by paging. Prose goes
+/// before any of the three, so all three are asked here.
+const fn purpose_fits(from: usize, mouse: bool, bare: usize, capacity: usize) -> bool {
+    from == 0 && mouse && bare + PURPOSE_ROWS <= capacity
+}
+
+/// Gestures the whole sheet holds, which is what the page counter counts against.
+const SHEET_TOTAL: usize = KEYBOARD.len() + MOUSE.len();
+
+/// The page counter the title bar carries: which gestures this page draws, and how
+/// many the tables hold.
+fn sheet_counter(shown: (usize, usize)) -> String {
+    let (first, last) = shown;
+    if first == last {
+        format!(" {first} of {SHEET_TOTAL} ")
+    } else {
+        format!(" {first}-{last} of {SHEET_TOTAL} ")
+    }
+}
+
+/// The widest [`sheet_counter`] can ever be, which every rung's width charges.
+static SHEET_COUNTER_FLOOR: LazyLock<usize> = LazyLock::new(|| {
+    (1..=SHEET_TOTAL)
+        .flat_map(|first| (first..=SHEET_TOTAL).map(move |last| (first, last)))
+        .map(|shown| width_of(&sheet_counter(shown)))
+        .max()
+        .unwrap_or_default()
+});
+
+/// The ordinals of the gestures a page draws, or `None` when it draws them all.
+fn shown_of(page: Column) -> Option<(usize, usize)> {
+    let lines = || column_lines(page.from, page.mouse, page.purpose);
+    let is_row = |line: &Line| matches!(line, Line::Row(_));
+    let before = lines().take(page.skip).filter(is_row).count();
+    let count = lines()
+        .skip(page.skip)
+        .take(page.take)
+        .filter(is_row)
+        .count();
+    (count < SHEET_TOTAL).then_some((before + 1, before + count))
+}
+
+/// Rows the two-column rung draws, frame excluded: what the pane is, the heading
+/// under it, and the taller column. The line costs one row rather than
+/// [`PURPOSE_ROWS`] because a rule separates as well as a blank does.
+fn sheet_beside_rows(purpose: bool) -> usize {
+    usize::from(purpose) + 1 + KEYBOARD.len().max(MOUSE.len())
+}
+
+/// Where the gestures sheet goes, or `None` on a pane that cannot hold one.
+pub(in crate::render) fn sheet_plan(
+    area: Rect,
+    footer_rows: u16,
+    margins: (u16, u16),
+    page: usize,
+) -> Option<SheetPlan> {
+    let body = area.height.saturating_sub(1 + footer_rows);
+    let room = area.width.saturating_sub(margins.0 + margins.1);
+    let level = usize::from(sheet_fields(0, 0, true).2 > usize::from(room));
+
+    // Rows the body has for a page, which is the whole of the height axis now.
+    let capacity = usize::from(body).saturating_sub(SHEET_FRAME);
+    // The floor, stated once and early rather than folded into the rung sequence. Below
+    // it no rung fits on the height axis at all, and not only the paged ones: the
+    // shortest rung above them is the two-column one, which is many times as tall.
+    if capacity < SHEET_FLOOR {
+        return None;
+    }
+    // The row sets, widest first, so a pane with the columns for the mouse group
+    // pages it rather than dropping it.
+    let sets = std::iter::once((0, true))
+        .chain((0..=KEYBOARD.len() - SHEET_KEEP.len()).map(|from| (from, false)));
+
+    // The order is the ruling's: the roomy rung where there is room for it, then
+    // every row in one column, then the two-column rung that buys height with
+    // width, then the paged rungs, widest row set first. A rung the line costs a
+    // row is offered with it and then without; the roomy rung once because the
+    // line is free there, and a paged one because it can weigh the line itself.
+    let rungs = std::iter::once_with(roomy_fit)
+        .chain(
+            [true, false]
+                .into_iter()
+                .map(move |said| column_fit(level, 0, true, said)),
+        )
+        .chain([0, 1].into_iter().flat_map(|spelling| {
+            let placed = sheet_beside(spelling);
+            [true, false]
+                .into_iter()
+                .map(move |said| beside_fit(spelling, placed, said))
+        }))
+        .chain(sets.map(move |(from, mouse)| paged_fit(level, from, mouse, page, capacity, true)));
+    for fit in rungs {
+        let height = fit.rows + SHEET_FRAME;
+        if fit.total > usize::from(room) || height > usize::from(body) {
+            continue;
+        }
+        let width = fit.total as u16;
+        let height = height as u16;
+        let left = area.x + margins.0 + (room - width) / 2;
+        let top = area.y + 1 + (body - height) / 2;
+        return Some(SheetPlan {
+            area: Rect {
+                x: left,
+                y: top,
+                width,
+                height,
+            },
+            level: fit.level,
+            shape: fit.shape,
+            // Three in from the right edge: `┐`, the space before it, and this.
+            close: (left + width - 3, top),
+            pages: fit.pages,
+        });
+    }
+    None
+}
+
+/// How many pages `?` walks through on this pane before the sheet closes, and
+/// zero on a pane that draws none.
+pub(in crate::render) fn sheet_pages_of(
+    area: Rect,
+    footer_rows: u16,
+    margins: (u16, u16),
+) -> usize {
+    sheet_plan(area, footer_rows, margins, 0).map_or(0, |plan| plan.pages)
+}
+
+/// What one rung would cost and what it would draw, before it is known to fit.
+struct Fit {
+    /// Which spelling this rung takes.
+    level: usize,
+    /// The whole sheet's width at this rung.
+    total: usize,
+    /// Rows it draws, frame excluded.
+    rows: usize,
+    /// What the drawer will be told to draw.
+    shape: Shape,
+    /// How many pages `?` walks through before it closes.
+    pages: usize,
+}
+
+/// One column, every row drawn, headed and with air around it.
+fn roomy_fit() -> Fit {
+    let (group, total) = sheet_roomy();
+    Fit {
+        level: 0,
+        total,
+        rows: sheet_roomy_rows(),
+        shape: Shape::Roomy { group },
+        pages: 1,
+    }
+}
+
+/// One column, at a spelling the pane picked, with the mouse group below the
+/// keyboard group or dropped, and `from` keyboard rows already gone.
+fn column_fit(level: usize, from: usize, mouse: bool, offer: bool) -> Fit {
+    // A capacity nothing can exceed is one page by arithmetic, which is the whole of
+    // what makes this rung and the paged ones one constructor.
+    paged_fit(level, from, mouse, 0, usize::MAX, offer)
+}
+
+/// One column, `capacity` rows of it at a time, showing page `page`.
+fn paged_fit(
+    level: usize,
+    from: usize,
+    mouse: bool,
+    page: usize,
+    capacity: usize,
+    offer: bool,
+) -> Fit {
+    let (keys, verb, total) = sheet_fields(level, from, mouse);
+    let bare = sheet_rows(from, mouse, false);
+    let purpose = offer && purpose_fits(from, mouse, bare, capacity);
+    let lines = if purpose {
+        sheet_rows(from, mouse, true)
+    } else {
+        bare
+    };
+    let pages = lines.div_ceil(capacity.max(1)).max(1);
+    let page = page.min(pages - 1);
+    let skip = page * capacity;
+    let take = capacity.min(lines - skip);
+    Fit {
+        level,
+        total,
+        // The box is the pane's, not this page's.
+        rows: capacity.min(lines),
+        shape: Shape::Column(Column {
+            from,
+            mouse,
+            purpose,
+            group: Group {
+                at: 1,
+                keys,
+                verb,
+                gap: SHEET_GAP,
+            },
+            skip,
+            take,
+        }),
+        pages,
+    }
+}
+
+/// Two columns, keyboard beside mouse, every row drawn.
+fn beside_fit(level: usize, placed: (Group, Group, usize), purpose: bool) -> Fit {
+    let (keyboard, mouse, total) = placed;
+    Fit {
+        level,
+        total,
+        rows: sheet_beside_rows(purpose),
+        shape: Shape::Beside {
+            keyboard,
+            mouse,
+            purpose,
+        },
+        pages: 1,
+    }
+}
+
+/// Which of the sheet's three shapes a rung draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    /// One column: the first `from` entries of [`DROP_ORDER`] already given up,
+    /// the mouse group below the keyboard group or gone.
+    Column(Column),
+    /// One column, every row drawn, the sections headed and air around them.
+    Roomy {
+        /// The single column every section's rows share.
+        group: Group,
+    },
+    /// Two columns, every row drawn, each group placed by the layout.
+    Beside {
+        /// The keyboard group, on the left.
+        keyboard: Group,
+        /// The mouse group, on the right.
+        mouse: Group,
+        /// Whether [`SHEET_PURPOSE`] heads the two of them.
+        purpose: bool,
+    },
+}
+
+/// One page of a one-column rung: what it draws, and where in the stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Column {
+    /// How many entries of [`DROP_ORDER`] have been given up.
+    from: usize,
+    /// Whether the mouse group is drawn below the keyboard group.
+    mouse: bool,
+    /// Whether [`SHEET_PURPOSE`] heads the stream, which [`purpose_fits`] rules.
+    purpose: bool,
+    /// The single column both groups share, so their rows stay a table.
+    group: Group,
+    /// Lines of [`column_lines`] this page starts after.
+    skip: usize,
+    /// Lines this page draws, which on the last page is fewer than the box has
+    /// rows.
+    take: usize,
+}
+
+impl Shape {
+    /// The ordinals the page counter draws, or `None` when this shape draws every
+    /// gesture the tables hold.
+    fn shown(self) -> Option<(usize, usize)> {
+        match self {
+            Self::Column(page) => shown_of(page),
+            // Both draw the whole table or are not selected, so there is never
+            // anything for a counter to say.
+            Self::Roomy { .. } | Self::Beside { .. } => None,
+        }
+    }
+}
+
+/// A laid-out gestures sheet: where it goes and which rung it draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::render) struct SheetPlan {
+    /// The whole sheet, frame included.
+    pub(in crate::render) area: Rect,
+    /// Which spelling every cell takes: 0 wide, 1 tight.
+    level: usize,
+    /// Roomy, one column or two, with each group's fields and placement.
+    shape: Shape,
+    /// The close control's cell.
+    close: (u16, u16),
+    /// How many pages `?` walks through on this pane before it closes.
+    pages: usize,
+}
+
+impl SheetPlan {
+    /// What a pointer needs to know about it.
+    pub(in crate::render) fn target(&self) -> Sheet {
+        overlay_target(self.area, self.close)
+    }
+}
+
+impl Painter<'_> {
+    pub(in crate::render) fn sheet(&mut self, plan: &SheetPlan) {
+        let area = plan.area;
+        let frame = self.theme.chrome_dim;
+        let width = usize::from(area.width);
+        let rounded = !matches!(self.glyphs, Glyphs::Block);
+
+        let counter = plan.shape.shown().map(sheet_counter).unwrap_or_default();
+        self.overlay_head(area, SHEET_TITLE, SHEET_SPLICE, &counter, plan.close);
+
+        match plan.shape {
+            Shape::Roomy { group } => self.sheet_roomy(plan, group),
+            Shape::Column(page) => self.sheet_column(plan, page),
+            Shape::Beside {
+                keyboard,
+                mouse,
+                purpose,
+            } => self.sheet_beside(plan, keyboard, mouse, purpose),
+        }
+
+        let mut bottom = String::with_capacity(width * 3);
+        bottom.push(if rounded { '╰' } else { '└' });
+        for _ in 0..width.saturating_sub(2) {
+            bottom.push(RULE);
+        }
+        bottom.push(if rounded { '╯' } else { '┘' });
+        self.put(area.x, area.y + area.height - 1, &bottom, width, frame);
+    }
+
+    /// One column: the keyboard rows a rung kept, then the mouse group under its
+    /// own heading or gone.
+    fn sheet_column(&mut self, plan: &SheetPlan, page: Column) {
+        let area = plan.area;
+        let width = usize::from(area.width);
+
+        // The pipes first, over every interior row, which is the roomy rung's own shape
+        // one rung over: the last page draws fewer lines than its box has rows, and a
+        // frame open down its tail is not a box.
+        self.sheet_pipes_over(area, area.y + 1);
+        // The plan's slice, not one recomputed here. `skip` and `take` name
+        // the page, so drawing anything else is drawing a different page from
+        // the one that was asked for.
+        let lines = column_lines(page.from, page.mouse, page.purpose)
+            .skip(page.skip)
+            .take(page.take);
+        for (y, line) in (area.y + 1..).zip(lines) {
+            match line {
+                Line::Row(row) => self.sheet_row(y, row, plan.level, page.group, area.x),
+                // The group's own rule, which is the same shape the title bar has
+                // and for the same reason: a heading inside a table is furniture,
+                // so it runs to the frame rather than standing back from it.
+                Line::Heading(label) => self.sheet_heading(area.x, y, width, label),
+                Line::Said => self.sheet_said(y, page.group, area),
+                Line::Blank => {}
+            }
+        }
+    }
+
+    /// What the pane is, at the column this rung's keys cells start in. The
+    /// spelling is picked off the room rather than the rung's own `level`, which
+    /// disagree: the two-column rung takes the tight `level` at seventy-one
+    /// columns and the one-column rung takes it at thirty-eight.
+    fn sheet_said(&mut self, y: u16, group: Group, area: Rect) {
+        let room = sheet_room(usize::from(area.width), group.at);
+        self.put(
+            group.keys_at(area.x),
+            y,
+            widest_fitting_or_last(&SHEET_PURPOSE, room),
+            room,
+            self.theme.chrome,
+        );
+    }
+
+    /// Every section headed, with air around it, which is the rung a pane with
+    /// room to spare buys.
+    fn sheet_roomy(&mut self, plan: &SheetPlan, group: Group) {
+        let area = plan.area;
+
+        self.sheet_pipes_over(area, area.y + 1);
+        self.sheet_said(area.y + 1, group, area);
+
+        // The line under the title bar, then each section: its heading, its rows,
+        // and the blank row that separates it from the next.
+        let mut y = area.y + 2;
+        for section in SECTIONS.iter() {
+            // Capped against the frame rather than against the label's own width, which
+            // is `sheet_heading`'s `width - 3` one heading over: a label written at its
+            // own width has nothing to clip it, so a long one would run through the
+            // right pipe instead of being cut.
+            self.put(
+                area.x + ROOMY_HEADING_INSET as u16 + 1,
+                y,
+                section.label,
+                sheet_room(usize::from(area.width), ROOMY_HEADING_INSET),
+                self.theme.chrome_dim,
+            );
+            y += 1;
+            for row in section.rows.rows() {
+                self.sheet_row(y, row, plan.level, group, area.x);
+                y += 1;
+            }
+            y += 1;
+        }
+    }
+
+    /// The two groups side by side, which is the rung a wide pane buys.
+    fn sheet_beside(&mut self, plan: &SheetPlan, keyboard: Group, mouse: Group, purpose: bool) {
+        let area = plan.area;
+        let width = usize::from(area.width);
+
+        // The pipes reach the line; the heading below draws its own as part of
+        // the rule that carries the labels.
+        let head = area.y + 1 + u16::from(purpose);
+        if purpose {
+            self.sheet_pipes(area, area.y + 1);
+            self.sheet_said(area.y + 1, keyboard, area);
+        }
+
+        // One rule carrying two labels, not two headings butted together.
+        self.sheet_heading(area.x, head, width, SHEET_KEYBOARD_LABEL);
+        self.put(
+            mouse.keys_at(area.x) - 1,
+            head,
+            SHEET_MOUSE_LABEL,
+            width_of(SHEET_MOUSE_LABEL),
+            self.theme.chrome_dim,
+        );
+
+        self.sheet_pipes_over(area, head + 1);
+        for (group, rows) in [(keyboard, &KEYBOARD[..]), (mouse, &MOUSE[..])] {
+            for (n, row) in rows.iter().enumerate() {
+                self.sheet_row(head + 1 + n as u16, row, plan.level, group, area.x);
+            }
+        }
+    }
+
+    /// A group's heading: its name, then rule to the frame.
+    fn sheet_heading(&mut self, x: u16, y: u16, width: usize, label: &str) {
+        // Cell by cell through [`Painter::rule`] rather than a built string, which is
+        // that method's own measurement reused: writing cells is six times cheaper than
+        // either fix to the allocation a built rule costs.
+        let style = self.theme.chrome_dim;
+        self.put(x, y, "│", 1, style);
+        let after = self.put(x + 1, y, label, sheet_room(width, 1), style);
+        let right = x + width as u16 - 1;
+        self.rule(Rect {
+            x: after,
+            y,
+            width: right.saturating_sub(after).saturating_sub(1),
+            height: 1,
+        });
+        // The space is written rather than left to the blank pass that ran before
+        // this, so a heading is correct on its own terms: this is called from two
+        // places and neither should have to know what painted the cells first.
+        self.put(right - 1, y, " ", 1, style);
+        self.put(right, y, "│", 1, style);
+    }
+
+    /// One row of a group: the keys cell lit, the verb dim.
+    fn sheet_row(&mut self, y: u16, row: &Gesture, level: usize, group: Group, left: u16) {
+        self.put(
+            group.keys_at(left),
+            y,
+            row.keys[level],
+            group.keys,
+            self.theme.chrome,
+        );
+        self.put(
+            group.verb_at(left),
+            y,
+            row.verb[level],
+            group.verb,
+            self.theme.chrome_dim,
+        );
+    }
+}
+
+#[cfg(test)]
+mod sheet_tables {
+    //! The gestures sheet's two orders, which no gate above this level can reach.
+
+    use super::*;
+    use crate::render::layout::margin_of;
+
+    #[test]
+    fn the_last_rows_to_go_are_the_unguessable_three() {
+        // §11.1: the unguessable outlives the reflexive.
+        let kept: Vec<&str> = DROP_ORDER[DROP_ORDER.len() - SHEET_KEEP.len()..]
+            .iter()
+            .map(|&i| KEYBOARD[i].keys[0])
+            .collect();
+        assert_eq!(
+            kept, SHEET_KEEP,
+            "the rows the ladder keeps longest are not the ones SHEET_KEEP names"
+        );
+    }
+
+    #[test]
+    fn the_first_row_to_go_is_the_one_the_hint_bar_already_names() {
+        // The other end of the same rule, and the one an identity `DROP_ORDER`
+        // would break without touching the keep-set: `q` is on the hint bar at
+        // every rung, so it is the row a sheet can most afford to lose.
+        assert_eq!(
+            KEYBOARD[DROP_ORDER[0]].keys[0], "q  Ctrl+C  Ctrl+D",
+            "the first row the ladder gives up is not `q`"
+        );
+    }
+
+    #[test]
+    fn the_drop_order_is_not_the_display_order() {
+        // The gate on the separation itself. Every assertion above is also satisfiable
+        // by re-conflating the two orders *and* reordering the table back, which is a
+        // plausible tidy-up: one array is simpler than two.
+        assert_ne!(
+            DROP_ORDER,
+            std::array::from_fn::<usize, { KEYBOARD.len() }, _>(|i| i),
+            "DROP_ORDER has become the display order, so the two are one order \
+             again and reordering KEYBOARD silently re-ranks what the height \
+             ladder keeps"
+        );
+    }
+
+    #[test]
+    fn the_roomy_rungs_reach_over_the_mouse_group_is_slack_rather_than_a_rung() {
+        // A third branch nothing can currently make fire, found by mutation
+        // rather than by reading, and recorded here for the same reason
+        // `the_two_guards_no_rung_reaches_are_still_the_right_size` records the
+        // other two.
+        let (kb_keys, kb_verb) = fields_of(&KEYBOARD, 0);
+        let (ms_keys, ms_verb) = fields_of(&MOUSE, 0);
+        assert!(
+            ms_keys < kb_keys && ms_verb < kb_verb,
+            "the mouse group has caught the keyboard group at the wide spelling \
+             ({ms_keys}/{ms_verb} against {kb_keys}/{kb_verb}), so the roomy \
+             rung's reach over both tables is now a rung rather than slack and \
+             wants a gate on a drawn pane"
+        );
+
+        // The heading row's own two terms are slack in the same way, and a mutation run
+        // found both: deleting the heading term from `sheet_roomy`'s width, and
+        // widening the label's clip in the drawer to the whole sheet, each change
+        // nothing a pane can show.
+        let (keys, verb) = fields_of(SECTIONS.iter().flat_map(|s| s.rows.rows()), 0);
+        let block = ROOMY_INSET + keys + ROOMY_GAP + verb + ROOMY_INSET + 2;
+        for section in SECTIONS.iter() {
+            let heading = ROOMY_HEADING_INSET + width_of(section.label) + 2;
+            assert!(
+                heading < block,
+                "the section label {:?} needs {heading} columns against the \
+                 table's {block}, so the roomy rung's heading term and its \
+                 label clip have stopped being slack and are now what keeps a \
+                 heading inside the frame",
+                section.label
+            );
+        }
+    }
+
+    #[test]
+    fn no_section_label_hides_inside_a_cell_or_another_label() {
+        // `tests/sheet.rs` decides *which rung a pane took* by looking for a label with
+        // `contains`, so a label that is a substring of a cell would report a plain
+        // rung as a roomy one and every additivity assertion built on that reading
+        // would be vacuous.
+        for section in SECTIONS.iter() {
+            for row in KEYBOARD.iter().chain(MOUSE.iter()) {
+                for cell in row.keys.iter().chain(row.verb.iter()) {
+                    assert!(
+                        !cell.contains(section.label),
+                        "the label {:?} hides inside the cell {cell:?}, so a pane \
+                         drawing that cell reads as one that took the roomy rung",
+                        section.label
+                    );
+                }
+            }
+        }
+        for (i, a) in SECTIONS.iter().enumerate() {
+            for (j, b) in SECTIONS.iter().enumerate() {
+                assert!(
+                    i == j || !b.label.contains(a.label),
+                    "the label {:?} hides inside the label {:?}",
+                    a.label,
+                    b.label
+                );
+            }
+        }
+    }
+    #[test]
+    fn the_rows_given_up_last_are_the_view_toggles_under_the_standing_one() {
+        // Addressed by the cell it draws, not by its index. View toggles outlive
+        // notes, and the standing toggle outlives them: it changes what is walked.
+        // The menu's door outlives all of them, which is `DROP_ORDER`'s own rule.
+        const EXPECTED: [&str; 5] = ["s", "o", "w", "b  /  B  /  O", "m  W  -  Esc"];
+        let outside: Vec<&str> = DROP_ORDER[DROP_ORDER.len() - SHEET_KEEP.len() - EXPECTED.len()..]
+            .iter()
+            .take(EXPECTED.len())
+            .map(|&row| KEYBOARD[row].keys[0])
+            .collect();
+        assert_eq!(
+            outside, EXPECTED,
+            "the rows given up before the keep-set are {outside:?} rather than the \
+             pin, then the overview, then the wrap, then the branch point, then \
+             the config menu, so a pane at the floor is spending it on a gesture \
+             that could have fired there"
+        );
+    }
+
+    #[test]
+    fn the_whole_table_in_one_column_fits_i6s_forty_columns() {
+        // The arithmetic behind `SPEC.md` §11.2 B13's promise, asserted where a copy
+        // edit will trip over it.
+        let (keys, verb, total) = sheet_fields(1, 0, true);
+        assert_eq!(
+            (keys, verb),
+            (13, 19),
+            "the tight fields are not what the ruling measured"
+        );
+        assert!(
+            total <= 40,
+            "the whole table in one column is {total} columns at the tight \
+             spelling, and a pane at I6's forty has forty to give, so the mouse \
+             group is unreachable there however tall the pane is"
+        );
+        assert_eq!(
+            total, 38,
+            "the tight one-column sheet is not the 38 §11.1 states"
+        );
+        assert_eq!(
+            margin_of(40),
+            0,
+            "a forty column pane has stopped having forty columns of room"
+        );
+    }
+    /// Every rung that can carry [`SHEET_PURPOSE`] has the columns for the
+    /// spelling it would choose, walked over the layout rather than over drawn
+    /// panes so a rung no sweep reaches is measured too.
+    #[test]
+    fn every_rung_that_carries_the_line_has_the_columns_for_it() {
+        let mut rooms = Vec::new();
+        for level in [0, 1] {
+            for mouse in [true, false] {
+                rooms.push(sheet_room(sheet_fields(level, 0, mouse).2, 1));
+            }
+            rooms.push(sheet_room(sheet_beside(level).2, 1));
+        }
+        rooms.push(sheet_room(sheet_roomy().1, ROOMY_INSET));
+
+        for room in rooms {
+            let spelling = widest_fitting_or_last(&SHEET_PURPOSE, room);
+            assert!(
+                width_of(spelling) <= room,
+                "a rung with {room} columns of room would draw {spelling:?}, which \
+                 is {} wide, so it would be written through the sheet's own frame",
+                width_of(spelling)
+            );
+        }
+    }
+
+    /// A rung that has given a gesture up refuses the line at every capacity. No
+    /// sweep over drawn panes can isolate that, since a pane too narrow for the
+    /// whole table is short of rows for its own reasons.
+    #[test]
+    fn a_rung_that_has_given_up_a_gesture_refuses_the_line() {
+        for from in 1..=KEYBOARD.len() - SHEET_KEEP.len() {
+            for mouse in [true, false] {
+                assert!(
+                    !purpose_fits(from, mouse, sheet_rows(from, mouse, false), usize::MAX),
+                    "a rung {from} rows into DROP_ORDER accepted the line even with \
+                     unbounded height, so width and height have stopped being one \
+                     rule"
+                );
+            }
+        }
+        // And the height half, at the boundary rather than well inside it.
+        // The mouse group is not in `DROP_ORDER`, so it is asked for separately.
+        let mouseless = sheet_rows(0, false, false);
+        assert!(
+            !purpose_fits(0, false, mouseless, usize::MAX),
+            "a rung that gave up the whole mouse group accepted the line, so the \
+             two ways width drops a gesture are not one rule"
+        );
+
+        let whole = sheet_rows(0, true, false);
+        assert!(
+            purpose_fits(0, true, whole, whole + PURPOSE_ROWS),
+            "a page with room for the whole table and the line refused the line"
+        );
+        assert!(
+            !purpose_fits(0, true, whole, whole + PURPOSE_ROWS - 1),
+            "a page one row short of the whole table and the line took the line \
+             anyway, so the sheet would page to pay for prose"
+        );
+    }
+}

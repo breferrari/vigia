@@ -2,16 +2,17 @@
 
 use ratatui::layout::Rect;
 
+use super::Chrome;
 use super::footer::{Footer, footer_right};
 use super::header::{CELL_GAP, header_left, name_token, position_token};
 use super::list::SETTLED_CELLS;
 use super::notes::word_tail;
 use super::overlay::history::{positions_drawn, positions_rows_of};
 use super::overlay::menu::{menu_plan, menu_rows_of};
+use super::overlay::sheet::{sheet_pages_of, sheet_plan};
 use super::overlay::worktrees::worktrees_plan;
 use super::scrollbar::{Bar, bar_for, planning_width, reserved};
 use super::text::{gutter_width, width_of};
-use super::{Chrome, sheet_pages_of, sheet_plan};
 use crate::input::{Region, Regions};
 use crate::view::{NoteLead, Row, View};
 
