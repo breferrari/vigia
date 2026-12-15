@@ -3381,6 +3381,11 @@ fn prompt_time_follows() {
     assert!(at >= before, "an old time: {at:?}");
 
     // A note the pane posts runs the same hook, and nobody typed it.
+    let at = at - std::time::Duration::from_secs(60);
+    Registry::open(&state_of(moves.root.path()), moves.main.root())
+        .expect("registry")
+        .put_prompt("s1", at)
+        .expect("an older prompt");
     let posted = vigia::post::content(&note("n1", 1, "one", "look here"), &[]);
     let payload = json!({
         "session_id": "s1",
