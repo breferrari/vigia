@@ -55,7 +55,7 @@ What you control is the line a user reads. Put `Release-note: <one sentence>` in
 
 When a change makes an earlier pull request's line wrong, add `Release-note-replaces: #<n>` beside your own note, one per pull request, and that line leaves the release's notes. A maintainer can open a release's notes with a short summary by adding `.github/release-summary.md` before the release; the release commit removes it.
 
-The release reads the commit message first and the pull request description second, so a line in a commit wins. The CI check on wording, described below, reads commits only.
+The release reads the commit message first and the pull request description second, so a line in a commit wins. A line that an older `release` pull request in the same release already has is written once, so a stacked pull request does not repeat the notes of those below it. If that leaves a `release` pull request with no line, its description is read instead. The release log warns when a description has a line its commit lacks. The CI check on wording, described below, reads commits only.
 
 Start the title of an `internal` pull request with a prefix that says what kind of work it is: `ci:`, `docs:`, `spec:`, `roadmap:`, `skill:`, `test:`, or `chore:` for anything else. A `release` pull request starts with `fix:` for a defect or `feat:` for a new feature. Its title can become the changelog line, prefix included. The prefix is for people reading the log and the changelog. The label is what the release reads.
 

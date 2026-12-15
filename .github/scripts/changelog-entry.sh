@@ -14,7 +14,8 @@
 #           when none was found
 #   labels  the pull request's labels, comma-separated, or empty
 #   text    the commit subject, or one `Release-note: <text>` line from its
-#           body in the subject's place
+#           body in the subject's place, or one `Description-note: <text>`
+#           line, a note from the description beside the commit's own
 #
 # Intent lives on the label and on the trailer, never in the wording of the
 # subject. Per record:
@@ -23,7 +24,15 @@
 #                           unless the PR also carries a real note, as a squash
 #                           of a release PR with follow-up commits does.
 #   Release-note: <text>    written as it stands. The PR must carry `release`.
-#                           Written once when the PR repeats it.
+#                           Written once when the PR repeats it. Skipped when
+#                           an older `release` PR in the range has the same one,
+#                           as the squash of a stacked PR does, whatever this
+#                           PR's label.
+#   Description-note: <text>
+#                           written when every note in the commit was skipped
+#                           that way. A `release` PR left with no line and no
+#                           such note fails. Beside a note of its own that says
+#                           something else, a warning.
 #   subject, `release`      written, minus the tracker's trailing `(#n)`.
 #   subject, `internal`     skipped.
 #   subject, neither        fail, naming the PR. Unlabelled is an error, not a
@@ -126,12 +135,30 @@ set +f
 # everything else is a workflow annotation. The trailing `(#n)` references are
 # peeled here, one at a time, because a merge subject carries the issue's
 # number and the pull request's, and sometimes two issues'.
-decided=$(printf '%s\n' "$records" | awk -v noted="$noted," -v replaced="$replaced," '
+#
+# The records are fed twice. The first pass finds the oldest `release` pull
+# request with each note, which is the last one read.
+count=$(printf '%s\n' "$records" | wc -l | tr -d ' ')
+decided=$(printf '%s\n%s\n' "$records" "$records" | awk -v count="$count" -v noted="$noted," -v replaced="$replaced," '
     BEGIN { FS = "\t"; bad = 0 }
+    function note_in(text) {
+        sub(/^[A-Z][a-z]+-note:[ \t]*/, "", text)
+        return strip(text)
+    }
     function strip(s) {
         while (match(s, /[ \t]*\(#[0-9]+(,[ \t]*#[0-9]+)*\)[ \t]*$/)) s = substr(s, 1, RSTART - 1)
         sub(/[ \t]+$/, "", s)
         return s
+    }
+    NR <= count {
+        if (NF != 3 || index(replaced, "," $1 "=")) next
+        note = note_in($3)
+        if (note == "" || tolower(note) == "none") next
+        if ($3 ~ /^Release-note:/) {
+            said[$1, note] = 1
+            if (index("," $2 ",", ",release,")) owner[note] = $1
+        }
+        next
     }
     NF == 0 { next }
     NF != 3 {
@@ -156,6 +183,13 @@ decided=$(printf '%s\n' "$records" | awk -v noted="$noted," -v replaced="$replac
             bad = 1
             next
         }
+        if (text ~ /^Description-note:/) {
+            note = note_in(text)
+            if (release && note != "" && tolower(note) != "none" && !((who, note) in said)) {
+                described[who] = described[who] "\n" note
+            }
+            next
+        }
         if (text ~ /^Release-note:/) {
             note = text
             sub(/^Release-note:[ \t]*/, "", note)
@@ -176,6 +210,12 @@ decided=$(printf '%s\n' "$records" | awk -v noted="$noted," -v replaced="$replac
                 bad = 1
                 next
             }
+            kept = strip(note)
+            if ((release || internal) && (kept in owner) && owner[kept] != who) {
+                print "::notice::skipped, the note of " owner[kept] ": " who
+                if (release && !(who in borrowed)) { borrowed[who] = 1; order[++borrowers] = who }
+                next
+            }
             if (internal) {
                 print "::error::" who " is labelled internal and carries Release-note: " note
                 bad = 1
@@ -188,7 +228,7 @@ decided=$(printf '%s\n' "$records" | awk -v noted="$noted," -v replaced="$replac
             }
             # A squash keeps the body of every commit, so a note that two
             # commits of one pull request carry arrives twice.
-            kept = strip(note)
+            own[who] = 1
             if ((who, kept) in written) {
                 print "::notice::skipped, repeated note: " who
                 next
@@ -209,7 +249,26 @@ decided=$(printf '%s\n' "$records" | awk -v noted="$noted," -v replaced="$replac
         kept = strip(text)
         if (kept != "") print "keep:" kept
     }
-    END { exit bad }
+    END {
+        for (i = 1; i <= borrowers; i++) {
+            who = order[i]
+            if (who in own) continue
+            if (!(who in described)) {
+                print "::error::" who " carries only notes of other pull requests: put its own Release-note line in its description"
+                bad = 1
+                continue
+            }
+            n = split(substr(described[who], 2), lines, "\n")
+            for (j = 1; j <= n; j++) print "keep:" lines[j]
+            print "::notice::written from the description: " who
+            delete described[who]
+        }
+        for (who in described) {
+            n = split(substr(described[who], 2), lines, "\n")
+            for (j = 1; j <= n; j++) print "::warning::" who " has a note in its description that its commit lacks: " lines[j]
+        }
+        exit bad
+    }
 ') || failed=1
 : "${failed:=0}"
 
