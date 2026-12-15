@@ -29,10 +29,10 @@ pub mod menu;
 /// safe to ship.
 pub mod motion;
 mod notes;
-/// The history list's reads, off the loop thread.
-pub mod pager;
 /// Public for [`menu`]'s reason: the suite drives the list as the loop does.
 pub mod outbox;
+/// The history list's reads, off the loop thread.
+pub mod pager;
 /// `SPEC.md` §11.1's pictures of a changed image. Public because the suite
 /// builds them as the pane does.
 pub mod pictures;

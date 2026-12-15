@@ -2011,6 +2011,26 @@ fn leave_resets_watch() {
 }
 
 #[test]
+fn leave_forgets_agents() {
+    // An agent of the worktree the pane leaves must not get the next one's notes.
+    let mut pane = Pane::open("menu-leave-agents");
+    pane.with(|app, _, _, _| {
+        app.outbox_mut().set_agents(vec![vigia::outbox::Agent {
+            id: "s1".to_owned(),
+            name: "first".to_owned(),
+            elsewhere: None,
+        }]);
+        assert!(app.outbox().target().is_some());
+        app.leave_worktree();
+        assert!(app.outbox().target().is_none());
+        assert!(
+            app.outbox().recipient().is_err(),
+            "a send did not wait for the new worktree's agents"
+        );
+    });
+}
+
+#[test]
 fn worktree_previous() {
     // `-` opens the worktree the pane was in before, and nothing while the
     // config menu or the keys sheet is up.
