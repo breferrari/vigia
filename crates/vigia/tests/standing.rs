@@ -15,8 +15,7 @@ use ratatui::crossterm::event::{
 use std::assert_matches;
 use support::Scratch;
 use vigia::{
-    Action, App, Asked, Chrome, Glyphs, Pointing, Position, Regions, Theme, View, Viewport,
-    branch_point_of, render,
+    Action, App, Asked, Chrome, Glyphs, Pointing, Position, Regions, Theme, View, Viewport, render,
 };
 use vigia_core::{Frame, Highlighter, History, Reading, Standing, Worktree};
 
@@ -308,74 +307,6 @@ fn one_key_flips_the_reading_and_is_a_toggle() {
     }
 }
 
-/// The branch point is resolved once and kept, and a refusal keeps nothing.
-///
-/// The resolution itself is gated in `vigia-core`. This is the step between the
-/// key and the walk: it runs on every press, so re-resolving would put a
-/// revision walk on the frame path, and a failure left behind would be inherited
-/// by the next press.
-#[test]
-fn the_branch_point_is_taken_once_and_a_refusal_keeps_nothing() {
-    let scratch = scratch("standing-resolve");
-    let worktree = scratch.worktree();
-
-    let mut held = None;
-    let first = branch_point_of(&mut held, &worktree).expect("a branch point");
-    assert_eq!(
-        held.as_ref(),
-        Some(&first),
-        "the resolution was handed back and not kept, so the next press resolves \
-         it again"
-    );
-
-    // Kept rather than re-derived: a standing already held is returned as it is,
-    // whatever the repository would resolve to now.
-    let mut held = Some(Standing::Since {
-        at: first.at().expect("a commit to measure from"),
-        named: "held".to_owned(),
-    });
-    let again = branch_point_of(&mut held, &worktree).expect("the held standing");
-    assert_eq!(
-        again.label(),
-        "since held",
-        "a shell that had already stood somewhere resolved the branch point a \
-         second time"
-    );
-
-    // And a worktree with nothing to measure from leaves the slot empty.
-    let bare = Scratch::new("standing-refused");
-    bare.write("src/a.rs", "one\n");
-    bare.git(&["add", "-A"]);
-    bare.git(&["commit", "-m", "init"]);
-    bare.write("src/a.rs", "two\n");
-    let bare = bare.worktree();
-
-    let mut held = None;
-    assert!(
-        branch_point_of(&mut held, &bare).is_err(),
-        "the fixture has a branch point after all, so the refusal below never \
-         happens"
-    );
-    assert!(
-        held.is_none(),
-        "a refused resolution left a position behind, so the next press stands \
-         somewhere the shell never resolved"
-    );
-
-    // The shell's own answer to that refusal, which is to put the reading back.
-    let mut app = App::new();
-    let mut frame = bare.frame();
-    frame.advance().expect("advance");
-    app.apply(Action::ToggleStanding, &mut frame, 20)
-        .expect("the toggle asked the shell to quit");
-    app.stands(Asked::Current);
-    assert_eq!(
-        *app.asked(),
-        Asked::Current,
-        "the reading stayed at the branch point the shell could not resolve"
-    );
-}
-
 /// An empty pane says which comparison it is empty *for*, and off the live pane
 /// that comparison is the token's.
 ///
@@ -525,8 +456,7 @@ fn a_branch_with_nothing_to_measure_from_says_so_in_its_own_words() {
     bare.git(&["commit", "-m", "init"]);
     let bare = bare.worktree();
 
-    let mut held = None;
-    let refused = branch_point_of(&mut held, &bare).expect_err("a branch point");
+    let refused = bare.branch_point().expect_err("a branch point");
     let said = refused.to_string();
     assert!(
         said.contains("no other branch to measure from"),
