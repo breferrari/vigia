@@ -4545,6 +4545,8 @@ fn cleared_agent_not_ended() {
     let _ = moves.prompt("s5", &moves.linked);
     give(&store, "n5", "s5");
     clear("SessionEnd", "s5", json!({"reason": "clear"}));
+    let present = Registry::present(&state_of(moves.root.path())).expect("read");
+    assert!(present.contains("s5"), "the pane would say it ended");
     let _ = moves.asks();
     assert_eq!(with(&store, "n5"), "s5");
     assert_eq!(with(&store, "n1"), "s1");
