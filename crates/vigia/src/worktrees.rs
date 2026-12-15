@@ -281,6 +281,23 @@ mod tests {
     }
 
     #[test]
+    fn own_order() {
+        let own = Path::new("/w/own");
+        let listed = own_sessions(own, &[], |_| {
+            vec![
+                session("bbbb", Some("late"), 20),
+                session("aaaa", None, 10),
+                session("cccc", Some("tie"), 20),
+            ]
+        });
+        let labels: Vec<&str> = listed
+            .iter()
+            .map(|session| session.label.as_str())
+            .collect();
+        assert_eq!(labels, ["session aaaa", "late", "tie"]);
+    }
+
+    #[test]
     fn names() {
         let dir = Path::new("/w/spike");
         assert_eq!(

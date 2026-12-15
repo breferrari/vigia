@@ -1838,11 +1838,12 @@ impl Shell {
             return;
         };
         let open = self.app.box_open();
+        // Before the want: a read it asks for can finish before the next line.
+        let reads = others.agent_reads();
         let wanted = others.want_sessions(open);
         if !open {
             return;
         }
-        let reads = others.agent_reads();
         if !wanted {
             // What is held was read while the menu was last shown; the read the
             // want asked for is the first one handed over.

@@ -7947,3 +7947,47 @@ fn box_tab_route() {
     let tab = Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
     assert_matches!(box_route(&tab, None), BoxRoute::Aim(_));
 }
+
+#[test]
+fn box_aim_held() {
+    let scratch = fixture("notes-box-held");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let mut rig = Rig::open(&scratch);
+    let plain = rig.paint(&mut frame, PANE, Pointing::default());
+    let y = plain.row_of("margin.checked");
+    let (left, _, _) = plain.gutter();
+    assert!(rig.press_opens(&plain, left + 1, y));
+    rig.type_text("for review");
+    let aimed = |rig: &Rig| rig.app.note_box().and_then(vigia::NoteBox::aim_name);
+
+    // The session aimed at ends while the box is open: the aim stays on it, so
+    // Enter says it ended rather than send to another.
+    rig.app
+        .set_box_sessions(sessions(&["mind", "review pass", "third"]));
+    rig.app.box_step_aim();
+    let mut left_two = sessions(&["mind", "review pass", "third"]);
+    left_two.remove(1);
+    rig.app.set_box_sessions(left_two.clone());
+    assert_eq!(aimed(&rig).as_deref(), Some("review pass"));
+    let live = |id: &str| left_two.iter().any(|session| session.id == id);
+    let ended = rig
+        .app
+        .note_box()
+        .and_then(|open| open.ended(live))
+        .map(|session| session.label.clone());
+    assert_eq!(ended.as_deref(), Some("review pass"));
+
+    // Dropped, the aim moves to the next; a session before it leaving keeps
+    // the aim where it is.
+    rig.app.box_drop_target("id-1");
+    assert_eq!(aimed(&rig).as_deref(), Some("third"));
+    rig.app.box_drop_target("id-0");
+    assert_eq!(aimed(&rig), None, "one session left still offered a choice");
+    rig.app
+        .set_box_sessions(sessions(&["mind", "review pass", "third"]));
+    assert_eq!(aimed(&rig).as_deref(), Some("third"), "the aim was not held");
+    rig.app.box_drop_target("id-0");
+    assert_eq!(aimed(&rig).as_deref(), Some("third"));
+}

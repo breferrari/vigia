@@ -261,16 +261,22 @@ impl NoteBox {
         }
     }
 
-    /// The sessions it can be sent to. The aim stays on the session it was on
-    /// while that one is listed.
-    pub fn set_targets(&mut self, targets: Vec<Recipient>) {
-        let held = self.targets.get(self.aimed).map(|target| target.id.clone());
+    /// The sessions it can be sent to. The aim stays on the session it was on,
+    /// listed or not.
+    pub fn set_targets(&mut self, mut targets: Vec<Recipient>) {
         let all = !self.targets.is_empty() && self.aimed == self.targets.len();
+        let held = self.targets.get(self.aimed);
         self.aimed = match held {
-            Some(id) => targets
-                .iter()
-                .position(|target| target.id == id)
-                .unwrap_or(0),
+            Some(held) => match targets.iter().position(|target| target.id == held.id) {
+                Some(at) => at,
+                // Ended under the box: kept aimed, so Enter says so rather
+                // than send to another.
+                None => {
+                    let at = self.aimed.min(targets.len());
+                    targets.insert(at, held.clone());
+                    at
+                }
+            },
             None if all => targets.len(),
             None => 0,
         };
