@@ -1820,7 +1820,8 @@ fn stacked_notes() {
                    #51\trelease\tRelease-note: Sends to one agent\n\
                    #51\trelease\tDescription-note: Sends to one agent\n\
                    #51\trelease\tDescription-note: Sends to an agent\n\
-                   #50\trelease\tRelease-note: Shows an ended agent\n";
+                   #50\trelease\tRelease-note: Shows an ended agent\n\
+                   #49\tinternal\tRelease-note: Sends to one agent\n";
     let (passed, left, said) = changelog_entry("stacked", "0.2.0", records, CHANGELOG_BEFORE);
     assert!(passed, "the generator refused a stacked range:\n{said}");
     let mut lines = bullets(&left, "0.2.0");
