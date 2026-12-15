@@ -47,7 +47,7 @@
 | just point | it marks itself |
 | `Shift`+drag | your terminal selects text |
 
-**`m` opens the config menu**: every on/off setting, the picture protocol and the update check, with `↑` `↓` to move and `Space` to change. Every change is saved to the config file at once, `Clean up config` removes lines this version does not use, and `Reset to defaults` puts every row back. **`?` draws every gesture on this page**, a page at a time where the pane is small. Both draw over rows that are already there, and `Esc` puts either away.
+**`m` opens the config menu**: every on/off setting, the picture protocol, the update check and the Claude Code setup, with `↑` `↓` to move and `Space` to change. Every change is saved to the config file at once, `Clean up config` removes lines this version does not use, and `Reset to defaults` puts every row back. **`?` draws every gesture on this page**, a page at a time where the pane is small. Both draw over rows that are already there, and `Esc` puts either away.
 
 <details>
 <summary><b>The small print on the keys</b></summary>
