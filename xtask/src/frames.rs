@@ -75,7 +75,7 @@ pub const FRAMES: &[Frame] = &[
         size: "80x40",
         rows: &[(0, 27), (39, 40)],
         file: "frame-note-states.svg",
-        label: "The vigia pane with one changed file carrying four notes: one whose line has left the diff, drawn under the file's heading and marked gone; one the agent has read and answered, marked seen with its reply under it; one on the changed line, marked sent; and one whose line was edited under it, marked changed.",
+        label: "The vigia pane with one changed file carrying four notes: one whose line has left the diff, drawn under the file's heading and marked gone; one the agent has answered, marked answered with its reply under it; one on the changed line, marked sent; and one whose line was edited under it, marked changed.",
         labels: &[],
     },
     Frame {
@@ -680,7 +680,11 @@ fn tones(row: &str, first: bool, last: bool) -> Vec<&'static str> {
     // A note's state word on its box edge, and a run's label on its rule.
     if chars.contains(&'─') {
         for (at, word) in &words {
-            if ["open", "seen", "changed", "gone", "staged", "unstaged"].contains(&word.as_str()) {
+            if [
+                "open", "seen", "answered", "changed", "gone", "staged", "unstaged",
+            ]
+            .contains(&word.as_str())
+            {
                 tones[*at..at + word.chars().count()].fill("con");
             }
         }
