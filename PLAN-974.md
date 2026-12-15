@@ -41,3 +41,22 @@ The page does not grow with the history. The branch point does, with how far beh
 ## Recommendation
 
 No loading line. Frame one draws now; the page lands within a frame or so. The branch point gets its own ask, so a slow one never holds the commits back, and its row appears when it lands.
+
+## Approved 2026-12-15, with these changes
+
+- The menu's first draw is held for the first page, up to about 50 ms after the key, so the box does not open short and then grow. It is a deadline on the draw: the frame thread does not wait and keys are still read. Dropped if it takes more than a few lines.
+- A late branch point row only adds below. The caret and the rows above it do not move.
+- Quitting, or the worktree being removed, does not wait for a walk that is running.
+- `b` stays as it is here, and moves to the same worker right after, as #989.
+
+## Tests
+
+- `closed_before_answer`: a page that lands after the menu closed changes nothing.
+- `head_moved_mid_read`: rows walked from the old `HEAD` are replaced, not kept.
+- `late_rows_keep_caret`: the caret stays on its row when the page or the branch point lands.
+- `late_page_marks_new`: "new" marks the same commits when the first page is late.
+- `standing_walk_kept`: closing while standing at a commit keeps that row.
+- `open_failure_said`: a repository that cannot be opened shows its error and does not wait.
+- `quit_not_held`: quitting during a slow walk returns at once.
+- `slow_point_holds_nothing`: commits land while the branch point is still being found.
+- The frame thread makes no history read: the source gate over `refresh_places`, moved to the new rule.
