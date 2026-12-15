@@ -4,6 +4,33 @@ Every released version of `vigia`, newest first. The date is the day the release
 
 Each version lists the pull requests labelled `release`, one line each: what the pane shows or does, a key or gesture, a theme, installation, or the MCP tools. Internal work such as CI, tests and documentation is not listed.
 
+## [1.5.0] - 2026-12-15
+
+vigia 1.5.0 gives your notes a list. Press `N`, or click the notes' count in the header, to see every note, go to one, send it, choose which Claude Code session gets it, or clear them all. A note you sent now reads `sent` instead of `open`.
+
+Each note goes to one Claude Code session, the one you prompted last unless you pick another. To write several notes first and send them together, turn off `Send each note as I write it` in the list or in the config menu.
+
+After upgrading, start new Claude Code sessions, so they run the new version. Then press `m` and open the Notes tab: it shows whether Claude Code is set up for your notes, and `Space` adds what is missing.
+
+- The notes list shows which notes another agent has answered, and the note box says `Enter saves` when no agent is there to take the note.
+- The notes list shows when the agent a note went to has ended. Send gives the note to another agent, and an agent alone in the worktree picks up one nobody read.
+- After upgrading from 1.4.0, the Claude Code row on the Notes tab can read `1 to fix`. Press `Space` on it once: it adds the hook that lets your notes follow an agent that uses `cd` to enter another worktree. Start new agent sessions after the upgrade too, so they run the new version.
+- An agent keeps the notes you sent it when you clear its conversation.
+- Notes you send together reach Claude Code as one message, in file and line order.
+- Send a note to a Claude Code session working in another folder: press `N`, then `Tab`, and pick it under `Elsewhere`. Its answer shows in your pane.
+- The note box sends to one Claude Code session: the one you prompted last, or the one that already has the note you are editing. `Tab` picks another.
+- Turn off `Send each note as I write it` to write several notes and send them to Claude Code together.
+- Notes go to the Claude Code session you last typed in, and one press of S sends them.
+- An agent sees only the notes sent to it. Start new agent sessions after upgrading: one already open shows every note until then.
+- After a note, the footer says which agent got it, or what to do when none did.
+- A Claude Code session that was already open when you added the hooks gets your notes from its next prompt on.
+- The config menu's Notes tab shows whether Claude Code is set up for your notes, and one press adds what is missing.
+- The config menu and the `?` sheet draw their title on a plain line, and the worktree menu's edge no longer leaves a gap after the arrow.
+- Opening the history menu no longer freezes the pane in a large repository.
+- On Linux, a worktree added while the list is being re-read no longer goes missing.
+- On Windows, the worktree menu no longer keeps an old commit count after an agent commits in another worktree.
+- The history menu opens with all of the branch's commits that fit, not just the newest one.
+
 ## [1.4.1] - 2026-12-15
 
 - A Claude Code session now shows, and gets its notes, in the worktree it is working in: entering or leaving a worktree moves it with no new hook on macOS and Linux, and an agent working in a worktree by path can say so with the new worktree tool.
