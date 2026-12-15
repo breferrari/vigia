@@ -1954,12 +1954,19 @@ impl Shell {
             .chain(worktrees::agents_away(others.away()))
             .collect();
         self.app.outbox_mut().set_agents(agents);
-        if let Some(registered) = others.registered() {
-            self.app.outbox_mut().set_registered(&registered);
-        }
+        let registered = others.registered();
         self.app.set_box_sessions(sessions);
+        // Its agent was there when the sessions were read: one that a `/clear` has
+        // replaced since is not among them under its new id.
+        let there = registered
+            .as_ref()
+            .map(|it| self.app.outbox().with_any(it))
+            .unwrap_or_default();
         // A `/clear` changes whose a note is and writes nothing in the store.
         self.reload_notes(now);
+        if let Some(registered) = registered {
+            self.app.outbox_mut().set_registered(&registered, &there);
+        }
     }
 
     /// Start, feed and read the commit counter while the history list is open,

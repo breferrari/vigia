@@ -779,7 +779,12 @@ impl Store {
         for id in self.left_by_ended(&self.list_in_turn()?, present) {
             self.sent_from(to)?;
             let path = self.path_of(&id)?.with_extension(HOLDER_EXT);
-            self.replace(&id, &path, &encode_holder(to), || true)?;
+            // A pane that could not wait for its turn sends without one.
+            let left = || {
+                let now = self.list_in_turn();
+                now.is_ok_and(|now| self.left_by_ended(&now, present).contains(&id))
+            };
+            self.replace(&id, &path, &encode_holder(to), left)?;
         }
         self.ring(Ok(Some(to.clone())));
         Ok(())

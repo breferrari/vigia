@@ -963,6 +963,37 @@ fn clear_renames_agent() {
 }
 
 #[test]
+fn cleared_then_ended_moves() {
+    // With the list closed, the agent was cleared and then ended. The first `S`
+    // gives its note to the one there.
+    let scratch = fixture("clear-ended");
+    let home = TempDir::new("clear-ended-home");
+    let state = home.path().join("state/vigia");
+    let store = Store::open(&state, scratch.root()).expect("store");
+    held(&store, "n1", "alpha_note_body");
+    let old = vigia_core::Holder {
+        session: "co".to_owned(),
+        name: "agent-9".to_owned(),
+    };
+    let first = Agent::new(&state, scratch.root(), "co");
+    store.send("n1", Some(&old)).expect("send");
+    let there = Agent::new(&state, scratch.root(), "ce");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    shown_after(&seen, 0, "alpha_note_body");
+    let lineage = vigia_core::Lineage::open(&state);
+    lineage.put("co", "cn").expect("link");
+    let registry = Registry::open(&state, scratch.root()).expect("registry");
+    registry.remove("co").expect("end");
+    vigia_core::Whereabouts::open(&state)
+        .clear("co")
+        .expect("end");
+    keys.write_all(b"S").expect("send");
+    wait_for("the note never moved", || there.messages().len() == 1);
+    drop(first);
+    quit(&mut child, &mut keys);
+}
+
+#[test]
 fn ended_agent_note_moves() {
     // The agent a note was sent to is gone, and `S` gives it to the one there.
     let scratch = fixture("send-ended");
