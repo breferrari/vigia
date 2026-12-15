@@ -1914,3 +1914,36 @@ fn leave_resets_watch() {
         assert_eq!(chrome.notice, None, "the old worktree's alert carried over");
     });
 }
+
+#[test]
+fn worktree_previous() {
+    // `-` opens the worktree the pane was in before, and nothing while the
+    // config menu or the keys sheet is up.
+    use std::path::PathBuf;
+    let mut pane = Pane::open("menu-worktree-previous");
+    pane.with(|app, frame, _, _| {
+        apply(app, frame, area(), Action::WorktreesPrevious);
+        assert_eq!(
+            app.take_switch(),
+            None,
+            "`-` opened something with no previous"
+        );
+
+        app.set_previous(Some(PathBuf::from("a")));
+        for (open, what) in [
+            (Action::ToggleMenu, "the config menu"),
+            (Action::ToggleSheet, "the keys sheet"),
+        ] {
+            apply(app, frame, area(), open);
+            apply(app, frame, area(), Action::WorktreesPrevious);
+            assert_eq!(app.take_switch(), None, "`-` switched over {what}");
+            apply(app, frame, area(), open);
+        }
+        apply(app, frame, area(), Action::WorktreesPrevious);
+        assert_eq!(
+            app.take_switch(),
+            Some(PathBuf::from("a")),
+            "`-` did not open the previous worktree"
+        );
+    });
+}

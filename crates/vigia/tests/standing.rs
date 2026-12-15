@@ -745,6 +745,11 @@ fn the_key_and_the_token_both_open_the_list() {
         "`B` does not open the list, so a pane tmux sends no mouse events to cannot \
          reach it at all"
     );
+    assert_eq!(
+        vigia::action_for(&key(KeyCode::Char('-')), Regions::default()),
+        Some(Action::WorktreesPrevious),
+        "`-` does not ask for the previous worktree"
+    );
 
     let buffer = screen(&view, &app, 80, 20);
     let token = format!("{}{OPENS}", Standing::Current.label());

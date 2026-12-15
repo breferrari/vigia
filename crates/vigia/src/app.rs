@@ -962,7 +962,7 @@ impl App {
         }
     }
 
-    /// The worktree the reader opened from the menu, once.
+    /// The worktree `-` opens, which the shell keeps across switches.
     pub fn set_previous(&mut self, previous: Option<std::path::PathBuf>) {
         self.previous = previous;
     }

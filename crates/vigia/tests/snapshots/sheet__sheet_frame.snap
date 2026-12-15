@@ -1,6 +1,5 @@
 ---
 source: crates/vigia/tests/sheet.rs
-assertion_line: 4052
 expression: "sheet(Glyphs::default())"
 ---
   fixture · main · current ▾ · 3 changed                                                +120  -120  
@@ -27,7 +26,7 @@ expression: "sheet(Glyphs::default())"
   14 - fn befo│ w            wrap long lines                                        │              │
   15 - fn befo│ c            the note rows                                          │              │
   16 - fn befo│ Enter  Esc   send the note                                          │              │
-  17 - fn befo│ m  W         menus                                                  │              │
+  17 - fn befo│ m  W  -      menus                                                  │              │
   18 - fn befo│ ?  Esc       this sheet                                             │              │
   19 - fn befo│ q            quit                                                   │              │
   20 - fn befo└─────────────────────────────────────────────────────────────────────┘              │

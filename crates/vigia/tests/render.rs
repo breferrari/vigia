@@ -8304,3 +8304,50 @@ fn worktree_alerts_fit() {
         );
     }
 }
+
+#[test]
+fn previous_tag() {
+    // The worktree `-` opens says `previous` where it is quiet, and its key is on
+    // the edge; a live sparkline wins over the word.
+    let view = a_list_of(3, 3, 0);
+    let mut chrome = pulsed("⣤⣶⣿⣤", true);
+    let mut menu = sample_menu(1);
+    menu.previous = Some(std::path::PathBuf::from("/w/docs/readme"));
+    chrome.worktrees = Some(menu.clone());
+    let backend = screen_on(Glyphs::Braille, 80, 24, &view, &chrome);
+    let rows: Vec<String> = (0..17).map(|y| row_text(&backend, y)).collect();
+    let readme = rows
+        .iter()
+        .find(|row| row.contains("docs/readme"))
+        .expect("no docs/readme row");
+    assert!(readme.contains("previous"), "no tag: {readme:?}");
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("space open · - previous · esc close")),
+        "the edge does not offer `-`: {rows:#?}"
+    );
+
+    menu.previous = Some(std::path::PathBuf::from("/w/feat/checkout"));
+    chrome.worktrees = Some(menu.clone());
+    let backend = screen_on(Glyphs::Braille, 80, 24, &view, &chrome);
+    let rows: Vec<String> = (0..17).map(|y| row_text(&backend, y)).collect();
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.contains("previous ·") && row.contains("feat/checkout"))
+            && !rows
+                .iter()
+                .filter(|row| row.contains("feat/checkout"))
+                .any(|row| row.contains("previous")),
+        "the tag hid a live sparkline: {rows:#?}"
+    );
+
+    menu.previous = None;
+    chrome.worktrees = Some(menu);
+    let backend = screen_on(Glyphs::Braille, 80, 24, &view, &chrome);
+    let rows: Vec<String> = (0..17).map(|y| row_text(&backend, y)).collect();
+    assert!(
+        !rows.iter().any(|row| row.contains("previous")),
+        "`previous` drawn with nothing to go back to: {rows:#?}"
+    );
+}

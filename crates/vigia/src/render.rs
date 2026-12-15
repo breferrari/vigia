@@ -7462,7 +7462,7 @@ mod sheet_tables {
         // Addressed by the cell it draws, not by its index. View toggles outlive
         // notes, and the standing toggle outlives them: it changes what is walked.
         // The menu's door outlives all of them, which is `DROP_ORDER`'s own rule.
-        const EXPECTED: [&str; 5] = ["s", "o", "w", "b  /  B  /  O", "m  W  Esc"];
+        const EXPECTED: [&str; 5] = ["s", "o", "w", "b  /  B  /  O", "m  W  -  Esc"];
         let outside: Vec<&str> = DROP_ORDER[DROP_ORDER.len() - SHEET_KEEP.len() - EXPECTED.len()..]
             .iter()
             .take(EXPECTED.len())
