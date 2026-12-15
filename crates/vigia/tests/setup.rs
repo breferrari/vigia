@@ -174,9 +174,12 @@ fn server_forms() {
         assert_eq!(place.read(UNIX).reads, counts, "{command} {args:?}");
     }
     let entry = server("vigia", &["mcp"]);
-    let local = json!({ "projects": { project: entry } });
+    let local = json!({ "projects": { project.clone(): entry } });
     place.put("claude/.claude.json", &local.to_string());
     assert!(place.read(UNIX).reads, "a local server did not count");
+    let turned = json!({ "projects": { project.replace('/', "\\"): entry } });
+    place.put("claude/.claude.json", &turned.to_string());
+    assert!(place.read(UNIX).reads, "the other spelling did not count");
     let other = json!({ "projects": { "/elsewhere": entry } });
     place.put("claude/.claude.json", &other.to_string());
     assert!(!place.read(UNIX).reads, "another project's server counted");
@@ -219,6 +222,22 @@ fn hook_forms() {
         );
         assert_eq!(place.read(UNIX).mentions, counts, "{command}");
     }
+    let held = json!({ "type": "command", "command": "vigia mcp pending", "if": "Bash(*)" });
+    place.put(
+        "claude/settings.json",
+        &with_command("UserPromptSubmit", &held),
+    );
+    assert!(!place.read(UNIX).mentions, "a hook that never runs counted");
+    let mut script = b"vigia mcp pending\n# \xff\n".to_vec();
+    script.resize(70 * 1024, b'#');
+    fs::write(place.path("home/long.sh"), script).expect("write");
+    let long = json!({ "type": "command", "command": "~/long.sh" });
+    place.put(
+        "claude/settings.json",
+        &with_command("UserPromptSubmit", &long),
+    );
+    assert!(place.read(UNIX).mentions, "a long script did not count");
+
     let split = json!({ "type": "command", "command": "vigia", "args": ["mcp", "pending"] });
     for file in ["settings.json", "settings.local.json"] {
         fs::remove_file(place.path("claude/settings.json")).ok();
@@ -240,19 +259,30 @@ fn partial_matchers() {
         ("", &["EnterWorktree|ExitWorktree"][..], [true, true]),
         ("*", &["EnterWorktree", "ExitWorktree"], [true, true]),
         ("startup", &["EnterWorktree"], [false, false]),
-        ("startup|resume", &["Bash"], [false, false]),
+        ("startup|resume|clear|compact", &["Bash"], [false, false]),
+        (
+            "startup, resume, clear, compact, fork",
+            &["^(EnterWorktree|ExitWorktree)$"],
+            [true, true],
+        ),
         ("", &["*"], [true, true]),
+        ("", &[], [true, false]),
     ] {
         let tools: Vec<Value> = tools.iter().map(|one| group(one)).collect();
         let settings = json!({ "hooks": {
             "SessionStart": [group(start)],
             "SessionEnd": [group("")],
-            "CwdChanged": [group("")],
+            // Claude Code ignores a matcher on these two.
+            "CwdChanged": [group("x")],
+            "UserPromptSubmit": [{ "matcher": "x", "hooks": [
+                { "type": "command", "command": "vigia mcp pending" }
+            ] }],
             "PostToolUse": tools,
         }});
         place.put("claude/settings.json", &settings.to_string());
         let setup = place.read(WINDOWS);
         assert_eq!([setup.reaches, setup.follows], wanted, "{settings}");
+        assert!(setup.mentions, "{settings}");
     }
 }
 
@@ -534,7 +564,7 @@ mod unix {
         let long = Duration::from_secs(20);
         assert_eq!(run("exit 0", long), Ok(()));
         assert_eq!(
-            run("echo; echo no such scope >&2; echo more >&2; exit 1", long),
+            run("printf '\\n\\033no such scope\\nmore\\n' >&2; exit 1", long),
             Err(Refused::Said("no such scope".into()))
         );
         assert_eq!(
