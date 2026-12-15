@@ -1080,6 +1080,10 @@ fn hold_takes_back() {
         None,
         "a note taken back kept its agent"
     );
+    assert!(
+        !store.dir().join("a.note").exists(),
+        "an older vigia still lists a note taken back"
+    );
     store.send("a", Some(&agent("one"))).expect("send");
     store.remove("a").expect("remove");
     assert!(
@@ -1161,6 +1165,10 @@ fn cut_move_is_held() {
     let listing = store.list().expect("list");
     assert!(listing.notes.is_empty(), "an agent has half a move");
     assert_eq!(listing.held.len(), 1, "the note was lost");
+    assert!(
+        !store.dir().join("n1.note").exists(),
+        "an older vigia still lists it"
+    );
     assert_eq!(
         (listing.held[0].status, listing.held[0].reply.as_deref()),
         (Status::Open, None)
