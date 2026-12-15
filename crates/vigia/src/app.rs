@@ -981,6 +981,7 @@ impl App {
     /// close, and what was drawn from it goes.
     pub fn leave_worktree(&mut self) {
         self.close_overlays();
+        self.worktrees_asked = false;
         self.mode = Mode::default();
         self.clear_notice();
         self.note_box = None;
@@ -1044,7 +1045,7 @@ impl App {
         rows
     }
 
-    /// Put every overlay away, since one is up at a time.
+    /// Open the worktree menu over nothing else, its caret to be placed.
     fn open_worktrees(&mut self) {
         self.close_overlays();
         self.worktrees = Some(positions::Caret::default());
@@ -1071,6 +1072,7 @@ impl App {
         }
     }
 
+    /// Put every overlay away, since one is up at a time.
     fn close_overlays(&mut self) {
         self.sheet = None;
         self.menu = None;

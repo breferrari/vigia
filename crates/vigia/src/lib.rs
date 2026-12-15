@@ -1764,6 +1764,8 @@ impl Shell {
                 .is_some_and(|asked| others.rereads() > asked)
             {
                 self.asked_reread = None;
+                // Read again: the re-read can land after `any` was read above.
+                self.app.set_listable(others.any());
                 self.app.worktrees_found();
             }
         }
@@ -2928,6 +2930,7 @@ impl Shell {
         }
         self.others = None;
         self.menu_read = None;
+        self.asked_reread = None;
         self.store_watch = None;
         self.hider = None;
         self.ledger = Ledger::default();

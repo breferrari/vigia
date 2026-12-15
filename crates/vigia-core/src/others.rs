@@ -346,7 +346,7 @@ impl Others {
         let mut listing = Listing {
             list: list_watch(
                 common_dir,
-                own_name(workdir),
+                own_name(workdir, common_dir),
                 beside,
                 Arc::clone(&touched),
                 requests.clone(),
@@ -1522,12 +1522,12 @@ fn refresh(workdir: &Path, shared: &Mutex<Shared>, wake: &(dyn Fn() + Send + Syn
 const REREAD: Duration = Duration::from_secs(3);
 
 /// How the listing watcher names `workdir`'s git dir, read from its `.git`: a
-/// folder for the main worktree, a file naming the git dir for a linked one.
-fn own_name(workdir: &Path) -> GitName {
-    // A folder does not read as text, and names the common dir.
+/// folder, or a file naming the common dir, is the main worktree's.
+fn own_name(workdir: &Path, common_dir: &Path) -> GitName {
     let named = std::fs::read_to_string(workdir.join(".git")).ok()?;
-    let git_dir = named.trim().strip_prefix("gitdir:")?.trim();
-    Path::new(git_dir).file_name().map(ToOwned::to_owned)
+    let git_dir = workdir.join(named.trim().strip_prefix("gitdir:")?.trim());
+    (canonical(&git_dir) != canonical(common_dir))
+        .then(|| git_dir.file_name().map(ToOwned::to_owned))?
 }
 
 /// The watch units a commits-only watch takes: its git dir and its `logs`.

@@ -1364,3 +1364,29 @@ fn reread_counts() {
     });
     assert_eq!(others.list().len(), 2, "the re-read lost a worktree");
 }
+
+/// A linked worktree's own index moving reads the listing again too.
+#[test]
+fn linked_index_rereads() {
+    let scratch = three_trees("others-linked-index");
+    let main = scratch.worktree();
+    let others = Others::start(
+        &scratch.path_of("one"),
+        main.common_dir(),
+        None,
+        |_| false,
+        || {},
+    );
+    until(&others, "the other worktrees never armed", || {
+        others.arms() > 0
+    });
+    std::thread::sleep(IDLE);
+    let refreshes = others.refreshes();
+    scratch.write("one/b.txt", "b\n");
+    scratch.git(&["-C", "one", "add", "b.txt"]);
+    until(
+        &others,
+        "the linked worktree's index did not read the listing again",
+        || others.refreshes() > refreshes,
+    );
+}
