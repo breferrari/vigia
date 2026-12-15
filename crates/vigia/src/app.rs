@@ -272,6 +272,8 @@ pub struct App {
     /// Whether there is another worktree for the menu to list. Without one `W`
     /// opens nothing, and an open menu closes.
     listable: bool,
+    /// `W` pressed with nothing listed, for the shell to read the listing again.
+    worktrees_asked: bool,
     /// The worktree menu's rows, and when their activity was read.
     worktree_rows: (
         std::sync::Arc<[crate::worktrees::MenuRow]>,
@@ -377,6 +379,7 @@ impl Default for App {
             positions: None,
             worktrees: None,
             listable: false,
+            worktrees_asked: false,
             worktree_rows: (std::sync::Arc::new([]), std::time::Instant::now()),
             worktree_files: None,
             worktree_folded: Vec::new(),
@@ -990,6 +993,7 @@ impl App {
     /// close, and what was drawn from it goes.
     pub fn leave_worktree(&mut self) {
         self.close_overlays();
+        self.worktrees_asked = false;
         self.mode = Mode::default();
         self.clear_notice();
         self.note_box = None;
@@ -1051,6 +1055,33 @@ impl App {
         let mut rows = self.worktree_rows.0.to_vec();
         rows.append(&mut self.worktree_folded);
         rows
+    }
+
+    /// Open the worktree menu over nothing else, its caret to be placed.
+    fn open_worktrees(&mut self) {
+        self.close_overlays();
+        self.worktrees = Some(positions::Caret::default());
+        self.worktree_unfolded = false;
+        self.caret_unplaced = true;
+        let rows = self.worktree_all();
+        self.set_worktree_rows(rows, self.worktree_rows.1);
+    }
+
+    /// Whether `W` asked for a listing there was none of, taken once.
+    pub fn take_worktrees_asked(&mut self) -> bool {
+        std::mem::take(&mut self.worktrees_asked)
+    }
+
+    /// Open the worktree menu `W` asked for once the listing found one, unless
+    /// another overlay or a note box opened meanwhile.
+    pub fn worktrees_found(&mut self) {
+        let free = self.sheet.is_none()
+            && self.menu.is_none()
+            && self.positions.is_none()
+            && self.note_box.is_none();
+        if self.listable && free && self.worktrees.is_none() {
+            self.open_worktrees();
+        }
     }
 
     /// Put every overlay away, since one is up at a time.
@@ -1547,20 +1578,14 @@ impl App {
                 }
             }
             Action::ToggleWorktrees if self.listable => {
-                let worktrees = self.worktrees;
-                self.close_overlays();
-                self.worktrees = match worktrees {
-                    None => Some(positions::Caret::default()),
-                    Some(_) => None,
-                };
                 if self.worktrees.is_some() {
-                    self.worktree_unfolded = false;
-                    self.caret_unplaced = true;
-                    let rows = self.worktree_all();
-                    self.set_worktree_rows(rows, self.worktree_rows.1);
+                    self.worktrees = None;
+                } else {
+                    self.open_worktrees();
                 }
             }
-            Action::ToggleWorktrees | Action::CloseWorktrees => self.worktrees = None,
+            Action::ToggleWorktrees => self.worktrees_asked = true,
+            Action::CloseWorktrees => self.worktrees = None,
             Action::WorktreesMove(rows) => {
                 let stops = self.worktree_stops();
                 if let Some(caret) = self.worktrees.as_mut() {

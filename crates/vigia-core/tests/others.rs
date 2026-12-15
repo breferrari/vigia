@@ -1321,3 +1321,72 @@ fn focus_during_count() {
         });
     }
 }
+
+/// While the rows are shown, the listing is read again with nothing heard.
+#[test]
+fn shown_rereads() {
+    let scratch = three_trees("others-shown-rereads");
+    let (others, _) = started(&scratch);
+    others.show(true);
+    std::thread::sleep(IDLE);
+    let refreshes = others.refreshes();
+    until(
+        &others,
+        "the shown rows never read the listing again",
+        || others.refreshes() > refreshes,
+    );
+}
+
+/// The pane's own index moving reads the listing again, with the rows closed.
+#[test]
+fn own_index_rereads() {
+    let scratch = three_trees("others-own-index");
+    let (others, _) = started(&scratch);
+    let refreshes = others.refreshes();
+    scratch.write("b.txt", "b\n");
+    scratch.git(&["add", "b.txt"]);
+    until(
+        &others,
+        "the pane's own index did not read the listing again",
+        || others.refreshes() > refreshes,
+    );
+}
+
+/// A re-read asked for is done and counted, and lists what is there.
+#[test]
+fn reread_counts() {
+    let scratch = three_trees("others-reread");
+    let (others, _) = started(&scratch);
+    let rereads = others.rereads();
+    others.reread();
+    until(&others, "the re-read asked for was never done", || {
+        others.rereads() > rereads
+    });
+    assert_eq!(others.list().len(), 2, "the re-read lost a worktree");
+}
+
+/// A linked worktree's own index moving reads the listing again too.
+#[test]
+fn linked_index_rereads() {
+    let scratch = three_trees("others-linked-index");
+    let main = scratch.worktree();
+    let others = Others::start(
+        &scratch.path_of("one"),
+        main.common_dir(),
+        None,
+        |_| false,
+        || {},
+    );
+    until(&others, "the other worktrees never armed", || {
+        others.arms() > 0
+    });
+    std::thread::sleep(IDLE);
+    let refreshes = others.refreshes();
+    scratch.write("one/b.txt", "b\n");
+    scratch.git(&["-C", "one", "add", "b.txt"]);
+    until(
+        &others,
+        "the linked worktree's index did not read the listing again",
+        || others.refreshes() > refreshes,
+    );
+}
