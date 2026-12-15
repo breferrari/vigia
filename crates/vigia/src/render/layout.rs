@@ -31,7 +31,7 @@ pub(super) const SIGIL_GAP: &str = " ";
 pub(super) const SIGIL_WIDTH: usize = 1 + SIGIL_GAP.len();
 
 /// Columns before a content row's first character of line, gutter included.
-pub(crate) const fn line_origin(gutter: usize) -> usize {
+pub(super) const fn line_origin(gutter: usize) -> usize {
     if gutter == 0 {
         SIGIL_WIDTH
     } else {

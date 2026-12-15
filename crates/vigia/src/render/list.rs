@@ -4,10 +4,11 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use vigia_core::{HISTORY_BUCKETS, Origin, SPARK_GROUPS};
 
+use super::body::Heading;
 use super::layout::{CARET_WIDTH, ROW_FLOOR, affords_caret, caret_gutter};
 use super::scrollbar::{planning_width, reserved};
 use super::text::width_of;
-use super::{CARET, Heading, Painter};
+use super::{CARET, Painter};
 use crate::glyphs::Glyphs;
 use crate::theme::Theme;
 use crate::view::{HEAT_BUCKETS, HeatBucket, ListRow, Scale, View};
@@ -84,7 +85,7 @@ const _: () = {
 pub(super) const PULSE_RUNGS: [&str; 2] = ["●", ""];
 
 /// The note mark's slot, widest rung first. Columns and not a glyph, because all
-/// three of the glyphs [`mark_glyph`](super::mark_glyph) chooses between are one column and which
+/// three of the glyphs `mark_glyph` chooses between are one column and which
 /// one is drawn is the file's business rather than the layout's.
 const MARK_RUNGS: [usize; 2] = [1, 0];
 
