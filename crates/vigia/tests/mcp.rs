@@ -4429,7 +4429,13 @@ fn swept_agent_keeps_note() {
     // Killed, or too busy to answer. The start that sweeps it takes nothing, and
     // its own next prompt makes it an agent again.
     let (moves, store, _server) = left_rig("left-swept");
-    moves.hook("SessionStart", "s5", "busy.sock", json!({}));
+    // Windows calls only a pipe's name missing. Any other is refused as no pipe.
+    let busy = if cfg!(windows) {
+        r"\\.\pipe\LOCAL\vigia-left-swept"
+    } else {
+        "busy.sock"
+    };
+    moves.hook("SessionStart", "s5", busy, json!({}));
     give(&store, "n5", "s5");
     let root = state_of(moves.root.path());
     let registry = Registry::open(&root, moves.main.root()).expect("registry");
@@ -4442,7 +4448,7 @@ fn swept_agent_keeps_note() {
     assert_eq!(with(&store, "n5"), "s5");
 
     let cwd = moves.main.root().to_str().expect("a path");
-    moves.hook("UserPromptSubmit", "s5", "busy.sock", json!({ "cwd": cwd }));
+    moves.hook("UserPromptSubmit", "s5", busy, json!({ "cwd": cwd }));
     moves.hook(
         "UserPromptSubmit",
         "s3",
