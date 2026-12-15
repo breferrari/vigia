@@ -1,5 +1,7 @@
 //! What the panels drawn over the pane share: their frame, their head and where a click closes them.
 
+pub(super) mod menu;
+
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
