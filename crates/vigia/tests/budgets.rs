@@ -3128,13 +3128,20 @@ fn a_frame_whose_answers_quote_code_holds_the_frame_budget() {
 /// Lines a long answer quotes, so its arrival is a parse the window bounds.
 const ARRIVING_LINES: usize = 2_000;
 
+/// The timed frames of both arms, and the fenced arm's thread CPU time.
+struct ArrivalTimes {
+    fenced: Samples,
+    fenced_cpu: Samples,
+    prose: Samples,
+}
+
 /// What one pane pays on the frame a long fenced answer arrives, against the
 /// same bytes as prose: the block is parsed as far as the rows the pane draws,
 /// so every sample is an arrival, each answer differing from the last in a line
 /// the window never reaches.
 struct Arrival {
-    /// The fenced and the prose arm, where the pane was timed.
-    timed: Option<(Samples, Samples)>,
+    /// Where the pane was timed.
+    timed: Option<ArrivalTimes>,
     /// Lines of the block one screen parsed, against the rows it has.
     parsed: u64,
     rows: usize,
@@ -3215,20 +3222,24 @@ fn arrival_on(name: &str, pane: Rect, timed: bool) -> Arrival {
                 next_frame(&mut frame, &mut app, &mut highlighter, &mut history, fenced);
             }
         }
-        let (mut fenced_frames, mut prose_frames) =
-            (Samples::new(SAMPLED_FRAMES), Samples::new(SAMPLED_FRAMES));
+        let mut times = ArrivalTimes {
+            fenced: Samples::new(SAMPLED_FRAMES),
+            fenced_cpu: Samples::new(SAMPLED_FRAMES),
+            prose: Samples::new(SAMPLED_FRAMES),
+        };
         for _ in 0..SAMPLED_FRAMES {
             for fenced in [true, false] {
-                let (wall, _) =
+                let (wall, cpu) =
                     next_frame(&mut frame, &mut app, &mut highlighter, &mut history, fenced);
                 if fenced {
-                    fenced_frames.push(wall);
+                    times.fenced.push(wall);
+                    times.fenced_cpu.push(cpu);
                 } else {
-                    prose_frames.push(wall);
+                    times.prose.push(wall);
                 }
             }
         }
-        (fenced_frames, prose_frames)
+        times
     });
 
     // One more arrival, read rather than timed: what it parsed and what it drew.
@@ -3261,7 +3272,7 @@ fn arrival_holds_the_budget() {
 
     let ordinary = arrival_on("notes-arriving", area(), true);
     let tall = arrival_on("notes-arriving-tall", NOTED_PANE, false);
-    let (fenced, prose) = ordinary
+    let ArrivalTimes { fenced, prose, .. } = ordinary
         .timed
         .as_ref()
         .expect("the ordinary pane was timed");
@@ -3307,10 +3318,10 @@ fn arrival_holds_the_budget() {
         || format!("(prose p50 {prose_p50:?})"),
         // A second round is a second rig, built whole.
         || {
-            let (fenced, _) = arrival_on("notes-arriving-again", area(), true)
+            let again = arrival_on("notes-arriving-again", area(), true)
                 .timed
                 .expect("the pane was timed");
-            (fenced, None)
+            (again.fenced, Some(again.fenced_cpu))
         },
     );
 }
