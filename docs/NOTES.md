@@ -46,7 +46,7 @@ Four notes on one file, each in a different state:
 | `Space` or click a note | Go to its line |
 | `s` or click its `to send` | Send that one |
 | `x` | Remove it |
-| `S`, or `Space` on the first row | Send everything that waits |
+| `S`, or `Space` on the first row | Send everything that waits, as one message |
 | `Tab` or click the agent's name | Choose which session they go to |
 | `Clear 3 notes…` | Remove them all. It asks first |
 

@@ -838,10 +838,9 @@ fn all_slots_back() -> bool {
 }
 
 #[test]
-fn a_post_takes_its_slot_before_spawning_and_gives_it_back_when_it_ends() {
+fn post_slots() {
     // The pane is one process a reader presses Enter in all afternoon, so the
-    // slots have to come back; and the bound is read before anything is
-    // spawned, so a post refused for want of one costs no thread at all.
+    // slots have to come back.
     let _slots = SLOTS.lock().unwrap_or_else(PoisonError::into_inner);
     // Two registries on purpose. The refusal is checked against one that would
     // answer `Unregistered` if it were ever reached, so `Failed` there can only
@@ -867,7 +866,7 @@ fn a_post_takes_its_slot_before_spawning_and_gives_it_back_when_it_ends() {
     );
     assert_eq!(
         rx.recv_timeout(support::ceiling(ANSWERED))
-            .expect("an answer without a thread"),
+            .expect("an answer with every slot out"),
         Posted::Busy,
         "a post with no slot to take reached the registry instead of being refused"
     );
@@ -985,4 +984,178 @@ fn post_to_one() {
         took.is_empty(),
         "a note for an ended session reached {took:?}"
     );
+}
+
+/// `count` notes over two files, each with a line around it.
+fn many(count: u32, body: &str) -> Vec<vigia::post::Placed> {
+    (0..count)
+        .map(|at| {
+            let mut one = support::note(&format!("id-{at}"), at + 1, "text", body);
+            one.path = if at < count / 2 { "a.rs" } else { "b.rs" }.to_owned();
+            (one, vec![(at + 1, "text".to_owned())])
+        })
+        .collect()
+}
+
+#[test]
+fn one_message_each_send() {
+    use vigia::post::{Messages, contents};
+    let notes = many(23, "look");
+    let Messages(said) = contents(&notes);
+    assert_eq!(said.len(), 1, "a send of 23 is not one message");
+    assert!(said[0].starts_with(vigia::post::OPENING), "{}", said[0]);
+    let mut from = 0;
+    for (at, (note, _)) in notes.iter().enumerate() {
+        let place = format!(
+            "\n{}. {}:{}\n\nlook\n\n> {} | text\n",
+            at + 1,
+            note.path,
+            note.line,
+            note.line
+        );
+        let found = said[0][from..]
+            .find(&place)
+            .expect("a note is missing or late");
+        let id = format!("{place}\nIts id: {:?}\n", note.id);
+        assert!(
+            said[0][from + found..].starts_with(&id),
+            "no id after {place}"
+        );
+        from += found;
+    }
+    assert_eq!(said[0].matches("Act on").count(), 1);
+
+    // One alone reads as it always did.
+    let (note, around) = &notes[0];
+    assert_eq!(contents(&notes[..1]).0, [content(note, around)]);
+    assert_eq!(
+        content(note, around),
+        "vigia note on a.rs:1\n\nlook\n\n> 1 | text\n\nAct on it, then resolve it with the vigia \
+         MCP server: resolve(id: \"id-0\", note: \"<one line: what you did, or why you \
+         declined>\"). Ask only if the note is unclear, and ask here, with options: the pane \
+         cannot answer.\n"
+    );
+    assert!(contents(&[]).0.is_empty());
+}
+
+#[test]
+fn large_send_splits() {
+    use vigia::post::{LINE_MAX, contents, user_frame};
+    // Newlines and quotes take two bytes on the line, so a count of characters
+    // would let one through that is twice the size.
+    let notes = many(30, &"\"\n".repeat(40_000));
+    let said = contents(&notes).0;
+    assert!((5..=6).contains(&said.len()), "{} messages", said.len());
+    let mut ids = Vec::new();
+    for message in &said {
+        assert!(user_frame("session", message).len() <= LINE_MAX);
+        assert!(message.starts_with(vigia::post::OPENING));
+        ids.extend(
+            message
+                .lines()
+                .filter_map(|line| line.strip_prefix("Its id: ")),
+        );
+    }
+    let want: Vec<String> = (0..30).map(|at| format!("\"id-{at}\"")).collect();
+    assert_eq!(ids, want, "a note was lost, doubled or moved");
+
+    // Each names the folder, since the agent can read them apart, and still fits.
+    let folder = content_away(Path::new(env!("CARGO_MANIFEST_DIR")));
+    for message in contents(&notes).ending(&folder).0 {
+        assert_eq!(message.matches(&folder).count(), 1);
+        assert!(user_frame("session", &message).len() <= LINE_MAX);
+    }
+
+    // One note no line can hold is refused, and nothing of it is written.
+    let (_scratch, _root, registry) = registry("socket-large", &["aaaa-1111"]);
+    let mut wrote = Vec::new();
+    let one = many(1, &"x".repeat(LINE_MAX));
+    let posted = post_each(
+        &registry,
+        None,
+        || contents(&one),
+        |to, message| vigia::post::write_to(&mut wrote, to, message),
+    );
+    assert_eq!(posted, Posted::Busy);
+    assert!(wrote.is_empty());
+
+    // Those around it still go, and the send does not read as sent.
+    let mut three = many(3, "look");
+    three[1].0.body = "x".repeat(LINE_MAX);
+    let mut said = Vec::new();
+    let posted = post_each(
+        &registry,
+        None,
+        || contents(&three),
+        |to, message| {
+            vigia::post::write_to(&mut std::io::sink(), to, message)?;
+            said.push(message.to_owned());
+            Ok(())
+        },
+    );
+    assert_eq!(posted, Posted::Busy);
+    assert_eq!(said.len(), 2);
+    assert!(said[0].contains("id-0") && said[1].contains("id-2"));
+}
+
+#[test]
+fn part_taken_is_not_sent() {
+    use vigia::post::Messages;
+    let (_scratch, _root, registry) = registry("socket-part", &["aaaa-1111"]);
+    let mut said = Vec::new();
+    let three = || Messages(["one", "two", "three"].map(str::to_owned).into());
+    let posted = post_each(&registry, None, three, |_, message| {
+        said.push(message.to_owned());
+        if message == "two" {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(())
+    });
+    assert_eq!(posted, Posted::Busy, "a send cut off halfway reads as sent");
+    assert_eq!(said, ["one", "two"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn posts_wait_for_a_slot() {
+    // More at once than there are slots, to a session slow to take each: every
+    // one goes, and none is refused.
+    use std::io::Read;
+    let _slots = SLOTS.lock().unwrap_or_else(PoisonError::into_inner);
+    assert!(all_slots_back());
+    let scratch = Scratch::new("socket-wait");
+    let root = TempDir::new("state");
+    let registry = Registry::open(root.path(), scratch.root()).expect("registry");
+    let path = std::path::PathBuf::from("/tmp").join(format!("vigia-w{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let listener = std::os::unix::net::UnixListener::bind(&path).expect("bind");
+    registry
+        .put(&registration("aaaa-1111", &path.to_string_lossy()))
+        .expect("put");
+    const POSTS: usize = IN_FLIGHT_MAX * 3;
+    let (tx, rx) = mpsc::channel();
+    let held: Vec<_> = (0..IN_FLIGHT_MAX).filter_map(|_| permit()).collect();
+    for _ in 0..POSTS {
+        let tx = tx.clone();
+        spawn(
+            registry.clone(),
+            None,
+            || "the note".to_owned(),
+            move |posted| drop(tx.send(posted)),
+        );
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(rx.try_recv().is_err(), "one did not wait");
+    drop(held);
+    for _ in 0..POSTS {
+        let mut text = String::new();
+        let (mut stream, _) = listener.accept().expect("accept");
+        stream.read_to_string(&mut text).expect("read");
+        assert!(text.contains("the note"));
+    }
+    for _ in 0..POSTS {
+        let posted = rx.recv_timeout(support::ceiling(ANSWERED)).expect("answer");
+        assert_eq!(posted, sent(&["aaaa-1111"]));
+    }
+    let _ = std::fs::remove_file(&path);
 }

@@ -2507,7 +2507,7 @@ impl Shell {
                 .arm(vec![Change::Written(id)], &self.theme, now);
         }
         if let Some(note) = posting {
-            self.post_note(tx, &note, to);
+            self.post_notes(tx, vec![note], to);
         }
     }
 
@@ -2527,8 +2527,8 @@ impl Shell {
         })
     }
 
-    /// Hand the note to the agent `to`, or to every one in this worktree without it,
-    /// which is `SPEC.md` §11.2 B21 ruling 6's second half: the store is written
+    /// Hand the notes, in one message, to the agent `to`, or to every one in this
+    /// worktree without it, which is `SPEC.md` §11.2 B21 ruling 6's second half: the store is written
     /// first either way, and this runs after it.
     ///
     /// On a thread of its own, because opening a socket is the one act here that
@@ -2536,7 +2536,7 @@ impl Shell {
     /// never be something the pane learns about by waiting. The footer's word
     /// comes back as a wake, and the note is already drawn under its line by
     /// then, so nothing on screen is waiting for it either.
-    fn post_note(&self, tx: &Sender<Wake>, note: &Note, to: Option<String>) {
+    fn post_notes(&self, tx: &Sender<Wake>, notes: Vec<Note>, to: Option<String>) {
         let Some(registry) = self.registry.clone() else {
             return;
         };
@@ -2544,7 +2544,7 @@ impl Shell {
         let registry = registry.reading(process::directories());
         let asked = registry.clone();
         let away = to.clone().map(|to| (registry.clone(), to));
-        let (root, note, tx) = (self.root.clone(), note.clone(), tx.clone());
+        let (root, tx) = (self.root.clone(), tx.clone());
         let (workdir, visit) = (PathBuf::from(&root), self.visit);
         let named = self.own_sessions();
         let others = self.app.outbox().agents().to_vec();
@@ -2560,11 +2560,16 @@ impl Shell {
             to,
             move || {
                 let root = Path::new(&root);
-                let mut said = post::content(&note, &post::context_for(root, &note));
+                let placed = |note| {
+                    let around = post::context_for(root, &note);
+                    (note, around)
+                };
+                let notes: Vec<post::Placed> = notes.into_iter().map(placed).collect();
+                let messages = post::contents(&notes);
                 if away.is_some_and(|(registry, to)| registry.away(&to).is_some()) {
-                    said.push_str(&post::content_away(root));
+                    return messages.ending(&post::content_away(root));
                 }
-                said
+                messages
             },
             move |posted| {
                 let busy = posted == Posted::Busy;
@@ -2575,8 +2580,7 @@ impl Shell {
                     };
                     let _ = tx.send(Wake::Posted(visit, post::words(&posted, name, advice)));
                 };
-                // With no slot free this is the frame's thread, and the advice
-                // reads files.
+                // This can be the frame's thread, and the advice reads files.
                 if busy {
                     std::thread::spawn(say);
                 } else {
@@ -3139,9 +3143,8 @@ impl Shell {
             }
         }
         self.reload_notes(now);
-        // Stub: one message per note until they are written as one.
-        for note in &sent {
-            self.post_note(tx, note, holder.as_ref().map(|it| it.session.clone()));
+        if !sent.is_empty() {
+            self.post_notes(tx, sent, holder.map(|it| it.session));
         }
     }
 
@@ -5453,7 +5456,7 @@ mod tests {
             .find("notes::commit(&store, open)")
             .expect("`commit_box` no longer writes the store");
         let posted = body
-            .find("self.post_note(")
+            .find("self.post_notes(")
             .expect("`commit_box` no longer posts the note");
         assert!(
             wrote < posted,

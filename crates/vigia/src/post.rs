@@ -21,6 +21,8 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use serde_json::json;
 use vigia_core::{Note, Registration, Registry, Side};
@@ -35,7 +37,20 @@ use crate::setup::Setup;
 /// run for days, and I3 is why this is a number rather than nothing.
 pub const IN_FLIGHT_MAX: usize = 4;
 
-static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+/// How many more posts may wait for a slot, each on a thread of its own.
+const WAITING_MAX: usize = 28;
+
+/// How long one waits, as long as a unix write to a peer that never reads.
+const SLOT_WAIT: Duration = Duration::from_secs(5);
+
+/// The bytes one line to a session may have. Claude Code 2.1.347 took a line of
+/// 1,048,000 and closed the connection on one of 1,060,000 (measured on macOS,
+/// 2026-12-15).
+pub const LINE_MAX: usize = 1_000_000;
+
+static IN_FLIGHT: Mutex<usize> = Mutex::new(0);
+static FREED: Condvar = Condvar::new();
+static WAITING: AtomicUsize = AtomicUsize::new(0);
 
 /// A slot to post in, given back when it is dropped, so a thread that ends
 /// however it ends returns it.
@@ -44,20 +59,57 @@ pub struct Permit(());
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        IN_FLIGHT.fetch_sub(1, Ordering::Release);
+        *in_flight() -= 1;
+        FREED.notify_one();
     }
 }
 
-/// A slot to post in, or `None` when [`IN_FLIGHT_MAX`] are already out, which
-/// is what a wedged peer looks like from here.
+fn in_flight() -> MutexGuard<'static, usize> {
+    IN_FLIGHT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A slot to post in, or `None` when [`IN_FLIGHT_MAX`] are already out.
 #[must_use]
 pub fn permit() -> Option<Permit> {
-    IN_FLIGHT
-        .try_update(Ordering::AcqRel, Ordering::Acquire, |out| {
-            (out < IN_FLIGHT_MAX).then_some(out + 1)
-        })
-        .ok()
-        .map(|_| Permit(()))
+    taken(&mut in_flight())
+}
+
+fn taken(out: &mut usize) -> Option<Permit> {
+    (*out < IN_FLIGHT_MAX).then(|| {
+        *out += 1;
+        Permit(())
+    })
+}
+
+/// [`permit`], waited for. `None` after [`SLOT_WAIT`], which is what wedged
+/// peers look like from here.
+fn permit_in_time() -> Option<Permit> {
+    let full = |out: &mut usize| *out >= IN_FLIGHT_MAX;
+    let (mut out, _) = FREED
+        .wait_timeout_while(in_flight(), SLOT_WAIT, full)
+        .unwrap_or_else(PoisonError::into_inner);
+    taken(&mut out)
+}
+
+/// The messages of one send, in the order they go out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Messages(pub Vec<String>);
+
+impl Messages {
+    /// These with `said` at the end of each: the agent can read them apart.
+    #[must_use]
+    pub fn ending(mut self, said: &str) -> Self {
+        for message in &mut self.0 {
+            message.push_str(said);
+        }
+        self
+    }
+}
+
+impl From<String> for Messages {
+    fn from(message: String) -> Self {
+        Self(vec![message])
+    }
 }
 
 /// What Enter's post came to.
@@ -66,12 +118,12 @@ pub enum Posted {
     /// No session has registered against this worktree: the hook is not
     /// installed, or the agent is not Claude Code. Nothing was opened.
     Unregistered,
-    /// The sessions that took the line, by id, never empty. One that refused is
+    /// The sessions that took every message, by id, never empty. One that refused is
     /// left out: a killed session stays registered, so it is mostly one that
     /// has ended.
     Sent(Vec<String>),
-    /// A session is there and did not take it, or [`IN_FLIGHT_MAX`] posts were
-    /// already out. It is told of the note at its next prompt.
+    /// A session is there and did not take all of it, or no slot came free. It is
+    /// told of the note at its next prompt.
     Busy,
     /// Every registered session has gone, or the registry could not be read.
     Failed,
@@ -191,16 +243,30 @@ pub fn user_frame(session: &str, content: &str) -> String {
 /// How every message the pane posts begins.
 pub const OPENING: &str = "vigia note";
 
+/// A note and the lines around it, as [`context_for`] reads them.
+pub type Placed = (Note, Vec<(u32, String)>);
+
 /// What the agent reads: the anchor, the reader's words, the lines around it,
 /// and the id to resolve it by. Plain text, because plain text is all the
 /// channel carries.
 #[must_use]
 pub fn content(note: &Note, context: &[(u32, String)]) -> String {
+    format!(
+        "{OPENING} on {}\nAct on it, then resolve it with the vigia MCP server: resolve(id: {:?}, \
+         note: \"<one line: what you did, or why you declined>\"). Ask only if the note is \
+         unclear, and ask here, with options: the pane cannot answer.\n",
+        placed(note, context),
+        note.id
+    )
+}
+
+/// `path:line`, the reader's words and the lines around them.
+fn placed(note: &Note, context: &[(u32, String)]) -> String {
     // Writing to a String cannot fail, so the results are discarded, which is
     // what `encode` does for the record one crate over.
     let mut out = String::new();
     let from = note.span().map_or(note.line, |(first, _)| first);
-    let _ = writeln!(out, "{OPENING} on {}:{}", note.path, note.label());
+    let _ = writeln!(out, "{}:{}", note.path, note.label());
     let _ = writeln!(out, "\n{}", note.body);
     if !context.is_empty() {
         let width = context
@@ -218,12 +284,50 @@ pub fn content(note: &Note, context: &[(u32, String)]) -> String {
             let _ = writeln!(out, "{mark} {number:>width$} | {text}");
         }
     }
-    let _ = writeln!(
-        out,
-        "\nAct on it, then resolve it with the vigia MCP server: resolve(id: {:?}, note: \
-         \"<one line: what you did, or why you declined>\"). Ask only if the note is unclear, \
-         and ask here, with options: the pane cannot answer.",
-        note.id
+    out
+}
+
+/// What the agent reads of `notes` sent together: one message with all of them
+/// in their order, and more only where [`LINE_MAX`] asks for it.
+#[must_use]
+pub fn contents(notes: &[Placed]) -> Messages {
+    // What the line carries beside the notes, with room for a long path.
+    const BESIDE: usize = 10_000;
+    let mut messages = Vec::new();
+    let (mut from, mut held) = (0, 0);
+    for (at, (note, context)) in notes.iter().enumerate() {
+        // Counted as the line spells it, where a newline takes two bytes.
+        let cost = json!(placed(note, context)).to_string().len() + note.id.len() + 40;
+        if at > from && held + cost > LINE_MAX - BESIDE {
+            messages.push(together(&notes[from..at]));
+            (from, held) = (at, 0);
+        }
+        held += cost;
+    }
+    if from < notes.len() {
+        messages.push(together(&notes[from..]));
+    }
+    Messages(messages)
+}
+
+fn together(notes: &[Placed]) -> String {
+    if let [(note, context)] = notes {
+        return content(note, context);
+    }
+    let mut out = format!("{OPENING}s, {} of them\n", notes.len());
+    for (at, (note, context)) in notes.iter().enumerate() {
+        let _ = write!(
+            out,
+            "\n{}. {}\nIts id: {:?}\n",
+            at + 1,
+            placed(note, context),
+            note.id
+        );
+    }
+    out.push_str(
+        "\nAct on each, then resolve each by its own id with the vigia MCP server: resolve(id: \
+         \"<its id>\", note: \"<one line: what you did, or why you declined>\"). Ask only if a \
+         note is unclear, and ask here, with options: the pane cannot answer.\n",
     );
     out
 }
@@ -247,14 +351,19 @@ pub fn content_away(workdir: &Path) -> String {
 ///
 /// # Errors
 ///
-/// `sink` refused a write.
+/// `sink` refused a write, or the line would pass [`LINE_MAX`].
 pub fn write_to(
     sink: &mut impl Write,
     registration: &Registration,
     content: &str,
 ) -> io::Result<()> {
+    let line = user_frame(&registration.session, content);
+    // The peer would close without a word, which can look like a line it took.
+    if line.len() > LINE_MAX {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
     writeln!(sink, "{}", auth_line(&registration.token))?;
-    writeln!(sink, "{}", user_frame(&registration.session, content))?;
+    writeln!(sink, "{line}")?;
     sink.flush()
 }
 
@@ -386,18 +495,19 @@ fn connect(socket: &str) -> io::Result<impl Write> {
 /// and most readers never install the hook: the common Enter must not spend a
 /// whole-file read on a message nobody is listening for.
 ///
-/// Each registration `to` names gets exactly one message: one session, or with
-/// `None` every one registered here. A session named may work in another
-/// worktree. One registered nowhere takes nothing, and the note is only in the
-/// store.
+/// Each registration `to` names gets every message once, in order: one session,
+/// or with `None` every one registered here. One that refuses a message is sent
+/// none after it, unless it was only too large. Either way it did not take the
+/// send. A session named may work in another worktree. One registered nowhere
+/// takes nothing, and the note is only in the store.
 ///
 /// A refusal is not a reason to forget a registration: `SessionEnd` clears it,
 /// and dropping a live session over one busy socket would cost the reader the
 /// rung entirely.
-pub fn post_each(
+pub fn post_each<M: Into<Messages>>(
     registry: &Registry,
     to: Option<&str>,
-    content: impl FnOnce() -> String,
+    content: impl FnOnce() -> M,
     mut send: impl FnMut(&Registration, &str) -> io::Result<()>,
 ) -> Posted {
     // A registry that cannot be read is not the same as an empty one: nothing
@@ -415,20 +525,35 @@ pub fn post_each(
     if registered.is_empty() {
         return Posted::Unregistered;
     }
-    let content = content();
+    let Messages(messages) = content().into();
     let mut busy = false;
-    registered.retain(|registration| match send(registration, &content) {
-        Ok(()) => true,
-        Err(e) => {
-            // As `mcp::sweep` tells a session that has gone from a busy one, and
-            // a name no socket can have, which no session is behind.
-            let gone = [
-                io::ErrorKind::NotFound,
-                io::ErrorKind::ConnectionRefused,
-                io::ErrorKind::InvalidInput,
-            ];
-            busy |= !gone.contains(&e.kind());
-            false
+    registered.retain(|registration| {
+        let mut whole = true;
+        let sent = messages
+            .iter()
+            .try_for_each(|message| match send(registration, message) {
+                Err(e) if e.kind() == io::ErrorKind::FileTooLarge => {
+                    whole = false;
+                    Ok(())
+                }
+                done => done,
+            });
+        match sent {
+            Ok(()) => {
+                busy |= !whole;
+                whole
+            }
+            Err(e) => {
+                // As `mcp::sweep` tells a session that has gone from a busy one, and
+                // a name no socket can have, which no session is behind.
+                let gone = [
+                    io::ErrorKind::NotFound,
+                    io::ErrorKind::ConnectionRefused,
+                    io::ErrorKind::InvalidInput,
+                ];
+                busy |= !gone.contains(&e.kind());
+                false
+            }
         }
     });
     if registered.is_empty() {
@@ -455,9 +580,9 @@ pub fn context_for(workdir: &Path, note: &Note) -> Vec<(u32, String)> {
 
 /// Post on a thread of its own, and hand the answer to `report`.
 ///
-/// The slot is taken here rather than inside the thread, so a post refused for
-/// want of one is refused without spawning anything, and it is given back when
-/// the thread ends however it ends.
+/// It waits on that thread for a slot, so a post made while others are out goes
+/// when one of them ends. With too many waiting it is refused here, and
+/// nothing is spawned.
 ///
 /// Nothing joins the thread: the pane must never wait on a socket, so a pane
 /// that quits between Enter and the write takes it with it, and the note is in
@@ -466,23 +591,34 @@ pub fn context_for(workdir: &Path, note: &Note) -> Vec<(u32, String)> {
 /// Nothing on this thread may panic. A panic outside a picture's catch aborts,
 /// so a panic here takes the pane with it and the slot is moot; every
 /// value it touches comes off the disk and is decoded accordingly.
-pub fn spawn(
+pub fn spawn<M: Into<Messages>>(
     registry: Registry,
     to: Option<String>,
-    message: impl FnOnce() -> String + Send + 'static,
+    message: impl FnOnce() -> M + Send + 'static,
     report: impl FnOnce(Posted) + Send + 'static,
 ) {
-    let Some(permit) = permit() else {
+    let place = WAITING.try_update(Ordering::AcqRel, Ordering::Acquire, |waiting| {
+        (waiting < WAITING_MAX).then_some(waiting + 1)
+    });
+    if place.is_err() {
         report(Posted::Busy);
         return;
-    };
+    }
     std::thread::spawn(move || {
-        let _permit = permit;
-        report(post_all(&registry, to.as_deref(), message));
+        let permit = permit_in_time();
+        WAITING.fetch_sub(1, Ordering::Release);
+        report(match permit {
+            Some(_permit) => post_all(&registry, to.as_deref(), message),
+            None => Posted::Busy,
+        });
     });
 }
 
 /// [`post_each`] over the real transport.
-pub fn post_all(registry: &Registry, to: Option<&str>, content: impl FnOnce() -> String) -> Posted {
+pub fn post_all<M: Into<Messages>>(
+    registry: &Registry,
+    to: Option<&str>,
+    content: impl FnOnce() -> M,
+) -> Posted {
     post_each(registry, to, content, post)
 }
