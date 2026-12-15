@@ -1003,15 +1003,8 @@ fn every_state() -> Vec<Entry> {
 /// The rows of notes of a list holding [`every_state`], `width` columns wide.
 fn state_rows(width: u16) -> String {
     pane!(pane, "notes-list-states", width x 30, every_state());
-    let here = [
-        "1".to_owned(),
-        "2".to_owned(),
-        "3".to_owned(),
-        "4".to_owned(),
-    ];
-    pane.app
-        .outbox_mut()
-        .set_registered(&here.into(), &std::collections::HashSet::new());
+    let gone = ["gone".to_owned()].into();
+    pane.app.outbox_mut().set_ended(&gone);
     let drawn = pane.paint();
     let rows = drawn.iter().filter(|row| row.contains("about n"));
     rows.cloned().collect::<Vec<_>>().join("\n")

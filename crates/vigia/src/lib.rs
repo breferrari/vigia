@@ -1950,13 +1950,27 @@ impl Shell {
             return;
         };
         let open = self.app.box_open() || self.app.outbox().wants_agents();
-        // Before the want: a read it asks for can finish before the next line.
-        let reads = others.agent_reads();
-        let wanted = others.want_sessions(open);
         if !open {
+            others.want_sessions(false);
             return;
         }
+        // Before the want: a read it asks for can finish before the next line, and
+        // is to answer for these.
+        let reads = others.agent_reads();
+        others.seek(self.sought());
+        let wanted = others.want_sessions(true);
+        let first = !self.sessions_read.landed();
         if !self.sessions_read.due(reads, wanted) {
+            return;
+        }
+        // A `/clear` changes whose a note is and writes nothing in the store.
+        self.reload_notes(now);
+        let Some(others) = self.others.as_ref() else {
+            return;
+        };
+        // What was asked for waits until each note's agent was looked for.
+        if !others.seek(self.sought()) && first {
+            self.sessions_read.pass(reads);
             return;
         }
         let mut sessions = self.own_sessions();
@@ -1978,19 +1992,20 @@ impl Shell {
             .chain(worktrees::agents_away(others.away()))
             .collect();
         self.app.outbox_mut().set_agents(agents);
-        let registered = others.registered();
+        let ended = others.ended();
         self.app.set_box_sessions(sessions);
-        // Its agent was there when the sessions were read: one that a `/clear` has
-        // replaced since is not among them under its new id.
-        let there = registered
-            .as_ref()
-            .map(|it| self.app.outbox().with_any(it))
-            .unwrap_or_default();
-        // A `/clear` changes whose a note is and writes nothing in the store.
-        self.reload_notes(now);
-        if let Some(registered) = registered {
-            self.app.outbox_mut().set_registered(&registered, &there);
-        }
+        self.app.set_ended(ended);
+    }
+
+    /// The agents the pane needs to know the end of: those with a note here, and
+    /// the one the open box is aimed at.
+    fn sought(&self) -> std::collections::HashSet<String> {
+        let holders = self.app.outbox().holders();
+        let aimed = self.app.note_box().and_then(notes::NoteBox::recipient);
+        holders
+            .map(|agent| agent.session.clone())
+            .chain(aimed.map(|agent| agent.id.clone()))
+            .collect()
     }
 
     /// Start, feed and read the commit counter while the history list is open,
@@ -2475,7 +2490,7 @@ impl Shell {
             return;
         }
         let ended = self.app.note_box().and_then(|open| {
-            let agent = open.ended(|id| self.lives(id))?;
+            let agent = open.ended()?;
             Some((agent.clone(), open.has_choice()))
         });
         if let Some((agent, others)) = ended {
@@ -2544,22 +2559,6 @@ impl Shell {
         if let Some(note) = posting {
             self.post_notes(tx, vec![note], to);
         }
-    }
-
-    /// Whether the agent `id` was running, in any repository, when the agents
-    /// were last read. True until that read lands: those elsewhere are read only
-    /// while the box or the list is open.
-    fn lives(&self, id: &str) -> bool {
-        if !self.sessions_read.landed() {
-            return true;
-        }
-        self.others.as_ref().is_some_and(|others| {
-            let own = others.agents(others.own_key());
-            let rest = others.list();
-            let rest = rest.iter().flat_map(|other| others.agents(other.key()));
-            own.into_iter().chain(rest).any(|agent| agent.id == id)
-                || others.away().iter().any(|away| away.agent.id == id)
-        })
     }
 
     /// Hand the notes, in one message, to the agent `to`, or to every one in this
@@ -3125,7 +3124,19 @@ impl Shell {
             entries.retain(|entry| {
                 !outbox::is_resolved(&entry.note) || self.ledger.is_departing(&entry.note.id)
             });
+            let over = self.app.note_box().and_then(notes::NoteBox::over);
+            let over = over.map(str::to_owned);
+            let was = over.as_deref().and_then(|id| self.app.outbox().holder(id));
+            let was = was.cloned();
             self.app.outbox_mut().set_entries(entries);
+            let now_with = over.as_deref().and_then(|id| self.app.outbox().holder(id));
+            if let (Some(was), Some(with)) = (was, now_with.cloned())
+                && was.session != with.session
+            {
+                let (id, label) = (with.session, with.name);
+                self.app
+                    .box_follow(&was.session, notes::Recipient { id, label });
+            }
             self.note_effects.arm(changes, &self.theme, now);
             self.publish_notes();
         }

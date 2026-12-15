@@ -207,6 +207,8 @@ pub struct NoteBox {
     aimed: usize,
     /// Whether that one was not listed here when the agents were last read.
     away: bool,
+    /// The agents that have ended, as of that read.
+    ended: HashSet<String>,
     /// Whether Enter keeps the note to send later.
     keeps: bool,
     /// Whether the agents were read since it opened.
@@ -284,6 +286,7 @@ impl NoteBox {
             targets: Vec::new(),
             aimed: 0,
             away: false,
+            ended: HashSet::new(),
             keeps: false,
             read: false,
         }
@@ -323,12 +326,41 @@ impl NoteBox {
         self.read = true;
     }
 
+    /// Take the agents that have `ended`. One the box is aimed at stays aimed, so
+    /// Enter says so once there is another to take the note.
+    pub fn set_ended(&mut self, ended: HashSet<String>) {
+        self.ended = ended;
+    }
+
+    /// Aim at `now` where the box was aimed at `was`, which its note has left.
+    pub fn follow(&mut self, was: &str, now: Recipient) {
+        if self.recipient().is_none_or(|agent| agent.id != was) {
+            return;
+        }
+        self.targets
+            .retain(|target| target.id == was || target.id != now.id);
+        let at = self.targets.iter().position(|target| target.id == was);
+        self.aimed = at.unwrap_or(0);
+        self.targets[self.aimed] = now;
+    }
+
+    /// Whether the agent the box is aimed at has ended.
+    fn is_aim_ended(&self) -> bool {
+        self.recipient()
+            .is_some_and(|agent| self.ended.contains(&agent.id))
+    }
+
+    /// Whether no agent is there to take the note.
+    fn saves(&self) -> bool {
+        self.read && (self.targets.is_empty() || (self.is_aim_ended() && !self.has_choice()))
+    }
+
     /// What Enter does now. Until the agents are read it is taken to send.
     #[must_use]
-    pub const fn enter(&self) -> Enter {
+    pub fn enter(&self) -> Enter {
         if self.keeps {
             Enter::Keeps
-        } else if self.read && self.targets.is_empty() {
+        } else if self.saves() {
             Enter::Saves
         } else {
             Enter::Sends
@@ -346,7 +378,8 @@ impl NoteBox {
     /// or it is not the one agent here.
     #[must_use]
     pub fn aim(&self) -> Option<&Recipient> {
-        self.recipient().filter(|_| self.away || self.has_choice())
+        self.recipient()
+            .filter(|_| !self.saves() && (self.away || self.has_choice()))
     }
 
     /// Whether Tab has another agent to choose.
@@ -366,11 +399,11 @@ impl NoteBox {
         true
     }
 
-    /// The agent Enter would send to, when `live` no longer keeps it.
+    /// The agent Enter would send to, when it has ended.
     #[must_use]
-    pub fn ended(&self, live: impl Fn(&str) -> bool) -> Option<&Recipient> {
+    pub fn ended(&self) -> Option<&Recipient> {
         self.recipient()
-            .filter(|agent| !live(&agent.id) && !self.body().is_empty())
+            .filter(|_| self.is_aim_ended() && !self.body().is_empty())
     }
 
     /// Take the agent `id` out of the cycle; the aim moves to the next.

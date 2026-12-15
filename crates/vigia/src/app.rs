@@ -807,6 +807,21 @@ impl App {
         }
     }
 
+    /// Take the agents that have `ended`, for the notes and the open box.
+    pub fn set_ended(&mut self, ended: std::collections::HashSet<String>) {
+        self.outbox.set_ended(&ended);
+        if let Some(open) = self.open_mut() {
+            open.set_ended(ended);
+        }
+    }
+
+    /// Aim the open box at `now` where it was aimed at `was`.
+    pub fn box_follow(&mut self, was: &str, now: crate::notes::Recipient) {
+        if let Some(open) = self.open_mut() {
+            open.follow(was, now);
+        }
+    }
+
     /// Tab in the open box: `false` when there is no session to choose.
     pub fn box_step_aim(&mut self) -> bool {
         self.open_mut().is_some_and(crate::notes::NoteBox::step_aim)

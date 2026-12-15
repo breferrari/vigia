@@ -645,6 +645,49 @@ fn box_agent_ended() {
 }
 
 #[test]
+fn box_last_agent_ended() {
+    // The note's agent has ended and there is no other, so Enter saves it.
+    let scratch = fixture("box-last-ended");
+    let home = TempDir::new("box-last-ended-home");
+    let store = Store::open(&home.path().join("state/vigia"), scratch.root()).expect("store");
+    held(&store, "n1", "alpha_note_body");
+    let gone = vigia_core::Holder {
+        session: "sg".to_owned(),
+        name: "agent-9".to_owned(),
+    };
+    store.send("n1", Some(&gone)).expect("send");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "alpha_note_body");
+    let row = on_screen(&seen, "alpha_edit");
+    let click = format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m");
+    keys.write_all(click.as_bytes()).expect("click");
+    on_screen(&seen, "Enter saves · Esc cancels");
+    let drawn = screen(&seen).concat();
+    assert!(!drawn.contains("· to agent-9"), "still aimed: {drawn}");
+    keys.write_all(b" again\r").expect("write");
+    wait_for("the note was not saved", || {
+        let note = store.get("n1").expect("get").expect("a note");
+        note.body == "alpha_note_body again"
+    });
+
+    // One that starts under the open box does not get it unasked.
+    let row = on_screen(&seen, "alpha_edit");
+    let click = format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m");
+    keys.write_all(click.as_bytes()).expect("click");
+    on_screen(&seen, "Enter saves · Esc cancels");
+    let agent = Agent::new(&home.path().join("state/vigia"), scratch.root(), "sn");
+    on_screen(&seen, "· to agent-9");
+    keys.write_all(b" more\r").expect("write");
+    on_screen(&seen, "agent-9 ended; note not sent");
+    assert_eq!(agent.messages(), [""; 0]);
+    keys.write_all(b"\r").expect("again");
+    wait_for("the new agent was not sent it", || {
+        agent.messages().len() == 1
+    });
+    quit(&mut child, &mut keys);
+}
+
+#[test]
 fn unsent_text_stays() {
     // The store refuses the write: the box keeps the text, the footer says why,
     // nothing goes out, and the next Enter sends it once.
@@ -1213,4 +1256,154 @@ fn small_pane_quits() {
         .exited_unread(support::ceiling(Duration::from_secs(10)))
         .expect("`q` did nothing on a small pane");
     assert!(status.success(), "the pane quit with {status}");
+}
+
+#[test]
+fn box_follows_cleared_agent() {
+    // The note's agent works elsewhere and is cleared under the open box: the
+    // box still sends to it, and says so.
+    let scratch = fixture("box-cleared");
+    let far = Scratch::new("box-cleared-far");
+    far.write("a.txt", "far\n");
+    far.commit_all("first");
+    let home = TempDir::new("box-cleared-home");
+    let state = home.path().join("state/vigia");
+    let store = Store::open(&state, scratch.root()).expect("store");
+    held(&store, "n1", "alpha_note_body");
+    let place = far.root().to_str().expect("UTF-8");
+    let places = vigia_core::Whereabouts::open(&state);
+    let _before = Agent::new(&state, far.root(), "ka");
+    places.set("ka", far.root(), place).expect("place");
+    let agent = vigia_core::Holder {
+        session: "ka".to_owned(),
+        name: "agent-9".to_owned(),
+    };
+    store.send("n1", Some(&agent)).expect("send");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "alpha_note_body");
+    let row = on_screen(&seen, "alpha_edit");
+    let click = format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m");
+    keys.write_all(click.as_bytes()).expect("click");
+    on_screen(&seen, "Enter sends");
+    std::thread::sleep(Duration::from_millis(1500));
+
+    let after = Agent::new(&state, far.root(), "kb");
+    places.set("kb", far.root(), place).expect("place");
+    vigia_core::Lineage::open(&state)
+        .put("ka", "kb")
+        .expect("link");
+    let registry = Registry::open(&state, far.root()).expect("registry");
+    registry.remove("ka").expect("end");
+    places.clear("ka").expect("end");
+    // Anything registering here has the agents read again.
+    let here = Registry::open(&state, scratch.root()).expect("registry");
+    here.put(&support::fresh_registration("kx", "kx.sock"))
+        .expect("register");
+    std::thread::sleep(Duration::from_millis(1000));
+    here.remove("kx").expect("end");
+    std::thread::sleep(Duration::from_millis(1500));
+    let drawn = screen(&seen).concat();
+    assert!(drawn.contains("Enter sends"), "{drawn}");
+    keys.write_all(b" again\r").expect("write");
+    wait_for("the cleared agent was not sent it", || {
+        after.messages().len() == 1
+    });
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn failed_read_drops_mark() {
+    // The registrations can no longer be read. An ended agent that runs again is
+    // not shown as ended, and one that is gone still is.
+    let scratch = fixture("ended-unread");
+    let home = TempDir::new("ended-unread-home");
+    let state = home.path().join("state/vigia");
+    let store = Store::open(&state, scratch.root()).expect("store");
+    for (id, session, name) in [("n1", "ra", "agent-1"), ("n2", "rb", "agent-2")] {
+        held(&store, id, "alpha_note_body");
+        let agent = vigia_core::Holder {
+            session: session.to_owned(),
+            name: name.to_owned(),
+        };
+        store.send(id, Some(&agent)).expect("send");
+    }
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "alpha_note_body");
+    keys.write_all(b"N").expect("list");
+    on_screen(&seen, "agent-1 ended");
+    on_screen(&seen, "agent-2 ended");
+
+    let places = vigia_core::Whereabouts::open(&state).dir().to_path_buf();
+    let _ = std::fs::remove_dir_all(&places);
+    std::fs::write(&places, "not a folder").expect("block");
+    let _back = Agent::new(&state, scratch.root(), "ra");
+    wait_for("an agent that runs again reads as ended", || {
+        // It has the name it runs under now.
+        let drawn = screen(&seen).concat();
+        drawn.contains("agent-2 ended")
+            && !drawn.contains("ra ended")
+            && !drawn.contains("-1 ended")
+    });
+    let until = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < until {
+        let drawn = screen(&seen).concat();
+        assert!(drawn.contains("agent-2 ended"), "the mark blinked: {drawn}");
+        assert!(!drawn.contains("ra ended"), "marked again: {drawn}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::fs::remove_file(&places).expect("unblock");
+    keys.write_all(b"\x1b").expect("close");
+    std::thread::sleep(Duration::from_millis(300));
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn box_words_match_enter() {
+    // An agent elsewhere that was killed leaves its registration. The box says
+    // it sends, so Enter tries to, and the note stays with that agent.
+    let scratch = fixture("box-killed");
+    let far = Scratch::new("box-killed-far");
+    far.write("a.txt", "far\n");
+    far.commit_all("first");
+    let home = TempDir::new("box-killed-home");
+    let state = home.path().join("state/vigia");
+    let store = Store::open(&state, scratch.root()).expect("store");
+    held(&store, "n1", "alpha_note_body");
+    let place = far.root().to_str().expect("UTF-8");
+    drop(Agent::new(&state, far.root(), "da"));
+    vigia_core::Whereabouts::open(&state)
+        .set("da", far.root(), place)
+        .expect("place");
+    let here = Agent::new(&state, scratch.root(), "db");
+    let agent = vigia_core::Holder {
+        session: "da".to_owned(),
+        name: "agent-9".to_owned(),
+    };
+    store.send("n1", Some(&agent)).expect("send");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "alpha_note_body");
+    let row = on_screen(&seen, "alpha_edit");
+    let click = format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m");
+    keys.write_all(click.as_bytes()).expect("click");
+    on_screen(&seen, "· to agent-9");
+    std::thread::sleep(Duration::from_millis(1500));
+    on_screen(&seen, "Enter sends");
+    let from = written(&seen);
+    keys.write_all(b" again\r").expect("write");
+    wait_for("Enter did not do what the box said", || {
+        let note = store.get("n1").expect("get").expect("a note");
+        note.body == "alpha_note_body again"
+    });
+    std::thread::sleep(Duration::from_millis(1000));
+    let said = screen(&seen).concat();
+    assert!(
+        written(&seen) > from && !said.contains("note not sent"),
+        "{said}"
+    );
+    assert_eq!(
+        store.holder("n1").expect("read").expect("agent").session,
+        "da"
+    );
+    assert_eq!(here.messages(), [""; 0], "sent to the agent here");
+    quit(&mut child, &mut keys);
 }
