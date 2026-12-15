@@ -4,6 +4,13 @@ Every released version of `vigia`, newest first. The date is the day the release
 
 Each version lists the pull requests labelled `release`, one line each: what the pane shows or does, a key or gesture, a theme, installation, or the MCP tools. Internal work such as CI, tests and documentation is not listed.
 
+## [1.6.0] - 2026-12-15
+
+- In the history menu, `since` a commit now includes that commit's own changes.
+- The notes list shows a note the agent resolved until its answer leaves the code, instead of saying there are no notes.
+- Clicking the `✕` on a note the agent resolved removes the note and its answer.
+- q asks before it quits, and Esc only closes what is open.
+
 ## [1.5.0] - 2026-12-15
 
 vigia 1.5.0 gives your notes a list. Press `N`, or click the notes' count in the header, to see every note, go to one, send it, choose which Claude Code session gets it, or clear them all. A note you sent now reads `sent` instead of `open`.
