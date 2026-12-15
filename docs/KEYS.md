@@ -20,9 +20,11 @@
 | `s` | one file, or the whole diff |
 | `o` | the file list alone, no diff |
 | `a` | show or hide staged changes |
-| `b` | stand at the branch point |
+| `b` | stand at the branch point, or come back to the live tree |
 | `B` | everywhere else it can stand |
-| `O` | that commit alone, or everything since it |
+| `W` | the repository's other worktrees |
+| `-` | back to the worktree you came from |
+| `O` | that commit alone, or everything since it, that commit included |
 | `w` | wrap a long line onto the row below, or clip it |
 | `c` | show or hide note rows |
 | `N` | your notes: send, clear, or go to one |
@@ -50,6 +52,14 @@
 | click `✕` | close the sheet |
 | just point | it marks itself |
 | `Shift`+drag | your terminal selects text |
+
+**`B` opens the history menu**, and so does a click on `current` in the header. Pick a commit, press `Tab` to choose between everything since it, that commit included, and that commit alone, then `Space` to show it:
+
+![The vigia pane with the history menu open from the header. The first row is what is not committed yet, then four commits with their age, id, subject, file count and line counts, then the point where the branch began. The cursor is on the second commit, with its three files listed under it. A bar down the left runs from now to that commit, and the line at the bottom says whether to show everything since it, as here, or only that commit.](../assets/frame-history.svg)
+
+**`W` opens the worktree menu**, and so does a click on the name in the header. It lists the repository's other worktrees, with any agent in them and how recently each was written. `Space` moves the pane to the one under the cursor, and `-` brings it back:
+
+![The vigia pane with the worktree menu open from the header. It lists four worktrees with the agent in three of them, how recently each was written, its commits and its line counts. The cursor is on wrap, where an agent is writing now, with its three changed files listed under it.](../assets/frame-worktrees.svg)
 
 **`m` opens the config menu**: every on/off setting, the picture protocol, the update check and the Claude Code setup, with `↑` `↓` to move and `Space` to change. Every change is saved to the config file at once, `Clean up config` removes lines this version does not use, and `Reset to defaults` puts every row back. **`?` draws every gesture on this page**, a page at a time where the pane is small. Both draw over rows that are already there, and `Esc` puts either away.
 

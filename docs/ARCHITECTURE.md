@@ -10,6 +10,7 @@
 | [tachyonfx](https://github.com/ratatui/tachyonfx) | Effects over the drawn buffer, so a note or a message can be seen arriving |
 | [ratatui-textarea](https://github.com/ratatui/ratatui-textarea) | The note box: its text, its caret, its undo |
 | [fancy-regex](https://github.com/fancy-regex/fancy-regex) | The `hide` pattern |
+| [ureq](https://github.com/algesten/ureq) | Asks crates.io whether a newer release exists |
 | [image](https://github.com/image-rs/image) | Reads a changed image's format and size: PNG, JPEG, GIF, WebP, BMP, ICO, TIFF, QOI and TGA |
 | [ratatui-image](https://github.com/ratatui/ratatui-image) | Draws a changed image's pictures, as half-blocks or a terminal image protocol |
 | [resvg](https://github.com/linebender/resvg) | Draws a changed SVG's pictures |

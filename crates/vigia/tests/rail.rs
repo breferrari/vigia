@@ -48,7 +48,7 @@ const RAIL_PATH: usize = MIN_PATH_WIDTH * 2;
 
 /// The pane `assets/preview.svg` is measured from, which §5.1 makes the picture's
 /// own width.
-const PICTURED_PANE: u16 = 109;
+const PICTURED_PANE: u16 = 90;
 
 /// Well past the widest pane anyone runs, so a sweep measures the rule rather
 /// than the rungs that happen to be reachable.

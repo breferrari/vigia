@@ -15,7 +15,7 @@ Three independent settings decide how the pane is **drawn**, and most confusion 
 
 ```sh
 VIGIA_THEME=ansi     # the fallback: the sixteen names, inherited from your scheme
-VIGIA_THEME=dark     # the picture above, in 24-bit colour
+VIGIA_THEME=dark     # the colours the README's pictures use
 VIGIA_THEME=light    # the same design for a light terminal
 VIGIA_THEME=~/themes/mine
 ```
@@ -39,7 +39,7 @@ removed_row = on #45222a
 
 `~/.config/vigia/theme` is read when it exists, on every platform, resolved from `HOME` or `USERPROFILE`. No file is the ordinary case and is not an error. A file that exists and does **not parse** is an error. `vigia` says which line and exits *before* it takes the screen, because an error painted inside a full-screen program that then hands the terminal back is an error nobody reads.
 
-A key it does not recognise is an error naming the line, never a line quietly ignored.
+A key this version does not know is skipped, so a theme written for a newer version still opens.
 
 A value is `[colour] [on colour] [modifiers]`:
 
@@ -50,7 +50,7 @@ A value is `[colour] [on colour] [modifiers]`:
 | Background | `on` followed by a colour |
 | Modifiers | `bold` `dim` `italic` `underline` `reverse`, any number |
 
-Every key is documented in **[docs/THEME.md](docs/THEME.md)**, one row per key, grouped by surface. That file is the reference, and `crates/vigia/tests/theme_docs.rs` holds it against the code in both directions, so a key cannot land undocumented and a documented key cannot quietly stop existing. The short shape: `_warm` and `_hot` twins are the intensity rungs (a sparkline column and a heat slice both ramp through three levels, one mechanism), `bar_active` is a bar being dragged, and `bar_hover` and `path_hover` are the marks under the pointer.
+Every key is documented in **[THEME.md](THEME.md)**, one row per key, grouped by surface. That file is the reference, and `crates/vigia/tests/theme_docs.rs` holds it against the code in both directions, so a key cannot land undocumented and a documented key cannot quietly stop existing. The short shape: `_warm` and `_hot` twins are the intensity rungs (a sparkline column and a heat slice both ramp through three levels, one mechanism), `bar_active` is a bar being dragged, and `bar_hover` and `path_hover` are the marks under the pointer.
 
 **With no theme named, `vigia` asks your terminal its background at startup and picks `dark` or `light` from the answer.** A terminal that stays silent (ssh, some multiplexers) gets `ansi` instead, and **`ansi` draws no row wash at any depth**, deliberately. A wash has to assume a background and that palette assumes none: every colour in it is a *name*, so it resolves to whatever your terminal scheme says and `vigia` matches the pane beside it instead of arguing with it. The cost is the wash, which is why the three-line file above exists: keep `ansi` for the sixteen names your scheme already defines, and add the two backgrounds it declines to guess. Pick your own if your pane is lighter or darker, or name `system`, which asks the terminal for its own green and red and mixes the two washes from them. The only rule is that they stay far enough from your background to read as bands, and far enough from each other that an addition never looks like a removal.
 
@@ -184,5 +184,3 @@ Same shape as the theme file: one key per line and `#` for a comment. A key this
 **`links`, `notes` and `auto-send` start on**, so all three are written above as the off switches they are. Every listed path is an OSC 8 hyperlink to its file, so a Ctrl+click (or however your terminal opens links) lands in your editor. A terminal that does not speak OSC 8 shows the same text and swallows the link, which is why nothing has to be detected. And a note you left for the agent draws its own rows under the line it is on, which `notes = off` turns down to the mark alone, the way `c` does for a session. `auto-send = off` keeps each note you write until you press `S`.
 
 **`follow = off` starts the pane without following.** Following the newest change is what makes the pane correct without being touched, so it is on unless the file says otherwise, and `f` turns it on or off for a session.
-
----

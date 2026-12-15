@@ -18,7 +18,7 @@ It shows the working-tree diff live, as the agent writes it. Click a line, type 
 
 </div>
 
-<img src="https://raw.githubusercontent.com/breferrari/vigia/main/assets/preview.svg" alt="The vigia interface: a pinned list of changed files, each row carrying a caret, a status letter, a path, a note mark, a change sparkline, a heat strip and line counts, above a syntax highlighted diff whose own file heading repeats the same row, with a note box open under a changed line holding a half-typed sentence for the agent, a scrollbar down its side and a status bar showing key hints, frame time, resident memory and the follow state." width="100%">
+<img src="https://raw.githubusercontent.com/breferrari/vigia/main/assets/preview.svg" alt="The vigia interface: a pinned list of three changed files, each row with a status letter, a path, a heat strip, a sparkline and line counts, a caret on the file being read and a dot on the one written last; under it that file's syntax highlighted diff, with a note box open under a changed line and the sentence for the agent typed in it, a scrollbar down the side, and a status bar with key hints, frame time, memory and the follow state." width="100%">
 
 ---
 
@@ -78,7 +78,7 @@ The press adds vigia's MCP server and its hooks to your own Claude Code settings
 3. **The agent gets the file, the line, your words and the code around it**, as plain text:
 
    ```
-   vigia note on src/engine/watch.rs:40
+   vigia note on src/watch.rs:40
 
    should this reset on every event, or just the first?
 
@@ -97,7 +97,7 @@ The press adds vigia's MCP server and its hooks to your own Claude Code settings
 
 **See your notes in one list.** Press `N` to open it. To write several notes before any goes out, turn off `Send each note as I write it` there: `Enter` then keeps each one, and `S` sends them all as one message. `Tab` picks which Claude Code session gets them, in this project or another. Wherever that session works, its answer shows under your note.
 
-![The vigia pane with the notes list open from the header. The first row sends the two notes that wait to the agent named at its right end. Under it are four notes with their file and line, two to send and two sent, then the settings to show notes in the code and to send each note as it is written.](https://raw.githubusercontent.com/breferrari/vigia/main/assets/frame-notes-list.svg)
+![The vigia pane with the notes list open from the header. The first row sends the two notes that wait to the agent named at its right end. Under it are four notes with their file and line, two to send, one seen and one sent, then the settings to show notes in the code and to send each note as it is written.](https://raw.githubusercontent.com/breferrari/vigia/main/assets/frame-notes-list.svg)
 
 `vigia` calls no model, summarises nothing and judges nothing. It carries your words, and the agent answers.
 
@@ -145,14 +145,14 @@ From source, with a Rust toolchain: `cargo install vigia`.
 1. **Point it at a repo.** `vigia` watches the tree you are in, or `vigia ~/code/some-repo`. Leave it in the pane beside your agent. There is nothing to configure and nothing to press.
 2. **Let it follow.** As your agent writes, files appear in the pinned list at the top and the diff scrolls to whatever landed last. The sparkline says *when*, the heat strip says *where in the file*, the counters say *how much*.
 3. **Say something about a line.** Click a line number, type, `Enter`, as in [Talk back to the line](#talk-back).
-4. **Look back when you need to.** `B` lists every place the pane can stand: the live tree, the branch point, or any commit behind it. `Esc` and you are back.
+4. **Look back when you need to.** `B` lists every place the pane can stand: the live tree, the branch point, or any commit behind it. `b` brings you back to the live tree.
 5. **Forget the rest.** `?` puts every gesture on screen, and `m` every on/off setting.
 
 ---
 
 ## 👀 What you see
 
-![The vigia pane, labelled down its left side: the header naming the worktree and how many files changed; the list of changed files with their status letters, paths, sparklines and line counts, the newest marked by a pulse, and heat strips showing where in each file the changes sit; a rule; the diff of the file being read, with its heading, hunk and lines; another rule; and the status bar with key hints, frame time, memory and position.](https://raw.githubusercontent.com/breferrari/vigia/main/assets/frame-glance.svg)
+![The vigia pane, labelled down its left side: the header naming the worktree and how many files changed; the list of changed files with their status letters, paths, sparklines and line counts, the newest marked by a pulse, and heat strips showing where in each file the changes sit; the diff of the file being read, with its heading, hunk and lines; and the status bar with key hints, frame time, memory and position.](https://raw.githubusercontent.com/breferrari/vigia/main/assets/frame-glance.svg)
 
 Each row answers one question: the caret says where you are, the pulse `●` which file was written last, the note mark whose turn it is, the heat strip **where** in the file the change is, the sparkline **when** it changed, and the counters **how much**. The diff is syntax highlighted, and the words that changed inside a line are lit brighter than the line around them.
 

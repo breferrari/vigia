@@ -1,6 +1,6 @@
 # Reading the pane
 
-![The vigia pane, labelled down its left side: the header naming the worktree and how many files changed; the list of changed files with their status letters, paths, sparklines and line counts, the newest marked by a pulse, and heat strips showing where in each file the changes sit; a rule; the diff of the file being read, with its heading, hunk and lines; another rule; and the status bar with key hints, frame time, memory and position.](../assets/frame-glance.svg)
+![The vigia pane, labelled down its left side: the header naming the worktree and how many files changed; the list of changed files with their status letters, paths, sparklines and line counts, the newest marked by a pulse, and heat strips showing where in each file the changes sit; the diff of the file being read, with its heading, hunk and lines; and the status bar with key hints, frame time, memory and position.](../assets/frame-glance.svg)
 
 The list is **pinned**, so the signals stay on screen while you read the diff under them. Press `r` on a pane of 139 columns or more and it moves *beside* the diff instead, as a left rail, so a path sits against its own numbers rather than across a void that grows with the pane. It costs the diff real width, which is why you ask for it rather than the pane deciding: `r` again puts it back, and below 139 the key does nothing. The pane drawn above is narrower than that, and the stacked layout is the default at every width.
 
@@ -10,7 +10,7 @@ Press `a` and the pane adds **what is staged**, as a second run beside the first
 
 ![The vigia pane with staged changes shown: an unstaged run and a staged run, each under its own labelled rule, one file appearing in both.](../assets/frame-staged.svg)
 
-`src/render.rs` is in both runs: once for what is staged, once for the edit made after.
+`src/watch.rs` is in both runs: once for what is staged, once for the edit made after.
 
 Every file gets the same row in both regions:
 
@@ -32,14 +32,14 @@ A renamed file names both paths, new first, as long as the row has room for both
 
 ![The vigia pane listing a renamed and edited file as its new path, an arrow and its old path, above its diff.](../assets/frame-rename.svg)
 
-A file with no line diff says why instead of drawing nothing. Here a binary file, a merge conflict and a rename with no edit:
+A file with no line diff says why. Here a binary file and a merge conflict say so under their names, and a rename with no edit shows only its two paths:
 
-![The vigia pane listing three files with no line diff, each saying why: a binary file, an unresolved conflict, and a rename with no edit.](../assets/frame-no-diff.svg)
+![The vigia pane with three files that have no line diff: a binary file and an unresolved conflict, each saying so under its name, and a rename with no edit, which names both paths.](../assets/frame-no-diff.svg)
 
 <details>
 <summary><b>📝 The note mark is <i>whose turn it is</i></b></summary>
 
-`✎` is a note you left that the agent has not answered. `↳` is one it has answered and you have not resolved, and it is the only one of the three that means the pane is waiting on **you**: it draws the same arrow the agent's reply draws under your line. `✓` is one just resolved, and it stays for as long as the note's departure does.
+`✎` is a note you left that the agent has not answered. `↳` is one it has answered and left open, and it is the only one of the three that means the pane is waiting on **you**: it draws the same arrow the agent's reply draws under your line. `✓` is one just resolved, and it stays for about a minute, until the note leaves.
 
 A file with several notes shows the one that matters most, so an answer beats a note still waiting and a resolved one never hides either. The shape is what carries the state, not the colour, so all three still read on a terminal with `NO_COLOR` set. And the slice of the heat strip the note sits in is tinted, so on a long file you can see roughly where in it the conversation is without opening it.
 
@@ -63,7 +63,7 @@ A slice nothing touched is still drawn, in a dark track colour, because a strip 
 
 <br>
 
-Twelve columns across the last two minutes, so each column is ten seconds, oldest on the left. Where the terminal's font has braille, as in the picture above, two columns share a cell. A taller column is more bytes moving around that ten seconds, and a busier one is a hotter colour: on a terminal with 24-bit colour the height and the ink climb the same ramp together, so the shape reads at a glance and the colour confirms it. Every column always covers the whole two minutes between them: a narrow pane draws six columns of twenty seconds rather than the last minute, and a pane wide enough to spare the room draws twenty-four of five.
+Twelve columns across the last two minutes, so each column is ten seconds, oldest on the left. Where the terminal's font has braille, two columns share a cell. A taller column is more bytes moving around that ten seconds, and a busier one is a hotter colour: on a terminal with 24-bit colour the height and the ink climb the same ramp together, so the shape reads at a glance and the colour confirms it. Every column always covers the whole two minutes between them: a narrow pane draws six columns of twenty seconds rather than the last minute, and a pane wide enough to spare the room draws twenty-four of five.
 
 **Around, rather than in.** A save is a point event, so the raw samples are zero almost everywhere and drawing them gives you a spike train on a flat line rather than a graph. What the column draws is a **level**: the bytes near it, weighted by a six-second kernel that looks both ways, which is what reading a series of point events as a density means.
 

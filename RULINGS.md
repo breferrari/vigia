@@ -360,7 +360,7 @@ The ruling is `SPEC.md` §11.2 B14, and the shell's behaviour is in §11.1. This
 
 **Why opt-in, not opt-out.** Both need the same discovery path, because the gestures sheet names the key either way. So the only question is which default a reader who never opens the sheet gets. The answer is the default that changes nothing.
 
-**The picture stopped being an exception.** `assets/preview.svg` is a 109-column render. §5.1 could only say that the picture and the code "describe the same pane" by noting that the picture sits below the arrival width. With the rail asked for, they describe the same pane at every width.
+**The picture stopped being an exception.** `assets/preview.svg` was a 109-column render then. §5.1 could only say that the picture and the code "describe the same pane" by noting that the picture sits below the arrival width. With the rail asked for, they describe the same pane at every width.
 
 **The cost fell on the sheet, not the pane.** A key is a row. The gestures table went from eleven keyboard rows to twelve, and every row count in §11.1 moved: the one-column rung to eighteen table lines in a twenty-row box, the two-column rung to `104 x 15` and `71 x 15`, and the roomy rung to `68 x 30`. (**Those numbers are B14's own.** §11.1 has the current ones.) **No width moved**, which kept this to one issue. The cells of `r` are `r` and `show or hide the left rail` (25 columns) or `the left rail` (13). Both fit inside the existing maxima: 22 and 28 wide, 13 and 18 tight. The plan predicted every one of these before the run, and every prediction held.
 

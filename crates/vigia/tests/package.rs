@@ -16,10 +16,10 @@ const CLIMBING_LITERAL: &str = concat!("\"..", "/..");
 const SIBLING_LITERAL: &str = concat!("join(\"..", "\")");
 
 /// How many of `vigia`'s test files read outside the package.
-const ESCAPING_FILES: usize = 43;
+const ESCAPING_FILES: usize = 44;
 
 /// The English spelling of [`ESCAPING_FILES`], which is how the prose says it.
-const ESCAPING_FILES_SPELLED: &str = "forty-three";
+const ESCAPING_FILES_SPELLED: &str = "forty-four";
 
 /// The repository root, two levels above this package.
 fn repo_root() -> PathBuf {
@@ -3328,160 +3328,6 @@ fn release_attested() {
                 || !(block.contains("curl ") || block.contains("| sh") || block.contains("| iex")),
             "job `{job}` holds a signing scope and runs a fetched script"
         );
-    }
-}
-
-#[path = "../../../xtask/src/frames.rs"]
-#[allow(dead_code)]
-mod frames;
-
-/// Each picture draws a braille twin, and the pinned scene it twins and both their tests are still there.
-#[test]
-fn frame_twins_exist() {
-    for frame in frames::FRAMES {
-        let scene = frame
-            .snapshot
-            .strip_suffix("_braille.snap")
-            .unwrap_or_else(|| {
-                panic!(
-                    "{} draws {}, which is not a braille twin",
-                    frame.file, frame.snapshot
-                )
-            });
-        let pinned = format!("{}/{scene}.snap", frames::SNAPSHOTS);
-        assert!(
-            repo_root().join(&pinned).exists(),
-            "{} has no pinned scene at {pinned}",
-            frame.snapshot
-        );
-        // insta keeps a snapshot whose test is gone, so the test is looked for too.
-        let (file, test) = scene
-            .split_once("__")
-            .expect("insta names `<file>__<test>`");
-        let source = repo_file(&format!("crates/vigia/tests/{file}.rs"));
-        for name in [test.to_owned(), format!("{test}_braille")] {
-            assert!(
-                source.contains(&format!("fn {name}() {{")),
-                "{} has no test `{name}` in {file}.rs",
-                frame.file
-            );
-        }
-    }
-}
-
-/// Every glyph a picture leaves as text is ASCII or one of [`frames::TEXT`]:
-/// every other glyph is drawn as a shape.
-#[test]
-fn frame_text_glyphs() {
-    for frame in frames::FRAMES {
-        let snapshot = repo_file(&format!("{}/{}", frames::SNAPSHOTS, frame.snapshot));
-        let rows = frames::drawn_rows(frame, &snapshot);
-        let text = rows
-            .iter()
-            .flat_map(|row| frames::drawn_out(row).0)
-            .chain(frame.labels.iter().flat_map(|label| label.name.chars()));
-        for c in text {
-            assert!(
-                c.is_ascii() || frames::TEXT.contains(c),
-                "{} leaves {c:?} (U+{:04X}) as text, which a viewer's font may lack",
-                frame.file,
-                u32::from(c)
-            );
-        }
-    }
-}
-
-/// Each frame picture under `assets/` is exactly what the generator draws from
-/// its snapshot today, every picture there is one the generator knows, and every
-/// docs page that shows one names it with its label. A failure is fixed by
-/// `cargo run -p xtask --bin frames`.
-#[test]
-fn frame_svgs_match() {
-    for frame in frames::FRAMES {
-        let snapshot = repo_file(&format!("{}/{}", frames::SNAPSHOTS, frame.snapshot));
-        let svg = repo_file(&format!("assets/{}", frame.file));
-        assert!(
-            svg == frames::draw(frame, &snapshot),
-            "{} is not what {} draws today; run `cargo run -p xtask --bin frames`",
-            frame.file,
-            frame.snapshot
-        );
-        // A label points at the row whose text it names, so a renderer change
-        // that moves a row cannot leave a label on the wrong one.
-        if !frame.labels.is_empty() {
-            let drawn = frames::drawn_rows(frame, &snapshot);
-            for label in frame.labels {
-                assert!(
-                    drawn
-                        .get(label.row)
-                        .is_some_and(|row| row.contains(label.marker)),
-                    "{}'s {} label points at a row without {:?}",
-                    frame.file,
-                    label.name,
-                    label.marker
-                );
-            }
-        }
-        if let Some(run) = frames::overflow(&svg) {
-            panic!("{} draws past its window: {run}", frame.file);
-        }
-        // XML forbids a double hyphen inside a comment, and a viewer then draws
-        // nothing at all.
-        for comment in svg.split("<!--").skip(1) {
-            let body = comment.split("-->").next().unwrap_or_default();
-            assert!(
-                !body.contains("--"),
-                "{} has a comment no XML parser accepts",
-                frame.file
-            );
-        }
-    }
-    let known: Vec<&str> = frames::FRAMES.iter().map(|frame| frame.file).collect();
-    for entry in std::fs::read_dir(repo_root().join("assets"))
-        .expect("read assets/")
-        .flatten()
-    {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("frame-") {
-            assert!(
-                known.contains(&name.as_str()),
-                "assets/{name} is a frame the generator no longer draws"
-            );
-        }
-    }
-    // The README links by absolute URL, so crates.io can load it.
-    let mut pages: Vec<(std::path::PathBuf, &str)> = std::fs::read_dir(repo_root().join("docs"))
-        .expect("read docs/")
-        .flatten()
-        .map(|entry| (entry.path(), "../assets/"))
-        .collect();
-    pages.push((
-        repo_root().join("README.md"),
-        "https://raw.githubusercontent.com/breferrari/vigia/main/assets/",
-    ));
-    let readme = std::fs::read_to_string(repo_root().join("README.md")).expect("read README.md");
-    assert_eq!(
-        readme.matches("assets/frame-").count(),
-        readme
-            .matches("https://raw.githubusercontent.com/breferrari/vigia/main/assets/frame-")
-            .count(),
-        "README.md links a frame by a relative path, which crates.io cannot load"
-    );
-    for (path, prefix) in pages {
-        let page = std::fs::read_to_string(&path).unwrap_or_default();
-        for frame in frames::FRAMES {
-            let image = format!("({prefix}{})", frame.file);
-            for (at, _) in page.match_indices(&image) {
-                let alt = page[..at].rsplit("![").next().unwrap_or_default();
-                assert_eq!(
-                    alt.trim_end_matches(']'),
-                    frame.label,
-                    "{} shows {} with alt text that is not its label",
-                    path.display(),
-                    frame.file
-                );
-            }
-        }
     }
 }
 

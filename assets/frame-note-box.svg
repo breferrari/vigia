@@ -1,74 +1,229 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 681 428" width="681" height="428" role="img"
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 745 574" width="1012" height="780" role="img"
      aria-label="The vigia pane with the note box open under a changed line, titled with the file and line it is about, holding a half-typed sentence, with Enter sends and Esc cancels along its bottom edge.">
-  <!-- source: crates/vigia/tests/snapshots/notes__note_box_frame_braille.snap rows=1-17,24, rendered at 80x24. Drawn by the xtask frames binary; package.rs::frame_svgs_match holds it to the snapshot. -->
-  <defs>
-    <clipPath id="win"><rect x="8" y="8" width="665" height="412" rx="12"/></clipPath>
-    <style>
-      .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; white-space: pre; }
-      .fg { fill: #e6edf3 } .dim { fill: #7d8590 } .faint { fill: #6e7681 }
-      .grn { fill: #3fb950 } .red { fill: #f85149 } .cyn { fill: #39c5cf }
-      .con { fill: #e3b341 }
-      .ln { fill: none; stroke-width: 1.1; stroke-linecap: square } .ln.fg { stroke: #e6edf3 } .ln.dim { stroke: #7d8590 }
-      .ln.faint { stroke: #6e7681 } .ln.grn { stroke: #3fb950 } .ln.red { stroke: #f85149 } .ln.cyn { stroke: #39c5cf } .ln.con { stroke: #e3b341 }
-    </style>
-  </defs>
-  <rect x="8" y="8" width="665" height="412" rx="12" fill="#0d1117"/>
-  <g clip-path="url(#win)">
-    <rect x="8" y="8" width="665" height="46" fill="#161b22"/>
-    <circle cx="34" cy="31" r="6" fill="#f85149"/>
-    <circle cx="54" cy="31" r="6" fill="#e3b341"/>
-    <circle cx="74" cy="31" r="6" fill="#3fb950"/>
-    <rect x="8" y="390" width="665" height="30" fill="#161b22"/>
-    <line x1="8" y1="390" x2="673" y2="390" stroke="#21262d" stroke-width="1"/>
-    <text class="m row" y="36" font-size="13.5" xml:space="preserve"><tspan x="102.0" class="fg">fixture · current </tspan><tspan x="255.9" class="fg"> · 1 changed</tspan> <tspan x="591.2" class="fg">+1   </tspan><tspan x="631.7" class="fg"> -1</tspan></text>
-    <polygon class="cyn" points="249.3,28.5 254.3,28.5 251.8,32.5"/>
-    <text class="m row" y="76" font-size="13.5" xml:space="preserve"></text>
-    <text class="m row" y="96" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/watch.rs                              </tspan><tspan x="404.9" class="dim">■■■■■■■■■■■■</tspan><tspan x="591.2" class="grn">+1</tspan><tspan x="639.8" class="red">-1</tspan></text>
-    <polygon class="cyn" points="26.7,87.5 26.7,93.5 30.7,90.5"/>
-    <circle class="faint" cx="512.6" cy="96.3" r="1.1"/>
-    <circle class="faint" cx="515.9" cy="96.3" r="1.1"/>
-    <circle class="faint" cx="520.7" cy="96.3" r="1.1"/>
-    <circle class="faint" cx="524.0" cy="96.3" r="1.1"/>
-    <circle class="faint" cx="528.8" cy="96.3" r="1.1"/>
-    <circle class="faint" cx="532.1" cy="96.3" r="1.1"/>
-    <circle class="faint" cx="536.9" cy="96.3" r="1.1"/>
-    <circle class="faint" cx="540.2" cy="96.3" r="1.1"/>
-    <circle class="faint" cx="545.0" cy="96.3" r="1.1"/>
-    <circle class="faint" cx="548.3" cy="96.3" r="1.1"/>
-    <circle class="faint" cx="553.1" cy="96.3" r="1.1"/>
-    <circle class="faint" cx="556.4" cy="96.3" r="1.1"/>
-    <line class="rule" x1="24.2" y1="111" x2="656.0" y2="111" stroke="#30363d" stroke-width="1"/>
-    <text class="m row" y="136" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/watch.rs                              </tspan><tspan x="404.9" class="dim">■■■■■■■■■■■■</tspan><tspan x="591.2" class="grn">+1</tspan><tspan x="639.8" class="red">-1</tspan></text>
-    <circle class="faint" cx="512.6" cy="136.3" r="1.1"/>
-    <circle class="faint" cx="515.9" cy="136.3" r="1.1"/>
-    <circle class="faint" cx="520.7" cy="136.3" r="1.1"/>
-    <circle class="faint" cx="524.0" cy="136.3" r="1.1"/>
-    <circle class="faint" cx="528.8" cy="136.3" r="1.1"/>
-    <circle class="faint" cx="532.1" cy="136.3" r="1.1"/>
-    <circle class="faint" cx="536.9" cy="136.3" r="1.1"/>
-    <circle class="faint" cx="540.2" cy="136.3" r="1.1"/>
-    <circle class="faint" cx="545.0" cy="136.3" r="1.1"/>
-    <circle class="faint" cx="548.3" cy="136.3" r="1.1"/>
-    <circle class="faint" cx="553.1" cy="136.3" r="1.1"/>
-    <circle class="faint" cx="556.4" cy="136.3" r="1.1"/>
-    <text class="m row" y="156" font-size="13.5" xml:space="preserve"><tspan x="24.2" class="cyn">  @@ -2,7 +2,7 @@</tspan></text>
-    <text class="m row" y="176" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">2</tspan><tspan x="64.7" class="fg"> line 2</tspan></text>
-    <text class="m row" y="196" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">3</tspan><tspan x="64.7" class="fg"> line 3</tspan></text>
-    <text class="m row" y="216" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">4</tspan><tspan x="64.7" class="fg"> line 4</tspan></text>
-    <text class="m row" y="236" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">5</tspan><tspan x="48.5" class="red"> - line 5</tspan></text>
-    <text class="m row" y="256" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">5</tspan><tspan x="48.5" class="grn"> +    </tspan><tspan x="97.1" class="grn"> margin.checked_mul(2).unwrap_or(margin)</tspan></text>
-    <text class="m row" y="276" font-size="13.5" xml:space="preserve"><tspan x="80.9" class="fg"> note · src/watch.rs:5 </tspan><tspan x="267.2" class="faint">─────────────────────────────────────────────── </tspan></text>
-    <path class="faint ln" d="M80.9 271.8H80.9A4.0 4.0 0 0 0 76.8 275.9V280.1"/>
-    <path class="faint ln" d="M647.9 271.8H647.9A4.0 4.0 0 0 1 651.9 275.9V280.1"/>
-    <text class="m row" y="296" font-size="13.5" xml:space="preserve"><tspan x="72.8" class="faint">│</tspan><tspan x="80.9" class="fg"> should this reset on every event, or just the fir                   </tspan><tspan x="647.9" class="faint">│</tspan></text>
-    <text class="m row" y="316" font-size="13.5" xml:space="preserve"><tspan x="80.9" class="fg"> Enter sends · Esc cancels </tspan><tspan x="299.6" class="faint">─────────────────────────────────────────── </tspan></text>
-    <path class="faint ln" d="M76.8 302.9V307.8A4.0 4.0 0 0 0 80.9 311.8H80.9"/>
-    <path class="faint ln" d="M651.9 302.9V307.8A4.0 4.0 0 0 1 647.9 311.8H647.9"/>
-    <text class="m row" y="336" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">6</tspan><tspan x="64.7" class="fg"> line 6</tspan></text>
-    <text class="m row" y="356" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">7</tspan><tspan x="64.7" class="fg"> line 7</tspan></text>
-    <text class="m row" y="376" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">8</tspan><tspan x="64.7" class="fg"> line 8</tspan></text>
-    <text class="m row" y="410" font-size="13.5" xml:space="preserve"><tspan x="24.2" class="dim">  q quit · f follow · m config · ? keys                         </tspan><tspan x="542.6" class="dim"> follow </tspan><tspan x="615.5" class="dim">  1/1</tspan></text>
-    <polygon class="cyn" points="608.9,400.0 608.9,409.0 614.9,404.5"/>
-  </g>
-  <rect x="8.5" y="8.5" width="664" height="411" rx="12" fill="none" stroke="#30363d"/>
+<g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13.5">
+<rect x="8" y="8" width="729.0" height="558.0" rx="12" fill="#0d1117"/>
+<path d="M8 54V20.0a12 12 0 0 1 12 -12H725.0a12 12 0 0 1 12 12V54z" fill="#161b22"/>
+<path d="M8 536.0V554.0a12 12 0 0 0 12 12H725.0a12 12 0 0 0 12 -12V536.0z" fill="#161b22"/>
+<path d="M8 536.0H737.0" stroke="#21262d"/>
+<circle cx="34" cy="31" r="6" fill="#f85149"/>
+<circle cx="54" cy="31" r="6" fill="#e3b341"/>
+<circle cx="74" cy="31" r="6" fill="#3fb950"/>
+<rect x="8.0" y="273.0" width="16.2" height="24.0" fill="#2d1416"/>
+<rect x="24.2" y="273.0" width="24.3" height="24.0" fill="#1f0d0f"/>
+<rect x="48.5" y="273.0" width="688.5" height="24.0" fill="#2d1416"/>
+<rect x="8" y="273.0" width="3" height="24.0" fill="#f85149"/>
+<rect x="8.0" y="299.0" width="16.2" height="24.0" fill="#0f2c1c"/>
+<rect x="24.2" y="299.0" width="24.3" height="24.0" fill="#0a2013"/>
+<rect x="48.5" y="299.0" width="688.5" height="24.0" fill="#0f2c1c"/>
+<rect x="8" y="299.0" width="3" height="24.0" fill="#3fb950"/>
+<rect x="8.0" y="325.0" width="16.2" height="24.0" fill="#0f2c1c"/>
+<rect x="24.2" y="325.0" width="24.3" height="24.0" fill="#0a2013"/>
+<rect x="48.5" y="325.0" width="688.5" height="24.0" fill="#0f2c1c"/>
+<rect x="8" y="325.0" width="3" height="24.0" fill="#3fb950"/>
+<rect x="477.8" y="377.0" width="8.1" height="24.0" fill="#39c5cf"/>
+<rect x="8.0" y="429.0" width="16.2" height="24.0" fill="#0f2c1c"/>
+<rect x="24.2" y="429.0" width="24.3" height="24.0" fill="#0a2013"/>
+<rect x="48.5" y="429.0" width="688.5" height="24.0" fill="#0f2c1c"/>
+<rect x="8" y="429.0" width="3" height="24.0" fill="#3fb950"/>
+<path d="M8.0 162.0L737.0 162.0" fill="none" stroke="#21262d"/>
+<path d="M72.8 363.0L70.8 363.0Q68.7 363.0 68.7 367.0L68.7 411.0Q68.7 415.0 70.8 415.0L72.8 415.0" fill="none" stroke="#9c8bb8"/>
+<path d="M267.2 363.0L712.7 363.0Q716.7 363.0 716.7 367.0L716.7 411.0Q716.7 415.0 712.7 415.0L291.5 415.0" fill="none" stroke="#9c8bb8"/>
+<text x="105.2" y="35.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">vigia</text>
+<text x="153.8" y="35.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">·</text>
+<text x="170.0" y="35.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">main</text>
+<text x="210.5" y="35.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">·</text>
+<text x="226.7" y="35.8" textLength="56.7" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">current</text>
+<path d="M292.4 29.0h6.4l-3.2 4.6z" fill="#39c5cf"/>
+<text x="307.7" y="35.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">·</text>
+<text x="323.9" y="35.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">3</text>
+<text x="340.1" y="35.8" textLength="56.7" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">changed</text>
+<text x="656.0" y="35.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+8</text>
+<text x="704.6" y="35.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#f85149">-6</text>
+<text x="24.2" y="85.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#7d8590">M</text>
+<text x="40.4" y="85.8" textLength="81.0" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">Cargo.toml</text>
+<rect x="421.6" y="77.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="429.7" y="77.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="437.8" y="77.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="445.9" y="77.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="454.0" y="77.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="462.1" y="77.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="470.2" y="77.0" width="7.0" height="8.0" rx="2" fill="#7ee787"/>
+<rect x="478.3" y="77.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="486.4" y="77.0" width="7.0" height="8.0" rx="2" fill="#7ee787"/>
+<rect x="494.5" y="77.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="502.6" y="77.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="510.7" y="77.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="526.9" y="67.6" width="7.0" height="17.4" rx="1.5" fill="#8aecf2"/>
+<rect x="535.0" y="65.0" width="7.0" height="20.0" rx="1.5" fill="#a8f2f7"/>
+<rect x="543.1" y="65.0" width="7.0" height="20.0" rx="1.5" fill="#a8f2f7"/>
+<rect x="551.2" y="65.0" width="7.0" height="20.0" rx="1.5" fill="#a8f2f7"/>
+<rect x="559.3" y="67.6" width="7.0" height="17.4" rx="1.5" fill="#9aeff5"/>
+<rect x="567.4" y="75.3" width="7.0" height="9.7" rx="1.5" fill="#5cd7df"/>
+<rect x="575.5" y="80.4" width="7.0" height="4.6" rx="1.5" fill="#39c5cf"/>
+<rect x="583.6" y="83.0" width="7.0" height="2.0" rx="1" fill="#30363d"/>
+<rect x="591.7" y="83.0" width="7.0" height="2.0" rx="1" fill="#30363d"/>
+<rect x="599.8" y="83.0" width="7.0" height="2.0" rx="1" fill="#30363d"/>
+<rect x="607.9" y="83.0" width="7.0" height="2.0" rx="1" fill="#30363d"/>
+<rect x="616.0" y="83.0" width="7.0" height="2.0" rx="1" fill="#30363d"/>
+<text x="656.0" y="85.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+2</text>
+<text x="704.6" y="85.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#8b949e">-0</text>
+<text x="24.2" y="115.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#7d8590">M</text>
+<text x="40.4" y="115.8" textLength="97.2" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">src/frame.rs</text>
+<rect x="421.6" y="107.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="429.7" y="107.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="437.8" y="107.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="445.9" y="107.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="454.0" y="107.0" width="7.0" height="8.0" rx="2" fill="#f2cc60"/>
+<rect x="462.1" y="107.0" width="7.0" height="8.0" rx="2" fill="#56d364"/>
+<rect x="470.2" y="107.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="478.3" y="107.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="486.4" y="107.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="494.5" y="107.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="502.6" y="107.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="510.7" y="107.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="526.9" y="110.4" width="7.0" height="4.6" rx="1.5" fill="#39c5cf"/>
+<rect x="535.0" y="105.3" width="7.0" height="9.7" rx="1.5" fill="#5cd7df"/>
+<rect x="543.1" y="100.1" width="7.0" height="14.9" rx="1.5" fill="#7ae9f0"/>
+<rect x="551.2" y="95.0" width="7.0" height="20.0" rx="1.5" fill="#a8f2f7"/>
+<rect x="559.3" y="95.0" width="7.0" height="20.0" rx="1.5" fill="#a8f2f7"/>
+<rect x="567.4" y="100.1" width="7.0" height="14.9" rx="1.5" fill="#8aecf2"/>
+<rect x="575.5" y="100.1" width="7.0" height="14.9" rx="1.5" fill="#7ae9f0"/>
+<rect x="583.6" y="110.4" width="7.0" height="4.6" rx="1.5" fill="#4cced7"/>
+<rect x="591.7" y="110.4" width="7.0" height="4.6" rx="1.5" fill="#39c5cf"/>
+<rect x="599.8" y="113.0" width="7.0" height="2.0" rx="1" fill="#30363d"/>
+<rect x="607.9" y="113.0" width="7.0" height="2.0" rx="1" fill="#30363d"/>
+<rect x="616.0" y="113.0" width="7.0" height="2.0" rx="1" fill="#30363d"/>
+<text x="656.0" y="115.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+2</text>
+<text x="704.6" y="115.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#f85149">-4</text>
+<path d="M9.4 137.5v7l5.4 -3.5z" fill="#39c5cf"/>
+<text x="24.2" y="145.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#7d8590">M</text>
+<text x="40.4" y="145.8" textLength="97.2" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">src/watch.rs</text>
+<circle cx="408.9" cy="141.0" r="4" fill="#39c5cf"/>
+<rect x="421.6" y="137.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="429.7" y="137.0" width="7.0" height="8.0" rx="2" fill="#e3b341"/>
+<rect x="437.8" y="137.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="445.9" y="137.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="454.0" y="137.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="462.1" y="137.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="470.2" y="137.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="478.3" y="137.0" width="7.0" height="8.0" rx="2" fill="#f2cc60"/>
+<rect x="486.4" y="137.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="494.5" y="137.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="502.6" y="137.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="510.7" y="137.0" width="7.0" height="8.0" rx="2" fill="#21262d"/>
+<rect x="526.9" y="143.0" width="7.0" height="2.0" rx="1" fill="#30363d"/>
+<rect x="535.0" y="143.0" width="7.0" height="2.0" rx="1" fill="#30363d"/>
+<rect x="543.1" y="143.0" width="7.0" height="2.0" rx="1" fill="#30363d"/>
+<rect x="551.2" y="143.0" width="7.0" height="2.0" rx="1" fill="#30363d"/>
+<rect x="559.3" y="143.0" width="7.0" height="2.0" rx="1" fill="#30363d"/>
+<rect x="567.4" y="143.0" width="7.0" height="2.0" rx="1" fill="#30363d"/>
+<rect x="575.5" y="137.9" width="7.0" height="7.1" rx="1.5" fill="#4cced7"/>
+<rect x="583.6" y="125.0" width="7.0" height="20.0" rx="1.5" fill="#a8f2f7"/>
+<rect x="591.7" y="125.0" width="7.0" height="20.0" rx="1.5" fill="#a8f2f7"/>
+<rect x="599.8" y="125.0" width="7.0" height="20.0" rx="1.5" fill="#a8f2f7"/>
+<rect x="607.9" y="130.1" width="7.0" height="14.9" rx="1.5" fill="#8aecf2"/>
+<rect x="616.0" y="132.7" width="7.0" height="12.3" rx="1.5" fill="#7ae9f0"/>
+<text x="656.0" y="145.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+4</text>
+<text x="704.6" y="145.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#f85149">-2</text>
+<text x="24.2" y="185.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#6e7681">@@</text>
+<text x="48.5" y="185.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#6e7681">-36,7</text>
+<text x="97.1" y="185.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#6e7681">+36,9</text>
+<text x="145.7" y="185.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#6e7681">@@</text>
+<text x="24.2" y="211.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#6e7681">36</text>
+<text x="24.2" y="237.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#6e7681">37</text>
+<text x="97.1" y="237.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#6e7681">///</text>
+<text x="129.5" y="237.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#6e7681">Adds</text>
+<text x="170.0" y="237.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#6e7681">one</text>
+<text x="202.4" y="237.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#6e7681">event</text>
+<text x="251.0" y="237.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#6e7681">to</text>
+<text x="275.3" y="237.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#6e7681">the</text>
+<text x="307.7" y="237.8" textLength="48.6" lengthAdjust="spacingAndGlyphs" fill="#6e7681">burst.</text>
+<text x="24.2" y="263.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#6e7681">38</text>
+<text x="97.1" y="263.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#ff7b72">fn</text>
+<text x="121.4" y="263.8" textLength="64.8" lengthAdjust="spacingAndGlyphs" fill="#d2a8ff">coalesce</text>
+<text x="186.2" y="263.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">(</text>
+<text x="194.3" y="263.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#ff7b72">&amp;mut</text>
+<text x="234.8" y="263.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#79c0ff">self</text>
+<text x="267.2" y="263.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">,</text>
+<text x="283.4" y="263.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#79c0ff">ev</text>
+<text x="299.6" y="263.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">:</text>
+<text x="315.8" y="263.8" textLength="48.6" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">Event)</text>
+<text x="372.5" y="263.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">-&gt;</text>
+<text x="396.8" y="263.8" textLength="48.6" lengthAdjust="spacingAndGlyphs" fill="#ffa657">Option</text>
+<text x="445.4" y="263.8" textLength="56.7" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">&lt;Frame&gt;</text>
+<text x="510.2" y="263.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">{</text>
+<text x="24.2" y="289.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#6e7681">39</text>
+<text x="48.5" y="289.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#f85149">-</text>
+<text x="129.5" y="289.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#ff7b72">self</text>
+<text x="161.9" y="289.8" textLength="72.9" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">.deadline</text>
+<text x="242.9" y="289.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#ff7b72">=</text>
+<text x="259.1" y="289.8" textLength="48.6" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">ev.at;</text>
+<text x="24.2" y="315.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#6e7681">39</text>
+<text x="48.5" y="315.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+</text>
+<text x="129.5" y="315.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#ff7b72">if</text>
+<text x="153.8" y="315.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#ff7b72">self</text>
+<text x="186.2" y="315.8" textLength="72.9" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">.pending.</text>
+<text x="259.1" y="315.8" textLength="64.8" lengthAdjust="spacingAndGlyphs" fill="#d2a8ff">is_empty</text>
+<text x="323.9" y="315.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">()</text>
+<text x="348.2" y="315.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">{</text>
+<text x="24.2" y="341.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#d2a8ff" font-weight="700">40</text>
+<text x="48.5" y="341.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+</text>
+<text x="161.9" y="341.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#ff7b72">self</text>
+<text x="194.3" y="341.8" textLength="72.9" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">.deadline</text>
+<text x="275.3" y="341.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#ff7b72">=</text>
+<text x="291.5" y="341.8" textLength="113.4" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">Instant::now()</text>
+<text x="413.0" y="341.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#ff7b72">+</text>
+<text x="429.2" y="341.8" textLength="64.8" lengthAdjust="spacingAndGlyphs" fill="#e3b341">DEBOUNCE</text>
+<text x="494.0" y="341.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">;</text>
+<text x="80.9" y="367.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#9c8bb8">note</text>
+<text x="121.4" y="367.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#9c8bb8">·</text>
+<text x="137.6" y="367.8" textLength="121.5" lengthAdjust="spacingAndGlyphs" fill="#9c8bb8">src/watch.rs:40</text>
+<text x="80.9" y="393.8" textLength="48.6" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">should</text>
+<text x="137.6" y="393.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">this</text>
+<text x="178.1" y="393.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">reset</text>
+<text x="226.7" y="393.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">on</text>
+<text x="251.0" y="393.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">every</text>
+<text x="299.6" y="393.8" textLength="48.6" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">event,</text>
+<text x="356.3" y="393.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">or</text>
+<text x="380.6" y="393.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">just</text>
+<text x="421.1" y="393.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">the</text>
+<text x="453.5" y="393.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">fir</text>
+<text x="80.9" y="419.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#9c8bb8">Enter</text>
+<text x="129.5" y="419.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#9c8bb8">sends</text>
+<text x="178.1" y="419.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#9c8bb8">·</text>
+<text x="194.3" y="419.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#9c8bb8">Esc</text>
+<text x="226.7" y="419.8" textLength="56.7" lengthAdjust="spacingAndGlyphs" fill="#9c8bb8">cancels</text>
+<text x="24.2" y="445.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#6e7681">41</text>
+<text x="48.5" y="445.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+</text>
+<text x="129.5" y="445.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">}</text>
+<text x="24.2" y="471.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#6e7681">42</text>
+<text x="129.5" y="471.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#ff7b72">self</text>
+<text x="161.9" y="471.8" textLength="72.9" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">.pending.</text>
+<text x="234.8" y="471.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#d2a8ff">push</text>
+<text x="267.2" y="471.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">(ev);</text>
+<text x="24.2" y="497.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#6e7681">43</text>
+<text x="129.5" y="497.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#ffa657">None</text>
+<text x="24.2" y="523.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#6e7681">44</text>
+<text x="97.1" y="523.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">}</text>
+<text x="24.2" y="555.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">q</text>
+<text x="40.4" y="555.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#8b949e">quit</text>
+<text x="80.9" y="555.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">·</text>
+<text x="97.1" y="555.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">f</text>
+<text x="113.3" y="555.8" textLength="48.6" lengthAdjust="spacingAndGlyphs" fill="#8b949e">follow</text>
+<text x="170.0" y="555.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">·</text>
+<text x="186.2" y="555.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">m</text>
+<text x="202.4" y="555.8" textLength="48.6" lengthAdjust="spacingAndGlyphs" fill="#8b949e">config</text>
+<text x="259.1" y="555.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">·</text>
+<text x="275.3" y="555.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">?</text>
+<text x="291.5" y="555.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#8b949e">keys</text>
+<text x="445.4" y="555.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">2.4ms</text>
+<text x="494.0" y="555.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#8b949e">frame</text>
+<text x="558.8" y="555.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">24MiB</text>
+<text x="615.5" y="555.8" textLength="48.6" lengthAdjust="spacingAndGlyphs" fill="#8b949e">follow</text>
+<path d="M673.6 547.5v7l5.4 -3.5z" fill="#3fb950"/>
+<text x="696.5" y="555.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#8b949e">3/3</text>
+<rect x="729.9" y="170.0" width="6" height="360.0" rx="3" fill="#21262d"/>
+<rect x="729.9" y="456.0" width="6" height="48.0" rx="3" fill="#8b949e"/>
+<rect x="8.5" y="8.5" width="728.0" height="557.0" rx="12" fill="none" stroke="#30363d"/>
+</g>
 </svg>
