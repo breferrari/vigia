@@ -419,8 +419,8 @@ pub enum BoxPart {
     Bottom {
         /// Whether Tab chooses who the note goes to.
         aimed: bool,
-        /// Whether Enter keeps the note to send later.
-        keeps: bool,
+        /// What Enter does with the note.
+        enter: crate::notes::Enter,
     },
 }
 
@@ -562,8 +562,8 @@ struct BoxPin {
     to: Option<String>,
     /// Whether Tab chooses another.
     choice: bool,
-    /// Whether Enter keeps the note to send later.
-    keeps: bool,
+    /// What Enter does with the note.
+    enter: crate::notes::Enter,
     lines: Vec<String>,
     /// As a line and a character within it.
     cursor: (usize, usize),
@@ -863,7 +863,7 @@ fn box_rows(pin: &BoxPin, content: usize) -> (Vec<Row>, usize) {
     rows.push(Row::Box {
         part: BoxPart::Bottom {
             aimed: pin.choice,
-            keeps: pin.keeps,
+            enter: pin.enter,
         },
     });
     // The window above always holds the caret's row, since it begins at most
@@ -3605,7 +3605,7 @@ fn place_box(
         label,
         to: stand_in.to.clone(),
         choice: stand_in.choice,
-        keeps: stand_in.keeps,
+        enter: stand_in.enter,
         lines: stand_in.lines.to_vec(),
         cursor: stand_in.cursor,
     })
@@ -3671,7 +3671,7 @@ mod tests {
             label: "src/watch.rs:5".to_owned(),
             to: None,
             choice: false,
-            keeps: false,
+            enter: crate::notes::Enter::Sends,
             lines: lines.iter().map(|line| (*line).to_owned()).collect(),
             cursor,
         }

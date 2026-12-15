@@ -209,6 +209,19 @@ pub struct NoteBox {
     away: bool,
     /// Whether Enter keeps the note to send later.
     keeps: bool,
+    /// Whether the agents were read since it opened.
+    read: bool,
+}
+
+/// What Enter does with the note in the box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Enter {
+    /// Sends it.
+    Sends,
+    /// Keeps it to send later.
+    Keeps,
+    /// Saves it, with no agent there to take it.
+    Saves,
 }
 
 /// A session a note can be sent to.
@@ -247,8 +260,8 @@ pub struct Standing<'b> {
     pub to: Option<String>,
     /// Whether Tab chooses another.
     pub choice: bool,
-    /// Whether Enter keeps it.
-    pub keeps: bool,
+    /// What Enter does with it.
+    pub enter: Enter,
 }
 
 impl NoteBox {
@@ -272,6 +285,7 @@ impl NoteBox {
             aimed: 0,
             away: false,
             keeps: false,
+            read: false,
         }
     }
 
@@ -306,6 +320,19 @@ impl NoteBox {
             .and_then(|held| targets.iter().position(|target| target.id == held.id))
             .unwrap_or(0);
         self.targets = targets;
+        self.read = true;
+    }
+
+    /// What Enter does now. Until the agents are read it is taken to send.
+    #[must_use]
+    pub const fn enter(&self) -> Enter {
+        if self.keeps {
+            Enter::Keeps
+        } else if self.read && self.targets.is_empty() {
+            Enter::Saves
+        } else {
+            Enter::Sends
+        }
     }
 
     /// The agent Enter sends to, or `None` when it sends to nobody in particular
@@ -454,7 +481,7 @@ impl NoteBox {
             cursor: self.cursor(),
             to: self.aim().map(|agent| agent.label.clone()),
             choice: self.has_choice(),
-            keeps: self.keeps,
+            enter: self.enter(),
         }
     }
 }

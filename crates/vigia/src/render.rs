@@ -27,8 +27,8 @@ pub use self::layout::{
 };
 use self::layout::{content_span, flush_right, margins_of, text_within};
 pub use self::list::{Band, COUNT_CELL, Heat};
-pub(crate) use self::notes::edge_width;
 pub use self::notes::{NoteCount, WORD_INSET, count_cell};
+pub(crate) use self::notes::{edge_width, elide_middle};
 pub use self::overlay::age_due;
 use self::overlay::history::positions_drawn;
 use self::overlay::menu::menu_plan;

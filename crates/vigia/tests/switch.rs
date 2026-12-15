@@ -1126,3 +1126,22 @@ fn next_agent_sees_note() {
     assert_eq!(with(), "lb");
     quit(&mut child, &mut keys);
 }
+
+#[test]
+fn no_notes_no_agent() {
+    let scratch = fixture("no-notes");
+    let home = TempDir::new("no-notes-home");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    let row = on_screen(&seen, "alpha_edit");
+    keys.write_all(b"N").expect("N");
+    on_screen(&seen, "no notes yet · click a line number");
+    let click = format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m");
+    keys.write_all(click.as_bytes()).expect("click");
+    on_screen(&seen, "Enter saves · Esc cancels");
+    // The key alone: with `q` right behind it, it reads as Alt-q.
+    keys.write_all(b"\x1b").expect("escape");
+    wait_for("the box closed", || {
+        !screen(&seen).concat().contains("Enter saves")
+    });
+    quit(&mut child, &mut keys);
+}
