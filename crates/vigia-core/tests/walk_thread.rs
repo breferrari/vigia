@@ -18,16 +18,24 @@ use vigia_core::{ChangeOptions, Stage, live_walks, panic_next};
 /// on a tree of 110,000 folders, far larger than this fixture.
 const ENDS_WITHIN: Duration = Duration::from_millis(250);
 
-fn ended_within(bound: Duration) -> Option<Duration> {
+/// How long a thread may take before it is taken to run for good. Far over any
+/// pause of a busy machine, since it decides no timing.
+const STUCK: Duration = Duration::from_secs(20);
+
+/// How many walks of each kind are timed. A pause only ever adds time, so the
+/// fastest of each is compared. With five, one run in five failed on a machine
+/// with ten times more work than cores.
+const ROUNDS: usize = 40;
+
+/// How long until no walk thread runs.
+fn ended(whose: &str) -> Duration {
     let start = Instant::now();
     while live_walks() > 0 {
-        if start.elapsed() > bound {
-            return None;
-        }
+        assert!(start.elapsed() < STUCK, "{whose} thread is still running");
         // Not `sleep`: on Windows its shortest wait is about 15 ms.
         std::thread::yield_now();
     }
-    Some(start.elapsed())
+    start.elapsed()
 }
 
 #[test]
@@ -63,35 +71,36 @@ fn walk_thread() {
     };
     assert_eq!(live_walks(), 0, "a walk thread runs with no walk asked for");
 
-    let started = Instant::now();
-    let whole = worktree.changes_with(streamed()).expect("walk").count();
-    let whole_took = started.elapsed();
-    step("whole walk done");
-    assert_eq!(whole, 200, "the fixture lists other than its new files");
+    let (mut whole, mut finished, mut abandoned) = (Duration::MAX, Duration::MAX, Duration::MAX);
+    for _ in 0..ROUNDS {
+        let started = Instant::now();
+        let listed = worktree.changes_with(streamed()).expect("walk").count();
+        whole = whole.min(started.elapsed());
+        assert_eq!(listed, 200, "the fixture lists other than its new files");
+        finished = finished.min(ended("a finished walk's"));
+
+        // Dropped at once, while the walk still loads the index.
+        let walk = worktree.changes_with(streamed()).expect("walk");
+        assert_eq!(live_walks(), 1, "the walk did not start on its own thread");
+        drop(walk);
+        abandoned = abandoned.min(ended("an abandoned walk's"));
+    }
+    eprintln!("fastest: whole {whole:?}, finished {finished:?}, abandoned {abandoned:?}");
+    for (whose, took) in [("a finished", finished), ("an abandoned", abandoned)] {
+        assert!(
+            took < ENDS_WITHIN,
+            "{whose} walk's thread outlived {ENDS_WITHIN:?}: {took:?}"
+        );
+    }
     assert!(
-        ended_within(ENDS_WITHIN).is_some(),
-        "a finished walk's thread is still running"
+        abandoned < whole / 2,
+        "an abandoned walk ran on: it ended after {abandoned:?}, and a whole walk takes {whole:?}"
     );
 
-    step("first thread ended");
-    // Dropped at once, while the walk still loads the index.
-    let walk = worktree.changes_with(streamed()).expect("walk");
-    assert_eq!(live_walks(), 1, "the walk did not start on its own thread");
-    drop(walk);
-    let ended = ended_within(ENDS_WITHIN)
-        .unwrap_or_else(|| panic!("an abandoned walk's thread outlived {ENDS_WITHIN:?}"));
-    assert!(
-        ended < whole_took / 2,
-        "an abandoned walk ran on: it ended after {ended:?}, and a whole walk takes {whole_took:?}"
-    );
-
-    step("abandoned walk ended");
+    step("timed walks ended");
     let listed = worktree.changes().expect("walk").count();
     assert_eq!(listed, 200, "the fixture lists other than its new files");
-    assert!(
-        ended_within(ENDS_WITHIN).is_some(),
-        "a finished walk's thread is still running"
-    );
+    ended("a drained walk's");
 
     // As the app's base hook, which ends the process on any panic outside a
     // picture's catch.
@@ -117,8 +126,5 @@ fn walk_thread() {
         walked.is_err(),
         "a panicked walk reads as finished on the caller's thread"
     );
-    assert!(
-        ended_within(ENDS_WITHIN).is_some(),
-        "a panicked walk's thread is counted as running"
-    );
+    ended("a panicked walk's");
 }
