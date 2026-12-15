@@ -58,10 +58,9 @@ components:
   - id: hook-register-cwd
     displayName: Session moved when it changes directory
     description: Moves the session to the worktree it changed directory to
-    hookEvent: CwdChanged
-    hook:
-      source: .techpack/hooks/register.sh
-      destination: register.sh
+    # Not `hookEvent:`, which refuses the whole pack over an event mcs does not
+    # know. It merges a settings file's events as they are.
+    settingsFile: .techpack/settings.json
 
   - id: hook-pending
     displayName: Pending notes reported before a prompt

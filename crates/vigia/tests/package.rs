@@ -3483,6 +3483,17 @@ fn pack_hooks_documented() {
             installed.push((event.take().expect("an event"), command.to_owned()));
         }
     }
+    // The one event mcs does not know goes in through a settings file, which
+    // runs the script mcs installed.
+    let settings: serde_json::Value =
+        serde_json::from_str(&repo_file(".techpack/settings.json")).expect("JSON");
+    for (event, groups) in settings["hooks"].as_object().expect("hooks by event") {
+        assert_eq!(
+            groups[0]["hooks"][0]["command"],
+            "bash ~/.claude/hooks/vigia/register.sh || exit 0"
+        );
+        installed.push((event.clone(), "vigia mcp register".to_owned()));
+    }
     told.sort();
     installed.sort();
     assert_eq!(installed, told, "the pack and docs/NOTES.md disagree");

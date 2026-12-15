@@ -192,3 +192,58 @@ fn process_move_reaches_both() {
     drop(pending_with(&hook("UserPromptSubmit", &linked), env));
     assert_eq!((reached(main.root()), reached(&linked)), (1, 0), "kept");
 }
+
+/// A session that stops answering stays where it was last placed.
+#[test]
+fn silent_session_stays() {
+    let main = Scratch::new("process-silent");
+    main.write("a.txt", "one\n");
+    main.commit_all("initial");
+    let beside = TempDir::new("process-silent-beside");
+    let linked = beside.path().join("linked");
+    let path = linked.to_str().expect("UTF-8");
+    main.git(&["worktree", "add", "-q", "-b", "linked", path, "HEAD"]);
+    let state = TempDir::new("process-silent-state");
+    let root = state.path().join("vigia");
+    let mut holder = Holder::start("silent", main.root());
+    let socket = holder.socket();
+    let env = |key: &str| match key {
+        "XDG_STATE_HOME" => Some(state.path().to_str()?.to_owned()),
+        PROJECT_VAR => Some(main.root().to_str()?.to_owned()),
+        SOCKET_VAR => Some(socket.clone()),
+        TOKEN_VAR => Some("token".to_owned()),
+        _ => None,
+    };
+    let hook = json!({"session_id": "s1", "hook_event_name": "SessionStart", "cwd": main.root()});
+    let _ = register_with(&hook.to_string(), env);
+    let at = || {
+        Registry::place_now(&root, "s1", &directories())
+            .expect("a place")
+            .workdir
+    };
+    holder.go(&linked);
+    assert_eq!(at(), real(&linked));
+    holder.child.kill().expect("kill");
+    holder.child.wait().expect("wait");
+    assert_eq!(at(), real(main.root()), "a dead session has no new place");
+}
+
+/// A listener that accepts nothing fills its queue: reading it then gives up
+/// at once.
+#[test]
+fn full_queue_refused() {
+    let dir = PathBuf::from(format!("/tmp/vigia-{}-full", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).expect("socket folder");
+    let path = dir.join("s");
+    let _listener = std::os::unix::net::UnixListener::bind(&path).expect("bind");
+    let socket = path.to_str().expect("UTF-8").to_owned();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let refused = (0..20_000).any(|_| directory_of(&socket).is_none());
+        let _ = tx.send(refused);
+    });
+    let refused = rx.recv_timeout(std::time::Duration::from_secs(20));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(refused, Ok(true), "a full queue was waited on");
+}

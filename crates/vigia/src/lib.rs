@@ -39,7 +39,8 @@ pub mod positions;
 /// socket. Public because the wire is the whole subject and no drawn cell shows
 /// it, so the suite drives it as the pane does.
 pub mod post;
-/// Public for [`post`]'s reason: what it reads is another process.
+/// Public because the suite drives it against a real second process, which no
+/// drawn cell shows.
 pub mod process;
 mod quote;
 mod render;

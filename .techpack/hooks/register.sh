@@ -4,7 +4,8 @@
 #
 # Registered on SessionStart, SessionEnd and CwdChanged: the payload on stdin
 # carries the event name, and `vigia mcp register` branches on it to record the
-# socket, to clear it, or to move the session to the worktree it is in now. Neither stream is redirected, so that payload reaches it.
+# socket, to clear it, or to move the session to the worktree it is in now.
+# Neither stream is redirected, so that payload reaches it.
 set -uo pipefail
 trap 'exit 0' ERR
 
