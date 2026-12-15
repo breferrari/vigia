@@ -10,7 +10,7 @@ use ratatui::crossterm::event::{
 };
 
 use crate::input::NotesCells;
-use crate::outbox::{Agent, Entry, Outbox, Post, To};
+use crate::outbox::{Agent, Entry, Outbox, Post, To, is_answered};
 
 /// How long after a click opened the agent list a second click on the same word
 /// is the rest of a double click.
@@ -206,11 +206,14 @@ fn line_at(at: usize, notes: usize) -> Line {
 }
 
 /// Whether a send of this note alone would change anything: it waits, or
-/// another agent than the one chosen has it.
+/// another agent than the one chosen has it. A send drops an answer, so one that
+/// has an answer goes only to an agent chosen by name.
 #[must_use]
 pub fn can_go(entry: &Entry, outbox: &Outbox) -> bool {
+    let keeps = *outbox.to() == To::Auto && is_answered(&entry.note);
     match &entry.post {
         Post::Held => true,
+        _ if keeps => false,
         Post::With { agent, .. } => outbox
             .target()
             .is_some_and(|target| target.id != agent.session),

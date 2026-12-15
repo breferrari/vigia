@@ -1305,3 +1305,38 @@ fn torn_held_beside_sent() {
     assert!(listing.notes.is_empty(), "listed, though no answer lands");
     assert_eq!(listing.skipped.len(), 1);
 }
+
+#[test]
+fn late_answer_kept() {
+    // The agent answered after the pane last read the note.
+    let scratch = Scratch::new("late-answer");
+    let root = TempDir::new("late-answer-state");
+    let store = Store::open(root.path(), scratch.root()).expect("store");
+    let agent = |id: &str| vigia_core::Holder {
+        session: id.to_owned(),
+        name: id.to_owned(),
+    };
+    for id in ["answered", "open"] {
+        store.hold(&note(id, 1, "a", "look")).expect("hold");
+        store.send(id, Some(&agent("one"))).expect("send");
+    }
+    store.hold(&note("held", 1, "a", "look")).expect("hold");
+    let answer = |note: &mut Note| note.reply = Some("done".to_owned());
+    store.change_as("answered", "one", answer).expect("answer");
+
+    let ids = ["answered", "open", "held"].map(str::to_owned);
+    let may = |note: &Note, with: Option<&vigia_core::Holder>| {
+        assert_eq!(with.map(|it| it.session.as_str()), Some("one"));
+        note.reply.is_none()
+    };
+    let sent: Vec<String> = store
+        .send_all(&ids, Some(&agent("two")), may)
+        .into_iter()
+        .filter_map(|done| Some(done.expect("send")?.id))
+        .collect();
+    assert_eq!(sent, ["open", "held"]);
+    let kept = store.get("answered").expect("get").expect("a note");
+    assert_eq!(kept.reply.as_deref(), Some("done"));
+    let with = store.holder("answered").expect("holder");
+    assert_eq!(with.expect("an agent").session, "one");
+}

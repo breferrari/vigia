@@ -1954,9 +1954,19 @@ impl Shell {
             .chain(worktrees::agents_away(others.away()))
             .collect();
         self.app.outbox_mut().set_agents(agents);
+        let registered = others.registered();
         self.app.set_box_sessions(sessions);
+        // Its agent was there when the sessions were read: one that a `/clear` has
+        // replaced since is not among them under its new id.
+        let there = registered
+            .as_ref()
+            .map(|it| self.app.outbox().with_any(it))
+            .unwrap_or_default();
         // A `/clear` changes whose a note is and writes nothing in the store.
         self.reload_notes(now);
+        if let Some(registered) = registered {
+            self.app.outbox_mut().set_registered(&registered, &there);
+        }
     }
 
     /// Start, feed and read the commit counter while the history list is open,
@@ -2771,7 +2781,7 @@ impl Shell {
                 }
                 self.app.close_notes_list();
             }
-            Wish::SendOne(id) => self.send_notes(&[id], tx, now),
+            Wish::SendOne(id) => self.send_notes(&[id], true, tx, now),
             Wish::Remove(id) => self.withdraw_note(&id, now),
             Wish::Clear => {
                 let notes = self.app.outbox().entries().len();
@@ -3102,7 +3112,7 @@ impl Shell {
             outbox::Press::Nothing => self.say(NOTHING_DUE.to_owned(), Voice::Said, now),
             outbox::Press::Now => {
                 let due = self.app.outbox().due().ids;
-                self.send_notes(&due, tx, now);
+                self.send_notes(&due, false, tx, now);
             }
             outbox::Press::Waits => self.sessions_read.again(),
         }
@@ -3119,17 +3129,19 @@ impl Shell {
             self.say(NOTHING_DUE.to_owned(), Voice::Said, now);
         } else {
             let tx = self.wakes.clone();
-            self.send_notes(&due, &tx, now);
+            self.send_notes(&due, false, &tx, now);
         }
         self.app.outbox_mut().sent_waiting();
     }
 
     /// Send `ids` to the agent the list has chosen, in their order, as one
-    /// message, and put the choice back on auto.
-    fn send_notes(&mut self, ids: &[String], tx: &Sender<Wake>, now: Instant) {
+    /// message, and put the choice back on auto. `picked` is the reader choosing the
+    /// one note, which takes it from any agent. Only naming the agent drops an answer.
+    fn send_notes(&mut self, ids: &[String], picked: bool, tx: &Sender<Wake>, now: Instant) {
         let Some(store) = self.store.clone() else {
             return;
         };
+        let named = *self.app.outbox().to() != outbox::To::Auto;
         let holder = match self.app.outbox_mut().take_recipient() {
             Ok(holder) => holder,
             Err(why) => {
@@ -3138,7 +3150,18 @@ impl Shell {
             }
         };
         let mut sent = Vec::new();
-        for done in store.send_all(ids, holder.as_ref()) {
+        let outbox = self.app.outbox();
+        let may = |note: &Note, with: Option<&vigia_core::Holder>| {
+            let with = with.map(|it| it.session.as_str());
+            let moves = with != holder.as_ref().map(|it| it.session.as_str());
+            named || (picked && moves && !outbox::is_answered(note)) || outbox.is_left(note, with)
+        };
+        let done = store.send_all(ids, holder.as_ref(), may);
+        // Answered or sent on since the list was read.
+        if done.iter().all(|done| matches!(done, Ok(None))) {
+            self.say(NOTHING_DUE.to_owned(), Voice::Said, now);
+        }
+        for done in done {
             match done {
                 Ok(note) => sent.extend(note),
                 Err(e) => self.say(format!("could not send a note: {e}"), Voice::Alert, now),

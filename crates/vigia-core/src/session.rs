@@ -82,6 +82,9 @@ const TURN_FILE: &str = "turn.lock";
 const STEADY_TRIES: u32 = 5;
 const STEADY_WAIT: Duration = Duration::from_millis(2);
 
+/// How long the two hooks of a `/clear` may take between them.
+const CLEARING: Duration = Duration::from_secs(60);
+
 /// What a [`Lineage`] file about a socket ends in.
 const CLEARED_EXT: &str = "cleared";
 
@@ -413,6 +416,107 @@ impl Registry {
         }
     }
 
+    /// The sessions that have not ended, anywhere on the machine: one leaves at its
+    /// end, or when a sweep finds its socket gone. One that cannot be read has not
+    /// ended, nor has one a `/clear` is replacing.
+    ///
+    /// # Errors
+    ///
+    /// The sessions cannot be listed, so none can be taken for ended.
+    pub fn present(root: &Path) -> Result<HashSet<String>> {
+        // The sessions on both sides of the marks: a `/clear` writes its mark before
+        // it removes one session and drops it after it registers the next.
+        let mut present = Self::registered(root)?;
+        present.extend(Lineage::open(root).awaited(CLEARING)?);
+        present.extend(Self::registered(root)?);
+        Ok(present)
+    }
+
+    fn registered(root: &Path) -> Result<HashSet<String>> {
+        let mut found: HashSet<String> = Whereabouts::open(root).listed()?.into_iter().collect();
+        found.retain(|session| Self::is_present(root, session));
+        found.extend(Self::unplaced(root)?);
+        Ok(found)
+    }
+
+    /// The sessions registered with no place, as where it could not be written.
+    fn unplaced(root: &Path) -> Result<Vec<String>> {
+        let dir = root.join(SESSIONS_DIR);
+        let places = Whereabouts::open(root);
+        let mut found = Vec::new();
+        for folder in names_in(&dir)?.into_iter().filter(|name| is_key(name)) {
+            found.extend(names_in(&dir.join(folder))?.into_iter().filter_map(|name| {
+                let session = name.strip_suffix(SESSION_EXT)?.strip_suffix('.')?;
+                let placed = places.file(session)?.try_exists().unwrap_or(false);
+                (!placed).then(|| session.to_owned())
+            }));
+        }
+        Ok(found)
+    }
+
+    /// Whether no agent but `session` is here, for a caller holding a
+    /// [`Lineage::turn`]. False while that cannot be told: another's files cannot be
+    /// read, or a `/clear` anywhere is between its hooks.
+    #[must_use]
+    pub fn is_alone(&self, session: &str) -> bool {
+        self.others(session).is_ok_and(|others| !others)
+    }
+
+    /// Whether another agent than `session` is here, or may be.
+    fn others(&self, session: &str) -> Result<bool> {
+        let lineage = Lineage::open(&self.root);
+        let cleared = lineage.awaited(CLEARING)?;
+        let files = names_in(&self.dir)?;
+        let mut files = files
+            .iter()
+            .filter_map(|name| name.strip_suffix(SESSION_EXT)?.strip_suffix('.'));
+        let placed = self.whereabouts.listed()?;
+        Ok(self.list()?.iter().any(|it| it.session != session)
+            || cleared.iter().any(|it| lineage.now(it) != session)
+            || files.any(|it| it != session && self.get(it).is_none())
+            || placed.iter().any(|it| {
+                it != session
+                    && self.whereabouts.get(it).is_none()
+                    && Self::is_present(&self.root, it)
+            }))
+    }
+
+    /// Forget `session` in every worktree: a move that was cut short leaves it
+    /// registered in the one it left.
+    ///
+    /// # Errors
+    ///
+    /// The folders cannot be listed, or a file exists and cannot be removed.
+    pub fn remove_everywhere(root: &Path, session: &str) -> Result<()> {
+        let dir = root.join(SESSIONS_DIR);
+        for folder in names_in(&dir)?.into_iter().filter(|name| is_key(name)) {
+            for ext in [SESSION_EXT, TITLE_EXT, PROMPT_EXT] {
+                remove_if_present(&dir.join(&folder).join(format!("{session}.{ext}")))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `session` has a place and is registered there, or may be.
+    pub(crate) fn is_present(root: &Path, session: &str) -> bool {
+        let places = Whereabouts::open(root);
+        let there = |file: &Path| file.try_exists().unwrap_or(true);
+        for _ in 0..3 {
+            let Some(place) = places.get(session) else {
+                return places.file(session).is_some_and(|file| there(&file));
+            };
+            let file = Self::of_place(root, &place).path_of(session, SESSION_EXT);
+            if file.is_ok_and(|file| there(&file)) {
+                return true;
+            }
+            // Else it moved between the two reads.
+            if places.get(session).as_ref() == Some(&place) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Every placed session and where it is now, each asked once.
     pub(crate) fn placed_now(root: &Path, directories: &Directories) -> Vec<(Place, Registration)> {
         let whereabouts = Whereabouts::open(root);
@@ -615,12 +719,14 @@ impl Whereabouts {
 
     /// Every session with a place, in no order.
     fn sessions(&self) -> Vec<String> {
-        fs::read_dir(&self.dir)
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-            .filter(|name| is_id(name))
-            .collect()
+        self.listed().unwrap_or_default()
+    }
+
+    /// [`Whereabouts::sessions`], or why they cannot be read.
+    fn listed(&self) -> Result<Vec<String>> {
+        let mut found = names_in(&self.dir)?;
+        found.retain(|name| is_id(name));
+        Ok(found)
     }
 
     /// The directory `session`'s process was in when it was placed, where it
@@ -1104,6 +1210,32 @@ impl Lineage {
         }
     }
 
+    /// The sessions a `/clear` ended within `recent` and what each goes on as, until
+    /// that one is registered.
+    fn awaited(&self, recent: Duration) -> Result<HashSet<String>> {
+        let mut found = HashSet::new();
+        for name in names_in(&self.dir)? {
+            let file = self.dir.join(name);
+            let marks = file.extension().is_some_and(|ext| ext == CLEARED_EXT);
+            if !marks || is_aged(&file, recent) {
+                continue;
+            }
+            if let Some(old) = self.read(&file) {
+                found.extend([self.now(&old), old]);
+            } else if file.try_exists().unwrap_or(true) {
+                let why = io::Error::from(io::ErrorKind::InvalidData);
+                return Err(Error::session(&file, why));
+            }
+        }
+        Ok(found)
+    }
+
+    /// Whether `session` went on as no other. False where that cannot be read.
+    pub(crate) fn is_last(&self, session: &str) -> bool {
+        let there = |file: PathBuf| file.try_exists().unwrap_or(true);
+        is_id(session) && !there(self.dir.join(session))
+    }
+
     /// The session a `/clear` ended on `socket`, until the next one there is
     /// known.
     #[must_use]
@@ -1197,6 +1329,21 @@ fn ends_at(links: &HashMap<String, String>, session: &str) -> Vec<String> {
 fn is_aged(file: &Path, aged: Duration) -> bool {
     let written = fs::metadata(file).and_then(|meta| meta.modified());
     written.is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= aged))
+}
+
+/// What `dir` holds, by name. One that is not there holds nothing.
+fn names_in(dir: &Path) -> Result<Vec<String>> {
+    let failed = |source| Error::session(dir, source);
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(failed(source)),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        found.extend(entry.map_err(failed)?.file_name().into_string());
+    }
+    Ok(found)
 }
 
 /// Whether `name` is a worktree key: forty hex digits.

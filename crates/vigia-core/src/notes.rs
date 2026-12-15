@@ -744,10 +744,76 @@ impl Store {
     }
 
     /// [`Store::send`] for each of `ids` in one turn, with what each came to, so
-    /// no agent lists half of them.
-    pub fn send_all(&self, ids: &[String], holder: Option<&Holder>) -> Vec<Result<Option<Note>>> {
+    /// no agent lists half of them. One sent before goes only where `may` says so
+    /// of the note and its agent as they are now.
+    pub fn send_all(
+        &self,
+        ids: &[String],
+        holder: Option<&Holder>,
+        may: impl Fn(&Note, Option<&Holder>) -> bool,
+    ) -> Vec<Result<Option<Note>>> {
         let _turn = self.turn(true);
-        ids.iter().map(|id| self.send_in_turn(id, holder)).collect()
+        let send = |id: &String| {
+            if self.held(id)?.is_none()
+                && let Some(note) = self.get(id)?
+                // One whose agent cannot be read is repaired by a send.
+                && !may(&note, self.holder(id).ok().flatten().as_ref())
+            {
+                return Ok(None);
+            }
+            self.send_in_turn(id, holder)
+        };
+        ids.iter().map(send).collect()
+    }
+
+    /// Give `to` the notes no agent has read and whose agent is not in `present`.
+    /// Nothing without a turn: the reader may be sending one of them elsewhere.
+    ///
+    /// # Errors
+    ///
+    /// The notes cannot be read, or an agent cannot be written.
+    pub fn take_ended(&self, to: &Holder, present: &HashSet<String>) -> Result<()> {
+        let Some(_turn) = self.turn(true) else {
+            return Ok(());
+        };
+        for id in self.left_by_ended(&self.list_in_turn()?, present) {
+            self.sent_from(to)?;
+            self.take_left(&id, to, present)?;
+        }
+        self.ring(Ok(Some(to.clone())));
+        Ok(())
+    }
+
+    /// Give `to` the note `id`, or say `false` when it is no longer one of
+    /// [`Store::left_by_ended`]: a pane that could not wait for its turn sends
+    /// without one.
+    fn take_left(&self, id: &str, to: &Holder, present: &HashSet<String>) -> Result<bool> {
+        let path = self.path_of(id)?.with_extension(HOLDER_EXT);
+        let left = || {
+            let now = self.list_in_turn();
+            now.is_ok_and(|now| {
+                let left = self.left_by_ended(&now, present);
+                left.iter().any(|it| it == id)
+            })
+        };
+        self.replace(id, &path, &encode_holder(to), left)
+    }
+
+    /// The notes of `listing` that [`Store::take_ended`] would take.
+    #[must_use]
+    pub fn left_by_ended(&self, listing: &Listing, present: &HashSet<String>) -> Vec<String> {
+        let Some(lineage) = self.dir.parent().map(Lineage::open) else {
+            return Vec::new();
+        };
+        let left = |note: &&Note| {
+            let holder = listing.holders.get(&note.id);
+            note.status == Status::Open
+                && holder.is_some_and(|it| {
+                    !present.contains(&it.session) && lineage.is_last(&it.session)
+                })
+        };
+        let left = listing.notes.iter().filter(left);
+        left.map(|note| note.id.clone()).collect()
     }
 
     fn send_in_turn(&self, id: &str, holder: Option<&Holder>) -> Result<Option<Note>> {
@@ -1436,6 +1502,27 @@ mod tests {
     }
 
     #[test]
+    fn late_send_kept() {
+        // The reader sends the note elsewhere after a hook listed it as left.
+        let (_base, store) = store("notes-late-send", Duration::from_secs(60));
+        for id in ["n1", "n2"] {
+            store.hold(&note(id)).expect("hold");
+            store.send(id, Some(&agent("gone"))).expect("send");
+        }
+        let present = HashSet::from(["next".to_owned(), "picked".to_owned()]);
+        let listed = store.left_by_ended(&store.list().expect("list"), &present);
+        assert_eq!(listed.len(), 2);
+        store.send("n1", Some(&agent("picked"))).expect("send");
+
+        let next = agent("next");
+        assert!(!store.take_left("n1", &next, &present).expect("take"));
+        assert!(store.take_left("n2", &next, &present).expect("take"));
+        let holders = store.list().expect("list").holders;
+        assert_eq!(holders["n1"].session, "picked", "the choice was undone");
+        assert_eq!(holders["n2"].session, "next");
+    }
+
+    #[test]
     fn panes_take_turns() {
         // A wait no slow machine runs out, so every listing has its turn.
         let (base, store) = store("notes-turns", Duration::from_secs(60));
@@ -1481,7 +1568,7 @@ mod tests {
         other.lock().expect("lock");
 
         let started = Instant::now();
-        let sent = store.send_all(&ids, Some(&agent("one")));
+        let sent = store.send_all(&ids, Some(&agent("one")), |_, _| true);
         assert!(sent.iter().all(|it| matches!(it, Ok(Some(_)))), "{sent:?}");
         for _ in 0..3 {
             assert_eq!(store.clone().list().expect("list").notes.len(), ids.len());

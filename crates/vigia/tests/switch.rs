@@ -961,3 +961,168 @@ fn clear_renames_agent() {
     drop((next, auto, woken));
     quit(&mut child, &mut keys);
 }
+
+#[test]
+fn cleared_then_ended_moves() {
+    // With the list closed, the agent was cleared and then ended. The first `S`
+    // gives its note to the one there.
+    let scratch = fixture("clear-ended");
+    let home = TempDir::new("clear-ended-home");
+    let state = home.path().join("state/vigia");
+    let store = Store::open(&state, scratch.root()).expect("store");
+    held(&store, "n1", "alpha_note_body");
+    let old = vigia_core::Holder {
+        session: "co".to_owned(),
+        name: "agent-9".to_owned(),
+    };
+    let first = Agent::new(&state, scratch.root(), "co");
+    store.send("n1", Some(&old)).expect("send");
+    let there = Agent::new(&state, scratch.root(), "ce");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    shown_after(&seen, 0, "alpha_note_body");
+    let lineage = vigia_core::Lineage::open(&state);
+    lineage.put("co", "cn").expect("link");
+    let registry = Registry::open(&state, scratch.root()).expect("registry");
+    registry.remove("co").expect("end");
+    vigia_core::Whereabouts::open(&state)
+        .clear("co")
+        .expect("end");
+    keys.write_all(b"S").expect("send");
+    wait_for("the note never moved", || there.messages().len() == 1);
+    drop(first);
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn ended_agent_note_moves() {
+    // The agent a note was sent to is gone, and `S` gives it to the one there.
+    let scratch = fixture("send-ended");
+    let home = TempDir::new("send-ended-home");
+    let state = home.path().join("state/vigia");
+    let store = Store::open(&state, scratch.root()).expect("store");
+    held(&store, "n1", "alpha_note_body");
+    let gone = vigia_core::Holder {
+        session: "sg".to_owned(),
+        name: "agent-9".to_owned(),
+    };
+    store.send("n1", Some(&gone)).expect("send");
+    let agent = Agent::new(&state, scratch.root(), "se");
+    // With an agent that is there, in another worktree.
+    let there = Agent::new(&state, &scratch.root().join("b"), "sl");
+    held(&store, "n2", "gamma_note_body");
+    let live = vigia_core::Holder {
+        session: "sl".to_owned(),
+        name: "agent-8".to_owned(),
+    };
+    store.send("n2", Some(&live)).expect("send");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    shown_after(&seen, 0, "alpha_note_body");
+    let from = written(&seen);
+    keys.write_all(b"N").expect("list");
+    shown_after(&seen, from, "agent-9 ended");
+    keys.write_all(b"\x1b").expect("close");
+    std::thread::sleep(Duration::from_millis(300));
+    keys.write_all(b"S").expect("send");
+    wait_for("the note never moved", || agent.messages().len() == 1);
+    let holder = store.holder("n1").expect("holder").expect("no agent");
+    assert_eq!(holder.session, "se");
+    let holder = store.holder("n2").expect("holder").expect("no agent");
+    assert_eq!(holder.session, "sl", "taken from an agent that is there");
+
+    // `s` on its row is a choice for that note, and leaves one it answered.
+    held(&store, "n3", "delta_note_body");
+    store.send("n3", Some(&live)).expect("send");
+    let answer = |note: &mut vigia_core::Note| {
+        note.status = vigia_core::Status::Seen;
+        note.reply = Some("done".to_owned());
+    };
+    store.change_as("n3", "sl", answer).expect("answer");
+    let from = written(&seen);
+    keys.write_all(b"N").expect("list");
+    shown_after(&seen, from, "agent-8");
+    // From the first line, past every note.
+    keys.write_all(&b"\x1b[A".repeat(8)).expect("up");
+    for _ in 0..4 {
+        keys.write_all(b"\x1b[Bs").expect("send one");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    wait_for("the chosen note never moved", || {
+        agent.messages().len() == 2
+    });
+    let with = |id: &str| store.holder(id).expect("holder").expect("agent").session;
+    assert_eq!(with("n2"), "se");
+    assert_eq!(with("n3"), "sl", "an answer was dropped");
+    drop(there);
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn next_agent_sees_note() {
+    // Claude Code is restarted before it read the note written in the box. The
+    // new session is alone in the worktree, so its next prompt brings the note.
+    let scratch = fixture("box-next");
+    let home = TempDir::new("box-next-home");
+    let state = home.path().join("state");
+    let store = Store::open(&state.join("vigia"), scratch.root()).expect("store");
+    let env = |session: &'static str| {
+        let state = state.to_string_lossy().into_owned();
+        let project = scratch.root().to_string_lossy().into_owned();
+        let socket = format!("/tmp/vigia-{}-{session}.sock", std::process::id());
+        move |key: &str| match key {
+            vigia::mcp::SESSION_VAR => Some(session.to_owned()),
+            vigia::mcp::SOCKET_VAR => Some(socket.clone()),
+            vigia::mcp::TOKEN_VAR => Some("t".to_owned()),
+            vigia::mcp::PROJECT_VAR => Some(project.clone()),
+            "XDG_STATE_HOME" => Some(state.clone()),
+            _ => None,
+        }
+    };
+    let hook = |event: &str, session: &'static str| {
+        let cwd = scratch.root().to_string_lossy();
+        let payload = serde_json::json!({
+            "session_id": session, "hook_event_name": event, "cwd": cwd, "reason": "other",
+        });
+        let _ = vigia::mcp::register_with(&payload.to_string(), env(session));
+    };
+    let first = Agent::new(&state.join("vigia"), scratch.root(), "la");
+    hook("SessionStart", "la");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    let row = on_screen(&seen, "alpha_edit");
+    let click = format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m");
+    keys.write_all(click.as_bytes()).expect("click");
+    on_screen(&seen, "Enter sends");
+    // The read of the agents, which the box does not show with only one.
+    std::thread::sleep(Duration::from_millis(1500));
+    keys.write_all(b"alpha_note_body\r").expect("write");
+    wait_for("the note was not sent", || first.messages().len() == 1);
+    let with = || {
+        let listing = store.list().expect("list");
+        listing.holders[&listing.notes[0].id].session.clone()
+    };
+    assert_eq!(with(), "la");
+
+    let notes = |session| {
+        vigia::mcp::Server::open(Some(scratch.root()), env(session))
+            .handle(
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"notes","arguments":{}}}"#,
+            )
+            .expect("an answer")
+    };
+    let _second = Agent::new(&state.join("vigia"), scratch.root(), "lb");
+    hook("SessionStart", "lb");
+    assert!(
+        !notes("lb").contains("alpha_note_body"),
+        "taken while its agent is there"
+    );
+    hook("SessionEnd", "la");
+    let cwd = scratch.root().to_string_lossy();
+    let prompt = serde_json::json!({
+        "session_id": "lb", "hook_event_name": "UserPromptSubmit", "cwd": cwd, "prompt": "go on",
+    });
+    let line = vigia::mcp::pending_with(&prompt.to_string(), env("lb")).expect("a line");
+    assert!(line.contains("1 open note"), "{line}");
+    let said = notes("lb");
+    assert!(said.contains("alpha_note_body"), "not its own: {said}");
+    assert_eq!(with(), "lb");
+    quit(&mut child, &mut keys);
+}

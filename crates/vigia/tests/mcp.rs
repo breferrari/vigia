@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use vigia::mcp::{
@@ -4350,4 +4350,290 @@ fn clear_then_exit() {
         "on another socket"
     );
     assert_eq!(with(&store, "n1"), "s3");
+}
+
+/// An agent in the main checkout, beside one that has ended since and left it the
+/// note `n1`, and the store.
+fn left_rig(name: &str) -> (Moves, Store, Server) {
+    let moves = Moves::new(name);
+    let store = Store::open(&state_of(moves.root.path()), moves.main.root()).expect("store");
+    moves.hook("SessionStart", "s1", "old.sock", json!({}));
+    moves.register("SessionStart", "s2", moves.main.root());
+    give(&store, "n1", "s1");
+    moves.quit("s1", "old.sock");
+    let server = moves.server(Some("s2"));
+    (moves, store, server)
+}
+
+impl Moves {
+    fn quit(&self, session: &str, socket: &str) {
+        let exit = json!({"reason": "prompt_input_exit"});
+        self.hook("SessionEnd", session, socket, exit);
+    }
+
+    /// Prompts `s2` in the main checkout.
+    fn asks(&self) -> Option<String> {
+        self.prompt("s2", self.main.root())
+    }
+
+    fn mark(&self) -> PathBuf {
+        let files = fs::read_dir(state_of(self.root.path()).join("sessions/lineage"));
+        let mut files = files
+            .expect("lineage")
+            .map(|entry| entry.expect("entry").path());
+        files
+            .find(|file| file.extension().is_some_and(|ext| ext == "cleared"))
+            .expect("a mark")
+    }
+}
+
+#[test]
+fn prompt_takes_left_note() {
+    let (moves, store, mut server) = left_rig("left-prompt");
+    // Reading and answering take nothing.
+    assert_eq!(ids(&mut server), [""; 0]);
+    let args = json!({ "id": "n1", "note": "ok" });
+    let said = call(&mut server, "resolve", args.clone());
+    assert_eq!(said["structuredContent"]["found"], false, "{said}");
+    assert_eq!(with(&store, "n1"), "s1");
+
+    let line = moves.asks().expect("a line");
+    assert!(line.contains("1 open note"), "{line}");
+    assert_eq!(with(&store, "n1"), "s2");
+    assert_eq!(ids(&mut server), ["n1"]);
+
+    // Found from wherever it works next.
+    let _ = moves.prompt("s2", &moves.linked);
+    let found = document(&mut server, false)["elsewhere"]["worktrees"][0]["notes"][0].clone();
+    assert_eq!(found["id"], "n1");
+    let _ = moves.asks();
+
+    // Resumed, the first one finds it taken.
+    let resumed = json!({"source": "resume"});
+    moves.hook("SessionStart", "s1", "old.sock", resumed);
+    assert_eq!(with(&store, "n1"), "s2");
+    let said = call(&mut server, "resolve", args);
+    assert_eq!(said["structuredContent"]["found"], true, "{said}");
+}
+
+#[test]
+fn start_takes_left_note() {
+    let (moves, store, _server) = left_rig("left-start");
+    moves.quit("s2", "inbox.sock");
+    moves.hook("SessionStart", "s3", "third.sock", json!({}));
+    assert_eq!(with(&store, "n1"), "s3");
+}
+
+#[test]
+fn swept_agent_keeps_note() {
+    // Killed, or too busy to answer. The start that sweeps it takes nothing, and
+    // its own next prompt makes it an agent again.
+    let (moves, store, _server) = left_rig("left-swept");
+    // Windows calls only a pipe's name missing. Any other is refused as no pipe.
+    let busy = if cfg!(windows) {
+        r"\\.\pipe\LOCAL\vigia-left-swept"
+    } else {
+        "busy.sock"
+    };
+    moves.hook("SessionStart", "s5", busy, json!({}));
+    give(&store, "n5", "s5");
+    let root = state_of(moves.root.path());
+    let registry = Registry::open(&root, moves.main.root()).expect("registry");
+    let mut aged = registry.get("s5").expect("registered");
+    aged.written = SystemTime::now() - 2 * vigia::mcp::SWEEP_AFTER;
+    registry.put(&aged).expect("age");
+    moves.quit("s2", "inbox.sock");
+    moves.hook("SessionStart", "s3", "third.sock", json!({}));
+    assert!(registry.get("s5").is_none(), "not swept");
+    assert_eq!(with(&store, "n5"), "s5");
+
+    let cwd = moves.main.root().to_str().expect("a path");
+    moves.hook("UserPromptSubmit", "s5", busy, json!({ "cwd": cwd }));
+    moves.hook(
+        "UserPromptSubmit",
+        "s3",
+        "third.sock",
+        json!({ "cwd": cwd }),
+    );
+    assert_eq!(with(&store, "n5"), "s5", "it runs");
+
+    registry.remove("s5").expect("sweep");
+    moves.hook(
+        "UserPromptSubmit",
+        "s3",
+        "third.sock",
+        json!({ "cwd": cwd }),
+    );
+    assert_eq!(with(&store, "n5"), "s3", "it does not");
+}
+
+#[test]
+fn edited_left_note_taken() {
+    // The ended agent read it, and the reader wrote more since.
+    let (moves, store, _server) = left_rig("left-edited");
+    let status = |status| {
+        let _ = store
+            .change_as("n1", "s1", |note| note.status = status)
+            .expect("change");
+    };
+    status(Status::Seen);
+    assert!(moves.asks().is_none());
+    assert_eq!(with(&store, "n1"), "s1");
+    status(Status::Open);
+    let _ = moves.asks();
+    assert_eq!(with(&store, "n1"), "s2");
+}
+
+#[test]
+fn left_note_waits_for_reader() {
+    // Several agents here: the reader chooses.
+    let (moves, store, _server) = left_rig("left-two");
+    moves.hook("SessionStart", "s3", "third.sock", json!({}));
+    assert!(moves.asks().is_none());
+    assert_eq!(with(&store, "n1"), "s1");
+}
+
+#[test]
+fn live_note_not_taken() {
+    // Its agent works in another worktree, and its registration can be torn or
+    // have no place.
+    let (moves, store, _server) = left_rig("left-live");
+    moves.hook("SessionStart", "s4", "fourth.sock", json!({}));
+    let _ = moves.prompt("s4", &moves.linked);
+    let root = state_of(moves.root.path());
+    let registry = Registry::open(&root, &moves.linked).expect("registry");
+    let file = registry.dir().join("s4.session");
+    let whole = fs::read(&file).expect("read");
+    for (id, torn, unplaced) in [("a", false, false), ("b", true, false), ("c", false, true)] {
+        give(&store, id, "s4");
+        fs::write(&file, if torn { b"torn" } else { &whole[..] }).expect("write");
+        if unplaced {
+            fs::remove_file(root.join("sessions/where/s4")).expect("unplace");
+        }
+        let _ = moves.asks();
+        assert_eq!(with(&store, id), "s4", "{id}");
+    }
+    assert_eq!(with(&store, "n1"), "s2", "the one that did end");
+}
+
+#[test]
+fn unreadable_neighbour_counts() {
+    // Another agent here whose registration is torn: not alone, placed or not.
+    let (moves, store, _server) = left_rig("left-torn");
+    moves.hook("SessionStart", "s3", "third.sock", json!({}));
+    let root = state_of(moves.root.path());
+    let registry = Registry::open(&root, moves.main.root()).expect("registry");
+    fs::write(registry.dir().join("s3.session"), "torn").expect("tear");
+    let _ = moves.asks();
+    assert_eq!(with(&store, "n1"), "s1");
+    fs::remove_file(root.join("sessions/where/s3")).expect("unplace");
+    let _ = moves.asks();
+    assert_eq!(with(&store, "n1"), "s1");
+}
+
+#[test]
+fn resumed_agent_keeps_note() {
+    let (moves, store, _server) = left_rig("left-resumed");
+    let resumed = json!({"source": "resume"});
+    moves.hook("SessionStart", "s1", "old.sock", resumed);
+    let _ = moves.prompt("s2", &moves.linked);
+    let _ = moves.asks();
+    assert_eq!(with(&store, "n1"), "s1");
+}
+
+#[test]
+fn cleared_agent_not_ended() {
+    // Between the two hooks of a `/clear`, the agent is registered nowhere, and
+    // the next one may come up here, so nobody is alone.
+    let (moves, store, _server) = left_rig("left-clearing");
+    let clear = |event, session, fields| moves.hook(event, session, "clear.sock", fields);
+    clear("SessionStart", "s5", json!({}));
+    let _ = moves.prompt("s5", &moves.linked);
+    give(&store, "n5", "s5");
+    clear("SessionEnd", "s5", json!({"reason": "clear"}));
+    let present = Registry::present(&state_of(moves.root.path())).expect("read");
+    assert!(present.contains("s5"), "the pane would say it ended");
+    let _ = moves.asks();
+    assert_eq!(with(&store, "n5"), "s5");
+    assert_eq!(with(&store, "n1"), "s1");
+
+    // Nor while the mark of it cannot be read.
+    let mark = moves.mark();
+    let whole = fs::read(&mark).expect("read");
+    fs::write(&mark, "torn").expect("tear");
+    let _ = moves.asks();
+    assert_eq!(with(&store, "n5"), "s5");
+    fs::write(&mark, whole).expect("mend");
+
+    let linked = moves.linked.to_str().expect("a path");
+    let source = json!({"source": "clear", "cwd": linked});
+    clear("SessionStart", "s6", source);
+    let _ = moves.prompt("s6", &moves.linked);
+    let _ = moves.asks();
+    assert_eq!(with(&store, "n5"), "s6");
+    assert_eq!(with(&store, "n1"), "s2");
+}
+
+#[test]
+fn torn_lineage_keeps_note() {
+    // What its agent goes on as cannot be read.
+    let (moves, store, _server) = left_rig("left-link");
+    let link = state_of(moves.root.path()).join("sessions/lineage/s1");
+    fs::write(link, "torn").expect("tear");
+    let _ = moves.asks();
+    assert_eq!(with(&store, "n1"), "s1");
+}
+
+#[test]
+fn quick_exit_after_clear() {
+    let (moves, store, _server) = left_rig("left-quick");
+    let clear = |event, session, fields| moves.hook(event, session, "quick.sock", fields);
+    clear("SessionStart", "s5", json!({}));
+    clear("SessionEnd", "s5", json!({"reason": "clear"}));
+    clear("SessionStart", "s6", json!({"source": "clear"}));
+    give(&store, "n6", "s6");
+    moves.quit("s6", "quick.sock");
+    let _ = moves.asks();
+    assert_eq!(with(&store, "n6"), "s2");
+}
+
+#[test]
+fn cut_short_move_forgotten() {
+    // A move was killed before it removed the registration it left.
+    let (moves, store, _server) = left_rig("left-moved");
+    moves.hook("SessionStart", "s4", "fourth.sock", json!({}));
+    let root = state_of(moves.root.path());
+    let registry = Registry::open(&root, moves.main.root()).expect("registry");
+    let whole = fs::read(registry.dir().join("s4.session")).expect("read");
+    let _ = moves.prompt("s4", &moves.linked);
+    fs::write(registry.dir().join("s4.session"), whole).expect("leave");
+    give(&store, "n4", "s4");
+    moves.quit("s4", "fourth.sock");
+    assert!(!Registry::present(&root).expect("read").contains("s4"));
+    let _ = moves.asks();
+    assert_eq!(with(&store, "n4"), "s2");
+}
+
+#[test]
+fn busy_turns_take_nothing() {
+    // Another hook is at work, or the pane is sending the note elsewhere.
+    let (moves, store, _server) = left_rig("left-busy");
+    let lineage = Lineage::open(&state_of(moves.root.path()));
+    let turn = lineage.turn(true, Duration::from_secs(5)).expect("a turn");
+    let _ = moves.asks();
+    assert_eq!(with(&store, "n1"), "s1");
+    drop(turn);
+
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(store.dir().with_extension("lock"))
+        .expect("lock file");
+    lock.lock().expect("lock");
+    let _ = moves.asks();
+    lock.unlock().expect("unlock");
+    assert_eq!(with(&store, "n1"), "s1");
+    let _ = moves.asks();
+    assert_eq!(with(&store, "n1"), "s2");
 }

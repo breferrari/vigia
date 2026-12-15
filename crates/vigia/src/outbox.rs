@@ -3,6 +3,8 @@
 //!
 //! Nothing here reads or writes the store. The shell fills it and acts on it.
 
+use std::collections::HashSet;
+
 use vigia_core::{Holder, Listing, Note, Status};
 
 /// Columns of an agent's name on a note's frame, which a pane of forty holds.
@@ -72,6 +74,8 @@ pub struct Due {
 pub struct Outbox {
     entries: Vec<Entry>,
     agents: Vec<Agent>,
+    /// The sessions with a note here that had ended when the agents were read.
+    ended: HashSet<String>,
     to: To,
     open: bool,
     /// The agents were read since the pane entered the worktree.
@@ -98,22 +102,41 @@ impl Entry {
     /// [`To::Auto`] goes to, whose name is left out.
     #[must_use]
     pub fn word(&self, auto: Option<&Agent>) -> String {
-        let state = match (self.note.status, self.note.reply.is_some()) {
-            (Status::Resolved, _) => "resolved",
-            (_, true) => "answered",
-            (Status::Seen, false) => "seen",
-            (Status::Open, false) => "sent",
+        self.word_within(auto, usize::MAX)
+    }
+
+    /// [`Entry::word`] in `room` columns: the name gives way, never the state.
+    #[must_use]
+    pub fn word_within(&self, auto: Option<&Agent>, room: usize) -> String {
+        let named = |agent: &Holder, state: &str| {
+            let left = room.saturating_sub(crate::render::width_of(state));
+            let name = crate::render::clipped(&agent.name, NAME.min(left));
+            format!("{name}{state}")
+        };
+        let state = match self.note.status {
+            Status::Resolved => "resolved",
+            _ if is_answered(&self.note) => "answered",
+            Status::Seen => "seen",
+            Status::Open => "sent",
         };
         match &self.post {
             Post::Held => "to send".to_owned(),
+            Post::With { agent, ended: true } if state != "answered" => named(agent, " ended"),
             Post::With { agent, .. } if auto.is_none_or(|auto| auto.id != agent.session) => {
-                format!("{} · {state}", crate::render::clipped(&agent.name, NAME))
+                named(agent, &format!(" · {state}"))
             }
             Post::With { .. } => state.to_owned(),
             Post::Open if state == "sent" => "saved".to_owned(),
             Post::Open => state.to_owned(),
         }
     }
+}
+
+/// Whether `note` has an answer nobody wrote after. An edit keeps the old answer
+/// and asks again.
+#[must_use]
+pub fn is_answered(note: &Note) -> bool {
+    note.reply.is_some() && note.status != Status::Open
 }
 
 /// Which reads of the agents were handed over.
@@ -162,12 +185,12 @@ pub fn entries_of(listing: &Listing) -> Vec<Entry> {
     let sent = listing.notes.iter().map(|note| {
         let post = match listing.holders.get(&note.id) {
             Some(agent) => Post::With {
-                // Stub: no agent is seen to have ended.
+                // The outbox says, once the agents are read.
                 ended: false,
                 agent: agent.clone(),
             },
             // No agent is shown it, and sending it again repairs it.
-            None if listing.unplaced.contains(&note.id) => Post::Held,
+            None if listing.unplaced.contains(&note.id) && !is_answered(note) => Post::Held,
             None => Post::Open,
         };
         (note, post)
@@ -190,7 +213,25 @@ impl Outbox {
 
     /// Take the notes alone.
     pub fn set_entries(&mut self, mut entries: Vec<Entry>) {
+        // Read or answered since, so its agent is there after all.
+        for entry in &entries {
+            let moved = |before: &&Entry| {
+                before.note.id == entry.note.id
+                    && before.note.status == Status::Open
+                    && entry.note.status != Status::Open
+            };
+            if let Post::With { agent, .. } = &entry.post
+                && self.entries.iter().any(|before| moved(&before))
+            {
+                self.ended.remove(&agent.session);
+            }
+        }
         entries.retain(|entry| entry.note.status != Status::Resolved);
+        for entry in &mut entries {
+            if let Post::With { agent, ended } = &mut entry.post {
+                *ended |= self.ended.contains(&agent.session);
+            }
+        }
         entries.sort_by(|a, b| {
             let held = |entry: &Entry| entry.post == Post::Held;
             held(b).cmp(&held(a)).then_with(|| {
@@ -286,6 +327,38 @@ impl Outbox {
                 agent.name.clone_from(&now.name);
             }
         }
+    }
+
+    /// The notes with one of `sessions`.
+    #[must_use]
+    pub fn with_any(&self, sessions: &HashSet<String>) -> HashSet<String> {
+        let with = |entry: &&Entry| match &entry.post {
+            Post::With { agent, .. } => sessions.contains(&agent.session),
+            _ => false,
+        };
+        let found = self.entries.iter().filter(with);
+        found.map(|entry| entry.note.id.clone()).collect()
+    }
+
+    /// Take the sessions `registered` anywhere. A note whose agent is not one of
+    /// them has nobody to answer it, unless it is in `there`.
+    pub fn set_registered(&mut self, registered: &HashSet<String>, there: &HashSet<String>) {
+        self.ended.clear();
+        for entry in &mut self.entries {
+            if let Post::With { agent, ended } = &mut entry.post {
+                *ended = !registered.contains(&agent.session) && !there.contains(&entry.note.id);
+                if *ended {
+                    self.ended.insert(agent.session.clone());
+                }
+            }
+        }
+    }
+
+    /// Whether a plain Send may take `note`, which is with `session` or with any
+    /// agent.
+    #[must_use]
+    pub fn is_left(&self, note: &Note, session: Option<&str>) -> bool {
+        !is_answered(note) && session.is_none_or(|session| self.ended.contains(session))
     }
 
     /// The notes as the list orders them: the held by file and line, then the
@@ -408,7 +481,13 @@ impl Outbox {
             .filter(|entry| match &entry.post {
                 Post::Held => true,
                 Post::With { agent, ended } => {
-                    target.is_some_and(|id| id != agent.session) && (named || *ended)
+                    // Sending drops an answer, so only a named send takes one.
+                    let lost = *ended && !is_answered(&entry.note);
+                    match target {
+                        Some(id) => id != agent.session && (named || lost),
+                        // Any agent may have it then, so the next one does.
+                        None => !named && lost,
+                    }
                 }
                 Post::Open => named,
             })
@@ -594,6 +673,79 @@ mod tests {
     }
 
     #[test]
+    fn ended_agent_shows() {
+        let mut outbox = Outbox::default();
+        let mut answered = entry("answered", "b.rs", 1, with("one", false));
+        answered.note.reply = Some("done".to_owned());
+        answered.note.status = Status::Seen;
+        let sent = entry("sent", "a.rs", 1, with("one", false));
+        let there = entry("there", "c.rs", 1, with("two", false));
+        let entries = vec![sent, answered, there];
+        outbox.fill(entries.clone(), vec![agent("two", None)]);
+        outbox.set_registered(&["one", "two"].map(str::to_owned).into(), &HashSet::new());
+        assert!(outbox.due().ids.is_empty(), "an agent that is there");
+
+        outbox.set_registered(&["two".to_owned()].into(), &HashSet::new());
+        let word = |outbox: &Outbox, id: &str| {
+            let mut entries = outbox.entries().iter();
+            let found = entries.find(|it| it.note.id == id).expect("an entry");
+            found.word(outbox.auto())
+        };
+        assert_eq!(word(&outbox, "sent"), "one ended");
+        assert_eq!(word(&outbox, "answered"), "one · answered");
+        assert_eq!(word(&outbox, "there"), "sent");
+        assert_eq!(outbox.due().ids, ["sent"], "Auto drops an answer");
+        let note = |id: &str| {
+            let mut entries = outbox.entries().iter();
+            entries
+                .find(|it| it.note.id == id)
+                .expect("an entry")
+                .note
+                .clone()
+        };
+        assert!(outbox.is_left(&note("sent"), Some("one")));
+        assert!(outbox.is_left(&note("sent"), None));
+        assert!(!outbox.is_left(&note("answered"), None), "answered by any");
+        assert!(
+            !outbox.is_left(&note("answered"), Some("one")),
+            "answered since"
+        );
+        assert!(!outbox.is_left(&note("sent"), Some("two")), "moved since");
+
+        // Read before its agent went on as another, which is there too.
+        let one = ["one".to_owned()].into();
+        let there = outbox.with_any(&one);
+        let mut renamed = entries.clone();
+        renamed[0].post = with("next", false);
+        outbox.set_entries(renamed);
+        outbox.set_registered(&one, &there);
+        assert_ne!(word(&outbox, "sent"), "next ended");
+        outbox.set_registered(&one, &HashSet::new());
+        assert_eq!(word(&outbox, "sent"), "next ended");
+        outbox.set_entries(entries.clone());
+        outbox.set_registered(&["two".to_owned()].into(), &HashSet::new());
+
+        // The store changed, and the agents were not read again.
+        outbox.set_entries(entries);
+        assert_eq!(word(&outbox, "sent"), "one ended");
+
+        let can_go = |outbox: &Outbox| {
+            let entries = outbox.entries().iter();
+            let can = entries.filter(|it| crate::notes_list::can_go(it, outbox));
+            can.map(|it| it.note.id.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(can_go(&outbox), ["sent"], "one note drops its answer");
+
+        outbox.choose(To::Named("two".to_owned()));
+        assert_eq!(outbox.due().ids, ["sent", "answered"]);
+        assert_eq!(can_go(&outbox), ["sent", "answered"]);
+
+        // Resumed.
+        outbox.set_registered(&["one", "two"].map(str::to_owned).into(), &HashSet::new());
+        assert_eq!(word(&outbox, "sent"), "one · sent");
+    }
+
+    #[test]
     fn waiting_choice_ends() {
         // Chosen in a list closed since, and gone by the time the agents are read.
         let mut outbox = filled();
@@ -606,6 +758,60 @@ mod tests {
         assert!(outbox.take_recipient().is_err());
         outbox.sent_waiting();
         assert_eq!(*outbox.to(), To::Auto, "the next send is to that agent too");
+    }
+
+    #[test]
+    fn edited_answer_asks_again() {
+        // The reader wrote more under an answer, so the note waits for an agent.
+        let mut outbox = Outbox::default();
+        let mut note = entry("n", "a.rs", 1, with("one", false));
+        note.note.reply = Some("done".to_owned());
+        outbox.fill(vec![note], vec![agent("two", None)]);
+        assert_eq!(outbox.entries()[0].word(outbox.auto()), "one · sent");
+        outbox.set_registered(&["two".to_owned()].into(), &HashSet::new());
+        assert_eq!(outbox.entries()[0].word(outbox.auto()), "one ended");
+        assert_eq!(outbox.due().ids, ["n"]);
+    }
+
+    #[test]
+    fn ended_note_without_agent() {
+        // Nobody is here to take it, so Send leaves it to the next agent.
+        let mut outbox = Outbox::default();
+        outbox.fill(
+            vec![entry("n", "a.rs", 1, with("one", false))],
+            vec![agent("far", Some("api"))],
+        );
+        outbox.set_registered(&["far".to_owned()].into(), &HashSet::new());
+        assert_eq!(outbox.due().ids, ["n"]);
+        assert_eq!(outbox.recipient(), Ok(None));
+    }
+
+    #[test]
+    fn read_note_drops_mark() {
+        let mut outbox = Outbox::default();
+        let mut note = entry("n", "a.rs", 1, with("one", false));
+        let other = entry("m", "b.rs", 1, with("one", false));
+        outbox.fill(vec![note.clone(), other.clone()], vec![agent("two", None)]);
+        outbox.set_registered(&["two".to_owned()].into(), &HashSet::new());
+        note.note.status = Status::Seen;
+        outbox.set_entries(vec![note, other]);
+        let words: Vec<String> = outbox.entries().iter().map(|it| it.word(None)).collect();
+        assert!(words.iter().all(|it| !it.contains("ended")), "{words:?}");
+        assert!(outbox.due().ids.is_empty(), "taken from a resumed agent");
+    }
+
+    #[test]
+    fn long_name_keeps_state() {
+        let mut note = entry("n", "a.rs", 1, with("session 1a2b", true));
+        assert_eq!(note.word(None), "session 1a2b ended");
+        assert_eq!(note.word_within(None, 15), "session › ended");
+        note.note.reply = Some("done".to_owned());
+        note.note.status = Status::Seen;
+        let word = note.word_within(None, 15);
+        assert!(
+            word.ends_with("› · answered") && word.chars().count() <= 15,
+            "{word}"
+        );
     }
 
     #[test]

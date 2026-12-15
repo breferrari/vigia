@@ -530,6 +530,20 @@ fn move_all() {
 }
 
 #[test]
+fn elsewhere_named() {
+    // Nobody works here, and the note is with an agent in another folder.
+    let sent = vec![entry("a5", "auth.rs", 5, with("3"))];
+    pane!(pane, "notes-list-elsewhere-named", 80 x 24, sent);
+    pane.app.outbox_mut().set_agents(agents().split_off(2));
+    let drawn = pane.paint().join("\n");
+    assert!(drawn.contains("no agent here"), "{drawn}");
+    assert!(drawn.contains("with agent-3"), "{drawn}");
+    pane.app.outbox_mut().choose(To::Named("3".into()));
+    let drawn = pane.paint().join("\n");
+    assert!(!drawn.contains("with agent-3"), "{drawn}");
+}
+
+#[test]
 fn elsewhere_clicked() {
     pane!(pane, "notes-list-elsewhere");
     let (x, y) = pane.find("auto: agent-1");

@@ -251,16 +251,21 @@ fn labelled(mut listed: Vec<Agent>, short: usize) -> Vec<crate::notes::Recipient
     listed
         .into_iter()
         .map(|session| {
-            let label = session.title.unwrap_or_else(|| {
-                let id: String = session.id.chars().take(short).collect();
-                format!("session {id}")
-            });
+            let label = session
+                .title
+                .unwrap_or_else(|| session_name(&session.id, short));
             crate::notes::Recipient {
                 id: session.id,
                 label,
             }
         })
         .collect()
+}
+
+/// What an untitled session is called, by the first `short` of its id.
+pub fn session_name(id: &str, short: usize) -> String {
+    let id: String = id.chars().take(short).collect();
+    format!("session {id}")
 }
 
 /// The shortest id length, from four to eight, at which `ids` are told apart.
