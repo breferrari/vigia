@@ -3237,3 +3237,32 @@ fn unshown_counts_unsized() {
         "a count for a commit not in the list moved the columns"
     );
 }
+
+#[test]
+fn reset_drops_late() {
+    // A count still running when the list closes is not kept.
+    let scratch = deep("standing-reset-late", 1);
+    for nth in 0..6000 {
+        scratch.write(&format!("bulk/f{nth}.rs"), "a\nb\nc\n");
+    }
+    scratch.git(&["add", "-A"]);
+    scratch.git(&["commit", "-qm", "bulk"]);
+    let worktree = scratch.worktree();
+    let walk = worktree.commits_from(None, 1).expect("a page");
+    let mut counter = vigia::commits::Counter::start(
+        worktree.workdir().to_path_buf(),
+        vigia::commits::Under {
+            hide: None,
+            svg: false,
+        },
+        || {},
+    );
+    counter.ask(&walk.commits);
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    counter.reset();
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert!(
+        counter.counted().0.is_empty(),
+        "a count begun before the reset was kept"
+    );
+}
