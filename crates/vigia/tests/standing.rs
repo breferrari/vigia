@@ -3148,13 +3148,13 @@ fn wide_counts_fit() {
     app.set_counted(counted);
     app.apply(Action::PositionsMove(1), &mut frame, 20)
         .expect("move");
-    let rows = list_rows(&screen(&view, &app, 110, 30));
-    let row = rows
+    let boxed = box_rows(&screen(&view, &app, 110, 30));
+    let row = boxed
         .iter()
         .find(|row| row.contains("+1234567"))
         .expect("the wide file counts are drawn");
     let at = |row: &str, word: &str| row.find(word).map(|byte| row[..byte].chars().count());
-    let header = rows
+    let header = boxed
         .iter()
         .find(|row| row.contains("files"))
         .expect("the header");
