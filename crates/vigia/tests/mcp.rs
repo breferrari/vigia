@@ -2459,23 +2459,24 @@ fn server_without_session() {
     assert_eq!(ids(&mut server), ["m1"], "a server with no session moved");
 }
 
-/// After a move, a note of the worktree the session left is not found, and
-/// that is an answer, not an error.
+/// After a move, a note of the worktree the session left is still resolved,
+/// and one of a worktree never served is not found, which is not an error.
 #[test]
 fn resolve_after_move() {
     let moves = Moves::new("server-stale");
+    let second = moves.second();
     moves.pin(moves.main.root(), "m1");
+    moves.pin(&second, "n1");
     moves.register("SessionStart", "s1", moves.main.root());
     let mut server = moves.server(Some("s1"));
     assert_eq!(ids(&mut server), ["m1"]);
     let _ = moves.prompt("s1", &moves.linked);
     let answer = call(&mut server, "resolve", json!({"id": "m1", "note": "done"}));
+    assert_eq!(answer["structuredContent"]["found"], true, "{answer}");
+    let answer = call(&mut server, "resolve", json!({"id": "n1", "note": "done"}));
     assert_eq!(answer["isError"], false, "{answer}");
     assert_eq!(answer["structuredContent"]["found"], false, "{answer}");
-    assert_eq!(text_of(&answer), "no such note: m1");
-    let answer = call(&mut server, "reply", json!({"id": "m1", "text": "on it"}));
-    assert_eq!(answer["isError"], false, "{answer}");
-    assert_eq!(answer["structuredContent"]["found"], false, "{answer}");
+    assert_eq!(text_of(&answer), "no such note: n1");
 }
 
 /// A place whose worktree is gone leaves the server where it was.
@@ -3014,4 +3015,109 @@ fn declared_from_outside() {
     let said = call(&mut server, "worktree", json!({ "path": moves.linked }));
     assert_eq!(said["isError"], false, "{said}");
     assert_eq!(ids(&mut server), ["l1"]);
+}
+
+/// A session launched in no repository follows its directory from one
+/// repository to another.
+#[test]
+fn outside_launch_follows() {
+    let moves = Moves::new("outside-launch");
+    let launch = TempDir::new("outside-launch-folder");
+    let env = moves.env_from(launch.path());
+    for (event, cwd) in [
+        ("SessionStart", launch.path()),
+        ("CwdChanged", moves.main.root()),
+        ("CwdChanged", moves.other.root()),
+    ] {
+        let _ = register_with(&Moves::payload(event, "s1", cwd, None), &env);
+    }
+    assert_eq!(
+        moves.reached(moves.other.root()),
+        ["s1"],
+        "it stayed behind"
+    );
+    assert!(moves.reached(moves.main.root()).is_empty());
+}
+
+/// A note listed before a move is still resolved in the worktree it was pinned
+/// in, whether the session moved or its agent named another.
+#[test]
+fn moved_note_resolved() {
+    let moves = Moves::new("moved-note");
+    moves.pin(moves.main.root(), "m1");
+    moves.pin(moves.main.root(), "m2");
+    moves.register("SessionStart", "s1", moves.main.root());
+    let mut server = moves.server(Some("s1"));
+    assert_eq!(ids(&mut server), ["m1", "m2"]);
+    let _ = call(&mut server, "worktree", json!({ "path": moves.linked }));
+    let said = call(
+        &mut server,
+        "resolve",
+        json!({ "id": "m1", "note": "done" }),
+    );
+    assert_eq!(said["structuredContent"]["found"], true, "{said}");
+    let said = call(&mut server, "reply", json!({ "id": "m2", "text": "soon" }));
+    assert_eq!(said["structuredContent"]["found"], true, "{said}");
+    let kept = Store::open(&state_of(moves.root.path()), moves.main.root())
+        .expect("store")
+        .get("m1")
+        .expect("read")
+        .expect("the note");
+    assert_eq!(kept.reply.as_deref(), Some("done"));
+    assert!(
+        ids(&mut server).is_empty(),
+        "it was copied to the new worktree"
+    );
+}
+
+/// A named worktree holds when the folder the session was in is deleted.
+#[test]
+fn deleted_folder_stays() {
+    let moves = Moves::new("deleted-folder");
+    let build = moves.main.root().join("build");
+    fs::create_dir(&build).expect("folder");
+    moves.register("SessionStart", "s1", &build);
+    let _ = moves.declare("s1", &moves.linked);
+    fs::remove_dir(&build).expect("delete it");
+    let _ = moves.prompt("s1", moves.main.root());
+    assert_eq!(moves.reached(&moves.linked), ["s1"]);
+}
+
+/// A session that never registered leaves the worktree its agent named when it
+/// goes to another.
+#[test]
+fn unregistered_declaration_ends() {
+    let moves = Moves::new("unregistered-ends");
+    let second = moves.second();
+    moves.pin(&second, "n1");
+    let mut server = moves.server(Some("s1"));
+    let _ = call(&mut server, "worktree", json!({ "path": moves.linked }));
+    assert!(ids(&mut server).is_empty());
+    assert!(
+        moves.prompt("s1", &second).is_some(),
+        "the prompt still reads the named worktree"
+    );
+    assert_eq!(ids(&mut server), ["n1"]);
+}
+
+/// After a `/clear`, an old id resumed in another terminal is not this
+/// server's session.
+#[test]
+fn resumed_elsewhere_untouched() {
+    let moves = Moves::new("resumed-elsewhere");
+    let second = moves.second();
+    let mut server = moves.server(Some("s1"));
+    moves.register("SessionStart", "s2", moves.main.root());
+    let theirs = |key: &str| match key {
+        SOCKET_VAR => Some("theirs.sock".to_owned()),
+        _ => moves.env()(key),
+    };
+    let _ = register_with(&Moves::payload("SessionStart", "s1", &second, None), theirs);
+    let _ = call(&mut server, "worktree", json!({ "path": moves.linked }));
+    assert_eq!(moves.reached(&moves.linked), ["s2"]);
+    assert_eq!(
+        moves.reached(&second),
+        ["s1"],
+        "it moved another terminal's"
+    );
 }

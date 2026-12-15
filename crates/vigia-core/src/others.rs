@@ -431,6 +431,9 @@ impl Others {
                     if batch.contains(&Asked::Soon) {
                         soon.get_or_insert(now + PULSE_STEP);
                     }
+                    // The rows' own timed read takes the sessions with it: a
+                    // process changing directory writes nothing to watch.
+                    let timed = every.is_some_and(|at| at <= now);
                     let mut reread = false;
                     for at in [&mut every, &mut soon] {
                         if at.is_some_and(|at| at <= now) {
@@ -465,7 +468,7 @@ impl Others {
                             true
                         }
                     };
-                    if agents || armed {
+                    if agents || armed || timed {
                         read_agents(
                             &workdir,
                             state.as_deref(),
@@ -1427,10 +1430,13 @@ fn read_agents(
         .map(|(key, registry)| (key.clone(), agents_of(registry, &placed)))
         .collect();
     let mut shared = lock(shared);
+    let changed = shared.agents != agents;
     shared.agents = agents;
     shared.agent_reads += 1;
     drop(shared);
-    wake();
+    if changed {
+        wake();
+    }
 }
 
 /// A watch on the session registries, and what it was armed for.

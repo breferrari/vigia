@@ -480,6 +480,8 @@ impl Place {
         let (Some(here), Some(cwd)) = (here, now.to_str()) else {
             return self.clone();
         };
+        // A folder deleted since still says which worktree it was in.
+        let from = from.ancestors().find(|dir| dir.is_dir()).unwrap_or(from);
         let stayed =
             Worktree::discover(from).is_ok_and(|before| same_dir(before.workdir(), here.workdir()));
         if stayed {
@@ -532,7 +534,8 @@ impl Whereabouts {
 
     /// The directory `session`'s process was in when it was placed, where it
     /// could be read.
-    fn process(&self, session: &str) -> Option<PathBuf> {
+    #[must_use]
+    pub fn process(&self, session: &str) -> Option<PathBuf> {
         let bytes = fs::read(self.process_file(session)?).ok()?;
         let mut cursor = Cursor::over(&bytes);
         if cursor.line().ok()? != PROCESS_LINE {
@@ -542,21 +545,18 @@ impl Whereabouts {
         cursor.at_end().then(|| PathBuf::from(directory))
     }
 
-    /// Record the directory `session`'s process is in, or forget it when it
-    /// cannot be read. Written before [`Whereabouts::set`]: a process that moves
-    /// later is told by the difference.
+    /// Record the directory `session`'s process is in. Written before
+    /// [`Whereabouts::set`]: a process that moves later is told by the
+    /// difference.
     ///
     /// # Errors
     ///
-    /// The session cannot name a file, or the file cannot be written, moved
-    /// into place or removed.
-    pub fn set_process(&self, session: &str, directory: Option<&Path>) -> Result<()> {
+    /// The session cannot name a file, or the file cannot be written or moved
+    /// into place.
+    pub fn set_process(&self, session: &str, directory: &Path) -> Result<()> {
         checked_id(&self.dir, session)?;
-        let Some(file) = self.process_file(session) else {
+        let (Some(file), Some(directory)) = (self.process_file(session), directory.to_str()) else {
             return Ok(());
-        };
-        let Some(directory) = directory.and_then(Path::to_str) else {
-            return remove_if_present(&file);
         };
         let mut text = String::new();
         let _ = writeln!(text, "{PROCESS_LINE}");

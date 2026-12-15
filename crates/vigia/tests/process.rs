@@ -247,3 +247,46 @@ fn full_queue_refused() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(refused, Ok(true), "a full queue was waited on");
 }
+
+/// A session an older `vigia` placed after a `cd` has no process directory
+/// recorded: its next prompt records one, and one failed read does not lose it.
+#[test]
+fn missing_directory_recorded() {
+    let main = Scratch::new("process-missing");
+    main.write("a.txt", "one\n");
+    main.commit_all("initial");
+    let beside = TempDir::new("process-missing-beside");
+    let linked = beside.path().join("linked");
+    let path = linked.to_str().expect("UTF-8");
+    main.git(&["worktree", "add", "-q", "-b", "linked", path, "HEAD"]);
+    let state = TempDir::new("process-missing-state");
+    let root = state.path().join("vigia");
+    let mut holder = Holder::start("missing", main.root());
+    let socket = holder.socket();
+    let env = |key: &str| match key {
+        "XDG_STATE_HOME" => Some(state.path().to_str()?.to_owned()),
+        PROJECT_VAR => Some(main.root().to_str()?.to_owned()),
+        SOCKET_VAR => Some(socket.clone()),
+        TOKEN_VAR => Some("token".to_owned()),
+        _ => None,
+    };
+    let hook = |event: &str| {
+        json!({"session_id": "s1", "hook_event_name": event, "cwd": linked}).to_string()
+    };
+    let at = || {
+        Registry::place_now(&root, "s1", &directories())
+            .expect("a place")
+            .workdir
+    };
+    let _ = register_with(&hook("CwdChanged"), env);
+    let recorded = root.join("sessions/where/s1.process");
+    std::fs::remove_file(&recorded).expect("a recorded directory");
+    drop(pending_with(&hook("UserPromptSubmit"), env));
+    assert!(recorded.exists(), "the prompt recorded nothing");
+    assert_eq!(at(), real(&linked));
+
+    holder.child.kill().expect("kill");
+    holder.child.wait().expect("wait");
+    let _ = register_with(&hook("CwdChanged"), env);
+    assert!(recorded.exists(), "a failed read lost it");
+}

@@ -823,18 +823,21 @@ fn moved_process_read() {
         .put_title(SESSION, Some("checkout"))
         .expect("title");
     let places = vigia_core::Whereabouts::open(&state);
-    places.set_process(SESSION, Some(&one)).expect("process");
+    places.set_process(SESSION, &one).expect("process");
     places
         .set(SESSION, &one, one.to_str().expect("UTF-8"))
         .expect("place");
     let asked = Arc::new(AtomicUsize::new(0));
+    let now = Arc::new(std::sync::Mutex::new(two.clone()));
     let directories = {
-        let (asked, two) = (Arc::clone(&asked), two.clone());
+        let (asked, now) = (Arc::clone(&asked), Arc::clone(&now));
         vigia_core::Directories::new(move |_| {
             asked.fetch_add(1, Ordering::SeqCst);
-            Some(two.clone())
+            Some(now.lock().expect("the directory").clone())
         })
     };
+    let woken = Arc::new(AtomicU64::new(0));
+    let counted = Arc::clone(&woken);
     let pane = scratch.worktree();
     let others = Others::start_reading(
         pane.workdir(),
@@ -842,7 +845,9 @@ fn moved_process_read() {
         Some(state),
         directories,
         |_| false,
-        || {},
+        move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        },
     );
     until(&others, "the worktrees were never listed", || {
         others.list().len() == 2
@@ -856,6 +861,20 @@ fn moved_process_read() {
     });
     assert!(others.agents(&one).is_empty(), "listed in both");
     assert_eq!(others.agents(&two)[0].title.as_deref(), Some("checkout"));
+
+    // Left open: the timed read of the rows sees the next move, and wakes the
+    // pane for nothing else.
+    let reads = others.agent_reads();
+    let before = woken.load(Ordering::SeqCst);
+    until(&others, "the open menu never read again", || {
+        others.agent_reads() > reads
+    });
+    assert_eq!(woken.load(Ordering::SeqCst), before, "woken with no move");
+    *now.lock().expect("the directory") = scratch.path_of("one");
+    until(&others, "the open menu missed the move", || {
+        others.agents(&one).iter().any(|agent| agent.id == SESSION)
+    });
+    assert!(others.agents(&two).is_empty(), "listed in both");
 }
 
 /// A session placed in another worktree moves to that worktree's row, with
