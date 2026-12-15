@@ -7,12 +7,14 @@
 //! directory per worktree under a root the shell resolves, one file per note,
 //! and every write is a temp-and-rename so a reader lists whole files or none.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use notify::RecursiveMode;
 
@@ -30,6 +32,14 @@ const VERSION_LINE: &str = "vigia note 1";
 /// The extension of a note file. A write in flight carries `.tmp` and is
 /// never listed.
 const NOTE_EXT: &str = "note";
+
+/// The extension of a note the reader has not sent. A version that does not know
+/// it skips the file, so an agent still running one cannot see the note.
+const HELD_EXT: &str = "held";
+
+/// The extension of the file beside a sent note that names its agent. Not a
+/// field of the note, which a version that does not know it would refuse whole.
+const HOLDER_EXT: &str = "with";
 
 /// The longest id the store accepts.
 const ID_MAX: usize = 64;
@@ -52,6 +62,10 @@ pub(crate) fn temp_name(stem: &str) -> String {
         COUNTER.fetch_add(1, Ordering::Relaxed)
     )
 }
+
+/// How long a process waits for its turn at a store. A turn is a few small
+/// files, and the pane takes one on its loop thread.
+const TURN_WAIT: Duration = Duration::from_millis(100);
 
 /// Move a written temporary onto its final name, taking the temporary with it
 /// when it cannot: a failed write must leave nothing behind to be listed.
@@ -395,6 +409,10 @@ fn is_device(id: &str) -> bool {
 #[derive(Debug, Clone)]
 pub struct Store {
     dir: PathBuf,
+    /// [`TURN_WAIT`], but for a test.
+    wait: Duration,
+    /// The last wait for a turn ran out. Shared by every clone.
+    stuck: Arc<AtomicBool>,
 }
 
 /// An armed watch over a store's files, alive for as long as it is held.
@@ -404,17 +422,37 @@ pub struct StoreWatch {
 
 /// Whether an event at `path` is about the store at `dir`: the directory
 /// itself appearing, or a note file inside it. A temporary in flight is not,
-/// so one write is one event rather than two.
+/// so one write is one event rather than two, and an agent's file is
+/// neither: the note it names is written or moved right after it.
 fn concerns(dir: &Path, path: &Path) -> bool {
-    path == dir || (path.starts_with(dir) && path.extension().is_some_and(|ext| ext == NOTE_EXT))
+    path == dir
+        || (path.starts_with(dir)
+            && path
+                .extension()
+                .is_some_and(|ext| [NOTE_EXT, HELD_EXT].iter().any(|it| ext == *it)))
+}
+
+/// The agent a note was sent to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    /// Its session id.
+    pub session: String,
+    /// What the pane called it, kept for when the session is gone.
+    pub name: String,
 }
 
 /// What a listing found: every note that read whole, and every file that did
 /// not, with why.
 #[derive(Debug, Default)]
 pub struct Listing {
-    /// Oldest first, then by id.
+    /// The sent notes, oldest first, then by id.
     pub notes: Vec<Note>,
+    /// The notes the reader has not sent, in the same order. No agent may be
+    /// shown one, or told how many there are.
+    pub held: Vec<Note>,
+    /// The agent each sent note is with, by note id. One with none is for any
+    /// agent in the worktree.
+    pub holders: HashMap<String, Holder>,
     /// Files skipped, each with the reason, so the pane can say so once and
     /// the server can report them beside the rest.
     pub skipped: Vec<(PathBuf, String)>,
@@ -430,6 +468,8 @@ impl Store {
     pub fn open(root: &Path, workdir: &Path) -> Result<Self> {
         Ok(Self {
             dir: root.join(key(workdir)?),
+            wait: TURN_WAIT,
+            stuck: Arc::default(),
         })
     }
 
@@ -463,37 +503,84 @@ impl Store {
     /// be created; the file cannot be written or moved into place, in which
     /// case the temporary is removed on the way out.
     pub fn put(&self, note: &Note) -> Result<()> {
+        self.path_of(&note.id)?;
+        self.make()?;
+        let _turn = self.turn(true);
         self.write(note, false).map(|_| ())
     }
 
     /// Write `note` over the file it already has, and only while that file is
     /// still there, so a note the reader withdrew between the read and this
-    /// write is not brought back; `false` says it was gone. The check sits
-    /// right before the rename and no closer: two processes with no lock
-    /// between them leave the rename itself as the window a withdrawal can
-    /// still slip into.
+    /// write is not brought back; `false` says it was gone.
     ///
     /// # Errors
     ///
     /// As [`Store::put`].
     pub fn rewrite(&self, note: &Note) -> Result<bool> {
+        let _turn = self.turn(true);
         self.write(note, true)
+    }
+
+    fn make(&self) -> Result<()> {
+        fs::create_dir_all(&self.dir).map_err(|source| Error::store(&self.dir, source))
+    }
+
+    /// This process's turn at the store, until the value is dropped. Every change
+    /// and every listing takes one, because most move more than one file. A lock
+    /// is on the open file, so taking a second while holding one waits for
+    /// itself. Only a change passes `create`: a listing writes nothing.
+    ///
+    /// `None` goes ahead without: there is no store or no lock file yet, the file
+    /// system has no locks, or another process kept its turn past the wait. After
+    /// that the lock is only tried, until it is found free.
+    fn turn(&self, create: bool) -> Option<fs::File> {
+        if !self.dir.is_dir() {
+            return None;
+        }
+        let path = self.dir.with_extension("lock");
+        let file = if create {
+            fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(path)
+        } else {
+            fs::File::open(path)
+        }
+        .ok()?;
+        let until = Instant::now() + self.wait;
+        loop {
+            match file.try_lock() {
+                Ok(()) => {
+                    self.stuck.store(false, Ordering::Relaxed);
+                    return Some(file);
+                }
+                Err(fs::TryLockError::WouldBlock) if self.stuck.load(Ordering::Relaxed) => {
+                    return None;
+                }
+                Err(fs::TryLockError::WouldBlock) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(fs::TryLockError::WouldBlock) => {
+                    self.stuck.store(true, Ordering::Relaxed);
+                    return None;
+                }
+                Err(fs::TryLockError::Error(_)) => return None,
+            }
+        }
     }
 
     fn write(&self, note: &Note, only_present: bool) -> Result<bool> {
         let done = self.path_of(&note.id)?;
-        if only_present && !done.is_file() {
-            return Ok(false);
-        }
-        fs::create_dir_all(&self.dir).map_err(|source| Error::store(&self.dir, source))?;
-        let tmp = self.dir.join(temp_name(&note.id));
-        fs::write(&tmp, encode(note)).map_err(|source| Error::store(&tmp, source))?;
-        if only_present && !done.is_file() {
-            let _ = fs::remove_file(&tmp);
-            return Ok(false);
-        }
-        rename_into_place(&tmp, &done).map_err(|source| Error::store(&done, source))?;
-        Ok(true)
+        self.replace(&note.id, &done, &encode(note), || {
+            !only_present || self.is_sent(&done)
+        })
+    }
+
+    /// Whether the note file `done` is a sent note: one held beside it is the
+    /// reader's again, whatever a cut-off write left here.
+    fn is_sent(&self, done: &Path) -> bool {
+        done.is_file() && !done.with_extension(HELD_EXT).is_file()
     }
 
     /// Delete the note `id`. A note already gone is not an error: two panes on
@@ -504,12 +591,184 @@ impl Store {
     /// The id is not one the store names files after, or the file exists and
     /// cannot be removed.
     pub fn remove(&self, id: &str) -> Result<()> {
-        let path = self.path_of(id)?;
+        let _turn = self.turn(false);
+        self.remove_in_turn(id)
+    }
+
+    /// [`Store::remove`] for each of `ids` in one turn, with what each came to.
+    pub fn remove_all(&self, ids: &[String]) -> Vec<Result<()>> {
+        let _turn = self.turn(false);
+        ids.iter().map(|id| self.remove_in_turn(id)).collect()
+    }
+
+    fn remove_in_turn(&self, id: &str) -> Result<()> {
+        self.delete(id, NOTE_EXT)?;
+        self.delete(id, HELD_EXT)?;
+        self.delete(id, HOLDER_EXT)
+    }
+
+    fn delete(&self, id: &str, ext: &str) -> Result<()> {
+        let path = self.path_of(id)?.with_extension(ext);
         match fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(source) => Err(Error::store(&path, source)),
         }
+    }
+
+    /// Keep `note` unsent, where no agent can see it. One already sent is taken
+    /// back from its agent.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::put`].
+    pub fn hold(&self, note: &Note) -> Result<()> {
+        self.path_of(&note.id)?;
+        self.make()?;
+        let _turn = self.turn(true);
+        self.write_held(note, false)?;
+        self.delete(&note.id, NOTE_EXT)?;
+        self.delete(&note.id, HOLDER_EXT)
+    }
+
+    /// Write `note` over the held one of its id, or say `false` when that one was
+    /// sent or withdrawn meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::put`].
+    pub fn rewrite_held(&self, note: &Note) -> Result<bool> {
+        let _turn = self.turn(true);
+        self.write_held(note, true)
+    }
+
+    fn write_held(&self, note: &Note, only_present: bool) -> Result<bool> {
+        let held = self.path_of(&note.id)?.with_extension(HELD_EXT);
+        let note = Note {
+            status: Status::Open,
+            reply: None,
+            ..note.clone()
+        };
+        self.replace(&note.id, &held, &encode(&note), || {
+            !only_present || held.is_file()
+        })
+    }
+
+    /// Send the note `id` to `holder`, or with `None` to any agent in the
+    /// worktree. A held note becomes visible, and a sent one leaves the agent it
+    /// is with, unread and unanswered again. The note as the store now has it, or
+    /// `None` when there is none to send.
+    ///
+    /// # Errors
+    ///
+    /// The note cannot be read, or a file cannot be written or moved into place.
+    /// It is then held, or where it was if taking it back is what failed.
+    pub fn send(&self, id: &str, holder: Option<&Holder>) -> Result<Option<Note>> {
+        let _turn = self.turn(true);
+        self.send_in_turn(id, holder)
+    }
+
+    /// [`Store::send`] for each of `ids` in one turn, with what each came to, so
+    /// no agent lists half of them.
+    pub fn send_all(&self, ids: &[String], holder: Option<&Holder>) -> Vec<Result<Option<Note>>> {
+        let _turn = self.turn(true);
+        ids.iter().map(|id| self.send_in_turn(id, holder)).collect()
+    }
+
+    fn send_in_turn(&self, id: &str, holder: Option<&Holder>) -> Result<Option<Note>> {
+        let done = self.path_of(id)?;
+        let held = done.with_extension(HELD_EXT);
+        if !held.is_file() {
+            let found = self.get(id)?;
+            if found.is_none_or(|note| note.status == Status::Resolved) {
+                return Ok(None);
+            }
+            // Taken back first: cut off from here on, it is the reader's again
+            // and no agent has half of it.
+            if !moved(&done, &held)? {
+                return Ok(None);
+            }
+        }
+        let Some(mut note) = self.held(id)? else {
+            return Ok(None);
+        };
+        if note.status == Status::Resolved {
+            // Resolved between the two reads, and that stands.
+            moved(&held, &done)?;
+            return Ok(None);
+        }
+        if note.status != Status::Open || note.reply.is_some() {
+            note.status = Status::Open;
+            note.reply = None;
+            if !self.write_held(&note, true)? {
+                return Ok(None);
+            }
+        }
+        // Named before it is visible, so no other agent sees it in between.
+        match holder {
+            Some(holder) => {
+                let path = done.with_extension(HOLDER_EXT);
+                self.replace(id, &path, &encode_holder(holder), || true)?;
+            }
+            None => self.delete(id, HOLDER_EXT)?,
+        }
+        if !moved(&held, &done)? {
+            return Ok(None);
+        }
+        Ok(Some(note))
+    }
+
+    /// The note `id` while it is held, or `None` when it is not.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::get`].
+    pub fn held(&self, id: &str) -> Result<Option<Note>> {
+        match self.path_of(id) {
+            Ok(path) => read_note(&path.with_extension(HELD_EXT), id),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// The agent the note `id` is with, or `None` when any agent may have it: no
+    /// agent was named, or the file naming it does not parse.
+    ///
+    /// # Errors
+    ///
+    /// The file exists and cannot be read, so the note may be another agent's.
+    pub fn holder(&self, id: &str) -> Result<Option<Holder>> {
+        let Ok(path) = self.path_of(id) else {
+            return Ok(None);
+        };
+        let path = path.with_extension(HOLDER_EXT);
+        match fs::read(&path) {
+            Ok(bytes) => Ok(decode_holder(&bytes)),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(source) => Err(Error::store(&path, source)),
+        }
+    }
+
+    /// Write `text` to `done` through a temporary, or say `false` when `wanted`
+    /// no longer holds.
+    fn replace(
+        &self,
+        id: &str,
+        done: &Path,
+        text: &str,
+        wanted: impl Fn() -> bool,
+    ) -> Result<bool> {
+        if !wanted() {
+            return Ok(false);
+        }
+        self.make()?;
+        let tmp = self.dir.join(temp_name(id));
+        fs::write(&tmp, text).map_err(|source| Error::store(&tmp, source))?;
+        if !wanted() {
+            let _ = fs::remove_file(&tmp);
+            return Ok(false);
+        }
+        rename_into_place(&tmp, done).map_err(|source| Error::store(done, source))?;
+        Ok(true)
     }
 
     /// The note `id`, or `None` when the store holds none: the file is not
@@ -520,25 +779,10 @@ impl Store {
     /// The file exists and cannot be read, or reads as something other than a
     /// note of this version.
     pub fn get(&self, id: &str) -> Result<Option<Note>> {
-        let Ok(path) = self.path_of(id) else {
-            return Ok(None);
-        };
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(source) => return Err(Error::store(&path, source)),
-        };
-        decode(&bytes)
-            .ok()
-            .filter(|note| note.id == id)
-            .map(Some)
-            .ok_or_else(|| {
-                let why = io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "is not a note this version reads",
-                );
-                Error::store(&path, why)
-            })
+        match self.path_of(id) {
+            Ok(path) if !path.with_extension(HELD_EXT).is_file() => read_note(&path, id),
+            _ => Ok(None),
+        }
     }
 
     /// Every note in the store. A store that does not exist yet lists nothing.
@@ -548,6 +792,7 @@ impl Store {
     /// The directory exists and cannot be read.
     pub fn list(&self) -> Result<Listing> {
         let mut listing = Listing::default();
+        let _turn = self.turn(false);
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
             Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(listing),
@@ -557,7 +802,9 @@ impl Store {
             let entry = entry.map_err(|source| Error::store(&self.dir, source))?;
             let name = entry.file_name();
             let file = Path::new(&name);
-            if file.extension().and_then(|ext| ext.to_str()) != Some(NOTE_EXT) {
+            let ext = file.extension().and_then(|ext| ext.to_str());
+            let held = ext == Some(HELD_EXT);
+            if !held && ext != Some(NOTE_EXT) {
                 continue;
             }
             let path = entry.path();
@@ -584,6 +831,7 @@ impl Store {
             }
             match fs::read(&path) {
                 Ok(bytes) => match decode(&bytes) {
+                    Ok(note) if note.id == stem && held => listing.held.push(note),
                     Ok(note) if note.id == stem => listing.notes.push(note),
                     Ok(note) => {
                         let why = format!("names itself {:?}, which is not its file name", note.id);
@@ -596,9 +844,33 @@ impl Store {
                 Err(source) => listing.skipped.push((path, source.to_string())),
             }
         }
-        listing
-            .notes
-            .sort_by(|a, b| a.written.cmp(&b.written).then_with(|| a.id.cmp(&b.id)));
+        // Cut off between its two files, a note is held: the reader's latest word.
+        let Listing {
+            notes,
+            held,
+            holders,
+            skipped,
+        } = &mut listing;
+        notes.retain(|note| {
+            let path = self.dir.join(format!("{}.{NOTE_EXT}", note.id));
+            if !self.is_sent(&path) {
+                return false;
+            }
+            match self.holder(&note.id) {
+                Ok(Some(holder)) => {
+                    holders.insert(note.id.clone(), holder);
+                    true
+                }
+                Ok(None) => true,
+                Err(e) => {
+                    skipped.push((path, e.to_string()));
+                    false
+                }
+            }
+        });
+        for list in [&mut *notes, held] {
+            list.sort_by(|a, b| a.written.cmp(&b.written).then_with(|| a.id.cmp(&b.id)));
+        }
         Ok(listing)
     }
 
@@ -655,6 +927,76 @@ impl Store {
         }
         Ok(self.dir.join(format!("{id}.{NOTE_EXT}")))
     }
+}
+
+impl Listing {
+    /// What the agent `session` may be shown: the notes sent to it and those sent
+    /// to any agent.
+    #[must_use]
+    pub fn of_session(mut self, session: &str) -> Self {
+        self.held.clear();
+        self.skipped
+            .retain(|(path, _)| path.extension().is_none_or(|ext| ext != HELD_EXT));
+        self.notes.retain(|note| {
+            self.holders
+                .get(&note.id)
+                .is_none_or(|holder| holder.session == session)
+        });
+        self
+    }
+}
+
+/// Move one of the store's files, or say `false` when it is gone.
+fn moved(from: &Path, to: &Path) -> Result<bool> {
+    match fs::rename(from, to) {
+        Ok(()) => Ok(true),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(Error::store(from, source)),
+    }
+}
+
+/// The note `id` in the file `path`, or `None` when there is no file.
+fn read_note(path: &Path, id: &str) -> Result<Option<Note>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(Error::store(path, source)),
+    };
+    decode(&bytes)
+        .ok()
+        .filter(|note| note.id == id)
+        .map(Some)
+        .ok_or_else(|| {
+            let why = io::Error::new(
+                io::ErrorKind::InvalidData,
+                "is not a note this version reads",
+            );
+            Error::store(path, why)
+        })
+}
+
+/// The first line of every holder file.
+const HOLDER_LINE: &str = "vigia holder 1";
+
+fn encode_holder(holder: &Holder) -> String {
+    let Holder { session, name } = holder;
+    format!(
+        "{HOLDER_LINE}\nsession {}\n{session}\nname {}\n{name}\n",
+        session.len(),
+        name.len()
+    )
+}
+
+/// Anything after the two fields is a later version's, and is passed over.
+fn decode_holder(bytes: &[u8]) -> Option<Holder> {
+    let mut cursor = Cursor::over(bytes);
+    if cursor.line().ok()? != HOLDER_LINE {
+        return None;
+    }
+    Some(Holder {
+        session: cursor.block("session").ok()?,
+        name: cursor.block("name").ok()?,
+    })
 }
 
 /// The file: a version line, one `key: value` line per field that cannot hold
@@ -886,5 +1228,118 @@ impl Cursor<'_> {
 
     pub(crate) fn at_end(&self) -> bool {
         self.at == self.bytes.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A store that waits `wait` for its turn, in a folder of its own.
+    fn store(name: &str, wait: Duration) -> (PathBuf, Store) {
+        let base = std::env::temp_dir().join(format!("vigia-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).expect("a folder");
+        let mut store = Store::open(&base, &base).expect("open");
+        store.wait = wait;
+        (base, store)
+    }
+
+    fn note(id: &str) -> Note {
+        Note {
+            id: id.to_owned(),
+            path: "a.rs".to_owned(),
+            side: Side::New,
+            line: 1,
+            text: String::new(),
+            first: None,
+            body: "look".to_owned(),
+            status: Status::Open,
+            reply: None,
+            written: UNIX_EPOCH,
+        }
+    }
+
+    fn agent(session: &str) -> Holder {
+        Holder {
+            session: session.to_owned(),
+            name: session.to_owned(),
+        }
+    }
+
+    #[test]
+    fn panes_take_turns() {
+        // A wait no slow machine runs out, so every listing has its turn.
+        let (base, store) = store("notes-turns", Duration::from_secs(60));
+        store.hold(&note("n1")).expect("hold");
+        let mut other = Store::open(&base, &base).expect("a second pane");
+        other.wait = store.wait;
+        let mover = std::thread::spawn(move || {
+            for round in 0..200 {
+                let name = if round % 2 == 0 { "one" } else { "two" };
+                other.send("n1", Some(&agent(name))).expect("send");
+                if round % 3 == 0 {
+                    other.hold(&note("n1")).expect("hold");
+                }
+                std::thread::yield_now();
+            }
+        });
+        while !mover.is_finished() {
+            let listing = store.list().expect("list");
+            assert_eq!(
+                listing.notes.len() + listing.held.len(),
+                1,
+                "a note was lost or listed twice between two files"
+            );
+            assert_eq!(
+                listing.notes.len(),
+                listing.holders.len(),
+                "a moving note was open to every agent"
+            );
+        }
+        mover.join().expect("the second pane");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn stuck_turn_waits_once() {
+        let wait = Duration::from_secs(2);
+        let (base, store) = store("notes-stuck", wait);
+        let ids: Vec<String> = (0..23).map(|n| format!("n{n}")).collect();
+        for id in &ids {
+            store.hold(&note(id)).expect("hold");
+        }
+        let other = fs::File::open(store.dir().with_extension("lock")).expect("the lock");
+        other.lock().expect("lock");
+
+        let started = Instant::now();
+        let sent = store.send_all(&ids, Some(&agent("one")));
+        assert!(sent.iter().all(|it| matches!(it, Ok(Some(_)))), "{sent:?}");
+        for _ in 0..3 {
+            assert_eq!(store.clone().list().expect("list").notes.len(), ids.len());
+        }
+        let took = started.elapsed();
+        assert!(took >= wait, "went ahead without waiting: {took:?}");
+        assert!(took < wait * 2, "waited more than once: {took:?}");
+
+        other.unlock().expect("unlock");
+        assert!(store.turn(false).is_some());
+        assert!(
+            !store.stuck.load(Ordering::Relaxed),
+            "a lock found free is not waited for again"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn listing_makes_no_lock() {
+        let (base, store) = store("notes-no-lock", TURN_WAIT);
+        fs::create_dir_all(store.dir()).expect("an older vigia's store");
+        store.list().expect("list");
+        assert!(
+            !store.dir().with_extension("lock").exists(),
+            "opening a pane wrote to the state directory"
+        );
+        let _ = fs::remove_dir_all(&base);
     }
 }

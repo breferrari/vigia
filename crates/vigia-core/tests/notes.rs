@@ -10,8 +10,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use support::{Scratch, TempDir, budget, files_in, linked_file, note, numbered_lines};
 use vigia_core::{
-    Error, FileDiff, Hunk, Line, LineKind, NEAR, Note, Placement, Side, Status, Store, Worktree,
-    key, resolve,
+    Error, FileDiff, Holder, Hunk, Line, LineKind, NEAR, Note, Placement, Side, Status, Store,
+    Worktree, key, resolve,
 };
 
 /// A store on a fresh state root for a fresh repository.
@@ -817,6 +817,10 @@ fn a_write_from_another_handle_wakes_the_store_watch() {
     other.remove("w-1").expect("remove");
     rx.recv_timeout(support::ceiling(budget(Duration::from_secs(5))))
         .expect("a removal was reported");
+    while rx.try_recv().is_ok() {}
+    other.hold(&note("w-2", 5, "x", "held")).expect("hold");
+    rx.recv_timeout(support::ceiling(budget(Duration::from_secs(5))))
+        .expect("a held note was reported");
     drop(watch);
 }
 
@@ -976,4 +980,255 @@ fn a_symlinked_note_is_skipped_rather_than_followed() {
         "the link was not reported as skipped: {:?}",
         listing.skipped
     );
+}
+
+fn agent(session: &str) -> Holder {
+    Holder {
+        session: session.to_owned(),
+        name: format!("{session} \u{e9}\nname"),
+    }
+}
+
+fn named(id: &str) -> Note {
+    note(id, 1, "text", "body")
+}
+
+fn ids(notes: &[Note]) -> Vec<&str> {
+    notes.iter().map(|note| note.id.as_str()).collect()
+}
+
+#[test]
+fn held_note_hidden() {
+    let (_scratch, _root, store) = store("notes-held");
+    let mut kept = named("kept");
+    kept.body = "not yet".to_owned();
+    store.hold(&kept).expect("hold");
+    store.put(&named("sent")).expect("put");
+
+    let listing = store.list().expect("list");
+    assert_eq!(
+        ids(&listing.notes),
+        ["sent"],
+        "a held note is listed as sent"
+    );
+    assert_eq!(
+        listing.held,
+        [kept],
+        "the reader's words changed while held"
+    );
+    assert!(listing.skipped.is_empty(), "{:?}", listing.skipped);
+    assert_eq!(
+        store.get("kept").expect("get"),
+        None,
+        "an agent can ask for it"
+    );
+    assert!(
+        listing.of_session("one").held.is_empty(),
+        "an agent is handed the held notes"
+    );
+    // What a version from before held notes reads: every `.note` file.
+    assert!(
+        files_in(store.dir())
+            .iter()
+            .filter(|name| name.ends_with(".note"))
+            .all(|name| name == "sent.note"),
+        "an older vigia lists the held note"
+    );
+}
+
+#[test]
+fn send_gives_one_agent() {
+    let (_scratch, _root, store) = store("notes-send");
+    store.hold(&named("a")).expect("hold");
+    let sent = store.send("a", Some(&agent("one"))).expect("send");
+    assert_eq!(sent.as_ref().map(|note| note.id.as_str()), Some("a"));
+
+    let seen_by = |session: &str| store.list().expect("list").of_session(session).notes.len();
+    assert_eq!(store.holder("a").expect("holder"), Some(agent("one")));
+    assert_eq!((seen_by("one"), seen_by("two")), (1, 0));
+    assert!(store.list().expect("list").held.is_empty());
+    assert_eq!(
+        files_in(store.dir()).len(),
+        2,
+        "{:?}",
+        files_in(store.dir())
+    );
+
+    // Read and answered, then moved: it starts again with the next agent.
+    let mut answered = store.get("a").expect("get").expect("a note");
+    answered.status = Status::Seen;
+    answered.reply = Some("which one?".to_owned());
+    assert!(store.rewrite(&answered).expect("rewrite"));
+    store.send("a", Some(&agent("two"))).expect("move");
+    let moved = store.get("a").expect("get").expect("a note");
+    assert_eq!((moved.status, moved.reply), (Status::Open, None));
+    assert_eq!((seen_by("one"), seen_by("two")), (0, 1));
+
+    store.send("a", None).expect("send to anyone");
+    assert_eq!((seen_by("one"), seen_by("two")), (1, 1));
+}
+
+#[test]
+fn hold_takes_back() {
+    let (_scratch, _root, store) = store("notes-back");
+    store.hold(&named("a")).expect("hold");
+    store.send("a", Some(&agent("one"))).expect("send");
+    store.hold(&named("a")).expect("hold again");
+    assert_eq!(store.get("a").expect("get"), None);
+    assert_eq!(
+        store.holder("a").expect("holder"),
+        None,
+        "a note taken back kept its agent"
+    );
+    assert!(
+        !store.dir().join("a.note").exists(),
+        "an older vigia still lists a note taken back"
+    );
+    store.send("a", Some(&agent("one"))).expect("send");
+    store.remove("a").expect("remove");
+    assert!(
+        files_in(store.dir()).is_empty(),
+        "a removed note left a file: {:?}",
+        files_in(store.dir())
+    );
+    store.hold(&named("a")).expect("hold");
+    store.remove("a").expect("remove");
+    assert!(store.list().expect("list").held.is_empty());
+}
+
+#[test]
+fn nothing_to_send() {
+    let (_scratch, _root, store) = store("notes-none");
+    assert_eq!(store.send("gone", None).expect("send"), None);
+    let mut done = named("done");
+    done.status = Status::Resolved;
+    store.put(&done).expect("put");
+    assert_eq!(
+        store.send("done", Some(&agent("one"))).expect("send"),
+        None,
+        "a resolved note was sent again"
+    );
+    assert_eq!(store.holder("done").expect("holder"), None);
+}
+
+#[test]
+fn cut_send_stays_held() {
+    let (_scratch, _root, store) = store("notes-cut");
+    store.put(&named("a")).expect("the first half of a hold");
+    let mut kept = named("a");
+    kept.body = "the newer words".to_owned();
+    let path = store.dir().join("a.held");
+    store.hold(&kept).expect("hold");
+    let bytes = fs::read(&path).expect("read");
+    store.send("a", None).expect("send");
+    fs::write(&path, bytes).expect("a send cut before its last step");
+    let listing = store.list().expect("list");
+    assert_eq!(ids(&listing.held), ["a"]);
+    assert!(listing.notes.is_empty(), "one note is listed twice");
+}
+
+#[test]
+fn torn_holder_is_anyone() {
+    let (_scratch, _root, store) = store("notes-torn-holder");
+    store.put(&named("a")).expect("put");
+    for torn in [
+        "",
+        "vigia holder 2\nsession 3\ntwo\nname 3\ntwo\n",
+        "vigia holder 1\nsession 99\ntwo\n",
+    ] {
+        fs::write(store.dir().join("a.with"), torn).expect("write");
+        assert_eq!(
+            store.list().expect("list").of_session("one").notes.len(),
+            1,
+            "a note nobody can see: {torn:?}"
+        );
+    }
+}
+
+#[test]
+fn cut_move_is_held() {
+    let (_scratch, _root, store) = store("notes-cut-move");
+    store.hold(&named("n1")).expect("hold");
+    store.send("n1", Some(&agent("one"))).expect("send");
+    let mut read = store.get("n1").expect("get").expect("a note");
+    read.status = Status::Seen;
+    read.reply = Some("mine".to_owned());
+    assert!(store.rewrite(&read).expect("rewrite"));
+
+    // The agent's file cannot be replaced, so the move fails there.
+    let with = store.dir().join("n1.with");
+    fs::remove_file(&with).expect("remove");
+    fs::create_dir(&with).expect("block");
+    store
+        .send("n1", Some(&agent("two")))
+        .expect_err("a move over a directory");
+    let listing = store.list().expect("list");
+    assert!(listing.notes.is_empty(), "an agent has half a move");
+    assert_eq!(listing.held.len(), 1, "the note was lost");
+    assert!(
+        !store.dir().join("n1.note").exists(),
+        "an older vigia still lists it"
+    );
+    assert_eq!(
+        (listing.held[0].status, listing.held[0].reply.as_deref()),
+        (Status::Open, None)
+    );
+}
+
+#[test]
+fn unread_holder_hides_note() {
+    let (_scratch, _root, store) = store("notes-unread-holder");
+    store.put(&named("n1")).expect("put");
+    fs::create_dir(store.dir().join("n1.with")).expect("block");
+    let listing = store.list().expect("list").of_session("two");
+    assert!(
+        listing.notes.is_empty(),
+        "a note that may be another agent's was shown"
+    );
+    assert_eq!(listing.skipped.len(), 1, "and nothing says why");
+}
+
+#[test]
+fn held_beside_sent_wins() {
+    let (_scratch, _root, store) = store("notes-both");
+    store.hold(&named("n1")).expect("hold");
+    // What an agent's write landing just after the hold leaves.
+    fs::copy(store.dir().join("n1.held"), store.dir().join("n1.note")).expect("copy");
+    assert_eq!(store.get("n1").expect("get"), None, "an agent reads it");
+    assert!(
+        !store.rewrite(&named("n1")).expect("rewrite"),
+        "an agent answers it"
+    );
+}
+
+#[test]
+fn torn_held_untold() {
+    let (_scratch, _root, store) = store("notes-torn-held");
+    store.put(&named("n1")).expect("put");
+    fs::write(store.dir().join("n2.held"), "torn").expect("write");
+    let listing = store.list().expect("list");
+    assert_eq!(listing.skipped.len(), 1, "the pane is not told");
+    assert!(listing.of_session("one").skipped.is_empty());
+}
+
+#[test]
+fn held_rewrite_needs_held() {
+    let (_scratch, _root, store) = store("notes-rehold");
+    store.hold(&named("n1")).expect("hold");
+    store.send("n1", Some(&agent("one"))).expect("send");
+    assert!(
+        !store.rewrite_held(&named("n1")).expect("rewrite"),
+        "an edit took a sent note back"
+    );
+    assert!(store.get("n1").expect("get").is_some());
+}
+
+#[test]
+fn torn_held_beside_sent() {
+    let (_scratch, _root, store) = store("notes-torn-beside");
+    store.put(&named("n1")).expect("put");
+    fs::write(store.dir().join("n1.held"), "").expect("write");
+    let listing = store.list().expect("list");
+    assert!(listing.notes.is_empty(), "listed, though no answer lands");
+    assert_eq!(listing.skipped.len(), 1);
 }

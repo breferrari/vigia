@@ -476,7 +476,8 @@ fn one_gesture_writes_exactly_one_file() {
     // the directory appeared, and one file appeared inside it. Nothing else.
     let created: Vec<&String> = moved
         .iter()
-        .filter(|line| line.ends_with("was created"))
+        // The lock beside the store carries nothing.
+        .filter(|line| line.ends_with("was created") && !line.contains(".lock"))
         .collect();
     assert_eq!(
         created.len(),
@@ -535,7 +536,8 @@ fn a_registered_session_is_read_and_never_written() {
     );
     let created: Vec<&String> = moved
         .iter()
-        .filter(|line| line.ends_with("was created"))
+        // The lock beside the store carries nothing.
+        .filter(|line| line.ends_with("was created") && !line.contains(".lock"))
         .collect();
     // The store's directory and the note inside it, as the sibling above counts
     // them. The registry's directory is already there and stays untouched.

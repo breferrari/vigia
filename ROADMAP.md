@@ -510,6 +510,23 @@ Milestone: [Phase 14](https://github.com/breferrari/vigia/milestone/15). Interna
 | ✅ | Require the latest stable Rust, 1.100 | [#789](https://github.com/breferrari/vigia/issues/789) |
 | ✅ | Refuse a release note that starts with a list marker. **Found in the 1.4.0 notes** | [#975](https://github.com/breferrari/vigia/issues/975) |
 
+## Phase 15 — notes for one agent
+
+Milestone: [Phase 15](https://github.com/breferrari/vigia/milestone/16). Ships in 1.5.0, ahead of the earlier phases. *Ruled 2026-12-15, reader.* User-facing: notes can be held and sent together, and each is with one agent.
+
+**Filter: does it let the reader send notes when ready, each to one agent?**
+
+| | Task | Issue |
+|---|---|---|
+| 🔨 | Store held notes and one agent per note. **Answers #970** | [#1007](https://github.com/breferrari/vigia/issues/1007) |
+| ⬜ | Send to the agent prompted last | [#1008](https://github.com/breferrari/vigia/issues/1008) |
+| ⬜ | Add a setting to hold notes | [#1009](https://github.com/breferrari/vigia/issues/1009) |
+| ⬜ | List notes in the header | [#1010](https://github.com/breferrari/vigia/issues/1010) |
+| ⬜ | Choose one agent in the note box | [#1011](https://github.com/breferrari/vigia/issues/1011) |
+| ⬜ | Send notes to agents elsewhere | [#1012](https://github.com/breferrari/vigia/issues/1012) |
+| ⬜ | Hold notes and send them together. **Asked by the reader; the six above are its parts** | [#999](https://github.com/breferrari/vigia/issues/999) |
+| ⬜ | Decide whether a note carries its recipient. **Closes with #1007** | [#970](https://github.com/breferrari/vigia/issues/970) |
+
 ## Shelf (retired 2026-10-19)
 
 Milestone: [Shelf](https://github.com/breferrari/vigia/milestone/5), closed.

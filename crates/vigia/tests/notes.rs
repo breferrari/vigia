@@ -5510,8 +5510,8 @@ fn the_listing_alert_is_said_once_per_change() {
     let newer = (std::path::PathBuf::from("b.note"), "newer".to_owned());
     let skipping = |files: &[(std::path::PathBuf, String)]| {
         Ok(Listing {
-            notes: Vec::new(),
             skipped: files.to_vec(),
+            ..Listing::default()
         })
     };
     let mut alerts = Alerts::default();
@@ -7994,4 +7994,59 @@ fn box_aim_held() {
     );
     rig.app.box_drop_target("id-0");
     assert_eq!(aimed(&rig).as_deref(), Some("third"));
+}
+
+#[test]
+fn held_note_edited_stays_held() {
+    let scratch = fixture("notes-held-edit");
+    let rig = Rig::open(&scratch);
+    let store = &rig.store;
+    let kept = note("n1", 5, EDITED, BODY);
+    store.hold(&kept).expect("hold");
+    let anchor = || vigia::Anchor {
+        path: kept.path.clone(),
+        side: kept.side,
+        line: kept.line,
+        text: kept.text.clone(),
+        first: None,
+        origin: vigia_core::Origin::Unstaged,
+    };
+    let mut open = vigia::NoteBox::open(anchor(), Some(&kept));
+    open.edit(vigia::Input {
+        key: vigia::Key::Char('!'),
+        ..vigia::Input::default()
+    });
+    let done = commit(store, &open).expect("commit");
+    assert!(matches!(done, vigia::Committed::Rewritten(_)), "{done:?}");
+    let listing = store.list().expect("list");
+    assert!(listing.notes.is_empty(), "editing a held note sent it");
+    assert_eq!(listing.held.len(), 1);
+    assert_ne!(listing.held[0].body, BODY, "the edit was lost");
+
+    assert!(withdraw(store, "n1").expect("withdraw"));
+    assert!(
+        store.list().expect("list").held.is_empty(),
+        "a held note cannot be taken back"
+    );
+}
+
+#[test]
+fn edit_goes_to_holder() {
+    let scratch = fixture("notes-edit-holder");
+    let rig = Rig::open(&scratch);
+    let store = &rig.store;
+    let aim = || Some("one".to_owned());
+    store.put(&note("n1", 5, EDITED, BODY)).expect("put");
+    let reader = |aim| vigia::reader_of(store, "n1", aim).expect("read");
+    assert_eq!(reader(aim()), aim());
+    let two = vigia_core::Holder {
+        session: "two".to_owned(),
+        name: "second".to_owned(),
+    };
+    store.send("n1", Some(&two)).expect("send");
+    assert_eq!(
+        reader(aim()).as_deref(),
+        Some("two"),
+        "an edit went to an agent that does not have the note"
+    );
 }

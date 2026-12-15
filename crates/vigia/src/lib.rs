@@ -29,6 +29,8 @@ pub mod menu;
 /// safe to ship.
 pub mod motion;
 mod notes;
+/// Public for [`menu`]'s reason: the suite drives the list as the loop does.
+pub mod outbox;
 /// The history list's reads, off the loop thread.
 pub mod pager;
 /// `SPEC.md` §11.1's pictures of a changed image. Public because the suite
@@ -83,8 +85,8 @@ pub use motion::{
 pub use notes::{
     Aim, Alerts, BoxRoute, Change, Committed, ENDED_NARROW, Ledger, NoteBox, NoteDrag, NoteEffects,
     Recipient, SWEEP, Settled, TRANSITION, box_entrance, box_exit, box_route, commit, drag_after,
-    edge_at, ended_said, has_room, leaving, opening, press_at, resolve_arrival, withdraw,
-    word_arrival,
+    edge_at, ended_said, has_room, leaving, opening, press_at, reader_of, resolve_arrival,
+    withdraw, word_arrival,
 };
 pub use positions::{Facts, Places, Positions, PositionsRoute, positions_route, resume_from};
 pub use post::Posted;
@@ -1866,7 +1868,7 @@ impl Shell {
         let Some(others) = self.others.as_ref() else {
             return;
         };
-        let open = self.app.box_open();
+        let open = self.app.box_open() || self.app.outbox().is_open();
         // Before the want: a read it asks for can finish before the next line.
         let reads = others.agent_reads();
         let wanted = others.want_sessions(open);
@@ -1885,6 +1887,13 @@ impl Shell {
         self.sessions_read = Some(reads);
         let listed = others.list();
         let sessions = worktrees::own_sessions(others.own_key(), &listed, |key| others.agents(key));
+        // Stub: oldest registration first until the prompt time is recorded.
+        let agents = sessions.iter().map(|session| outbox::Agent {
+            id: session.id.clone(),
+            name: session.label.clone(),
+            elsewhere: None,
+        });
+        self.app.outbox_mut().set_agents(agents.collect());
         self.app.set_box_sessions(sessions);
     }
 
@@ -2387,7 +2396,7 @@ impl Shell {
             self.say(said, Voice::Alert, now);
             return;
         }
-        let Some(store) = &self.store else {
+        let Some(store) = self.store.clone() else {
             return;
         };
         let Some(open) = self.app.note_box() else {
@@ -2397,7 +2406,7 @@ impl Shell {
             Some(notes::Aim::One(session)) => Some(session.id.clone()),
             _ => None,
         };
-        let arrived = match notes::commit(store, open) {
+        let arrived = match notes::commit(&store, open) {
             Ok(Committed::Written(id) | Committed::Rewritten(id)) => Some(id),
             Ok(Committed::Withdrawn(_) | Committed::Nothing) => None,
             Err(e) => {
@@ -2409,7 +2418,7 @@ impl Shell {
         // box's own copy, so the two rungs cannot disagree. A note simply gone
         // was withdrawn by another hand between the two acts, which is a race
         // rather than a fault and says nothing.
-        let posting = match arrived.as_ref().map(|id| store.get(id)) {
+        let mut posting = match arrived.as_ref().map(|id| store.get(id)) {
             Some(Err(e)) => {
                 self.say(
                     format!("wrote the note but could not read it back: {e}"),
@@ -2419,6 +2428,22 @@ impl Shell {
                 None
             }
             Some(Ok(note)) => note,
+            None => None,
+        };
+        let to = match posting
+            .as_ref()
+            .map(|it| notes::reader_of(&store, &it.id, to))
+        {
+            Some(Ok(to)) => to,
+            Some(Err(e)) => {
+                self.say(
+                    format!("wrote the note, but no agent was told: {e}"),
+                    Voice::Alert,
+                    now,
+                );
+                posting = None;
+                None
+            }
             None => None,
         };
         self.app.take_box();
@@ -2875,10 +2900,85 @@ impl Shell {
             self.say(told, Voice::Alert, now);
         }
         if let Ok(listing) = listing {
-            let changes = self.ledger.reload(listing.notes, now);
+            self.fill_outbox(&listing);
+            let all = listing.notes.into_iter().chain(listing.held).collect();
+            let changes = self.ledger.reload(all, now);
             self.note_effects.arm(changes, &self.theme, now);
             self.publish_notes();
         }
+    }
+
+    /// Hand the list in the header what the store holds now.
+    fn fill_outbox(&mut self, listing: &vigia_core::Listing) {
+        let held = listing.held.iter().map(|note| outbox::Entry {
+            note: note.clone(),
+            post: outbox::Post::Held,
+        });
+        let sent = listing.notes.iter().map(|note| outbox::Entry {
+            note: note.clone(),
+            post: match listing.holders.get(&note.id) {
+                Some(agent) => outbox::Post::With {
+                    // Stub: no agent is seen to have ended.
+                    ended: false,
+                    agent: agent.clone(),
+                },
+                None => outbox::Post::Open,
+            },
+        });
+        let entries = held.chain(sent).collect();
+        self.app.outbox_mut().set_entries(entries);
+    }
+
+    /// Send everything the list has due, as one message.
+    #[expect(dead_code, reason = "the list's keys call it")]
+    fn send_due(&mut self, tx: &Sender<Wake>, now: Instant) {
+        let due = self.app.outbox().due().ids;
+        self.send_notes(&due, tx, now);
+    }
+
+    /// Send `ids` to the agent the list has chosen, in their order, as one
+    /// message, and put the choice back on auto.
+    fn send_notes(&mut self, ids: &[String], tx: &Sender<Wake>, now: Instant) {
+        let Some(store) = self.store.clone() else {
+            return;
+        };
+        let holder = match self.app.outbox().recipient() {
+            Ok(holder) => holder,
+            Err(why) => {
+                self.app.outbox_mut().choose(outbox::To::Auto);
+                self.say(why, Voice::Alert, now);
+                return;
+            }
+        };
+        let mut sent = Vec::new();
+        for done in store.send_all(ids, holder.as_ref()) {
+            match done {
+                Ok(note) => sent.extend(note),
+                Err(e) => self.say(format!("could not send a note: {e}"), Voice::Alert, now),
+            }
+        }
+        self.app.outbox_mut().choose(outbox::To::Auto);
+        self.reload_notes(now);
+        // Stub: one message per note until they are written as one.
+        for note in &sent {
+            self.post_note(tx, note, holder.as_ref().map(|it| it.session.clone()));
+        }
+    }
+
+    /// Remove every note the list shows, sent or not.
+    #[expect(dead_code, reason = "the list's popup calls it")]
+    fn clear_notes(&mut self, now: Instant) {
+        let Some(store) = self.store.clone() else {
+            return;
+        };
+        let entries = self.app.outbox().entries();
+        let ids: Vec<String> = entries.iter().map(|it| it.note.id.clone()).collect();
+        for done in store.remove_all(&ids) {
+            if let Err(e) = done {
+                self.say(format!("could not remove a note: {e}"), Voice::Alert, now);
+            }
+        }
+        self.reload_notes(now);
     }
 
     /// Take the notes through one frame: read the store back if a wake said it
@@ -2936,9 +3036,14 @@ impl Shell {
         let Some(store) = &self.store else {
             return;
         };
-        let refused: Vec<String> = ids
-            .iter()
-            .filter_map(|id| store.remove(id).err().map(|e| e.to_string()))
+        // Called on every turn of the loop, and mostly with none.
+        if ids.is_empty() {
+            return;
+        }
+        let refused: Vec<String> = store
+            .remove_all(ids)
+            .into_iter()
+            .filter_map(|done| done.err().map(|e| e.to_string()))
             .collect();
         for why in refused {
             self.say(format!("could not remove a note: {why}"), Voice::Alert, now);
@@ -3139,6 +3244,7 @@ impl Shell {
         self.warming = None;
         self.written = false;
         self.app.leave_worktree();
+        self.sessions_read = None;
     }
 
     /// Open `worktree` in the pane, as launch does: its notes, its first walk
@@ -5125,7 +5231,7 @@ mod tests {
         let body = tail.split_once("\n    fn ").map_or(tail, |(body, _)| body);
 
         let wrote = body
-            .find("notes::commit(store, open)")
+            .find("notes::commit(&store, open)")
             .expect("`commit_box` no longer writes the store");
         let posted = body
             .find("self.post_note(")

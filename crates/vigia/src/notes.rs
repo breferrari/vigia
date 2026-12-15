@@ -504,17 +504,19 @@ pub enum Committed {
 }
 
 /// The note `id` names as the store holds it *now*, when it is still the
-/// reader's to act on.
+/// reader's to act on, and whether it is held.
 ///
 /// The screen a press landed on may be a frame behind the store: a resolve that
 /// landed since answers the old text and keeps its file, so both roads to a
 /// withdrawal read the note back here before they touch it. The read sits as
 /// close to its caller's write as it can, and the two are still not one act: a
-/// resolve landing between them is lost, which is the window the store's own
-/// rewrite names and no portable primitive closes.
-fn standing(store: &Store, id: &str) -> Option<Note> {
+/// resolve landing between them is lost.
+fn standing(store: &Store, id: &str) -> Option<(Note, bool)> {
+    if let Ok(Some(note)) = store.held(id) {
+        return Some((note, true));
+    }
     match store.get(id) {
-        Ok(Some(note)) if note.status != Status::Resolved => Some(note),
+        Ok(Some(note)) if note.status != Status::Resolved => Some((note, false)),
         _ => None,
     }
 }
@@ -528,11 +530,21 @@ fn standing(store: &Store, id: &str) -> Option<Note> {
 ///
 /// The store could not remove the file.
 pub fn withdraw(store: &Store, id: &str) -> Result<bool> {
-    let Some(note) = standing(store, id) else {
+    let Some((note, _)) = standing(store, id) else {
         return Ok(false);
     };
     store.remove(&note.id)?;
     Ok(true)
+}
+
+/// The session an edited note's text goes to: the agent the note is with, and
+/// where it is with none, the one the box is aimed at.
+///
+/// # Errors
+///
+/// As [`Store::holder`].
+pub fn reader_of(store: &Store, id: &str, aim: Option<String>) -> Result<Option<String>> {
+    Ok(store.holder(id)?.map(|holder| holder.session).or(aim))
 }
 
 /// Write what the box holds: a new note under its anchor, the reopened note
@@ -547,6 +559,8 @@ pub fn withdraw(store: &Store, id: &str) -> Result<bool> {
 pub fn commit(store: &Store, open: &NoteBox) -> Result<Committed> {
     let body = open.body();
     let held = open.over.as_deref().and_then(|id| standing(store, id));
+    let unsent = matches!(held, Some((_, true)));
+    let held = held.map(|(note, _)| note);
     match (held, body.is_empty()) {
         (Some(note), true) => {
             store.remove(&note.id)?;
@@ -560,6 +574,10 @@ pub fn commit(store: &Store, open: &NoteBox) -> Result<Committed> {
                 first: open.anchor.first.clone(),
                 ..note
             };
+            // One not sent yet stays so, whoever else is in the worktree.
+            if store.rewrite_held(&rewritten)? {
+                return Ok(Committed::Rewritten(rewritten.id));
+            }
             if store.rewrite(&rewritten)? {
                 return Ok(Committed::Rewritten(rewritten.id));
             }
@@ -569,7 +587,11 @@ pub fn commit(store: &Store, open: &NoteBox) -> Result<Committed> {
                 id: Store::new_id(),
                 ..rewritten
             };
-            store.put(&fresh)?;
+            if unsent {
+                store.hold(&fresh)?;
+            } else {
+                store.put(&fresh)?;
+            }
             Ok(Committed::Written(fresh.id))
         }
         (None, true) => Ok(Committed::Nothing),
