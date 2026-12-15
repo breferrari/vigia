@@ -335,6 +335,32 @@ fn menu_rows() {
 }
 
 #[test]
+fn label_insets() {
+    let mut pane = Pane::open("menu-insets");
+    pane.with(|app, frame, highlighter, history| {
+        apply(app, frame, area(), Action::ToggleMenu);
+        for (width, inset) in [(WIDE, 5), (40, 4)] {
+            let at = Rect::new(0, 0, width, TALL);
+            let (buf, laid) = paint(app, frame, highlighter, history, at);
+            let (text, _) = drawn(&buf, &laid);
+            for row in TABS[0].1 {
+                let line = text
+                    .lines()
+                    .find(|line| line.contains(row.label()))
+                    .unwrap_or_else(|| panic!("no row for {:?}:\n{text}", row.label()));
+                let before = line.split(row.label()).next().expect("a row");
+                assert_eq!(
+                    before.chars().count(),
+                    inset,
+                    "{:?} starts in the wrong column at {width} columns:\n{text}",
+                    row.label()
+                );
+            }
+        }
+    });
+}
+
+#[test]
 fn every_settings_action_moves_its_own_row_and_no_other() {
     // `Setting` carries a label and an action in one table, and a row wired to its
     // neighbour's action is invisible to every per-row check: flipping it still

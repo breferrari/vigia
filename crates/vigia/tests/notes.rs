@@ -5838,6 +5838,32 @@ fn word_ink(painted: &Painted, needle: &str) -> Option<Color> {
 }
 
 #[test]
+fn note_bar_glyph() {
+    // Too narrow for the enclosure, which is where the bar is drawn.
+    let narrow = Rect::new(0, 0, 14, 24);
+    let scratch = fixture("notes-bar-glyph");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let mut rig = Rig::open(&scratch);
+    rig.store.put(&note("n1", 5, EDITED, "yyy")).expect("put");
+    rig.reload();
+    rig.advance(RESOLVE_ARRIVING);
+    for glyphs in [Glyphs::Block, Glyphs::Braille, Glyphs::Octant] {
+        rig.glyphs = glyphs;
+        let painted = rig.paint(&mut frame, narrow, Pointing::default());
+        let side = side_rows(&painted, "n1")[0];
+        assert_eq!(painted.lead_at(side), Some(NoteLead::Bar));
+        let row = painted.text(side);
+        let drawn: String = row.chars().skip(usize::from(painted.gutter().2)).collect();
+        assert!(
+            drawn.starts_with("▎ yyy"),
+            "{glyphs:?} does not draw the note behind its bar: {row:?}"
+        );
+    }
+}
+
+#[test]
 fn the_four_states_draw_their_word_and_their_bar_in_four_different_inks() {
     // One fixture per state, since a state is a fact about the note and the diff
     // together and no one frame holds all four.
