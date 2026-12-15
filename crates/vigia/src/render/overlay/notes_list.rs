@@ -334,16 +334,21 @@ const fn word_of(on: bool) -> &'static str {
 }
 
 /// The word on a note's line: what became of it, or the agent it is with when
-/// that is not the one the Send row names.
+/// that is not the one the Send row names. With nobody named there, that is one
+/// in another folder.
 fn state_of(entry: &crate::outbox::Entry, outbox: &Outbox) -> String {
+    let another = |session: &str| match outbox.target() {
+        Some(target) => target.id != session,
+        None => outbox
+            .agents()
+            .iter()
+            .any(|it| it.id == session && it.elsewhere.is_some()),
+    };
     match &entry.post {
         Post::With {
             agent,
             ended: false,
-        } if outbox
-            .target()
-            .is_some_and(|target| target.id != agent.session) =>
-        {
+        } if another(&agent.session) => {
             format!("with {}", agent.name)
         }
         // With no agent named, none is another.

@@ -778,16 +778,25 @@ impl Store {
         };
         for id in self.left_by_ended(&self.list_in_turn()?, present) {
             self.sent_from(to)?;
-            let path = self.path_of(&id)?.with_extension(HOLDER_EXT);
-            // A pane that could not wait for its turn sends without one.
-            let left = || {
-                let now = self.list_in_turn();
-                now.is_ok_and(|now| self.left_by_ended(&now, present).contains(&id))
-            };
-            self.replace(&id, &path, &encode_holder(to), left)?;
+            self.take_left(&id, to, present)?;
         }
         self.ring(Ok(Some(to.clone())));
         Ok(())
+    }
+
+    /// Give `to` the note `id`, or say `false` when it is no longer one of
+    /// [`Store::left_by_ended`]: a pane that could not wait for its turn sends
+    /// without one.
+    fn take_left(&self, id: &str, to: &Holder, present: &HashSet<String>) -> Result<bool> {
+        let path = self.path_of(id)?.with_extension(HOLDER_EXT);
+        let left = || {
+            let now = self.list_in_turn();
+            now.is_ok_and(|now| {
+                let left = self.left_by_ended(&now, present);
+                left.iter().any(|it| it == id)
+            })
+        };
+        self.replace(id, &path, &encode_holder(to), left)
     }
 
     /// The notes of `listing` that [`Store::take_ended`] would take.
@@ -1490,6 +1499,27 @@ mod tests {
             session: session.to_owned(),
             name: session.to_owned(),
         }
+    }
+
+    #[test]
+    fn late_send_kept() {
+        // The reader sends the note elsewhere after a hook listed it as left.
+        let (_base, store) = store("notes-late-send", Duration::from_secs(60));
+        for id in ["n1", "n2"] {
+            store.hold(&note(id)).expect("hold");
+            store.send(id, Some(&agent("gone"))).expect("send");
+        }
+        let present = HashSet::from(["next".to_owned(), "picked".to_owned()]);
+        let listed = store.left_by_ended(&store.list().expect("list"), &present);
+        assert_eq!(listed.len(), 2);
+        store.send("n1", Some(&agent("picked"))).expect("send");
+
+        let next = agent("next");
+        assert!(!store.take_left("n1", &next, &present).expect("take"));
+        assert!(store.take_left("n2", &next, &present).expect("take"));
+        let holders = store.list().expect("list").holders;
+        assert_eq!(holders["n1"].session, "picked", "the choice was undone");
+        assert_eq!(holders["n2"].session, "next");
     }
 
     #[test]
