@@ -332,6 +332,36 @@ fn fix_from_nothing() {
 }
 
 #[test]
+fn half_present() {
+    // Only what is missing is added, and only the server and `SessionStart`
+    // need a new session.
+    let place = Place::new("setup-half");
+    place.served();
+    let hook = |word: &str| json!([{ "hooks": [{ "type": "command", "command": format!("vigia mcp {word}") }] }]);
+    for (present, added, new_session) in [
+        (
+            json!({ "SessionStart": hook("register"), "CwdChanged": hook("register") }),
+            &[Hook::End, Hook::Prompt][..],
+            false,
+        ),
+        (
+            json!({ "SessionEnd": hook("register"), "UserPromptSubmit": hook("pending") }),
+            &[Hook::Start, Hook::Moved],
+            true,
+        ),
+    ] {
+        place.put(
+            "claude/settings.json",
+            &json!({ "hooks": present }).to_string(),
+        );
+        let fixed = place.fix(UNIX);
+        assert!(!fixed.server);
+        assert_eq!(fixed.hooks, added, "{present}");
+        assert_eq!(fixed.needs_new_session(), new_session, "{present}");
+    }
+}
+
+#[test]
 fn layout_kept() {
     let place = Place::new("setup-layout");
     place.served();
