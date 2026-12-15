@@ -3153,8 +3153,13 @@ fn wide_counts_fit() {
         .iter()
         .find(|row| row.contains("+1234567"))
         .expect("the wide file counts are drawn");
+    let at = |row: &str, word: &str| row.find(word).map(|byte| row[..byte].chars().count());
+    let header = rows
+        .iter()
+        .find(|row| row.contains("files"))
+        .expect("the header");
     assert!(
-        row.contains("src/f0.rs") && row.contains("-7654321"),
-        "a file's changes ran over its name: {row:?}"
+        at(row, "+1234567") >= at(header, "files").map(|start| start + "files".len()),
+        "a file's changes ran into the files column:\n{header}\n{row}"
     );
 }
