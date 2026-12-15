@@ -478,7 +478,10 @@ impl Others {
                             &*wake,
                         );
                     }
-                    counting.count(&workdir, &shared, armed, &*wake);
+                    // An index or `HEAD` event can be lost, above all to a
+                    // folder watched again, so these look without one.
+                    let look = timed || wanted == Some(Asked::Relist);
+                    counting.count(&workdir, &shared, armed, look, &*wake);
                     if asked_reread {
                         lock(&shared).rereads += 1;
                         wake();
@@ -1020,13 +1023,15 @@ impl Counting {
     /// While the rows are shown, count every other worktree when they open or
     /// the worktrees are armed again, and otherwise those written whose step is
     /// over. A worktree whose index or `HEAD` was rewritten is written only
-    /// when either changed. The pane's own `HEAD` moving counts every
+    /// when either changed. With `look` every worktree's is looked at, whether
+    /// or not an event named it. The pane's own `HEAD` moving counts every
     /// worktree's commits again, and nothing else.
     fn count(
         &mut self,
         workdir: &Path,
         shared: &Mutex<Shared>,
         armed: bool,
+        look: bool,
         wake: &(dyn Fn() + Send + Sync),
     ) {
         let touched = std::mem::take(&mut *lock(&self.touched.names));
@@ -1093,8 +1098,10 @@ impl Counting {
             wake();
             return;
         }
-        for tree in trees.iter().chain([&own]).filter(|_| !touched.is_empty()) {
-            if touched.contains(&self.git_name(&tree.git_dir)) && self.moved(tree) {
+        let any = look || !touched.is_empty();
+        for tree in trees.iter().chain([&own]).filter(|_| any) {
+            let named = look || touched.contains(&self.git_name(&tree.git_dir));
+            if named && self.moved(tree) {
                 stale(&mut lock(shared), &tree.key, now);
             }
         }
@@ -2153,6 +2160,68 @@ mod tests {
             listing.listed, last,
             "what the last read found is unwatched"
         );
+    }
+
+    #[test]
+    fn lost_event_counted() {
+        // Windows reports a commit's folder as changed, which re-arms, and can
+        // drop the index event with the old watch. Here no name is ever heard.
+        // Not canonical: git cannot run in a `\\?\` folder.
+        let base = std::env::temp_dir().join(format!("vigia-relist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let git = |dir: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .expect("git runs");
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        let (main, one) = (base.join("main"), base.join("one"));
+        std::fs::create_dir_all(&main).expect("mkdir");
+        git(&main, &["init", "-q"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&main, &["worktree", "add", "-q", "-b", "one", "../one"]);
+        let others = Others::start(&main, &main.join(".git"), None, |_| false, || {});
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let until = Instant::now() + Duration::from_secs(30);
+            while !done() {
+                assert!(Instant::now() < until, "{what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        until("never listed", &|| others.any());
+        let key = others.list()[0].key().to_path_buf();
+        let ahead = || others.tally(&key).map(|tally| tally.ahead);
+        others.show(true);
+        until("never counted", &|| ahead() == Some(0));
+        let commit = || git(&one, &["commit", "-q", "--allow-empty", "-m", "more"]);
+        others.touched.showing.store(false, Ordering::Relaxed);
+        commit();
+        until("the timed look never counted it", &|| ahead() == Some(1));
+
+        // Only a timed pass reads the sessions, so the same number of reads
+        // means the re-arm counted.
+        let counted = (2..7).any(|commits| {
+            commit();
+            let timed = others.agent_reads();
+            let _ = others.requests.send(Asked::Relist);
+            until("the commit was never counted", &|| ahead() == Some(commits));
+            others.agent_reads() == timed
+        });
+        assert!(counted, "only the timed look counted");
+
+        // Nothing moved since, so one more re-arm counts nothing.
+        let (reads, passes) = (others.tally_reads(), others.passes());
+        let _ = others.requests.send(Asked::Relist);
+        until("no pass", &|| others.passes() > passes + 1);
+        // Past the step a write waits for before it is counted.
+        std::thread::sleep(PULSE_STEP * 2);
+        assert_eq!(others.tally_reads(), reads, "an idle re-arm counted");
+        drop(others);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
