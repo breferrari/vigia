@@ -54,7 +54,8 @@ const WIDTHS: std::ops::RangeInclusive<u16> = 1..=120;
 /// Panes wide enough to reach every rung of the glance ladder.
 const GENEROUS_WIDTHS: std::ops::RangeInclusive<u16> = 1..=240;
 
-/// The width `assets/preview.svg` is measured from, stated in its own comment.
+/// A pane with room for a finer strip that still draws the twelve slices of
+/// `assets/preview.svg`, which is 90 columns wide.
 const PICTURED_PANE: u16 = 109;
 
 /// Slices `assets/preview.svg` draws, counted off the picture.
@@ -3002,7 +3003,7 @@ fn the_pictured_width_still_draws_twelve_slices() {
 
     assert_eq!(
         slices, PICTURED_SLICES,
-        "at the {PICTURED_PANE} columns `assets/preview.svg` is measured from, \
+        "at the {PICTURED_PANE} columns, past the 90 `assets/preview.svg` is drawn at, \
          the strip drew {slices} slices where the picture draws {PICTURED_SLICES}"
     );
 }
@@ -4493,7 +4494,7 @@ fn the_pictured_width_still_draws_the_settled_sparkline_rung() {
 
     assert_eq!(
         buckets, SETTLED_BUCKETS,
-        "at the {PICTURED_PANE} columns `assets/preview.svg` is measured from,          the sparkline drew {buckets} buckets where it has always drawn          {SETTLED_BUCKETS}"
+        "at the {PICTURED_PANE} columns, past the 90 `assets/preview.svg` is drawn at, the sparkline drew {buckets} buckets where it has always drawn          {SETTLED_BUCKETS}"
     );
 }
 
