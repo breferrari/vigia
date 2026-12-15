@@ -331,6 +331,19 @@ mod tests {
     }
 
     #[test]
+    fn close_forgets_choice() {
+        let mut outbox = filled();
+        outbox.show(true);
+        outbox.choose(To::Named("two".to_owned()));
+        outbox.show(false);
+        assert_eq!(
+            *outbox.to(),
+            To::Auto,
+            "a choice made once takes later notes along"
+        );
+    }
+
+    #[test]
     fn auto_stays_here() {
         let mut outbox = Outbox::default();
         outbox.fill(Vec::new(), vec![agent("far", Some("api"))]);
