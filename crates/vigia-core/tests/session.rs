@@ -7,8 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use support::{Scratch, TempDir, files_in, registration};
-use vigia_core::{Directories, Registry, Store, Whereabouts};
+use support::{Scratch, TempDir, files_in, note, registration};
+use vigia_core::{Directories, Holder, Registry, SentFrom, Servers, Store, Whereabouts};
 
 /// A registry on a fresh state root for a fresh repository.
 fn registry(name: &str) -> (Scratch, TempDir, Registry) {
@@ -540,4 +540,164 @@ fn cleared_place_leaves_nothing() {
     let places = Whereabouts::open(trees.root.path());
     places.clear("s1").expect("clear");
     assert!(files_in(places.dir()).is_empty(), "a file was left behind");
+}
+
+#[test]
+fn sent_from() {
+    let root = TempDir::new("sent-from");
+    let worktrees = |sent: &SentFrom| -> Vec<std::path::PathBuf> {
+        let stores = sent.stores().expect("read");
+        stores.into_iter().map(|(workdir, _)| workdir).collect()
+    };
+    let (one, two) = (root.path().join("one"), root.path().join("two"));
+    for dir in [&one, &two] {
+        std::fs::create_dir(dir).expect("a worktree");
+    }
+    let real = |dir: &std::path::Path| std::fs::canonicalize(dir).expect("canonical");
+    let (first, second) = (real(&one), real(&two));
+    let sent = SentFrom::open(root.path(), "s1").expect("an id");
+    assert!(worktrees(&sent).is_empty());
+    assert!(!sent.dir().exists(), "opening wrote something");
+
+    sent.add(&two).expect("add");
+    sent.add(&one).expect("add");
+    sent.add(&one).expect("twice is once");
+    assert_eq!(worktrees(&sent), [first.clone(), second]);
+    let other = SentFrom::open(root.path(), "s2").expect("an id");
+    assert!(worktrees(&other).is_empty(), "another session's");
+
+    // A worktree that has gone is still named, so its notes can say so.
+    std::fs::remove_dir(&two).expect("remove");
+    assert_eq!(worktrees(&sent).len(), 2);
+
+    // What this version did not write is skipped.
+    let file = |name: &str, text: &str| std::fs::write(sent.dir().join(name), text).expect("write");
+    file("notes.txt", "vigia sent 1\n");
+    file(&"a".repeat(40), "vigia sent 2\nworkdir 1\n/\n");
+    file(&"b".repeat(40), "vigia sent 1\nworkdir 4\nhere\n");
+    assert_eq!(worktrees(&sent).len(), 2);
+    assert!(Whereabouts::open(root.path()).get("s1").is_none());
+}
+
+#[test]
+fn sent_from_bad_id() {
+    let root = TempDir::new("sent-from-id");
+    for id in ["", "..", "a/b", "a.b"] {
+        assert!(SentFrom::open(root.path(), id).is_err(), "{id:?}");
+    }
+}
+
+#[test]
+fn sent_from_pruned() {
+    let (_scratch, root, registry) = registry("sent-from-pruned");
+    let waits = |name: &str, holder: &str| {
+        let dir = root.path().join(name);
+        std::fs::create_dir(&dir).expect("a worktree");
+        let store = Store::open(root.path(), &dir).expect("a store");
+        store.hold(&support::note("n1", 1, "a", "b")).expect("hold");
+        let holder = Holder {
+            session: holder.to_owned(),
+            name: "agent".to_owned(),
+        };
+        store.send("n1", Some(&holder)).expect("send");
+        dir
+    };
+    let (mine, other) = (waits("mine", "s1"), waits("other", "s2"));
+    let sent = SentFrom::open(root.path(), "s1").expect("an id");
+    for dir in [&mine, &other] {
+        sent.add(dir).expect("add");
+    }
+    let gone = registration("s1", "/tmp/s1.sock");
+    registry.put(&gone).expect("put");
+    let gone = registry.get("s1").expect("registered");
+    let kept = [std::fs::canonicalize(&mine).expect("canonical")];
+    // Its note is still there for when the session is resumed, and so is the
+    // record of a worktree that has been removed.
+    std::fs::remove_dir(&mine).expect("remove");
+    registry.prune(&gone).expect("prune");
+    let left = sent.stores().expect("read");
+    let paths: Vec<_> = left.iter().map(|(workdir, _)| workdir.clone()).collect();
+    assert_eq!(paths, kept);
+    let listing = left[0].1.list().expect("its notes").sent_to("s1");
+    assert_eq!(listing.notes.len(), 1, "a removed worktree's notes");
+
+    let store = std::fs::read_dir(root.path()).expect("root");
+    for entry in store
+        .filter_map(|it| it.ok())
+        .filter(|it| it.file_name().len() == 40)
+    {
+        std::fs::remove_dir_all(entry.path()).expect("the notes");
+    }
+    registry.put(&gone).expect("put");
+    let gone = registry.get("s1").expect("registered");
+    registry.prune(&gone).expect("prune");
+    assert!(!sent.dir().exists(), "an empty folder was left");
+}
+
+/// Every change the reader makes tells the agent the note is or was with, which
+/// may work where it does not watch this store.
+#[test]
+fn sent_from_rings() {
+    let scratch = Scratch::new("rings");
+    scratch.write("a.txt", "a\n");
+    scratch.commit_all("initial");
+    let root = TempDir::new("rings-state");
+    let places = Whereabouts::open(root.path());
+    let bell = |id: &str| SentFrom::open(root.path(), id).expect("an id").bell();
+    let rang = |id: &str| std::fs::remove_file(bell(id)).is_ok();
+    let agent = |id: &str| Holder {
+        session: id.to_owned(),
+        name: id.to_owned(),
+    };
+    let store = Store::open(root.path(), scratch.root()).expect("store");
+    let written = note("n1", 1, "a", "look");
+    store.hold(&written).expect("hold");
+    store.send("n1", Some(&agent("s1"))).expect("send");
+    assert!(!rang("s1"), "a session with no place, so one that ended");
+
+    for id in ["s1", "s2"] {
+        places.set(id, scratch.root(), "here").expect("place");
+    }
+    assert!(
+        store.rewrite(&written).expect("edit") && rang("s1"),
+        "an edit"
+    );
+    store.send("n1", Some(&agent("s2"))).expect("move");
+    assert!(rang("s1") && rang("s2"), "a move tells both");
+    store.hold(&written).expect("take back");
+    assert!(rang("s2") && !rang("s1"), "taken back");
+    store.send("n1", Some(&agent("s1"))).expect("send");
+    assert!(rang("s1"));
+    assert!(places.get("s1.sent").is_none(), "read as a place");
+    store.remove("n1").expect("withdraw");
+    assert!(rang("s1"), "withdrawn");
+
+    SentFrom::open(root.path(), "s1")
+        .expect("an id")
+        .ring()
+        .expect("ring");
+    places.clear("s1").expect("clear");
+    assert!(!bell("s1").exists(), "left behind");
+}
+
+/// Two servers of one session each keep their own record, and a killed one's
+/// goes once its socket has.
+#[test]
+fn servers_by_socket() {
+    let root = TempDir::new("servers");
+    let servers = Servers::open(root.path());
+    assert!(!servers.answers("/tmp/one.sock"));
+    servers.add("/tmp/one.sock", 1).expect("add");
+    servers.add("/tmp/one.sock", 2).expect("add");
+    assert!(!servers.answers("/tmp/two.sock"), "another session's");
+    servers.remove("/tmp/one.sock", 1).expect("remove");
+    assert!(servers.answers("/tmp/one.sock"), "the other one still runs");
+    servers.remove("/tmp/one.sock", 1).expect("twice is once");
+
+    servers.add("/tmp/two.sock", 3).expect("add");
+    servers.sweep(Duration::from_secs(60), |_| false);
+    assert!(servers.answers("/tmp/one.sock"), "too new to judge");
+    servers.sweep(Duration::ZERO, |socket| socket == "/tmp/two.sock");
+    assert!(!servers.answers("/tmp/one.sock"), "its socket has gone");
+    assert!(servers.answers("/tmp/two.sock"));
 }

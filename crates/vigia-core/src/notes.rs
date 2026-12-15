@@ -22,6 +22,7 @@ use crate::error::{Error, Result};
 use crate::filewatch::arm;
 use crate::frame::Frame;
 use crate::hunk::LineKind;
+use crate::session::SentFrom;
 use crate::watch::roots_of;
 
 /// The first line of every note file. A file whose first line differs was
@@ -409,6 +410,8 @@ fn is_device(id: &str) -> bool {
 #[derive(Debug, Clone)]
 pub struct Store {
     dir: PathBuf,
+    /// The worktree, canonical. `None` where only its key is known.
+    workdir: Option<PathBuf>,
     /// [`TURN_WAIT`], but for a test.
     wait: Duration,
     /// The last wait for a turn ran out. Shared by every clone.
@@ -480,11 +483,19 @@ impl Store {
     ///
     /// `workdir` cannot be canonicalised.
     pub fn open(root: &Path, workdir: &Path) -> Result<Self> {
-        Ok(Self {
-            dir: root.join(key(workdir)?),
+        let mut store = Self::keyed(root, &key(workdir)?);
+        store.workdir = fs::canonicalize(workdir).ok();
+        Ok(store)
+    }
+
+    /// The store named `key`, whose worktree may be gone.
+    pub(crate) fn keyed(root: &Path, key: &str) -> Self {
+        Self {
+            dir: root.join(key),
+            workdir: None,
             wait: TURN_WAIT,
             stuck: Arc::default(),
-        })
+        }
     }
 
     /// Where the files are, whether or not it exists yet.
@@ -532,7 +543,11 @@ impl Store {
     /// As [`Store::put`].
     pub fn rewrite(&self, note: &Note) -> Result<bool> {
         let _turn = self.turn(true);
-        self.write(note, true)
+        let written = self.write(note, true)?;
+        if written {
+            self.ring(self.holder(&note.id));
+        }
+        Ok(written)
     }
 
     fn make(&self) -> Result<()> {
@@ -645,9 +660,23 @@ impl Store {
     }
 
     fn remove_in_turn(&self, id: &str) -> Result<()> {
+        let holder = self.holder(id);
         self.delete(id, NOTE_EXT)?;
         self.delete(id, HELD_EXT)?;
-        self.delete(id, HOLDER_EXT)
+        self.delete(id, HOLDER_EXT)?;
+        self.ring(holder);
+        Ok(())
+    }
+
+    /// Tell the agent a note is or was with that the reader changed it. It may
+    /// work in another worktree, where it does not watch this store. Only an
+    /// announcement: its next listing is right without it.
+    fn ring(&self, holder: Result<Option<Holder>>) {
+        if let (Some(root), Ok(Some(holder))) = (self.dir.parent(), holder)
+            && let Ok(sent) = SentFrom::open(root, &holder.session)
+        {
+            let _ = sent.ring();
+        }
     }
 
     fn delete(&self, id: &str, ext: &str) -> Result<()> {
@@ -669,9 +698,12 @@ impl Store {
         self.path_of(&note.id)?;
         self.make()?;
         let _turn = self.turn(true);
+        let holder = self.holder(&note.id);
         self.write_held(note, false)?;
         self.delete(&note.id, NOTE_EXT)?;
-        self.delete(&note.id, HOLDER_EXT)
+        self.delete(&note.id, HOLDER_EXT)?;
+        self.ring(holder);
+        Ok(())
     }
 
     /// Write `note` over the held one of its id, or say `false` when that one was
@@ -747,6 +779,10 @@ impl Store {
                 return Ok(None);
             }
         }
+        if let Some(holder) = holder {
+            self.sent_from(holder)?;
+        }
+        let before = self.holder(id);
         // Named before it is visible, so no other agent sees it in between.
         match holder {
             Some(holder) => {
@@ -758,7 +794,18 @@ impl Store {
         if !moved(&held, &done)? {
             return Ok(None);
         }
+        self.ring(before);
+        self.ring(Ok(holder.cloned()));
         Ok(Some(note))
+    }
+
+    /// Record that `holder` is being sent a note from here, so it finds the note
+    /// from whichever worktree it works in by then.
+    fn sent_from(&self, holder: &Holder) -> Result<()> {
+        let (Some(root), Some(workdir)) = (self.dir.parent(), &self.workdir) else {
+            return Ok(());
+        };
+        SentFrom::open(root, &holder.session)?.add(workdir)
     }
 
     /// The note `id` while it is held, or `None` when it is not.
@@ -840,8 +887,27 @@ impl Store {
     ///
     /// The directory exists and cannot be read.
     pub fn list(&self) -> Result<Listing> {
-        let mut listing = Listing::default();
         let _turn = self.turn(false);
+        self.list_in_turn()
+    }
+
+    /// Run `then` in one turn with finding that no note here is with `session`,
+    /// so none is sent to it in between. Not run where that cannot be told.
+    pub(crate) fn when_none_with(
+        &self,
+        session: &str,
+        then: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let _turn = self.turn(true);
+        let none = self.list_in_turn().is_ok_and(|listing| {
+            let mut holders = listing.holders.values();
+            listing.skipped.is_empty() && !holders.any(|holder| holder.session == session)
+        });
+        if none { then() } else { Ok(()) }
+    }
+
+    fn list_in_turn(&self) -> Result<Listing> {
+        let mut listing = Listing::default();
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
             Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(listing),
@@ -1013,6 +1079,17 @@ impl Listing {
                     .is_none_or(|holder| holder.session == session)
         });
         self
+    }
+
+    /// What the agent `session` may be shown from another worktree than its own:
+    /// only the notes sent to it.
+    #[must_use]
+    pub fn sent_to(self, session: &str) -> Self {
+        let mut listing = self.of_session(session);
+        listing
+            .notes
+            .retain(|note| listing.holders.contains_key(&note.id));
+        listing
     }
 }
 

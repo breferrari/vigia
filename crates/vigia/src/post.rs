@@ -293,6 +293,38 @@ pub fn probe(socket: &str) -> io::Result<()> {
     connect(socket).map(drop)
 }
 
+/// Whether `socket` is there at all, without opening it. A killed session leaves
+/// its unix socket behind.
+#[cfg(unix)]
+#[must_use]
+pub fn is_bound(socket: &str) -> bool {
+    std::fs::symlink_metadata(socket)
+        .map_or_else(|why| why.kind() != io::ErrorKind::NotFound, |_| true)
+}
+
+/// Whether `socket` is there, which is while its session runs. Read from the list
+/// of pipes and not by opening one: a pipe serves a few clients at a time, and
+/// opening it would take a place from a message on its way.
+#[cfg(windows)]
+#[must_use]
+pub fn is_bound(socket: &str) -> bool {
+    let spelling = socket.replace('/', r"\").to_lowercase();
+    let Some(name) = names_a_pipe(socket)
+        .then(|| spelling.splitn(5, '\\').nth(4))
+        .flatten()
+    else {
+        return false;
+    };
+    // What cannot be read says nothing of the socket, so it counts as there.
+    std::fs::read_dir(r"\\.\pipe\").map_or(true, |mut pipes| {
+        pipes.any(|pipe| {
+            pipe.map_or(true, |pipe| {
+                pipe.file_name().to_string_lossy().to_lowercase() == name
+            })
+        })
+    })
+}
+
 /// A unix domain socket, which is what every platform but Windows binds.
 #[cfg(unix)]
 fn connect(socket: &str) -> io::Result<impl Write> {
