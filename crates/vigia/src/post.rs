@@ -95,6 +95,17 @@ fn permit_in_time() -> Option<Permit> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Messages(pub Vec<String>);
 
+impl Messages {
+    /// These with `said` at the end of each: the agent can read them apart.
+    #[must_use]
+    pub fn ending(mut self, said: &str) -> Self {
+        for message in &mut self.0 {
+            message.push_str(said);
+        }
+        self
+    }
+}
+
 impl From<String> for Messages {
     fn from(message: String) -> Self {
         Self(vec![message])

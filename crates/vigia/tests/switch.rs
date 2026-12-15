@@ -882,3 +882,47 @@ fn refused_send_not_sent() {
     assert_eq!(store.list().expect("list").notes.len(), 5);
     quit(&mut child, &mut keys);
 }
+
+#[test]
+fn sends_elsewhere_together() {
+    // Several notes to an agent in another repository are one message, which
+    // names this folder once.
+    let scratch = fixture("send-far");
+    let far = Scratch::new("send-far-repo");
+    far.write("a.txt", "far\n");
+    far.commit_all("first");
+    let home = TempDir::new("send-far-home");
+    let state = home.path().join("state/vigia");
+    let store = Store::open(&state, scratch.root()).expect("store");
+    let ids = held_many(&scratch, &store, 5);
+    let there = Agent::new(&state, far.root(), "fc");
+    let place = far.root().to_str().expect("UTF-8");
+    vigia_core::Whereabouts::open(&state)
+        .set("fc", far.root(), place)
+        .expect("place");
+    // Its `vigia mcp` runs, or it could not be chosen.
+    vigia_core::Servers::open(&state)
+        .add(&there.socket.to_string_lossy(), std::process::id())
+        .expect("server");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "5 to send");
+    keys.write_all(b"N").expect("list");
+    on_screen(&seen, "Send");
+    keys.write_all(b"\t").expect("agents");
+    on_screen(&seen, "Elsewhere");
+    keys.write_all(b"\x1b[B\r").expect("choose");
+    on_screen(&seen, "to session fc");
+    keys.write_all(b"S").expect("send");
+    wait_for("nothing was sent", || !there.messages().is_empty());
+    on_screen(&seen, "sent to session fc");
+    let said = there.messages();
+    assert_eq!(said.len(), 1);
+    assert!(
+        ids.iter()
+            .all(|id| said[0].contains(&format!("Its id: \\\"{id}\\\"")))
+    );
+    let root = std::fs::canonicalize(scratch.root()).expect("canonical");
+    let folder = format!("in {}, ", root.to_str().expect("UTF-8"));
+    assert_eq!(said[0].matches(&folder).count(), 1, "{}", said[0]);
+    quit(&mut child, &mut keys);
+}

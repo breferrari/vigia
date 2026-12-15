@@ -1059,6 +1059,13 @@ fn large_send_splits() {
     let want: Vec<String> = (0..30).map(|at| format!("\"id-{at}\"")).collect();
     assert_eq!(ids, want, "a note was lost, doubled or moved");
 
+    // Each names the folder, since the agent can read them apart, and still fits.
+    let folder = content_away(Path::new(env!("CARGO_MANIFEST_DIR")));
+    for message in contents(&notes).ending(&folder).0 {
+        assert_eq!(message.matches(&folder).count(), 1);
+        assert!(user_frame("session", &message).len() <= LINE_MAX);
+    }
+
     // One note no line can hold is refused, and nothing of it is written.
     let (_scratch, _root, registry) = registry("socket-large", &["aaaa-1111"]);
     let mut wrote = Vec::new();

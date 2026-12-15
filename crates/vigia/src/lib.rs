@@ -2565,11 +2565,9 @@ impl Shell {
                     (note, around)
                 };
                 let notes: Vec<post::Placed> = notes.into_iter().map(placed).collect();
-                let mut messages = post::contents(&notes);
-                if away.is_some_and(|(registry, to)| registry.away(&to).is_some())
-                    && let Some(last) = messages.0.last_mut()
-                {
-                    last.push_str(&post::content_away(root));
+                let messages = post::contents(&notes);
+                if away.is_some_and(|(registry, to)| registry.away(&to).is_some()) {
+                    return messages.ending(&post::content_away(root));
                 }
                 messages
             },
