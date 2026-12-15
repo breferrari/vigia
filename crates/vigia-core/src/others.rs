@@ -236,6 +236,10 @@ impl Listing {
             self.heard
                 .push(Err(format!("watch failed {}", path.display())));
         }
+        // A folder that went before it was watched again can keep its old
+        // watch, which no later change would name.
+        let left = old.into_iter().filter(|path| failed.contains(path));
+        change_paths(list, left.map(notify::PathOp::unwatch).collect());
         // A watch is down while it is changed, and FSEvents drops every event
         // while it restarts: a worktree made then is found by a refresh.
         let _ = self.requests.send(Asked::Refresh);
@@ -1085,7 +1089,7 @@ impl Counting {
             self.trees.clear();
             self.prints.clear();
             for tree in trees.iter().chain([&own]) {
-                self.moved(tree);
+                self.moved(tree, true);
             }
             let (counted, files) = self.count_all(&trees, hide.as_ref(), focus.as_deref());
             let mut shared = lock(shared);
@@ -1100,8 +1104,8 @@ impl Counting {
         }
         let any = look || !touched.is_empty();
         for tree in trees.iter().chain([&own]).filter(|_| any) {
-            let named = look || touched.contains(&self.git_name(&tree.git_dir));
-            if named && self.moved(tree) {
+            let named = touched.contains(&self.git_name(&tree.git_dir));
+            if (named || look) && self.moved(tree, named) {
                 stale(&mut lock(shared), &tree.key, now);
             }
         }
@@ -1171,15 +1175,19 @@ impl Counting {
         (counted, files)
     }
 
-    /// Whether the worktree's index or `HEAD` changed since it was last seen.
-    fn moved(&mut self, tree: &Tree) -> bool {
+    /// Whether the worktree's index or `HEAD` changed since it was last seen. An
+    /// index that cannot be read counts as a change only when an event `named`
+    /// it: a worktree can have none, and would count at every look.
+    fn moved(&mut self, tree: &Tree, named: bool) -> bool {
         let head = self.open(tree).and_then(Worktree::head_id);
         let hash = self.hash;
         let (index, seen) = self
             .prints
             .entry(tree.key.clone())
             .or_insert_with(|| (IndexWatch::at(tree.git_dir.join("index"), hash), None));
-        let moved = index.moved() | (*seen != head);
+        let was = index.read();
+        let rewritten = index.moved() && (named || was || index.read());
+        let moved = rewritten || *seen != head;
         *seen = head;
         moved
     }
@@ -2225,6 +2233,25 @@ mod tests {
     }
 
     #[test]
+    fn gone_is_unwatched() {
+        // A folder that went after the read fails to be watched again, and its
+        // old watch goes with it.
+        let common = common_dir("gone");
+        let one = common.join("one");
+        std::fs::create_dir(&one).expect("mkdir");
+        let (mut listing, _asked) = listing_on(&common);
+        let watched = listing.rewatch(Vec::new(), vec![one.clone()]);
+        assert!(watched.contains(&one), "not watched to begin with");
+        std::fs::remove_dir(&one).expect("rmdir");
+        let watched = listing.rewatch(watched, vec![one.clone()]);
+        assert!(watched.is_empty(), "{watched:?}");
+        let held = listing.list.as_ref().expect("a watcher").watched_paths();
+        let held = held.expect("the watched paths");
+        assert!(held.iter().all(|held| held.path != one), "{held:?}");
+        let _ = std::fs::remove_dir_all(&common);
+    }
+
+    #[test]
     fn remade_still_heard() {
         // A folder deleted and made again under its name is another folder, and
         // only watching it again hears what is written in it.
@@ -2238,7 +2265,12 @@ mod tests {
         for gone in [&one, &folder] {
             quiet();
             std::fs::remove_dir_all(gone).expect("remove");
-            std::fs::create_dir_all(&one).expect("mkdir");
+            // Windows can hold the name until the watch on it has closed.
+            let until = Instant::now() + Duration::from_secs(10);
+            while let Err(why) = std::fs::create_dir_all(&one) {
+                assert!(Instant::now() < until, "mkdir: {why}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
             watch_listing(&mut listing, &folder);
             quiet();
             std::fs::write(one.join("gitdir"), "x").expect("write");
