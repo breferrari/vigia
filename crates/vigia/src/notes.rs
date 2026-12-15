@@ -574,6 +574,7 @@ pub fn commit(store: &Store, open: &NoteBox) -> Result<Committed> {
                 ..note
             };
             // One not sent yet stays so, whoever else is in the worktree.
+            let unsent = store.held(&rewritten.id)?.is_some();
             if store.rewrite_held(&rewritten)? {
                 return Ok(Committed::Rewritten(rewritten.id));
             }
@@ -586,7 +587,11 @@ pub fn commit(store: &Store, open: &NoteBox) -> Result<Committed> {
                 id: Store::new_id(),
                 ..rewritten
             };
-            store.put(&fresh)?;
+            if unsent {
+                store.hold(&fresh)?;
+            } else {
+                store.put(&fresh)?;
+            }
             Ok(Committed::Written(fresh.id))
         }
         (None, true) => Ok(Committed::Nothing),

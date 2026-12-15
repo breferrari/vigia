@@ -2410,8 +2410,12 @@ impl Shell {
             .map(|it| notes::reader_of(&store, &it.id, to))
         {
             Some(Ok(to)) => to,
-            // The agent reads it from the store all the same.
-            Some(Err(_)) => {
+            Some(Err(e)) => {
+                self.say(
+                    format!("wrote the note, but no agent was told: {e}"),
+                    Voice::Alert,
+                    now,
+                );
                 posting = None;
                 None
             }

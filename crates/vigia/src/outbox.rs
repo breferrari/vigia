@@ -131,9 +131,10 @@ impl Outbox {
     }
 
     /// Open or close the list, with the choice back on [`To::Auto`], so one made
-    /// once takes no later note along.
+    /// once takes no later note along. Opening waits for the agents again.
     pub fn show(&mut self, open: bool) {
         self.open = open;
+        self.read &= !open;
         self.to = To::Auto;
     }
 
@@ -375,6 +376,11 @@ mod tests {
         );
         outbox.set_agents(Vec::new());
         assert_eq!(outbox.recipient(), Ok(None));
+        outbox.show(true);
+        assert!(
+            outbox.recipient().is_err(),
+            "a reopened list sent to an agent read the last time"
+        );
     }
 
     #[test]

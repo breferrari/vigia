@@ -1222,3 +1222,54 @@ fn held_rewrite_needs_held() {
     );
     assert!(store.get("n1").expect("get").is_some());
 }
+
+#[test]
+fn panes_take_turns() {
+    let (scratch, root, store) = store("notes-turns");
+    store.hold(&named("n1")).expect("hold");
+    let other = Store::open(root.path(), scratch.root()).expect("a second pane");
+    let rounds = 300;
+    let mover = std::thread::spawn(move || {
+        for round in 0..rounds {
+            let name = if round % 2 == 0 { "one" } else { "two" };
+            other.send("n1", Some(&agent(name))).expect("send");
+            if round % 3 == 0 {
+                other.hold(&named("n1")).expect("hold");
+            }
+        }
+    });
+    while !mover.is_finished() {
+        let listing = store.list().expect("list");
+        assert_eq!(
+            listing.notes.len() + listing.held.len(),
+            1,
+            "a note was lost or listed twice between two files"
+        );
+        assert_eq!(
+            listing.notes.len(),
+            listing.holders.len(),
+            "a moving note was open to every agent"
+        );
+    }
+    mover.join().expect("the second pane");
+}
+
+#[test]
+fn stuck_turn_ends() {
+    let (_scratch, _root, store) = store("notes-stuck");
+    store.put(&named("n1")).expect("put");
+    let held = fs::File::open(store.dir().with_extension("lock")).expect("the lock");
+    held.lock().expect("lock");
+    let listing = store.list().expect("list");
+    assert_eq!(listing.notes.len(), 1, "a stopped process hid the notes");
+}
+
+#[test]
+fn torn_held_beside_sent() {
+    let (_scratch, _root, store) = store("notes-torn-beside");
+    store.put(&named("n1")).expect("put");
+    fs::write(store.dir().join("n1.held"), "").expect("write");
+    let listing = store.list().expect("list");
+    assert!(listing.notes.is_empty(), "listed, though no answer lands");
+    assert_eq!(listing.skipped.len(), 1);
+}
