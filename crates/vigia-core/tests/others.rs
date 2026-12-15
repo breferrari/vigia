@@ -1297,10 +1297,16 @@ fn focus_during_count() {
     }
     let (others, _) = started(&scratch);
     let key = key_of(&others, "one");
+    let reads = others.tally_reads();
     others.show(true);
     std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        others.tally_reads(),
+        reads,
+        "the count ended before the focus moved, so this tests nothing"
+    );
     others.focus(Some(&key));
-    until("the files were never listed", || {
+    until(&others, "the files were never listed", || {
         others.files().is_some_and(|files| files.key == key)
     });
 }
