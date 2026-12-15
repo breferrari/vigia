@@ -800,6 +800,11 @@ mod tests {
             pane.ends.pages.try_recv().is_err(),
             "five ticks asked for more than one page"
         );
+        let _ = pane.ends.runs.try_recv().expect("no count was asked for");
+        assert!(
+            pane.ends.runs.try_recv().is_err(),
+            "a second count was asked for while one was out"
+        );
     }
 
     #[test]
@@ -1000,6 +1005,14 @@ mod tests {
         pane.find_point();
         assert!(!pane.pager.holds(pane.now), "a full list is still held");
 
+        let mut pointed = Pane::new(&tree);
+        pointed.toggle();
+        pointed.find_point();
+        assert!(
+            pointed.pager.holds(pointed.now),
+            "a list with its point and no commits draws"
+        );
+
         let mut late = Pane::new(&tree);
         late.toggle();
         assert!(late.pager.holds(late.now + HOLD / 2));
@@ -1011,6 +1024,93 @@ mod tests {
             late.pager.held_until(),
             None,
             "a spent hold is still a deadline, so the loop spins"
+        );
+    }
+
+    #[test]
+    fn merge_restarts_list() {
+        let scratch = branched("pager-merge");
+        let tree = scratch.worktree();
+        let mut pane = Pane::new(&tree);
+        pane.toggle();
+        pane.page(3);
+        pane.act(Action::PositionsMove(3));
+        pane.pager.moved();
+        pane.sync();
+        pane.page(3);
+        assert_eq!(pane.subjects().len(), 6);
+        scratch.git(&["checkout", "-q", "-b", "side", "main"]);
+        scratch.write("side.rs", "side\n");
+        scratch.git(&["add", "-A"]);
+        scratch.git(&["commit", "-q", "-m", "side 0"]);
+        scratch.git(&["checkout", "-q", "work"]);
+        scratch.git(&["merge", "-q", "--no-ff", "-m", "merged", "side"]);
+        pane.stale();
+        pane.page(3);
+        assert_eq!(
+            pane.subjects().len(),
+            3,
+            "rows of the walk before the merge were kept, so the next page skips some"
+        );
+        assert_eq!(pane.subjects()[0], "merged");
+    }
+
+    #[test]
+    fn reopened_without_old_facts() {
+        let scratch = branched("pager-facts");
+        let tree = scratch.worktree();
+        let mut pane = Pane::new(&tree);
+        pane.toggle();
+        pane.find_point();
+        let point = pane.point.clone().expect("found");
+        pane.stale();
+        let (old, _) = pane.ends.runs.try_recv().expect("asked again");
+        let counted = Some(Facts {
+            files: 9,
+            ..Facts::default()
+        });
+        pane.land((old, Read::Facts(point.clone(), counted)));
+        assert_eq!(pane.app.places().point, Some((point.clone(), counted)));
+
+        pane.toggle();
+        pane.toggle();
+        assert_eq!(
+            pane.app.places().point,
+            Some((point.clone(), None)),
+            "the list reopened on facts counted before it closed"
+        );
+        pane.land((old, Read::Facts(point.clone(), counted)));
+        assert_eq!(
+            pane.app.places().point,
+            Some((point, None)),
+            "facts counted for the last opening landed in this one"
+        );
+    }
+
+    #[test]
+    fn only_point_has_no_facts() {
+        let scratch = branched("pager-only");
+        let tree = scratch.worktree();
+        let mut pane = Pane::new(&tree);
+        let (at, named) = tree.branch_point().expect("a branch point");
+        let point = Standing::Since {
+            at,
+            named: named.clone(),
+        };
+        pane.point = Some(point.clone());
+        pane.frame.stand(point.clone());
+        pane.toggle();
+        assert_eq!(
+            pane.app.places().point,
+            Some((point.clone(), Some(Facts::default()))),
+            "the row the pane stands on does not carry the header's facts"
+        );
+        pane.frame.stand(Standing::Only { at, named });
+        pane.stale();
+        assert_eq!(
+            pane.app.places().point,
+            Some((point, None)),
+            "one commit's facts were drawn as the whole branch's"
         );
     }
 
