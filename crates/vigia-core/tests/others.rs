@@ -808,6 +808,12 @@ fn wanted_agents_read() {
     until(&others, "the registry watch was never dropped", || {
         others.registry_units() == 0
     });
+    let before = woken.load(Ordering::SeqCst);
+    assert!(!others.want_sessions(true), "the last want was kept");
+    assert!(
+        woke(&woken, before),
+        "the second box waits for a read that found nothing new"
+    );
 }
 
 /// A session whose process changed directory shows on that worktree's row with
