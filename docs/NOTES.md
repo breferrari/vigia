@@ -29,8 +29,9 @@ Four notes on one file, each in a different state:
 |---|---|
 | `sent` | The agent has it and has not looked yet |
 | `to send` | Kept until you send it. The agent cannot see it |
-| `saved` | Kept, with no agent here to take it |
+| `saved` | Kept, with no agent here to take it. The box says `Enter saves` when there is none |
 | `seen` | The agent has read it |
+| `answered` | The agent wrote back and left the note open |
 | `changed` | You edited the line underneath, so the row draws dim |
 | `gone` | The line left the diff, and the note moved under the file's heading |
 | `adrift` | The whole file left the diff. The footer counts it beside the position as `2 notes · 1 adrift` |
