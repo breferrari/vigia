@@ -458,40 +458,72 @@ fn a_socket_naming_a_real_file_is_refused_and_the_file_is_untouched() {
     );
 }
 
+/// A named pipe with room for one client, held by PowerShell until that client
+/// has gone. Gives back the process, its socket and what it prints.
+#[cfg(windows)]
+fn one_place(
+    name: &str,
+) -> (
+    std::process::Child,
+    String,
+    std::io::BufReader<std::process::ChildStdout>,
+) {
+    use std::io::BufRead;
+
+    let name = format!("{name}-{}", std::process::id());
+    let socket = format!(r"\\.\pipe\{name}");
+    assert!(!is_bound(&socket), "no server yet");
+    // Reads to the end: one that left after the first line would end the pipe
+    // under a post still writing its second.
+    let script = format!(
+        "$p = New-Object IO.Pipes.NamedPipeServerStream('{name}', 'InOut', 1); \
+         [Console]::Out.WriteLine('up'); $p.WaitForConnection(); \
+         $r = New-Object IO.StreamReader($p); [Console]::Out.Write($r.ReadToEnd())"
+    );
+    let mut server = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", &script])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("powershell");
+    let mut said = std::io::BufReader::new(server.stdout.take().expect("stdout"));
+    let mut up = String::new();
+    said.read_line(&mut up).expect("a line");
+    assert_eq!(up.trim_end(), "up");
+    (server, socket, said)
+}
+
 /// Looking whether a session runs takes no place on its pipe: with room for one
 /// client, a message still gets through afterwards.
 #[cfg(windows)]
 #[test]
 fn bound_pipe_untouched() {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
+    use std::io::Read;
 
-    let name = format!("vigia-live-{}", std::process::id());
-    let socket = format!(r"\\.\pipe\{name}");
-    assert!(!is_bound(&socket), "no server yet");
-    let script = format!(
-        "$p = New-Object IO.Pipes.NamedPipeServerStream('{name}', 'InOut', 1); \
-         [Console]::Out.WriteLine('up'); $p.WaitForConnection(); \
-         $r = New-Object IO.StreamReader($p); [Console]::Out.WriteLine($r.ReadLine())"
-    );
-    let mut server = Command::new("powershell")
-        .args(["-NoProfile", "-Command", &script])
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("powershell");
-    let mut said = BufReader::new(server.stdout.take().expect("stdout")).lines();
-    assert_eq!(said.next().expect("a line").expect("read"), "up");
-
+    let (mut server, socket, mut said) = one_place("vigia-live");
     for _ in 0..20 {
         assert!(is_bound(&socket));
     }
     assert!(is_bound(&socket.to_uppercase()), "another spelling");
-    let registration = registration("aaaa-1111", &socket);
-    post(&registration, "the note").expect("the only place was taken");
-    let first = said.next().expect("a line").expect("read");
-    assert_eq!(first, vigia::post::auth_line(&registration.token));
+    let to = registration("aaaa-1111", &socket);
+    post(&to, "the note").expect("the only place was taken");
+    let mut read = String::new();
+    said.read_to_string(&mut read)
+        .expect("what the server read");
+    assert_eq!(
+        read.lines().next(),
+        Some(&*vigia::post::auth_line(&to.token))
+    );
+    assert!(read.contains("the note"), "{read}");
     server.wait().expect("the server ends");
     assert!(!is_bound(&socket), "the server has ended");
+
+    // The same pipe opened once has no place left, so the post above proves the
+    // looks opened nothing.
+    let (mut server, socket, _said) = one_place("vigia-taken");
+    vigia::post::probe(&socket).expect("open it");
+    let to = registration("aaaa-1111", &socket);
+    assert!(post(&to, "the note").is_err(), "a place was left");
+    server.wait().expect("the server ends");
 }
 
 #[cfg(unix)]
