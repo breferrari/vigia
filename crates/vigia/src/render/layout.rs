@@ -2,12 +2,12 @@
 
 use ratatui::layout::Rect;
 
+use super::header::{CELL_GAP, header_left, name_token, position_token};
 use super::scrollbar::{Bar, bar_for, planning_width, reserved};
 use super::text::{gutter_width, width_of};
 use super::{
-    CELL_GAP, Chrome, Footer, SETTLED_CELLS, footer_right, header_left, menu_plan, menu_rows_of,
-    name_token, position_token, positions_drawn, positions_rows_of, sheet_pages_of, sheet_plan,
-    word_tail, worktrees_plan,
+    Chrome, Footer, SETTLED_CELLS, footer_right, menu_plan, menu_rows_of, positions_drawn,
+    positions_rows_of, sheet_pages_of, sheet_plan, word_tail, worktrees_plan,
 };
 use crate::input::{Region, Regions};
 use crate::view::{NoteLead, Row, View};
