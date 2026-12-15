@@ -2630,6 +2630,15 @@ const WORKTREES_OPEN_RUNGS: [&str; 3] = [
     "",
 ];
 
+/// The same two edges with a worktree for `-` to open.
+const WORKTREES_BACK_RUNGS: [&str; 3] =
+    [" ↑↓ move · - previous · esc close ", " ↑↓ · - · esc ", ""];
+const WORKTREES_OPEN_BACK_RUNGS: [&str; 3] = [
+    " ↑↓ move · space open · - previous · esc close ",
+    " ↑↓ · space · - · esc ",
+    "",
+];
+
 /// The menu's column labels, left to right.
 const WORKTREES_LABELS: [&str; 5] = ["worktree", "agent", "activity", "commits", "changes"];
 
@@ -2971,11 +2980,11 @@ const KEYBOARD: [Gesture; 19] = [
     },
     // Both cells sit inside the field maxima this table already had, so no rung's
     // width moves: the wide verb field is 28 on `next / previous changed file` and the
-    // tight one is 19 on the mouse group's `a row, held repeats`, where these are 15
-    // and 11.
+    // tight one is 19 on the mouse group's `a row, held repeats`, where these are 25
+    // and 5.
     Gesture {
-        keys: ["m  W  Esc", "m  W"],
-        verb: ["config, worktree menus", "menus"],
+        keys: ["m  W  -  Esc", "m  W  -"],
+        verb: ["menus · previous worktree", "menus"],
     },
     // `Ctrl+L` shares this row to keep 80 by 24 one page; tight drops it.
     Gesture {
@@ -5402,10 +5411,11 @@ impl Painter<'_> {
             None => menu.folded > 0,
         };
         let hint = widest_fitting_or_last(
-            if opens {
-                &WORKTREES_OPEN_RUNGS
-            } else {
-                &WORKTREES_HINT_RUNGS
+            match (opens, menu.previous.is_some()) {
+                (true, false) => &WORKTREES_OPEN_RUNGS,
+                (false, false) => &WORKTREES_HINT_RUNGS,
+                (true, true) => &WORKTREES_OPEN_BACK_RUNGS,
+                (false, true) => &WORKTREES_BACK_RUNGS,
             },
             width.saturating_sub(2 + MENU_EDGE_RULE),
         );
@@ -5506,10 +5516,15 @@ impl Painter<'_> {
         }
         let x = at(columns.activity);
         let room = usize::from(end.saturating_sub(x));
+        // A live sparkline says more than `previous`, so it wins.
         let word = if item.own {
             Some(worktrees::HERE[usize::from(columns.narrow)])
-        } else {
+        } else if item.reason.is_some() {
             item.reason
+        } else if !live && menu.previous.as_ref() == Some(&item.key) {
+            Some(worktrees::PREVIOUS)
+        } else {
+            None
         };
         if let Some(word) = word {
             self.put(x, y, word, room, dim);

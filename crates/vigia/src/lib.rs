@@ -617,6 +617,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         visit: 0,
         home: vigia_core::worktree_key(worktree.workdir()),
         home_said: false,
+        previous: None,
         carried: Vec::new(),
         watch_stop: None,
         kept: std::collections::HashMap::new(),
@@ -728,6 +729,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
     drop(worktree);
     loop {
         shell.leave_worktree(&here);
+        let removed = matches!(leave, Leave::Removed(_));
         let (worktree, to) = match leave {
             Leave::Quit => break,
             Leave::Switch(to) => {
@@ -759,6 +761,16 @@ pub fn run(path: &Path) -> Result<(), Failure> {
             leave = Leave::Switch(here.clone());
             continue;
         }
+        // A removed worktree is not one to go back to.
+        if to != here {
+            let before = if removed {
+                shell.previous.take()
+            } else {
+                Some(here)
+            };
+            shell.previous = before.filter(|before| *before != to);
+        }
+        shell.app.set_previous(shell.previous.clone());
         here = to;
         shell.home_said = false;
         shell.draw(&mut frame, &worktree, &mut aside, Instant::now())?;
@@ -1089,6 +1101,11 @@ fn visit<'w>(
                         // frame on the way out is a frame nobody asked for.
                         Ok(false) => break 'awake Leave::Quit,
                         Err(e) => shell.app.warn(e.to_string()),
+                    }
+                    // `-` asks for a worktree from anywhere.
+                    if let Some(to) = shell.app.take_switch() {
+                        shell.carried.extend(wakes);
+                        break 'awake Leave::Switch(to);
                     }
                 }
                 Wake::Moved => worktree.retry_untracked(),
@@ -1693,6 +1710,8 @@ struct Shell {
     /// Whether the pane said that `home` could not be opened, since the pane's
     /// worktree went.
     home_said: bool,
+    /// The worktree the pane was in before this one, which `-` opens.
+    previous: Option<PathBuf>,
     /// The wakes of a batch still untaken when the pane opened another worktree.
     carried: Vec<Wake>,
     /// Ends the tree watch's thread when the pane leaves the worktree.

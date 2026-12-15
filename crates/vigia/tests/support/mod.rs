@@ -203,7 +203,8 @@ pub fn place_of(action: &Action) -> Place {
         | Action::CloseWorktrees
         | Action::WorktreesMove(_)
         | Action::WorktreesPick
-        | Action::WorktreesAt(_) => Place::Neither(
+        | Action::WorktreesAt(_)
+        | Action::WorktreesPrevious => Place::Neither(
             "the worktree menu is drawn over the pane and put away again, so there is no \
              pane a launch could start inside one of",
         ),

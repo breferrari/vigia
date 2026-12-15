@@ -658,6 +658,7 @@ pub fn scroll_mark(action: Action, regions: Regions) -> Option<(Grabbed, isize)>
         | Action::WorktreesMove(_)
         | Action::WorktreesPick
         | Action::WorktreesAt(_)
+        | Action::WorktreesPrevious
         | Action::Escape
         | Action::Redraw
         | Action::Refresh
@@ -887,6 +888,8 @@ pub enum Action {
     WorktreesPick,
     /// Open the line at this caret stop, which a click names.
     WorktreesAt(usize),
+    /// Open the worktree the pane was in before. `-`.
+    WorktreesPrevious,
     /// Leave the frontmost thing: the gestures sheet if one is up, and the
     /// program if none is. `Esc`.
     Escape,
@@ -951,6 +954,7 @@ impl Action {
             | Self::CloseWorktrees
             | Self::WorktreesPick
             | Self::WorktreesAt(_)
+            | Self::WorktreesPrevious
             | Self::Escape
             | Self::Redraw
             | Self::Refresh
@@ -1030,6 +1034,7 @@ impl Action {
             | Self::WorktreesMove(_)
             | Self::WorktreesPick
             | Self::WorktreesAt(_)
+            | Self::WorktreesPrevious
             | Self::ScrollList(_) => false,
             // Dragging the list's bar moves the map and not the diff, so it
             // is `ScrollList` by another input device. Dragging the diff's
@@ -1089,7 +1094,8 @@ impl Action {
             | Self::CloseWorktrees
             | Self::WorktreesMove(_)
             | Self::WorktreesPick
-            | Self::WorktreesAt(_) => false,
+            | Self::WorktreesAt(_)
+            | Self::WorktreesPrevious => false,
         }
     }
 
@@ -1198,6 +1204,7 @@ fn key_action(key: &KeyEvent) -> Option<Action> {
         KeyCode::Char('B') => Some(Action::TogglePositions),
         // `W` for the worktrees, a rung up from `w` as `B` is from `b`.
         KeyCode::Char('W') => Some(Action::ToggleWorktrees),
+        KeyCode::Char('-') => Some(Action::WorktreesPrevious),
         // `O` for the word it puts in the token. `Ctrl+B` is tmux's own prefix on a
         // tool built to sit in a tmux pane, and no two terminals deliver `Alt` alike.
         KeyCode::Char('O') => Some(Action::ToggleReading),

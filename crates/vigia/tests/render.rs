@@ -7895,6 +7895,7 @@ fn worktrees_frame(glyphs: Glyphs, width: u16) -> String {
         now: std::time::Instant::now(),
         files: None,
         folded: 0,
+        previous: None,
     });
     let backend = screen_on(glyphs, width, 12, &view, &chrome);
     (0..5)
@@ -7934,6 +7935,7 @@ fn notch_keeps_header() {
                 now: std::time::Instant::now(),
                 files: None,
                 folded: 0,
+                previous: None,
             });
             let before: Vec<char> = row_text(&screen(w, 12, &view, &closed), 0)
                 .chars()
@@ -8024,6 +8026,7 @@ fn sample_menu(caret: usize) -> vigia::WorktreeMenu {
         now,
         files: None,
         folded: 0,
+        previous: None,
     }
 }
 
