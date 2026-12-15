@@ -729,6 +729,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
     drop(worktree);
     loop {
         shell.leave_worktree(&here);
+        let removed = matches!(leave, Leave::Removed(_));
         let (worktree, to) = match leave {
             Leave::Quit => break,
             Leave::Switch(to) => {
@@ -760,6 +761,10 @@ pub fn run(path: &Path) -> Result<(), Failure> {
             leave = Leave::Switch(here.clone());
             continue;
         }
+        let previous = shell.app.previous().cloned();
+        shell
+            .app
+            .set_previous(worktrees::previous_after(previous, here, &to, removed));
         here = to;
         shell.home_said = false;
         shell.draw(&mut frame, &worktree, &mut aside, Instant::now())?;
@@ -1098,6 +1103,11 @@ fn visit<'w>(
                         // frame on the way out is a frame nobody asked for.
                         Ok(false) => break 'awake Leave::Quit,
                         Err(e) => shell.app.warn(e.to_string()),
+                    }
+                    // `-` asks for a worktree from anywhere.
+                    if let Some(to) = shell.app.take_switch() {
+                        shell.carried.extend(wakes);
+                        break 'awake Leave::Switch(to);
                     }
                 }
                 Wake::Moved => worktree.retry_untracked(),
@@ -2980,6 +2990,9 @@ impl Shell {
     fn cannot_open(&mut self, to: &Path, reason: &str) {
         let (wide, narrow) = open_alert(&short_name(to), reason);
         self.app.warn_fitted(wide, narrow);
+        if self.app.previous().is_some_and(|previous| previous == to) {
+            self.app.set_previous(None);
+        }
     }
 
     /// The caret stop of the worktree menu's line `offset` rows down, for a click.

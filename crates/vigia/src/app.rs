@@ -287,6 +287,8 @@ pub struct App {
     worktree_unfolded: bool,
     /// The worktree the reader opened from the menu, until the shell takes it.
     switch: Option<std::path::PathBuf>,
+    /// The worktree the pane was in before this one, which `-` opens.
+    previous: Option<std::path::PathBuf>,
     /// Whether the menu opened and its first rows have not arrived.
     caret_unplaced: bool,
     /// The places it draws, walked by the shell because history is a repository
@@ -385,6 +387,7 @@ impl Default for App {
             worktree_folded: Vec::new(),
             worktree_unfolded: false,
             switch: None,
+            previous: None,
             caret_unplaced: false,
             positions_rows: 0,
             positions_reading: None,
@@ -817,6 +820,7 @@ impl App {
                 now: self.worktree_rows.1,
                 files: self.worktree_files.clone(),
                 folded: self.worktree_folded.len(),
+                previous: self.previous.clone(),
             }),
             frame: self.frames.percentile(0.99),
             memory: self.memory,
@@ -973,7 +977,17 @@ impl App {
         }
     }
 
-    /// The worktree the reader opened from the menu, once.
+    /// The worktree `-` opens, which the shell keeps across switches.
+    pub fn set_previous(&mut self, previous: Option<std::path::PathBuf>) {
+        self.previous = previous;
+    }
+
+    /// The worktree `-` opens.
+    pub fn previous(&self) -> Option<&std::path::PathBuf> {
+        self.previous.as_ref()
+    }
+
+    /// The worktree asked for, taken once.
     pub fn take_switch(&mut self) -> Option<std::path::PathBuf> {
         self.switch.take()
     }
@@ -1597,6 +1611,18 @@ impl App {
                     caret.at = stop;
                 }
                 self.apply(Action::WorktreesPick, frame, height)?;
+            }
+            // Not while a note box, the config menu or the keys sheet is up: each
+            // is a mode the key would leave without being asked to.
+            Action::WorktreesPrevious => {
+                if self.note_box.is_none()
+                    && self.menu.is_none()
+                    && self.sheet.is_none()
+                    && let Some(previous) = self.previous.clone()
+                {
+                    self.switch = Some(previous);
+                    self.worktrees = None;
+                }
             }
             Action::WorktreesPick => {
                 let fold = self.worktree_rows.0.len();

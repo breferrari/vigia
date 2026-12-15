@@ -1916,6 +1916,71 @@ fn leave_resets_watch() {
 }
 
 #[test]
+fn worktree_previous() {
+    // `-` opens the worktree the pane was in before, and nothing while the
+    // config menu or the keys sheet is up.
+    use std::path::PathBuf;
+    let mut pane = Pane::open("menu-worktree-previous");
+    pane.with(|app, frame, _, _| {
+        apply(app, frame, area(), Action::WorktreesPrevious);
+        assert_eq!(
+            app.take_switch(),
+            None,
+            "`-` opened something with no previous"
+        );
+
+        app.set_previous(Some(PathBuf::from("a")));
+        for (open, what) in [
+            (Action::ToggleMenu, "the config menu"),
+            (Action::ToggleSheet, "the keys sheet"),
+        ] {
+            apply(app, frame, area(), open);
+            apply(app, frame, area(), Action::WorktreesPrevious);
+            assert_eq!(app.take_switch(), None, "`-` switched over {what}");
+            apply(app, frame, area(), open);
+        }
+        apply(app, frame, area(), Action::WorktreesPrevious);
+        assert_eq!(
+            app.take_switch(),
+            Some(PathBuf::from("a")),
+            "`-` did not open the previous worktree"
+        );
+    });
+}
+
+#[test]
+fn previous_after() {
+    use std::path::{Path, PathBuf};
+    use vigia::worktrees::previous_after;
+    let path = |name: &str| PathBuf::from(name);
+    assert_eq!(
+        previous_after(None, path("a"), Path::new("b"), false),
+        Some(path("a")),
+        "a switch did not remember the worktree left"
+    );
+    assert_eq!(
+        previous_after(Some(path("a")), path("b"), Path::new("a"), false),
+        Some(path("b")),
+        "going back did not swap the two"
+    );
+    assert_eq!(
+        previous_after(Some(path("c")), path("b"), Path::new("home"), true),
+        Some(path("c")),
+        "a removal forgot the previous"
+    );
+    assert_eq!(
+        previous_after(Some(path("home")), path("b"), Path::new("home"), true),
+        None,
+        "home became its own previous"
+    );
+    assert_eq!(
+        previous_after(Some(path("a")), path("b"), Path::new("b"), false),
+        Some(path("a")),
+        "reopening the same worktree moved the previous"
+    );
+}
+
+#[test]
 fn worktrees_asked() {
     // `W` with nothing listed asks for a listing, and the menu opens when it
     // finds a worktree, unless another overlay opened meanwhile.

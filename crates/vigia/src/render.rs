@@ -2610,15 +2610,25 @@ pub fn render(
     painter.paint
 }
 
-/// The worktree menu's bottom edge, widest rung first.
-const WORKTREES_HINT_RUNGS: [&str; 3] = [" ↑↓ move · esc close ", " ↑↓ · esc ", ""];
-
-/// The bottom edge while the caret is on a line `Space` opens: another
-/// worktree, or the folded line.
-const WORKTREES_OPEN_RUNGS: [&str; 3] = [
-    " ↑↓ move · space open · esc close ",
-    " ↑↓ · space · esc ",
-    "",
+/// The worktree menu's bottom edge, widest rung first, indexed by whether
+/// `Space` opens the caret's line and then whether `-` has a worktree to open.
+const WORKTREES_HINT_RUNGS: [[[&str; 3]; 2]; 2] = [
+    [
+        [" ↑↓ move · esc close ", " ↑↓ · esc ", ""],
+        [" ↑↓ move · - previous · esc close ", " ↑↓ · - · esc ", ""],
+    ],
+    [
+        [
+            " ↑↓ move · space open · esc close ",
+            " ↑↓ · space · esc ",
+            "",
+        ],
+        [
+            " ↑↓ move · space open · - previous · esc close ",
+            " ↑↓ · space · - · esc ",
+            "",
+        ],
+    ],
 ];
 
 /// The menu's column labels, left to right.
@@ -2962,11 +2972,11 @@ const KEYBOARD: [Gesture; 19] = [
     },
     // Both cells sit inside the field maxima this table already had, so no rung's
     // width moves: the wide verb field is 28 on `next / previous changed file` and the
-    // tight one is 19 on the mouse group's `a row, held repeats`, where these are 15
-    // and 11.
+    // tight one is 19 on the mouse group's `a row, held repeats`, where these are 25
+    // and 5.
     Gesture {
-        keys: ["m  W  Esc", "m  W"],
-        verb: ["config, worktree menus", "menus"],
+        keys: ["m  W  -  Esc", "m  W  -"],
+        verb: ["menus · previous worktree", "menus"],
     },
     // `Ctrl+L` shares this row to keep 80 by 24 one page; tight drops it.
     Gesture {
@@ -5630,11 +5640,7 @@ impl Painter<'_> {
             None => menu.folded > 0,
         };
         let hint = widest_fitting_or_last(
-            if opens {
-                &WORKTREES_OPEN_RUNGS
-            } else {
-                &WORKTREES_HINT_RUNGS
-            },
+            &WORKTREES_HINT_RUNGS[usize::from(opens)][usize::from(menu.previous.is_some())],
             width.saturating_sub(2 + MENU_EDGE_RULE),
         );
         self.box_edge(
@@ -5734,10 +5740,13 @@ impl Painter<'_> {
         }
         let x = at(columns.activity);
         let room = usize::from(end.saturating_sub(x));
+        // A live sparkline says more than `previous`, so it wins.
         let word = if item.own {
             Some(worktrees::HERE[usize::from(columns.narrow)])
         } else {
-            item.reason
+            item.reason.or_else(|| {
+                (!live && menu.previous.as_ref() == Some(&item.key)).then_some(worktrees::PREVIOUS)
+            })
         };
         if let Some(word) = word {
             self.put(x, y, word, room, dim);
@@ -7675,7 +7684,7 @@ mod sheet_tables {
         // Addressed by the cell it draws, not by its index. View toggles outlive
         // notes, and the standing toggle outlives them: it changes what is walked.
         // The menu's door outlives all of them, which is `DROP_ORDER`'s own rule.
-        const EXPECTED: [&str; 5] = ["s", "o", "w", "b  /  B  /  O", "m  W  Esc"];
+        const EXPECTED: [&str; 5] = ["s", "o", "w", "b  /  B  /  O", "m  W  -  Esc"];
         let outside: Vec<&str> = DROP_ORDER[DROP_ORDER.len() - SHEET_KEEP.len() - EXPECTED.len()..]
             .iter()
             .take(EXPECTED.len())

@@ -17,6 +17,8 @@ const DETACHED: &str = "detached";
 const LOCKED: &str = "locked";
 /// The pane's own worktree, in the activity column.
 pub const HERE: [&str; 2] = ["you are here", "here"];
+/// What the activity column says on the worktree `-` opens. Provisional.
+pub const PREVIOUS: &str = "previous";
 /// Session lines a worktree shows before the rest fold into one. Provisional.
 pub const SESSION_LINES: usize = 3;
 /// The short id's length, and the most it grows to stay unique.
@@ -36,6 +38,8 @@ pub struct WorktreeMenu {
     /// The worktrees folded into the last line, which the caret stops on
     /// after the rows.
     pub folded: usize,
+    /// The worktree the pane was in before, which `-` opens.
+    pub previous: Option<PathBuf>,
 }
 
 /// One worktree's row.
@@ -92,6 +96,21 @@ pub struct Own {
     pub workdir: PathBuf,
     /// Its branch, `None` when detached.
     pub branch: Option<String>,
+}
+
+/// The worktree `-` opens once the pane has gone from `here` to `to`.
+pub fn previous_after(
+    previous: Option<PathBuf>,
+    here: PathBuf,
+    to: &Path,
+    removed: bool,
+) -> Option<PathBuf> {
+    if here == to {
+        return previous;
+    }
+    // A removed worktree is not one to go back to.
+    let before = if removed { previous } else { Some(here) };
+    before.filter(|before| before != to)
 }
 
 /// The menu's rows: the pane's own, then the others by name.
