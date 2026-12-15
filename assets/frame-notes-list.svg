@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 745 468" width="1000" height="628" role="img"
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 745 468" width="1012" height="636" role="img"
      aria-label="The vigia pane with the notes list open from the header. The first row sends the two notes that wait to the agent named at its right end. Under it are four notes with their file and line, two to send, one seen and one sent, then the settings to show notes in the code and to send each note as it is written.">
 <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13.5">
 <rect x="8" y="8" width="729.0" height="452.0" rx="12" fill="#0d1117"/>

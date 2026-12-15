@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 768 496" width="1000" height="645" role="img"
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 768 496" width="1012" height="653" role="img"
      aria-label="The vigia pane, labelled down its left side: the header naming the worktree and how many files changed; the list of changed files with their status letters, paths, sparklines and line counts, the newest marked by a pulse, and heat strips showing where in each file the changes sit; the diff of the file being read, with its heading, hunk and lines; and the status bar with key hints, frame time, memory and position.">
 <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13.5">
 <rect x="0.5" y="0.5" width="767.4" height="495.0" rx="16" fill="#010409" stroke="#30363d"/>

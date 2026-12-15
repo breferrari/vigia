@@ -816,7 +816,7 @@ fn mark(glyph: char, x: f64, middle: f64, ink: &str, track: bool) -> Option<Stri
 }
 
 /// Wider than a page, so every picture is shown at the page's whole width.
-const SHOWN: f64 = 1000.0;
+const SHOWN: f64 = 1012.0;
 
 fn document(width: f64, height: f64, label: &str, inner: &str) -> String {
     let tall = SHOWN * height / width;
