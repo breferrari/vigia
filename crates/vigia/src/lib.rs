@@ -2468,7 +2468,13 @@ impl Shell {
 
     /// Put what the pager read into the list, and ask it for what an open list
     /// still lacks. Nothing here reads the repository.
-    fn refresh_places(&mut self, frame: &vigia_core::Frame, worktree: &Worktree, now: Instant) {
+    fn refresh_places(
+        &mut self,
+        frame: &vigia_core::Frame,
+        worktree: &Worktree,
+        page: usize,
+        now: Instant,
+    ) {
         let stale = std::mem::take(&mut self.places_stale);
         if self.pager.is_none() && !self.app.positions_open() {
             return;
@@ -2486,6 +2492,7 @@ impl Shell {
                 hide: self.hide.clone(),
                 svg: self.app.draws_pictures(),
             },
+            page,
         };
         let pager = self.pager.get_or_insert_with(|| {
             let wakes = TreeWakes::new(&self.wakes, self.visit);
@@ -3333,7 +3340,7 @@ impl Shell {
         if std::mem::replace(&mut self.positions_shown, open) && !open {
             self.app.mark_seen();
         }
-        self.refresh_places(frame, worktree, now);
+        self.refresh_places(frame, worktree, usize::from(area.height), now);
         // After the walk, so the commits it just loaded are asked for on this
         // frame.
         self.sync_counts(worktree);

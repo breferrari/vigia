@@ -36,6 +36,9 @@ pub struct Here {
     pub drawn: Facts,
     /// What it was counted under.
     pub under: Under,
+    /// Commits to a page: the pane's height, not the box's, which is as short
+    /// as the rows it already holds.
+    pub page: usize,
 }
 
 impl Here {
@@ -234,7 +237,7 @@ impl Pager {
     }
 
     fn ask(&mut self, app: &App, here: &Here, point: Option<&Standing>) {
-        let want = app.positions_rows().max(1);
+        let want = here.page.max(1);
         if !self.page_out {
             let ask = if std::mem::take(&mut self.head_owed) {
                 Some(PageAsk::Head(want))
@@ -639,6 +642,7 @@ mod tests {
                 hide: None,
                 svg: false,
             },
+            page: 20,
         }
     }
 
@@ -659,6 +663,18 @@ mod tests {
         commit(&scratch, "work 0");
         commit(&scratch, "work 1");
         scratch
+    }
+
+    #[test]
+    fn first_page_fills_pane() {
+        let scratch = branched("pager-page");
+        let tree = scratch.worktree();
+        let mut pane = Pane::new(&tree);
+        pane.toggle();
+        assert!(
+            matches!(pane.ends.pages.try_recv(), Ok((_, PageAsk::Head(20)))),
+            "the first page is as short as the empty box it opens in"
+        );
     }
 
     #[test]
