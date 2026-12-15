@@ -9,6 +9,7 @@ use super::layout::line_origin;
 use super::scrollbar::RULE;
 use super::text::{WRAPPED, elide_head, widest_fitting_or_last, width_of};
 use crate::glyphs::Glyphs;
+use crate::notes::Enter;
 use crate::quote::Run;
 use crate::theme::Theme;
 use crate::view::{BOX_FRAME, BoxPart, NoteLead};
@@ -71,14 +72,14 @@ const BOX_KEEP_RUNGS: [&str; 3] = [
     "",
 ];
 
+/// The same, when no agent is there to take it.
+const BOX_SAVE_RUNGS: [&str; 3] = [" Enter saves · Esc cancels ", " Enter saves · Esc ", ""];
+
 /// Between the anchor and who the note goes to.
 const BOX_TO: &str = " · to ";
 
-/// The fewest columns of a name the top edge cuts it to.
-const BOX_NAME_ROOM: usize = 6;
-
 /// `text` within `room` columns, its middle given up for a mark.
-fn elide_middle(text: &str, room: usize) -> String {
+pub(crate) fn elide_middle(text: &str, room: usize) -> String {
     if width_of(text) <= room {
         return text.to_owned();
     }
@@ -368,7 +369,7 @@ impl Painter<'_> {
                         .into_iter()
                         .find_map(|lead| {
                             let room = inner.checked_sub(width_of(lead) + BOX_TO.len() + 1)?;
-                            (room >= BOX_NAME_ROOM.min(width_of(name)))
+                            (room >= crate::outbox::NAME_ROOM.min(width_of(name)))
                                 .then(|| format!("{lead}{BOX_TO}{} ", elide_middle(name, room)))
                         })
                 });
@@ -400,15 +401,14 @@ impl Painter<'_> {
                     }
                 }
             }
-            BoxPart::Bottom { aimed, keeps } => {
+            BoxPart::Bottom { aimed, enter } => {
                 let corners = self.corners(false);
                 let inner = room - 2;
-                let rungs = if *keeps {
-                    &BOX_KEEP_RUNGS
-                } else if *aimed {
-                    &BOX_AIM_RUNGS
-                } else {
-                    &BOX_HINT_RUNGS
+                let rungs = match enter {
+                    Enter::Keeps => &BOX_KEEP_RUNGS,
+                    Enter::Saves => &BOX_SAVE_RUNGS,
+                    Enter::Sends if *aimed => &BOX_AIM_RUNGS,
+                    Enter::Sends => &BOX_HINT_RUNGS,
                 };
                 let hint = widest_fitting_or_last(rungs, inner);
                 self.box_edge(x, glyphs.y, room, corners, (hint, ""), frame);

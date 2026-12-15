@@ -1,0 +1,21 @@
+---
+source: crates/vigia/tests/notes_list.rs
+expression: "format!(\"{}\\n\\n{}\", state_rows(80), state_rows(40))"
+---
+  M src/│   about n1                 auth.rs:5                      to send  │ ▲
+  @@ -1,│   about n2                 cart.rs:20          session 1a2b ended  │ █
+   1 - o│   about n3                 cart.rs:18                        sent  │ █
+   2 - o│   about n4                 cart.rs:16                    answered  │ │
+   3 - o│   about n5                 cart.rs:14                with agent-2  │ │
+   4 - o│   about n6                 cart.rs:12              agent-2 · seen  │ │
+   5 - o│   about n7                 cart.rs:10          agent-2 · answered  │ │
+   6 - o│   about n8                 cart.rs:8      session 1a2b · answered  │ │
+
+│   about n1                  to send  │
+│   about n2          sess…1a2b ended  │
+│   about n3                     sent  │
+│   about n4                 answered  │
+│   about n5             with agent-2  │
+│   about n6           agent-2 · seen  │
+│   about n7                 answered  │
+│   about n8                 answered  │

@@ -245,7 +245,7 @@ fn asked(wish: Wish) -> Routed {
 
 /// The fixture's pane over `four`, opened.
 macro_rules! pane {
-    ($pane:ident, $name:literal, $width:literal x $height:literal, $entries:expr) => {
+    ($pane:ident, $name:literal, $width:tt x $height:literal, $entries:expr) => {
         let scratch = fixture($name);
         let worktree = scratch.worktree();
         let mut $pane = Pane::new(&worktree, $width, $height).filled($entries);
@@ -935,4 +935,59 @@ fn auto_send_row() {
 
     pane!(narrow, "notes-list-auto-narrow", 34 x 20, four());
     narrow.find("Send as I write");
+}
+
+/// A note in each state, with the agent Send names, with another and with two
+/// that have ended.
+fn every_state() -> Vec<Entry> {
+    let by = |id: &str, line: u32, session: &str, name: &str, status: Status, reply: bool| {
+        let agent = Holder {
+            session: session.to_owned(),
+            name: name.to_owned(),
+        };
+        let mut made = entry(
+            id,
+            "cart.rs",
+            line,
+            Post::With {
+                agent,
+                ended: false,
+            },
+        );
+        made.note.status = status;
+        made.note.reply = reply.then(|| "done".to_owned());
+        made
+    };
+    vec![
+        entry("n1", "auth.rs", 5, Post::Held),
+        by("n2", 20, "gone", "session 1a2b", Status::Open, false),
+        by("n3", 18, "1", "agent-1", Status::Open, false),
+        by("n4", 16, "1", "agent-1", Status::Seen, true),
+        by("n5", 14, "2", "agent-2", Status::Open, false),
+        by("n6", 12, "2", "agent-2", Status::Seen, false),
+        by("n7", 10, "2", "agent-2", Status::Seen, true),
+        by("n8", 8, "gone", "session 1a2b", Status::Seen, true),
+    ]
+}
+
+/// The rows of notes of a list holding [`every_state`], `width` columns wide.
+fn state_rows(width: u16) -> String {
+    pane!(pane, "notes-list-states", width x 30, every_state());
+    let here = [
+        "1".to_owned(),
+        "2".to_owned(),
+        "3".to_owned(),
+        "4".to_owned(),
+    ];
+    pane.app
+        .outbox_mut()
+        .set_registered(&here.into(), &std::collections::HashSet::new());
+    let drawn = pane.paint();
+    let rows = drawn.iter().filter(|row| row.contains("about n"));
+    rows.cloned().collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn states_drawn() {
+    insta::assert_snapshot!(format!("{}\n\n{}", state_rows(80), state_rows(40)));
 }

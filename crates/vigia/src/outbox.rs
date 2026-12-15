@@ -10,6 +10,9 @@ use vigia_core::{Holder, Listing, Note, Status};
 /// Columns of an agent's name on a note's frame, which a pane of forty holds.
 const NAME: usize = 16;
 
+/// The fewest columns a name is cut to.
+pub(crate) const NAME_ROOM: usize = 6;
+
 /// One note, with where it stands between the reader and the agents.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -105,13 +108,14 @@ impl Entry {
         self.word_within(auto, usize::MAX)
     }
 
-    /// [`Entry::word`] in `room` columns: the name gives way, never the state.
+    /// [`Entry::word`] in `room` columns: the name is shortened, then left out,
+    /// and the state stays.
     #[must_use]
     pub fn word_within(&self, auto: Option<&Agent>, room: usize) -> String {
-        let named = |agent: &Holder, state: &str| {
-            let left = room.saturating_sub(crate::render::width_of(state));
-            let name = crate::render::clipped(&agent.name, NAME.min(left));
-            format!("{name}{state}")
+        let named = |agent: &Holder, gap: &str, state: &str| {
+            let left = room.saturating_sub(crate::render::width_of(gap) + state.len());
+            name_within(&agent.name, left)
+                .map_or_else(|| state.to_owned(), |name| format!("{name}{gap}{state}"))
         };
         let state = match self.note.status {
             Status::Resolved => "resolved",
@@ -121,15 +125,25 @@ impl Entry {
         };
         match &self.post {
             Post::Held => "to send".to_owned(),
-            Post::With { agent, ended: true } if state != "answered" => named(agent, " ended"),
+            Post::With { agent, ended: true } if state != "answered" => named(agent, " ", "ended"),
             Post::With { agent, .. } if auto.is_none_or(|auto| auto.id != agent.session) => {
-                named(agent, &format!(" · {state}"))
+                named(agent, " · ", state)
             }
             Post::With { .. } => state.to_owned(),
             Post::Open if state == "sent" => "saved".to_owned(),
             Post::Open => state.to_owned(),
         }
     }
+}
+
+/// An agent's `name` in `room` columns, or `None` when what is left of it would
+/// name nobody.
+pub(crate) fn name_within(name: &str, room: usize) -> Option<String> {
+    use crate::render::{clipped, elide_middle, width_of};
+    if room >= NAME || width_of(name) <= room {
+        return Some(clipped(name, NAME));
+    }
+    (room >= NAME_ROOM).then(|| elide_middle(name, room))
 }
 
 /// Whether `note` has an answer nobody wrote after. An edit keeps the old answer
@@ -804,14 +818,13 @@ mod tests {
     fn long_name_keeps_state() {
         let mut note = entry("n", "a.rs", 1, with("session 1a2b", true));
         assert_eq!(note.word(None), "session 1a2b ended");
-        assert_eq!(note.word_within(None, 15), "session › ended");
+        assert_eq!(note.word_within(None, 15), "sess…1a2b ended");
+        assert_eq!(note.word_within(None, 11), "ended");
         note.note.reply = Some("done".to_owned());
         note.note.status = Status::Seen;
-        let word = note.word_within(None, 15);
-        assert!(
-            word.ends_with("› · answered") && word.chars().count() <= 15,
-            "{word}"
-        );
+        assert_eq!(note.word_within(None, 23), "session 1a2b · answered");
+        assert_eq!(note.word_within(None, 17), "ses…2b · answered");
+        assert_eq!(note.word_within(None, 16), "answered");
     }
 
     #[test]
