@@ -1503,7 +1503,10 @@ fn return_keeps_place() {
     let long: String = (0..200).map(|nth| format!("row_{nth:03}\n")).collect();
     scratch.write("long.txt", long);
     scratch.commit_all("long");
-    scratch.write("a.txt", "alpha_edit\n");
+    // Long enough that the current state can be scrolled too, so a place put
+    // back on it is not brought to the top by the end of the diff.
+    let edits: String = (0..100).map(|nth| format!("edit_{nth:03}\n")).collect();
+    scratch.write("a.txt", format!("alpha_edit\n{edits}"));
     scratch.write("b/a.txt", "beta_edit\n");
     let scratch = scratch.settled();
     let home = TempDir::new("point-return-home");
@@ -1513,7 +1516,7 @@ fn return_keeps_place() {
     keys.write_all(b"b").expect("stand at the branch point");
     shown_after(&seen, from, " main ▾");
     // Past the rows the top of the diff can show.
-    keys.write_all(&b"\x1b[6~".repeat(6)).expect("page down");
+    keys.write_all(&b"\x1b[6~".repeat(11)).expect("page down");
 
     let from = written(&seen);
     open_other(&mut keys, &seen);
