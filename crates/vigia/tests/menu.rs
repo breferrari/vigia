@@ -478,10 +478,9 @@ fn esc_closes_the_menu_and_not_the_program() {
         let (_, laid) = paint(app, frame, highlighter, history, area());
         assert!(laid.menu.is_none(), "Esc left the menu up");
 
-        // And with nothing up it still leaves.
         assert!(
-            !app.apply(Action::Escape, frame, height).expect("escape"),
-            "Esc over a bare pane no longer quits"
+            app.apply(Action::Escape, frame, height).expect("escape"),
+            "Esc over a bare pane quit"
         );
     });
 }

@@ -3,6 +3,7 @@
 pub(super) mod history;
 pub(super) mod menu;
 pub(super) mod notes_list;
+pub(super) mod question;
 pub(super) mod sheet;
 pub(super) mod worktrees;
 

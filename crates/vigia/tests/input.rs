@@ -38,10 +38,13 @@ fn wheel(kind: MouseEventKind) -> Event {
 
 #[test]
 fn every_way_out_is_a_way_out() {
-    // `q` is the pager reflex and Ctrl-C is what a reader does when they have decided
-    // the program is not listening.
+    assert_eq!(
+        action_for(&press(KeyCode::Char('q')), Regions::default()),
+        Some(Action::AskQuit)
+    );
+    // Ctrl-C is what a reader does when they have decided the program is not
+    // listening, so it asks nothing.
     for event in [
-        press(KeyCode::Char('q')),
         with(KeyModifiers::CONTROL, KeyCode::Char('c')),
         with(KeyModifiers::CONTROL, KeyCode::Char('d')),
     ] {
@@ -647,6 +650,7 @@ fn two_regions() -> Regions {
         position: None,
         worktrees: None,
         notes: None,
+        quit: None,
         tray: None,
         name: None,
     }
@@ -664,6 +668,7 @@ fn beside() -> Regions {
         position: None,
         worktrees: None,
         notes: None,
+        quit: None,
         tray: None,
         name: None,
     }
@@ -729,6 +734,7 @@ fn a_bar_in_one_region_leaves_the_others_rows_clickable() {
         position: None,
         worktrees: None,
         notes: None,
+        quit: None,
         tray: None,
         name: None,
     };
@@ -991,6 +997,7 @@ fn a_stepped_list_bar_steps_the_map_and_not_the_diff() {
         position: None,
         worktrees: None,
         notes: None,
+        quit: None,
         tray: None,
         name: None,
     };
@@ -1463,6 +1470,7 @@ fn a_step_button_inherits_the_follow_rule_of_the_region_it_is_on() {
         position: None,
         worktrees: None,
         notes: None,
+        quit: None,
         tray: None,
         name: None,
     };
@@ -2152,6 +2160,7 @@ fn a_region_with_no_rows_lights_nothing() {
         position: None,
         worktrees: None,
         notes: None,
+        quit: None,
         tray: None,
         name: None,
     };

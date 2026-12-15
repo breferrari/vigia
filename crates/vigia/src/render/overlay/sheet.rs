@@ -116,11 +116,9 @@ const KEYBOARD: [Gesture; 19] = [
         keys: ["?  Esc  Ctrl+L", "?  Esc"],
         verb: ["this sheet · redraw the pane", "this sheet"],
     },
-    // `Esc` sits a row up, where it leaves the frontmost thing rather than quitting
-    // outright.
     Gesture {
         keys: ["q  Ctrl+C  Ctrl+D", "q"],
-        verb: ["quit", "quit"],
+        verb: ["quit · q asks first", "quit, after asking"],
     },
 ];
 

@@ -10,6 +10,7 @@ use super::notes::word_tail;
 use super::overlay::history::{positions_drawn, positions_rows_of};
 use super::overlay::menu::{menu_plan, menu_rows_of};
 use super::overlay::notes_list::list_drawn;
+use super::overlay::question::{quit_area, quit_target};
 use super::overlay::sheet::{sheet_pages_of, sheet_plan};
 use super::overlay::worktrees::worktrees_plan;
 use super::scrollbar::{Bar, bar_for, planning_width, reserved};
@@ -688,6 +689,10 @@ pub fn regions(area: Rect, chrome: &Chrome, view: &View) -> Regions {
         notes: list_drawn(area, footer.height(), chrome, view)
             .zip(chrome.notes_list.as_ref())
             .map(|(plan, menu)| plan.target(menu)),
+        quit: chrome
+            .quitting
+            .and_then(|_| quit_area(area, footer.height(), margins_of(area.width)))
+            .map(quit_target),
         tray: tray_token(area, chrome, view, margins_of(area.width)),
         worktrees: chrome.worktrees.as_ref().and_then(|menu| {
             worktrees_plan(area, footer.height(), margins_of(area.width), None, menu)

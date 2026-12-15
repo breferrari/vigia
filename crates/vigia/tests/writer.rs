@@ -150,7 +150,7 @@ fn quit_bounded() {
     for _ in 0..30 {
         master.write_all(b"j").expect("press j");
     }
-    master.write_all(b"q").expect("press q");
+    master.write_all(b"qq").expect("press q");
     std::thread::sleep(Duration::from_secs(1));
     let resumed = Instant::now();
     let seen = reader(master.try_clone().expect("the terminal's other end"), None);
@@ -345,7 +345,7 @@ fn deleted_once() {
         std::thread::sleep(Duration::from_millis(50));
     }
     std::thread::sleep(Duration::from_millis(500));
-    master.write_all(b"q").expect("press q");
+    master.write_all(b"qq").expect("press q");
     assert!(
         child.exited_unread(Duration::from_secs(5)).is_some(),
         "the pane did not end"
@@ -417,7 +417,7 @@ fn skipped_draw() {
     let released = Instant::now();
     paused.store(false, Ordering::Release);
     std::thread::sleep(Duration::from_millis(400));
-    master.write_all(b"q").expect("press q");
+    master.write_all(b"qq").expect("press q");
     assert!(
         child.exited_unread(Duration::from_secs(3)).is_some(),
         "the pane did not end"
@@ -490,7 +490,7 @@ fn resize_while_held() {
     std::thread::sleep(Duration::from_millis(200));
     paused.store(false, Ordering::Release);
     std::thread::sleep(Duration::from_millis(600));
-    master.write_all(b"q").expect("press q");
+    master.write_all(b"qq").expect("press q");
     let status = child.exited_unread(Duration::from_secs(3));
     assert!(
         status.is_some_and(|status| status.success()),
@@ -545,7 +545,7 @@ fn locked_terminal() {
     }
     // Past the startup queries, which would read the key as their answer.
     std::thread::sleep(Duration::from_secs(1));
-    master.write_all(b"q").expect("press q");
+    master.write_all(b"qq").expect("press q");
     let status = child.exited_unread(Duration::from_secs(3));
     assert!(
         status.is_some_and(|status| status.success()),
@@ -629,7 +629,7 @@ fn query_skipped() {
     std::thread::sleep(Duration::from_millis(1500));
     let rest = reader(master.try_clone().expect("the terminal's other end"), None);
     std::thread::sleep(Duration::from_secs(2));
-    master.write_all(b"q").expect("press q");
+    master.write_all(b"qq").expect("press q");
     let _ = child.exited_unread(Duration::from_secs(3));
     let mut shown = String::from_utf8_lossy(&seen).into_owned();
     shown.push_str(&text(&rest));
@@ -684,7 +684,7 @@ fn query_after_drain() {
             master.write_all(b"\x1b[0n").expect("answer the status");
         }
     }
-    master.write_all(b"q").expect("press q");
+    master.write_all(b"qq").expect("press q");
     let _ = child.exited_unread(Duration::from_secs(3));
     let shown = String::from_utf8_lossy(&seen).into_owned();
     let query = shown

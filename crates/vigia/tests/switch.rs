@@ -123,9 +123,9 @@ fn launched(scratch: &Scratch, home: &TempDir) -> (pty::Reaped, File, Arc<Mutex<
     (child, keys, reader(master))
 }
 
-/// `q`, and the pane leaves cleanly.
+/// `q` twice, and the pane leaves cleanly.
 fn quit(child: &mut pty::Reaped, keys: &mut File) {
-    keys.write_all(b"q").expect("quit");
+    keys.write_all(b"qq").expect("quit");
     let status = child
         .exited_unread(support::ceiling(Duration::from_secs(10)))
         .expect("the pane did not quit");
@@ -154,7 +154,7 @@ fn switch_round() {
     open_other(&mut keys, &seen);
     shown_after(&seen, from, "alpha_edit");
 
-    keys.write_all(b"q").expect("quit");
+    keys.write_all(b"qq").expect("quit");
     let status = child
         .exited_unread(support::ceiling(Duration::from_secs(10)))
         .expect("the pane did not quit");
@@ -259,7 +259,7 @@ fn notes_stay_home() {
         "a note of the worktree the pane left was drawn in the one it opened"
     );
 
-    keys.write_all(b"q").expect("quit");
+    keys.write_all(b"qq").expect("quit");
     let status = child
         .exited_unread(support::ceiling(Duration::from_secs(10)))
         .expect("the pane did not quit");
@@ -284,7 +284,7 @@ fn keys_after_open() {
     menu(&mut keys, &seen);
     keys.write_all(b"\x1b[B").expect("down");
     std::thread::sleep(Duration::from_millis(100));
-    keys.write_all(b" q").expect("open and quit");
+    keys.write_all(b" qq").expect("open and quit");
     let status = child
         .exited_unread(support::ceiling(Duration::from_secs(10)))
         .expect("the key typed after Space was lost");
@@ -1144,4 +1144,73 @@ fn no_notes_no_agent() {
         !screen(&seen).concat().contains("Enter saves")
     });
     quit(&mut child, &mut keys);
+}
+
+#[test]
+fn esc_and_q_stay() {
+    let scratch = fixture("quit-asks");
+    let home = TempDir::new("quit-asks-home");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "alpha_edit");
+    let runs = |child: &mut pty::Reaped, why: &str| {
+        let left = child.exited_unread(Duration::from_millis(700));
+        assert!(left.is_none(), "{why} ended the pane");
+    };
+    for _ in 0..10 {
+        keys.write_all(b"\x1b").expect("esc");
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    runs(&mut child, "Esc");
+
+    keys.write_all(b"q").expect("q");
+    on_screen(&seen, "Quit vigia?");
+    keys.write_all(b"\r").expect("stay");
+    runs(&mut child, "Enter on Stay");
+    let drawn = screen(&seen).concat();
+    assert!(!drawn.contains("Quit vigia?"), "still asked: {drawn}");
+
+    keys.write_all(b"q").expect("q");
+    on_screen(&seen, "Quit vigia?");
+    keys.write_all(b"\x1b[C\r").expect("quit");
+    let status = child
+        .exited_unread(support::ceiling(Duration::from_secs(10)))
+        .expect("the answer did not quit");
+    assert!(status.success(), "the pane quit with {status}");
+}
+
+#[test]
+fn ctrl_c_over_question() {
+    let scratch = fixture("quit-ctrl");
+    let home = TempDir::new("quit-ctrl-home");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "alpha_edit");
+    keys.write_all(b"q").expect("q");
+    on_screen(&seen, "Quit vigia?");
+    keys.write_all(b"\x03").expect("ctrl-c");
+    let status = child
+        .exited_unread(support::ceiling(Duration::from_secs(10)))
+        .expect("Ctrl+C did not quit");
+    assert!(status.success(), "the pane quit with {status}");
+}
+
+#[test]
+fn small_pane_quits() {
+    // Five rows cannot hold the question.
+    let scratch = fixture("quit-small");
+    let home = TempDir::new("quit-small-home");
+    let script = pty::Script {
+        quiet: true,
+        size: Some((60, 5, 600, 100)),
+        ..pty::Script::default()
+    };
+    let (mut child, master) = pty::start(pane(&scratch, &home), &script);
+    let mut keys = master.try_clone().expect("clone");
+    let seen = reader(master);
+    wait_for("nothing was drawn", || written(&seen) > 0);
+    std::thread::sleep(Duration::from_millis(700));
+    keys.write_all(b"q").expect("q");
+    let status = child
+        .exited_unread(support::ceiling(Duration::from_secs(10)))
+        .expect("`q` did nothing on a small pane");
+    assert!(status.success(), "the pane quit with {status}");
 }

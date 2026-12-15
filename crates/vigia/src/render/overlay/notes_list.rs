@@ -1,12 +1,12 @@
 //! The notes list, with the list of agents and the question drawn over it.
 
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Modifier;
 use vigia_core::Status;
 
 use super::menu::overlay_counter;
+use super::question::{ASK_ROWS, QUESTION, Question, answer_cells};
 use super::{MENU_EDGE_RULE, overlay_target, row_ink};
-use crate::glyphs::Glyphs;
 use crate::input::{Hovered, NotesCells, Sheet, Token};
 use crate::menu::{OFF, ON, SENDS_EACH, SENDS_SHORT};
 use crate::notes_list::{Layout, Line, NotesMenu, PickLine, can_go, chosen, counted, pick_lines};
@@ -52,10 +52,7 @@ const MEANS: (u16, usize) = (21, 21);
 /// What is said of an agent elsewhere whose notes server is an older one.
 const OUTDATED: &str = "needs a new session";
 
-/// The question: its width, its height with air and without, and where its
-/// answers start from its left edge.
-const QUESTION: u16 = 48;
-const ASK_ROWS: (u16, u16) = (8, 5);
+/// The question's answers.
 const KEEP: &str = "Keep them";
 const CLEAR: &str = "Clear them";
 
@@ -107,15 +104,7 @@ impl ListPlan {
 
     /// The question's answers: keep, then clear, each with its caret's columns.
     fn answers(&self) -> Option<[Token; 2]> {
-        let area = self.question?;
-        let row = area.y + area.height - if area.height == ASK_ROWS.0 { 3 } else { 2 };
-        let second = if area.width == QUESTION { 19 } else { 16 };
-        let answer = |from: u16, label: &str| Token {
-            left: area.x + from,
-            row,
-            width: u16::try_from(width_of(label)).unwrap_or(0) + 2,
-        };
-        Some([answer(3, KEEP), answer(second, CLEAR)])
+        Some(answer_cells(self.question?, [KEEP, CLEAR]))
     }
 
     /// The cells a pointer is told about.
@@ -424,7 +413,7 @@ impl Painter<'_> {
             self.notes_agents(agents, top, menu);
         }
         if let Some(question) = plan.question {
-            self.notes_question(question, plan.answers(), menu);
+            self.notes_question(question, menu);
         }
     }
 
@@ -586,21 +575,7 @@ impl Painter<'_> {
     }
 
     /// The question before clearing, over the list.
-    fn notes_question(&mut self, area: Rect, answers: Option<[Token; 2]>, menu: &NotesMenu) {
-        let dim = self.theme.chrome_dim;
-        let width = usize::from(area.width);
-        self.blank(area, dim);
-        let title = format!("─{ASK_SPLICE}");
-        self.box_edge(area.x, area.y, width, self.corners(true), (&title, ""), dim);
-        if !matches!(self.glyphs, Glyphs::Block) {
-            let room = ASK_SPLICE.len();
-            self.put(area.x + 2, area.y, ASK_SPLICE, room, self.theme.chrome);
-        }
-        self.sheet_pipes_over(area, area.y + 1);
-        let (x, room) = (area.x + 3, width.saturating_sub(5));
-        let y = area.y + if area.height == ASK_ROWS.0 { 2 } else { 1 };
-        let all = format!("Clear {}?", counted(menu.outbox.entries().len()));
-        self.put(x, y, &all, room, self.theme.path_current);
+    fn notes_question(&mut self, area: Rect, menu: &NotesMenu) {
         let never = match menu.outbox.held() {
             0 => None,
             1 => Some("1 was never sent.".to_owned()),
@@ -611,32 +586,22 @@ impl Painter<'_> {
             Some(never) => [format!("{never} {undone}"), never],
             None => [undone.to_owned(), undone.to_owned()],
         };
-        self.put(x, y + 1, widest_fitting_or_last(&lost, room), room, dim);
-        let clearing = menu.list.asking() == Some(true);
-        for (clears, at) in answers.into_iter().flatten().enumerate() {
-            let clears = clears == 1;
-            let on = clearing == clears;
-            let pointed = self.hovered == Some(Hovered::NotesAnswer(clears));
-            let mut ink: Style = row_ink(self.theme, on, pointed);
-            if clears && on {
-                ink = self.theme.removed;
-            }
-            if on {
-                self.put(at.left, at.row, CARET, 1, ink);
-            }
-            let label = if clears { CLEAR } else { KEEP };
-            self.put(at.left + 2, at.row, label, label.len(), ink);
-        }
-        let hint = widest_fitting_or_last(
-            &[
+        let pointed = match self.hovered {
+            Some(Hovered::NotesAnswer(clears)) => Some(clears),
+            _ => None,
+        };
+        let question = Question {
+            title: ASK_SPLICE,
+            asks: &format!("Clear {}?", counted(menu.outbox.entries().len())),
+            means: &lost,
+            answers: [KEEP, CLEAR],
+            hints: &[
                 " ←→ move · Space choose · Esc keep ",
                 " ←→ · Space · Esc ",
                 "",
             ],
-            width.saturating_sub(2 + MENU_EDGE_RULE),
-        );
-        let y = area.y + area.height - 1;
-        self.box_edge(area.x, y, width, self.corners(false), (hint, ""), dim);
+        };
+        self.question(area, &question, menu.list.asking() == Some(true), pointed);
     }
 }
 

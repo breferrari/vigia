@@ -1007,8 +1007,9 @@ fn every_gesture_the_readme_teaches_is_named_on_the_sheet() {
 }
 
 /// One value of every [`Action`] variant, for the two gates that walk them.
-const ALL_ACTIONS: [Action; 51] = [
+const ALL_ACTIONS: [Action; 52] = [
     Action::Quit,
+    Action::AskQuit,
     Action::Escape,
     Action::Scroll(1),
     Action::ScrollList(1),
@@ -1083,10 +1084,9 @@ enum Reach {
 /// Where each [`Action`] can be asked for.
 fn reach_of(action: &Action) -> Reach {
     match action {
-        // The way out, and `q`, `Ctrl+C`, `Ctrl+D` are all keys.
-        Action::Quit => Reach::Keyboard,
-        // `Esc`, which leaves the sheet if one is up and the program if none
-        // is. A key, and the sheet's `leaving` group names it.
+        // `q`, `Ctrl+C` and `Ctrl+D` are all keys.
+        Action::Quit | Action::AskQuit => Reach::Keyboard,
+        // `Esc`, which closes what is open. A key, and the sheet names it.
         Action::Escape => Reach::Keyboard,
         // `a`, and the sheet's own row for it. No mouse gesture reaches it.
         Action::ToggleStaged => Reach::Keyboard,
@@ -1284,6 +1284,7 @@ fn mouse_phrases() -> Vec<&'static str> {
             Action::ToggleNotesList => vec!["click name or count"],
             Action::CloseSheet => vec!["click  ✕"],
             Action::Quit
+            | Action::AskQuit
             | Action::Page(_)
             | Action::HalfPage(_)
             | Action::File(_)
@@ -1344,6 +1345,7 @@ fn mouse_phrases() -> Vec<&'static str> {
         Hovered::NotesWord(0),
         Hovered::NotesAgent(0),
         Hovered::NotesAnswer(false),
+        Hovered::QuitAnswer(false),
         Hovered::Gutter(0),
         Hovered::NoteEdge(0),
     ] {
@@ -1365,6 +1367,7 @@ fn mouse_phrases() -> Vec<&'static str> {
             | Hovered::NotesWord(_)
             | Hovered::NotesAgent(_)
             | Hovered::NotesAnswer(_)
+            | Hovered::QuitAnswer(_)
             | Hovered::Gutter(_)
             | Hovered::NoteEdge(_) => "just point",
         });
@@ -3813,7 +3816,7 @@ fn the_arrows_are_named_at_the_wide_spelling_and_not_the_tight_one() {
 /// either way, and
 /// which thing is frontmost is `App`'s question.
 #[test]
-fn escape_puts_the_sheet_away_before_it_puts_the_program_away() {
+fn esc_closes_only_the_sheet() {
     let scratch = Scratch::large_diff("sheet-escape", FILES, 40);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
@@ -3838,12 +3841,11 @@ fn escape_puts_the_sheet_away_before_it_puts_the_program_away() {
         "`Esc` left the sheet up, so it dismissed nothing"
     );
 
-    // With none up, it is still the way out: a reader who has learned `Esc`
-    // does not have to learn a second key to leave.
+    // With none up there is nothing to close.
     let running = app
         .apply(Action::Escape, &mut frame, height)
         .expect("escape from the pane");
-    assert!(!running, "`Esc` no longer leaves the program");
+    assert!(running, "`Esc` ended the program");
 }
 
 /// What the sheet says the pane *is*, restated for [`TITLE`]'s reason. Two

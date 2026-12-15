@@ -28,7 +28,7 @@ expression: "sheet(Glyphs::Braille)"
   16 - fn befo│ Enter  Esc   send the note                                          │              │
   17 - fn befo│ m  W  -      menus                                                  │              │
   18 - fn befo│ ?  Esc       this sheet                                             │              │
-  19 - fn befo│ q            quit                                                   │              │
+  19 - fn befo│ q            quit, after asking                                     │              │
   20 - fn befo╰─────────────────────────────────────────────────────────────────────╯              │
   21 - fn before_21() { let value = 147; }                                                         │
   22 - fn before_22() { let value = 154; }                                                         │

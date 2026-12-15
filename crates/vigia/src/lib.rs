@@ -48,6 +48,7 @@ pub mod post;
 /// Public because the suite drives it against a real second process, which no
 /// drawn cell shows.
 pub mod process;
+mod quitting;
 mod quote;
 mod render;
 /// `SPEC.md` §11.2 B24's Claude Code setup. Public for [`config`]'s reason: the
@@ -92,6 +93,7 @@ pub use notes::{
 };
 pub use positions::{Facts, Places, Positions, PositionsRoute, positions_route, resume_from};
 pub use post::Posted;
+pub use quitting::{QuitRoute, quit_route};
 pub use quote::{CodeRow, Run};
 pub use ratatui_textarea::{Input, Key};
 pub use render::{
@@ -911,6 +913,21 @@ fn visit<'w>(
                     }
                     // What the pointer is over, before anything asks what it meant.
                     shell.hovered = hover_after(&event, regions, shell.hovered);
+                    if let Some(leaves) = shell.app.asks_to_quit() {
+                        match quit_route(&event, leaves, regions.quit.as_ref()) {
+                            QuitRoute::Quit => break 'awake Leave::Quit,
+                            QuitRoute::Stay => {
+                                shell.app.ask_to_quit(None);
+                                continue;
+                            }
+                            QuitRoute::Move => {
+                                shell.app.ask_to_quit(Some(!leaves));
+                                continue;
+                            }
+                            QuitRoute::Taken => continue,
+                            QuitRoute::Through => {}
+                        }
+                    }
                     // The mode: while the reader's hand is in the box every key but
                     // `Ctrl+L` is the box's and a press anywhere else closes it, and only what the box
                     // does not answer reaches the map below.
@@ -1149,6 +1166,13 @@ fn visit<'w>(
                         // frame on the way out is a frame nobody asked for.
                         Ok(false) => break 'awake Leave::Quit,
                         Err(e) => shell.app.warn(e.to_string()),
+                    }
+                    // A question nobody can see would look like a dead key.
+                    if action == Action::AskQuit {
+                        shell.relayout(frame)?;
+                        if shell.regions().quit.is_none() {
+                            break 'awake Leave::Quit;
+                        }
                     }
                     // `-` asks for a worktree from anywhere.
                     if let Some(to) = shell.app.take_switch() {
@@ -2294,8 +2318,7 @@ impl Shell {
         worktree: &Worktree,
         height: usize,
     ) -> vigia_core::Result<bool> {
-        // The rung `Esc` climbs over quitting, reachable only while the button is
-        // down. Without it a tap mid-drag ends the program.
+        // Reachable only while the button is down: the drag is what is open then.
         if action == Action::Escape && (self.selected.is_some() || self.noting.is_some()) {
             self.deselect();
             self.noting = None;
@@ -3567,6 +3590,7 @@ impl Shell {
             self.app.positions_open(),
             self.app.worktree_rows(),
             self.app.notes_list().cloned(),
+            self.app.asks_to_quit(),
         )
     }
 
@@ -3902,13 +3926,15 @@ type Pointer = (
     Option<notes::NoteDrag>,
 );
 /// The sheet's page, whether the config menu and the position list are drawn,
-/// the worktree menu's rows while it is, and the notes list's state.
+/// the worktree menu's rows while it is, the notes list's state, and the caret of
+/// the question before quitting.
 type Overlays = (
     Option<usize>,
     bool,
     bool,
     Option<(usize, usize)>,
     Option<notes_list::NotesList>,
+    Option<bool>,
 );
 
 /// The worktree menu's rows, and what they were read from.

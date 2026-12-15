@@ -204,6 +204,7 @@ fn chrome() -> Chrome {
         worktrees: None,
         tray: Default::default(),
         notes_list: None,
+        quitting: None,
         notes: Default::default(),
     }
 }
@@ -221,6 +222,7 @@ fn diagnostics_chrome() -> Chrome {
         worktrees: None,
         tray: Default::default(),
         notes_list: None,
+        quitting: None,
         notes: Default::default(),
         ..following_chrome()
     }
@@ -5669,6 +5671,7 @@ fn an_over_magnitude_readout_is_tinted_whole_and_terminates() {
                 worktrees: None,
                 tray: Default::default(),
                 notes_list: None,
+                quitting: None,
                 notes: Default::default(),
                 ..diagnostics_chrome()
             },
