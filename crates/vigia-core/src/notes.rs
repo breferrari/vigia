@@ -12,7 +12,8 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use notify::RecursiveMode;
@@ -64,7 +65,7 @@ pub(crate) fn temp_name(stem: &str) -> String {
 
 /// How long a process waits for its turn at a store. A turn is a few small
 /// files, and the pane takes one on its loop thread.
-const TURN_WAIT: Duration = Duration::from_millis(500);
+const TURN_WAIT: Duration = Duration::from_millis(100);
 
 /// Move a written temporary onto its final name, taking the temporary with it
 /// when it cannot: a failed write must leave nothing behind to be listed.
@@ -408,6 +409,10 @@ fn is_device(id: &str) -> bool {
 #[derive(Debug, Clone)]
 pub struct Store {
     dir: PathBuf,
+    /// [`TURN_WAIT`], but for a test.
+    wait: Duration,
+    /// The last wait for a turn ran out. Shared by every clone.
+    stuck: Arc<AtomicBool>,
 }
 
 /// An armed watch over a store's files, alive for as long as it is held.
@@ -463,6 +468,8 @@ impl Store {
     pub fn open(root: &Path, workdir: &Path) -> Result<Self> {
         Ok(Self {
             dir: root.join(key(workdir)?),
+            wait: TURN_WAIT,
+            stuck: Arc::default(),
         })
     }
 
@@ -498,7 +505,7 @@ impl Store {
     pub fn put(&self, note: &Note) -> Result<()> {
         self.path_of(&note.id)?;
         self.make()?;
-        let _turn = self.turn();
+        let _turn = self.turn(true);
         self.write(note, false).map(|_| ())
     }
 
@@ -510,7 +517,7 @@ impl Store {
     ///
     /// As [`Store::put`].
     pub fn rewrite(&self, note: &Note) -> Result<bool> {
-        let _turn = self.turn();
+        let _turn = self.turn(true);
         self.write(note, true)
     }
 
@@ -521,28 +528,44 @@ impl Store {
     /// This process's turn at the store, until the value is dropped. Every change
     /// and every listing takes one, because most move more than one file. A lock
     /// is on the open file, so taking a second while holding one waits for
-    /// itself.
+    /// itself. Only a change passes `create`: a listing writes nothing.
     ///
-    /// `None` goes ahead without: there is no store yet, the file system has no
-    /// locks, or a process stopped in its turn kept it past [`TURN_WAIT`].
-    fn turn(&self) -> Option<fs::File> {
+    /// `None` goes ahead without: there is no store or no lock file yet, the file
+    /// system has no locks, or another process kept its turn past the wait. After
+    /// that the lock is only tried, until it is found free.
+    fn turn(&self, create: bool) -> Option<fs::File> {
         if !self.dir.is_dir() {
             return None;
         }
-        let file = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(self.dir.with_extension("lock"))
-            .ok()?;
-        let until = Instant::now() + TURN_WAIT;
+        let path = self.dir.with_extension("lock");
+        let file = if create {
+            fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(path)
+        } else {
+            fs::File::open(path)
+        }
+        .ok()?;
+        let until = Instant::now() + self.wait;
         loop {
             match file.try_lock() {
-                Ok(()) => return Some(file),
+                Ok(()) => {
+                    self.stuck.store(false, Ordering::Relaxed);
+                    return Some(file);
+                }
+                Err(fs::TryLockError::WouldBlock) if self.stuck.load(Ordering::Relaxed) => {
+                    return None;
+                }
                 Err(fs::TryLockError::WouldBlock) if Instant::now() < until => {
                     std::thread::sleep(Duration::from_millis(1));
                 }
-                Err(_) => return None,
+                Err(fs::TryLockError::WouldBlock) => {
+                    self.stuck.store(true, Ordering::Relaxed);
+                    return None;
+                }
+                Err(fs::TryLockError::Error(_)) => return None,
             }
         }
     }
@@ -568,7 +591,17 @@ impl Store {
     /// The id is not one the store names files after, or the file exists and
     /// cannot be removed.
     pub fn remove(&self, id: &str) -> Result<()> {
-        let _turn = self.turn();
+        let _turn = self.turn(false);
+        self.remove_in_turn(id)
+    }
+
+    /// [`Store::remove`] for each of `ids` in one turn, with what each came to.
+    pub fn remove_all(&self, ids: &[String]) -> Vec<Result<()>> {
+        let _turn = self.turn(false);
+        ids.iter().map(|id| self.remove_in_turn(id)).collect()
+    }
+
+    fn remove_in_turn(&self, id: &str) -> Result<()> {
         self.delete(id, NOTE_EXT)?;
         self.delete(id, HELD_EXT)?;
         self.delete(id, HOLDER_EXT)
@@ -592,7 +625,7 @@ impl Store {
     pub fn hold(&self, note: &Note) -> Result<()> {
         self.path_of(&note.id)?;
         self.make()?;
-        let _turn = self.turn();
+        let _turn = self.turn(true);
         self.write_held(note, false)?;
         self.delete(&note.id, NOTE_EXT)?;
         self.delete(&note.id, HOLDER_EXT)
@@ -605,7 +638,7 @@ impl Store {
     ///
     /// As [`Store::put`].
     pub fn rewrite_held(&self, note: &Note) -> Result<bool> {
-        let _turn = self.turn();
+        let _turn = self.turn(true);
         self.write_held(note, true)
     }
 
@@ -631,9 +664,20 @@ impl Store {
     /// The note cannot be read, or a file cannot be written or moved into place.
     /// It is then held, or where it was if taking it back is what failed.
     pub fn send(&self, id: &str, holder: Option<&Holder>) -> Result<Option<Note>> {
+        let _turn = self.turn(true);
+        self.send_in_turn(id, holder)
+    }
+
+    /// [`Store::send`] for each of `ids` in one turn, with what each came to, so
+    /// no agent lists half of them.
+    pub fn send_all(&self, ids: &[String], holder: Option<&Holder>) -> Vec<Result<Option<Note>>> {
+        let _turn = self.turn(true);
+        ids.iter().map(|id| self.send_in_turn(id, holder)).collect()
+    }
+
+    fn send_in_turn(&self, id: &str, holder: Option<&Holder>) -> Result<Option<Note>> {
         let done = self.path_of(id)?;
         let held = done.with_extension(HELD_EXT);
-        let _turn = self.turn();
         if !held.is_file() {
             let found = self.get(id)?;
             if found.is_none_or(|note| note.status == Status::Resolved) {
@@ -748,7 +792,7 @@ impl Store {
     /// The directory exists and cannot be read.
     pub fn list(&self) -> Result<Listing> {
         let mut listing = Listing::default();
-        let _turn = self.turn();
+        let _turn = self.turn(false);
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
             Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(listing),
@@ -1184,5 +1228,118 @@ impl Cursor<'_> {
 
     pub(crate) fn at_end(&self) -> bool {
         self.at == self.bytes.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A store that waits `wait` for its turn, in a folder of its own.
+    fn store(name: &str, wait: Duration) -> (PathBuf, Store) {
+        let base = std::env::temp_dir().join(format!("vigia-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).expect("a folder");
+        let mut store = Store::open(&base, &base).expect("open");
+        store.wait = wait;
+        (base, store)
+    }
+
+    fn note(id: &str) -> Note {
+        Note {
+            id: id.to_owned(),
+            path: "a.rs".to_owned(),
+            side: Side::New,
+            line: 1,
+            text: String::new(),
+            first: None,
+            body: "look".to_owned(),
+            status: Status::Open,
+            reply: None,
+            written: UNIX_EPOCH,
+        }
+    }
+
+    fn agent(session: &str) -> Holder {
+        Holder {
+            session: session.to_owned(),
+            name: session.to_owned(),
+        }
+    }
+
+    #[test]
+    fn panes_take_turns() {
+        // A wait no slow machine runs out, so every listing has its turn.
+        let (base, store) = store("notes-turns", Duration::from_secs(60));
+        store.hold(&note("n1")).expect("hold");
+        let mut other = Store::open(&base, &base).expect("a second pane");
+        other.wait = store.wait;
+        let mover = std::thread::spawn(move || {
+            for round in 0..200 {
+                let name = if round % 2 == 0 { "one" } else { "two" };
+                other.send("n1", Some(&agent(name))).expect("send");
+                if round % 3 == 0 {
+                    other.hold(&note("n1")).expect("hold");
+                }
+                std::thread::yield_now();
+            }
+        });
+        while !mover.is_finished() {
+            let listing = store.list().expect("list");
+            assert_eq!(
+                listing.notes.len() + listing.held.len(),
+                1,
+                "a note was lost or listed twice between two files"
+            );
+            assert_eq!(
+                listing.notes.len(),
+                listing.holders.len(),
+                "a moving note was open to every agent"
+            );
+        }
+        mover.join().expect("the second pane");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn stuck_turn_waits_once() {
+        let wait = Duration::from_secs(2);
+        let (base, store) = store("notes-stuck", wait);
+        let ids: Vec<String> = (0..23).map(|n| format!("n{n}")).collect();
+        for id in &ids {
+            store.hold(&note(id)).expect("hold");
+        }
+        let other = fs::File::open(store.dir().with_extension("lock")).expect("the lock");
+        other.lock().expect("lock");
+
+        let started = Instant::now();
+        let sent = store.send_all(&ids, Some(&agent("one")));
+        assert!(sent.iter().all(|it| matches!(it, Ok(Some(_)))), "{sent:?}");
+        for _ in 0..3 {
+            assert_eq!(store.clone().list().expect("list").notes.len(), ids.len());
+        }
+        let took = started.elapsed();
+        assert!(took >= wait, "went ahead without waiting: {took:?}");
+        assert!(took < wait * 2, "waited more than once: {took:?}");
+
+        other.unlock().expect("unlock");
+        assert!(store.turn(false).is_some());
+        assert!(
+            !store.stuck.load(Ordering::Relaxed),
+            "a lock found free is not waited for again"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn listing_makes_no_lock() {
+        let (base, store) = store("notes-no-lock", TURN_WAIT);
+        fs::create_dir_all(store.dir()).expect("an older vigia's store");
+        store.list().expect("list");
+        assert!(
+            !store.dir().with_extension("lock").exists(),
+            "opening a pane wrote to the state directory"
+        );
+        let _ = fs::remove_dir_all(&base);
     }
 }

@@ -2881,8 +2881,8 @@ impl Shell {
             }
         };
         let mut sent = Vec::new();
-        for id in ids {
-            match store.send(id, holder.as_ref()) {
+        for done in store.send_all(ids, holder.as_ref()) {
+            match done {
                 Ok(note) => sent.extend(note),
                 Err(e) => self.say(format!("could not send a note: {e}"), Voice::Alert, now),
             }
@@ -2903,8 +2903,8 @@ impl Shell {
         };
         let entries = self.app.outbox().entries();
         let ids: Vec<String> = entries.iter().map(|it| it.note.id.clone()).collect();
-        for id in ids {
-            if let Err(e) = store.remove(&id) {
+        for done in store.remove_all(&ids) {
+            if let Err(e) = done {
                 self.say(format!("could not remove a note: {e}"), Voice::Alert, now);
             }
         }
@@ -2966,9 +2966,14 @@ impl Shell {
         let Some(store) = &self.store else {
             return;
         };
-        let refused: Vec<String> = ids
-            .iter()
-            .filter_map(|id| store.remove(id).err().map(|e| e.to_string()))
+        // Called on every turn of the loop, and mostly with none.
+        if ids.is_empty() {
+            return;
+        }
+        let refused: Vec<String> = store
+            .remove_all(ids)
+            .into_iter()
+            .filter_map(|done| done.err().map(|e| e.to_string()))
             .collect();
         for why in refused {
             self.say(format!("could not remove a note: {why}"), Voice::Alert, now);
