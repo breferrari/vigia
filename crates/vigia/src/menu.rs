@@ -545,10 +545,8 @@ fn mouse_route(mouse: &MouseEvent, over: Option<Sheet>) -> MenuRoute {
                 MenuRoute::Inert
             }
         }
-        // Inside the box the wheel steps the rows, and only when they overflow.
-        MouseEventKind::ScrollDown if inside && over.overflow => MenuRoute::Move(1),
-        MouseEventKind::ScrollUp if inside && over.overflow => MenuRoute::Move(-1),
-        MouseEventKind::ScrollDown | MouseEventKind::ScrollUp if inside => MenuRoute::Inert,
+        MouseEventKind::ScrollDown if inside => MenuRoute::Move(1),
+        MouseEventKind::ScrollUp if inside => MenuRoute::Move(-1),
         // Outside it the wheel scrolls the diff behind, as the note box's does.
         _ => MenuRoute::Through,
     }
