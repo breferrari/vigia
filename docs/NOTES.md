@@ -37,6 +37,8 @@ Four notes on one file, each in a different state:
 
 When a session other than the one `auto` picks has the note, its name comes first: `session2 · seen`.
 
+**When the session that has a note ends**, the note says `session1 ended`. `S` then sends it to the session you prompted last. If nobody had read it yet, a session that is alone in the worktree picks it up by itself, when it starts or at its next prompt. A note that was answered stays as it is, because sending it again would remove the answer.
+
 **No state loses a note.** An adrift one is back under its line the moment the file returns. A line's number stays lit while a note is on it, and the file's own row in the list carries `✎` while you are waiting and `↳` once the agent has answered, which is how you find one note in a run of thirty files. `c` hides the note rows without hiding those marks.
 
 **When the agent resolves one**, its answer arrives on a row under the note, holds for a minute, and the note leaves.
