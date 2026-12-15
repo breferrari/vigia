@@ -53,6 +53,14 @@
 | just point | it marks itself |
 | `Shift`+drag | your terminal selects text |
 
+**`B` opens the history menu**, and so does a click on `current` in the header. Pick a commit, press `Tab` for everything since it or that commit alone, and `Space` to show it:
+
+![The vigia pane with the history menu open from the header. The first row is what is not committed yet, then four commits with their age, id, subject, file count and line counts, then the point where the branch began. The cursor is on the second commit, with its three files listed under it, and the line below says whether to show everything since that commit or only that commit.](../assets/frame-history.svg)
+
+**`W` opens the worktree menu**, and so does a click on the name in the header. It lists the repository's other worktrees, with any agent in them and how recently each was written. `Space` moves the pane to the one under the cursor, and `-` brings it back:
+
+![The vigia pane with the worktree menu open from the header. It lists four worktrees with the agent in three of them, how recently each was written, its commits and its line counts. The cursor is on wrap, where an agent is writing now, with its three changed files listed under it.](../assets/frame-worktrees.svg)
+
 **`m` opens the config menu**: every on/off setting, the picture protocol, the update check and the Claude Code setup, with `↑` `↓` to move and `Space` to change. Every change is saved to the config file at once, `Clean up config` removes lines this version does not use, and `Reset to defaults` puts every row back. **`?` draws every gesture on this page**, a page at a time where the pane is small. Both draw over rows that are already there, and `Esc` puts either away.
 
 <details>

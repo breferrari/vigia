@@ -393,7 +393,11 @@ impl Shot {
                         (it.left..it.left + it.width).contains(&x)
                             && (it.top..it.top + it.height).contains(&y)
                     });
-                    let x = over.map_or(x, |it| it.left.saturating_sub(1));
+                    // Column 0 is the row's edge, so past a box that starts after it.
+                    let x = over.map_or(x, |it| match it.left {
+                        0 | 1 => (it.left + it.width).min(width - 1),
+                        left => left - 1,
+                    });
                     paints(self.bare[(x, y)].style()).1
                 }
             };
@@ -457,8 +461,15 @@ impl Shot {
             let ink = paints(self.buf[(x, y)].style()).0;
             if ink == dim { BOX.to_owned() } else { ink }
         };
+        // A tab in the header's left half moves with its words, past the dots, so
+        // it and the menu's top line are drawn together below.
+        let moved = self.tab().filter(|(from, _)| *from < self.halves());
         let arm = |x: u16, y: u16| {
-            arms(self.glyph(x, y)).filter(|_| !self.barred(x, y) && self.covered(x, y) == over)
+            arms(self.glyph(x, y)).filter(|_| {
+                !self.barred(x, y)
+                    && self.covered(x, y) == over
+                    && !(over && y == 1 && moved.is_some())
+            })
         };
         for y in 0..height {
             let within = |x: u16| self.covered(x, y);
@@ -495,7 +506,13 @@ impl Shot {
                     x += 1;
                 }
                 if x == from {
-                    add(&colour, vec![(at, half), (at + W, half)]);
+                    let mid = at + W / 2.0;
+                    let start = if sides[0] { at } else { mid };
+                    let end = if sides[1] { at + W } else { mid };
+                    add(&colour, vec![(start, half), (end, half)]);
+                    if sides[2] && !sides[3] {
+                        add(&colour, vec![(mid, tops[usize::from(y)]), (mid, half)]);
+                    }
                     x += 1;
                     continue;
                 }
@@ -541,7 +558,9 @@ impl Shot {
         // A tab joins the list to the words it opened from.
         if let Some((from, to)) = self.tab().filter(|_| over) {
             let join = self.middle(tops, from, 1) + 1.0;
-            let [from, to] = [from, to].map(|x| left + (f64::from(x) + 0.5) * W);
+            let past = if moved.is_some() { DOTS } else { 0.0 };
+            let side = |x: u16| left + (f64::from(x) + 0.5) * W;
+            let [from, to] = [from, to].map(|x| side(x) + past * W);
             let (top, foot) = (EDGE + 9.0, tops[1]);
             let _ = writeln!(
                 out,
@@ -549,7 +568,14 @@ impl Shot {
                 to - from,
                 join - top
             );
-            add(BOX, vec![(from, foot), (from, top), (to, top), (to, foot)]);
+            let mut line = vec![(from, foot), (from, top), (to, top), (to, foot)];
+            if moved.is_some() {
+                let hung = self.boxes()[0];
+                let (near, far) = (side(hung.left), side(hung.left + hung.width - 1));
+                line.splice(0..0, [(near, tops[2]), (near, foot)]);
+                line.extend([(far, foot), (far, tops[2])]);
+            }
+            add(BOX, line);
         }
         for (ink, line) in joined(pieces) {
             let _ = writeln!(
@@ -771,6 +797,11 @@ fn mark(glyph: char, x: f64, middle: f64, ink: &str, track: bool) -> Option<Stri
                 if level > 1.0 { 1.5 } else { 1.0 },
             )
         }
+        '┃' => block(mid - 1.5, middle - ROW / 2.0, 3.0, ROW, 0.0),
+        '╎' => line(format!(
+            "M{mid:.1} {:.1}v4.6m0 4v4.6m0 4v4.6",
+            middle - 10.9
+        )),
         '■' => block(x + 0.5, middle - 4.0, 7.0, 8.0, 2.0),
         '●' => Some(format!(
             "<circle cx=\"{mid:.1}\" cy=\"{middle:.1}\" r=\"4\" fill=\"{ink}\"/>\n"
@@ -1039,6 +1070,18 @@ fn writes(newest: &str) -> History {
 fn pane(
     scratch: &Scratch,
     worktree: &Worktree,
+    size: (u16, u16),
+    reading: &str,
+    stage: impl FnOnce(&mut App, &mut vigia_core::Frame),
+) -> Shot {
+    pane_on("main", scratch, worktree, size, reading, stage)
+}
+
+/// [`pane`], with `branch` in its header.
+fn pane_on(
+    branch: &str,
+    scratch: &Scratch,
+    worktree: &Worktree,
     (width, height): (u16, u16),
     reading: &str,
     stage: impl FnOnce(&mut App, &mut vigia_core::Frame),
@@ -1059,10 +1102,14 @@ fn pane(
     let area = Rect::new(0, 0, width, height);
     let chrome = |app: &App| Chrome {
         frame: Some(Duration::from_micros(2400)),
+        pulse: app.worktrees_open().then(|| vigia::Beat {
+            cells: "▂▃▅▂".to_owned(),
+            hot: true,
+        }),
         memory: Some(24 * 1024 * 1024),
         ..app.chrome(
             "vigia",
-            Some("main"),
+            Some(branch),
             vigia::Stood {
                 standing: &Standing::Current,
                 now: 0,
@@ -1083,7 +1130,12 @@ fn pane(
             .expect("view");
         let chrome = chrome(&app);
         buf = Buffer::empty(area);
-        render(&mut buf, area, &view, &theme(), Glyphs::Block, &chrome);
+        let mut inks = theme();
+        if app.worktrees_open() {
+            // The history menu's ink for its own selected row.
+            inks.path_current = inks.path_current.fg(rgb(0x39c5cf));
+        }
+        render(&mut buf, area, &view, &inks, Glyphs::Block, &chrome);
         laid = regions(area, &chrome, &view);
         if let Some(cells) = &laid.notes {
             app.notes_list_drawn(cells);
@@ -1374,6 +1426,14 @@ const TEXT: &str = "·…";
 /// Each picture and its alt text, which every page that shows it repeats.
 const LABELS: &[(&str, &str)] = &[
     (
+        "frame-history.svg",
+        "The vigia pane with the history menu open from the header. The first row is what is not committed yet, then four commits with their age, id, subject, file count and line counts, then the point where the branch began. The cursor is on the second commit, with its three files listed under it, and the line below says whether to show everything since that commit or only that commit.",
+    ),
+    (
+        "frame-worktrees.svg",
+        "The vigia pane with the worktree menu open from the header. It lists four worktrees with the agent in three of them, how recently each was written, its commits and its line counts. The cursor is on wrap, where an agent is writing now, with its three changed files listed under it.",
+    ),
+    (
         "preview.svg",
         "The vigia interface: a pinned list of three changed files, each row with a status letter, a path, a heat strip, a sparkline and line counts, a caret on the file being read and a dot on the one written last; under it that file's syntax highlighted diff, with a note box open under a changed line and the sentence for the agent typed in it, a scrollbar down the side, and a status bar with key hints, frame time, memory and the follow state.",
     ),
@@ -1419,6 +1479,170 @@ const LABELS: &[(&str, &str)] = &[
     ),
 ];
 
+/// The history menu: a branch with four commits, the cursor on the second.
+fn history(app: &mut App, frame: &mut vigia_core::Frame) {
+    const HOUR: i64 = 3600;
+    let facts = |files, added, removed| vigia::Facts {
+        files,
+        added,
+        removed,
+    };
+    // Real commits for their ids. What a row says is fixed here, so the picture
+    // does not change with the day it is drawn.
+    let deep = Scratch::new("pictures-history");
+    for nth in 0..5 {
+        deep.write("step.txt", format!("{nth}\n"));
+        deep.commit_all("step");
+    }
+    let mut commits = deep
+        .worktree()
+        .commits_from(None, 5)
+        .expect("commits")
+        .commits;
+    let point = commits.pop().expect("the branch point");
+    let mut counted = std::collections::HashMap::new();
+    for (commit, (named, subject, ago, facts, rows)) in commits.iter_mut().zip([
+        (
+            "8c41d2",
+            "Group the events by burst",
+            HOUR / 3,
+            facts(2, 31, 6),
+            vec![("src/frame.rs", 9, 2), ("src/watch.rs", 22, 4)],
+        ),
+        (
+            "e07b95",
+            "Skip unchanged frames",
+            2 * HOUR,
+            facts(3, 24, 9),
+            vec![
+                ("src/frame.rs", 12, 6),
+                ("src/rows.rs", 10, 2),
+                ("src/watch.rs", 2, 1),
+            ],
+        ),
+        (
+            "3fa68b",
+            "Give the watcher a deadline",
+            5 * HOUR,
+            facts(1, 18, 1),
+            vec![("src/watch.rs", 18, 1)],
+        ),
+        (
+            "b92e17",
+            "Name the event types",
+            26 * HOUR,
+            facts(2, 14, 8),
+            vec![("src/event.rs", 11, 5), ("src/watch.rs", 3, 3)],
+        ),
+    ]) {
+        named.clone_into(&mut commit.named);
+        subject.clone_into(&mut commit.subject);
+        commit.when = -ago;
+        let rows = rows
+            .into_iter()
+            .map(|(path, added, removed)| vigia::commits::CommitFile {
+                path: path.to_owned(),
+                churn: Some((added, removed)),
+            })
+            .collect();
+        counted.insert(
+            commit.id.to_string(),
+            vigia::commits::Counted {
+                facts,
+                rows,
+                more: 0,
+            },
+        );
+    }
+    let since = Standing::Since {
+        at: point.id,
+        named: "main".to_owned(),
+    };
+    app.set_places(vigia::Places {
+        commits,
+        current: Some(facts(3, 8, 6)),
+        point: Some((since, Some(facts(6, 95, 30)))),
+        counted,
+        ..Default::default()
+    });
+    app.apply(Action::TogglePositions, frame, 10).expect("open");
+    app.apply(Action::PositionsMove(2), frame, 10)
+        .expect("down");
+}
+
+/// The worktree menu: two agents at work in other worktrees, one quiet.
+fn worktrees(app: &mut App, frame: &mut vigia_core::Frame) {
+    let now = Instant::now();
+    let row = |name: &str, agent: Option<&str>| vigia::worktrees::MenuRow {
+        key: std::path::PathBuf::from(name),
+        name: name.to_owned(),
+        reason: None,
+        sessions: agent.map(str::to_owned).into_iter().collect(),
+        activity: None,
+        tally: None,
+        own: false,
+    };
+    let busy = |name, agent, cells, ago, (ahead, files, added, removed)| {
+        let mut row = row(name, agent);
+        row.activity = Some(vigia_core::Activity {
+            cells,
+            last: now.checked_sub(Duration::from_secs(ago)),
+        });
+        row.tally = Some(vigia_core::Tally {
+            added,
+            removed,
+            ahead,
+            files,
+        });
+        row
+    };
+    let mut own = row("main", Some("session1"));
+    own.own = true;
+    own.tally = Some(vigia_core::Tally {
+        added: 8,
+        removed: 6,
+        ahead: 0,
+        files: 3,
+    });
+    app.set_listable(true);
+    app.set_worktree_rows(
+        vec![
+            own,
+            busy(
+                "docs",
+                Some("session2"),
+                [0, 2, 3, 1, 0, 0, 0, 0],
+                180,
+                (2, 1, 15, 3),
+            ),
+            busy(
+                "wrap",
+                Some("session3"),
+                [1, 2, 3, 2, 3, 5, 4, 5],
+                0,
+                (1, 3, 42, 11),
+            ),
+            busy("theme", None, [0; 8], 2400, (3, 1, 4, 4)),
+        ],
+        now,
+    );
+    app.apply(Action::ToggleWorktrees, frame, 10).expect("open");
+    let file = |path: &str, kind, added, removed| vigia_core::FileRow {
+        path: path.to_owned(),
+        kind,
+        churn: Some((added, removed)),
+    };
+    app.set_worktree_files(Some(vigia_core::Files {
+        key: std::path::PathBuf::from("wrap"),
+        rows: vec![
+            file("src/wrap.rs", vigia_core::ChangeKind::Added, 30, 0),
+            file("src/rows.rs", vigia_core::ChangeKind::Modified, 9, 8),
+            file("src/frame.rs", vigia_core::ChangeKind::Modified, 3, 3),
+        ],
+        more: 0,
+    }));
+}
+
 /// Every picture, as `(file, alt text, svg)`.
 fn pictures() -> Vec<(&'static str, &'static str, String)> {
     let scratch = repository();
@@ -1462,6 +1686,10 @@ fn pictures() -> Vec<(&'static str, &'static str, String)> {
         app.box_paste("should this reset on every event, or just the fir");
     });
     save("frame-note-box.svg", &|label| framed(&boxed, label));
+    let shot = pane_on("burst", &scratch, &worktree, (90, 20), CARGO, history);
+    save("frame-history.svg", &|label| framed(&shot, label));
+    let shot = pane(&scratch, &worktree, (90, 18), CARGO, worktrees);
+    save("frame-worktrees.svg", &|label| framed(&shot, label));
     let answered = one_hunk();
     let worktree = answered.worktree();
     let preview = pane(&answered, &worktree, (90, 23), WATCH, |app, _| {
