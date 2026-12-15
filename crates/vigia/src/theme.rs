@@ -292,6 +292,7 @@ impl Theme {
             "seen" | "answered" | "resolved" => self.note_seen,
             "changed" | "to send" => self.note_changed,
             "gone" => self.note_gone,
+            ended if ended.ends_with(" ended") => self.note_changed,
             _ => self.note_frame,
         }
     }

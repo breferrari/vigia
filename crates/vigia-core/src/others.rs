@@ -298,6 +298,8 @@ struct Shared {
     away: Vec<Away>,
     /// What [`Others::offer_away`] was given.
     live: Option<Live>,
+    /// Every session registered anywhere, as of that read.
+    registered: Option<HashSet<String>>,
     /// Each other worktree's tally by canonical tree, as counted while the rows
     /// were last shown.
     tallies: HashMap<PathBuf, Tally>,
@@ -377,6 +379,7 @@ impl Others {
             agent_reads: 0,
             away: Vec::new(),
             live: None,
+            registered: None,
             tallies: HashMap::new(),
             tally_reads: 0,
             stale: HashMap::new(),
@@ -630,6 +633,14 @@ impl Others {
     #[must_use]
     pub fn agent_reads(&self) -> u64 {
         lock(&self.shared).agent_reads
+    }
+
+    /// Every session that was there when the sessions were last read, in this
+    /// repository or out of it. One that is not has ended. `None` when that could
+    /// not be read.
+    #[must_use]
+    pub fn registered(&self) -> Option<HashSet<String>> {
+        lock(&self.shared).registered.clone()
     }
 
     /// The tally of the other worktree keyed `key`, as counted while the rows
@@ -1518,7 +1529,7 @@ fn read_agents(
         return;
     }
     let placed = state.map_or_else(Vec::new, |root| Registry::placed_now(root, directories));
-    let agents = registries
+    let agents: HashMap<PathBuf, Vec<Agent>> = registries
         .iter()
         .map(|(key, registry)| (key.clone(), agents_of(registry, &placed)))
         .collect();
@@ -1528,6 +1539,7 @@ fn read_agents(
         .zip(state)
         .zip(registries.first())
         .map(|((live, root), (_, own))| away_of(root, own, &placed, &live));
+    let registered = state.and_then(|root| Registry::present(root).ok());
     let mut shared = lock(shared);
     // A box waits for the read it asked for, changed or not.
     let changed =
@@ -1536,6 +1548,7 @@ fn read_agents(
     if let Some(away) = away {
         shared.away = away;
     }
+    shared.registered = registered;
     shared.agent_reads += 1;
     drop(shared);
     if changed {

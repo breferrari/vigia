@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use vigia_core::{
-    CONTEXT, Changed, Directories, FileDiff, Frame, Hunk, LineKind, Lineage, Listing, Note,
+    CONTEXT, Changed, Directories, FileDiff, Frame, Holder, Hunk, LineKind, Lineage, Listing, Note,
     Placement, Registration, Registry, SentFrom, Servers, Side, Status, Store, StoreWatch,
     Whereabouts, Worktree, first_of, names_a_record, resolve, run_of,
 };
@@ -555,6 +555,37 @@ impl Server {
             }],
         }))
     }
+}
+
+/// Give `session` the notes in `workdir` that nobody read and whose agent has
+/// ended, when it is the only one there. Only a hook does this, under `turn`, so
+/// no other hook is halfway. What cannot be told waits for the next prompt.
+fn take_over(
+    root: &Path,
+    workdir: &Path,
+    session: &str,
+    title: Option<String>,
+    turn: Option<fs::File>,
+) -> vigia_core::Result<()> {
+    let store = Store::open(root, workdir)?;
+    let left = |present| Ok(!store.left_by_ended(&store.list()?, present).is_empty());
+    if !left(&Registry::present(root)?)? {
+        return Ok(());
+    }
+    let Some(_turn) = turn.or_else(|| Lineage::open(root).turn(true, TURN_WAIT)) else {
+        return Ok(());
+    };
+    let registry = Registry::open(root, workdir)?.reading(process::directories());
+    if !registry.is_alone(session) {
+        return Ok(());
+    }
+    let to = Holder {
+        name: title.unwrap_or_else(|| crate::worktrees::session_name(session, 4)),
+        session: session.to_owned(),
+    };
+    let mut present = Registry::present(root)?;
+    present.insert(to.session.clone());
+    store.take_ended(&to, &present)
 }
 
 /// The registration of `session`, wherever it is registered.
@@ -1470,23 +1501,8 @@ pub fn sweep(
 
 /// Clear `session` from the worktree it was placed in, the one it ends in and
 /// the project's, where an older hook put it, then forget its place.
-fn forget(
-    root: &Path,
-    session: &str,
-    hook: &Value,
-    env: &impl Fn(&str) -> Option<String>,
-) -> vigia_core::Result<()> {
-    if let Some(placed) = Registry::of_session(root, session) {
-        placed.remove(session)?;
-    }
-    let project = project_dir(env).and_then(|dir| Worktree::discover(dir).ok());
-    let project = project.map(|it| it.workdir().to_path_buf());
-    for workdir in [hook_worktree(hook, env, root), project]
-        .into_iter()
-        .flatten()
-    {
-        Registry::open(root, &workdir)?.remove(session)?;
-    }
+fn forget(root: &Path, session: &str) -> vigia_core::Result<()> {
+    Registry::remove_everywhere(root, session)?;
     Whereabouts::open(root).clear(session)?;
     SentFrom::open(root, session)?.prune()
 }
@@ -1635,15 +1651,19 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
                 .as_ref()
                 .filter(|_| !starting)
                 .and_then(|registry| registry.title(&registration.session));
-            let placed = place(
-                &root,
-                before,
-                registration,
-                hook_title(&hook).or(kept.as_deref()),
-                &workdir,
-                &cwd,
-            );
-            drop(turn);
+            let title = hook_title(&hook).or(kept.as_deref());
+            let placed = place(&root, before, registration, title, &workdir, &cwd);
+            if placed.is_ok() && continued.is_ok() {
+                let _ = settle(&root, &registration.socket, &registration.session);
+            }
+            // Before the sweep, which can take a busy agent for a dead one: what it
+            // removes keeps its notes until the next prompt.
+            if placed.is_ok() && starting {
+                let title = title.map(str::to_owned);
+                let _ = take_over(&root, &workdir, &registration.session, title, turn);
+            } else {
+                drop(turn);
+            }
             // Written first, so a failed sweep costs nothing but a later one.
             if placed.is_ok()
                 && starting
@@ -1672,7 +1692,7 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
             let closed = here.or(registered).map_or(Ok(()), |socket| {
                 closes(&root, &socket, session, &hook, &asked)
             });
-            forget(&root, session, &hook, &env).and(closed)
+            forget(&root, session).and(closed)
         }
     };
     match done {
@@ -1725,6 +1745,8 @@ fn closes(
     // The next one can have started first, and taken this one over.
     if cleared && lineage.next(session).is_none() {
         lineage.put_cleared(socket, session)?;
+    } else if continued.is_ok() {
+        settle(root, socket, session)?;
     }
     continued
 }
@@ -1747,7 +1769,17 @@ fn carry_on(root: &Path, socket: &str, session: &str, asked: &Asked) -> vigia_co
             unregister(root, &old)?;
         }
     }
-    lineage.forget_cleared(socket)
+    Ok(())
+}
+
+/// Forget the `/clear` on `socket`, once `session`, which follows it, is
+/// registered. Until then the mark is what says the agent has not ended.
+fn settle(root: &Path, socket: &str, session: &str) -> vigia_core::Result<()> {
+    let lineage = Lineage::open(root);
+    match lineage.cleared(socket) {
+        Some(old) if old != session => lineage.forget_cleared(socket),
+        _ => Ok(()),
+    }
 }
 
 /// Whether the session of a hook that `began` then went on as another on the same
@@ -1821,9 +1853,7 @@ fn runs_on(there: &str, here: &str, wait: Duration) -> bool {
 
 /// Forget that `session` is registered, for one whose end was not reported.
 fn unregister(root: &Path, session: &str) -> vigia_core::Result<()> {
-    if let Some(registry) = Registry::of_session(root, session) {
-        registry.remove(session)?;
-    }
+    Registry::remove_everywhere(root, session)?;
     Whereabouts::open(root).clear(session)
 }
 
@@ -1945,22 +1975,36 @@ pub fn pending_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Opti
     let began = SystemTime::now();
     let payload = hook_payload(payload);
     let session = payload.get("session_id").and_then(Value::as_str);
+    let root = state::state_root(cfg!(windows), &env);
+    let here = match hooked(&payload, &env) {
+        Some(Hooked::Put(here)) => Some(here),
+        _ => None,
+    };
     let mut turn = None;
-    if let Some(Hooked::Put(here)) = hooked(&payload, &env)
-        && let Some(root) = state::state_root(cfg!(windows), &env)
-    {
-        let asked = Asked::before(&root, &here.socket, None);
-        let lineage = Lineage::open(&root);
+    let mut continued = false;
+    if let (Some(root), Some(here)) = (&root, &here) {
+        let asked = Asked::before(root, &here.socket, None);
+        let lineage = Lineage::open(root);
         turn = lineage.turn(false, TURN_WAIT);
-        if went_on(&root, &here, began) {
+        if went_on(root, here, began) {
             return None;
         }
-        let _ = carry_on(&root, &here.socket, &here.session, &asked);
+        continued = carry_on(root, &here.socket, &here.session, &asked).is_ok();
         // It runs, so it is itself: one resumed whose start was not reported.
         let _ = lineage.forget(&here.session);
     }
     let followed = follow(&payload, &env);
-    drop(turn);
+    if let (Some(root), Some(session)) = (&root, session)
+        && let Some(registry) = Registry::of_session(root, session)
+        && registry.get(session).is_some()
+    {
+        if let Some(here) = here.filter(|_| continued) {
+            let _ = settle(root, &here.socket, session);
+        }
+        if let Some(workdir) = &followed {
+            let _ = take_over(root, workdir, session, registry.title(session), turn);
+        }
+    }
     let prompt = payload.get("prompt").and_then(Value::as_str);
     if prompt.is_none_or(typed)
         && let Some((session, workdir)) = session.zip(followed.as_deref())

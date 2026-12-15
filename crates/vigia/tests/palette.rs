@@ -1931,6 +1931,10 @@ fn every_word_the_pane_can_draw_has_a_state_ink() {
         // The two a placement spells rather than a status, from `placed_at`.
         "changed",
         "gone",
+        // What the notes list knows of its agent.
+        "to send",
+        "saved",
+        "agent-2 ended",
     ];
     for word in drawn {
         assert_ne!(

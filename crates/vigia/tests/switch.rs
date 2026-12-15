@@ -961,3 +961,66 @@ fn clear_renames_agent() {
     drop((next, auto, woken));
     quit(&mut child, &mut keys);
 }
+
+#[test]
+fn ended_agent_note_moves() {
+    // The agent a note was sent to is gone, and `S` gives it to the one there.
+    let scratch = fixture("send-ended");
+    let home = TempDir::new("send-ended-home");
+    let state = home.path().join("state/vigia");
+    let store = Store::open(&state, scratch.root()).expect("store");
+    held(&store, "n1", "alpha_note_body");
+    let gone = vigia_core::Holder {
+        session: "sg".to_owned(),
+        name: "agent-9".to_owned(),
+    };
+    store.send("n1", Some(&gone)).expect("send");
+    let agent = Agent::new(&state, scratch.root(), "se");
+    // With an agent that is there, in another worktree.
+    let there = Agent::new(&state, &scratch.root().join("b"), "sl");
+    held(&store, "n2", "gamma_note_body");
+    let live = vigia_core::Holder {
+        session: "sl".to_owned(),
+        name: "agent-8".to_owned(),
+    };
+    store.send("n2", Some(&live)).expect("send");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    shown_after(&seen, 0, "alpha_note_body");
+    let from = written(&seen);
+    keys.write_all(b"N").expect("list");
+    shown_after(&seen, from, "agent-9 ended");
+    keys.write_all(b"\x1b").expect("close");
+    std::thread::sleep(Duration::from_millis(300));
+    keys.write_all(b"S").expect("send");
+    wait_for("the note never moved", || agent.messages().len() == 1);
+    let holder = store.holder("n1").expect("holder").expect("no agent");
+    assert_eq!(holder.session, "se");
+    let holder = store.holder("n2").expect("holder").expect("no agent");
+    assert_eq!(holder.session, "sl", "taken from an agent that is there");
+
+    // `s` on its row is a choice for that note, and leaves one it answered.
+    held(&store, "n3", "delta_note_body");
+    store.send("n3", Some(&live)).expect("send");
+    let answer = |note: &mut vigia_core::Note| {
+        note.status = vigia_core::Status::Seen;
+        note.reply = Some("done".to_owned());
+    };
+    store.change_as("n3", "sl", answer).expect("answer");
+    let from = written(&seen);
+    keys.write_all(b"N").expect("list");
+    shown_after(&seen, from, "agent-8");
+    // From the first line, past every note.
+    keys.write_all(&b"\x1b[A".repeat(8)).expect("up");
+    for _ in 0..4 {
+        keys.write_all(b"\x1b[Bs").expect("send one");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    wait_for("the chosen note never moved", || {
+        agent.messages().len() == 2
+    });
+    let with = |id: &str| store.holder(id).expect("holder").expect("agent").session;
+    assert_eq!(with("n2"), "se");
+    assert_eq!(with("n3"), "sl", "an answer was dropped");
+    drop(there);
+    quit(&mut child, &mut keys);
+}

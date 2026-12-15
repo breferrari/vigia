@@ -337,22 +337,25 @@ const fn word_of(on: bool) -> &'static str {
 /// that is not the one the Send row names.
 fn state_of(entry: &crate::outbox::Entry, outbox: &Outbox) -> String {
     match &entry.post {
-        Post::With { agent, .. }
-            if outbox
-                .target()
-                .is_some_and(|target| target.id != agent.session) =>
+        Post::With {
+            agent,
+            ended: false,
+        } if outbox
+            .target()
+            .is_some_and(|target| target.id != agent.session) =>
         {
             format!("with {}", agent.name)
         }
         // With no agent named, none is another.
-        Post::With { agent, .. } => entry.word(
+        Post::With { agent, .. } => entry.word_within(
             outbox
                 .agents()
                 .iter()
                 .find(|it| it.id == agent.session)
                 .or(outbox.auto()),
+            STATE,
         ),
-        _ => entry.word(None),
+        _ => entry.word_within(None, STATE),
     }
 }
 
