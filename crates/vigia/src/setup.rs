@@ -56,6 +56,26 @@ impl Files {
         })
     }
 
+    /// Whether Claude Code is in use here: its folder exists, or `claude` is on
+    /// `PATH`.
+    #[must_use]
+    pub fn in_use(&self, windows: bool, lookup: impl Fn(&str) -> Option<String>) -> bool {
+        if self.settings.parent().is_some_and(Path::is_dir) {
+            return true;
+        }
+        let names: &[&str] = if windows {
+            &["claude.exe", "claude.cmd"]
+        } else {
+            &["claude"]
+        };
+        lookup("PATH").is_some_and(|path| {
+            std::env::split_paths(&path)
+                // An empty entry is the working directory, so the repository's.
+                .filter(|folder| !folder.as_os_str().is_empty())
+                .any(|folder| names.iter().any(|name| folder.join(name).is_file()))
+        })
+    }
+
     /// Every settings file whose hooks run here, the one that wins first.
     fn all_settings(&self) -> [PathBuf; 3] {
         let project = self.workdir.join(".claude");

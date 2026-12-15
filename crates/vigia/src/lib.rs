@@ -85,8 +85,8 @@ pub use motion::{
 pub use notes::{
     Aim, Alerts, BoxRoute, Change, Committed, ENDED_NARROW, Ledger, NoteBox, NoteDrag, NoteEffects,
     Recipient, SWEEP, Settled, TRANSITION, box_entrance, box_exit, box_route, commit, drag_after,
-    edge_at, ended_said, has_room, leaving, opening, press_at, reader_of, resolve_arrival,
-    withdraw, word_arrival,
+    edge_at, ended_narrow, ended_said, has_room, leaving, opening, press_at, reader_of,
+    resolve_arrival, withdraw, word_arrival,
 };
 pub use positions::{Facts, Places, Positions, PositionsRoute, positions_route, resume_from};
 pub use post::Posted;
@@ -162,7 +162,8 @@ enum Wake {
     /// The tree's watch is armed, and this changes what it hides.
     Watching(vigia_core::Hider, vigia_core::Stop),
     /// Enter's post to the registered agent sessions came back.
-    Posted(Posted),
+    /// The visit it was sent from, and what the footer says of it.
+    Posted(u64, String),
     /// The terminal took enough of what was waiting that a skipped frame can draw.
     Cells,
     /// A write to the terminal failed, so nothing drawn reaches it any more.
@@ -1231,8 +1232,13 @@ fn visit<'w>(
                     shell.answer_claude(asked, *answer, began);
                 }
                 Wake::Tree(..) => {}
-                Wake::Posted(posted) => {
-                    shell.say(post::word(posted).to_owned(), Voice::Said, began)
+                Wake::Posted(visit, said) => {
+                    let said = if visit == shell.visit {
+                        said
+                    } else {
+                        post::after_leaving(said)
+                    };
+                    shell.say(said, Voice::Said, began);
                 }
             }
         }
@@ -1558,6 +1564,13 @@ impl Waiting {
         }
     }
 
+    /// Take back advice about the worktree the pane is leaving.
+    fn leave_worktree(&mut self) {
+        if let Some((message, _)) = &mut self.notice {
+            *message = post::after_leaving(std::mem::take(message));
+        }
+    }
+
     /// What the line shows next and for how long: a receipt first, since it
     /// answers a key, then the oldest alert, then an announcement.
     fn next(&mut self) -> Option<(String, Voice, std::time::Duration)> {
@@ -1584,6 +1597,21 @@ fn drain(batch: &mut Vec<Wake>, first: Wake, rx: &Receiver<Wake>, cap: usize) {
             Err(_) => break,
         }
     }
+}
+
+/// What helps a note in `workdir` that no session took. `busy` is whether one is
+/// known to be there; otherwise every session in `registry` is asked, since a
+/// note aimed at one that has gone may still have another to tell.
+fn advice_for(workdir: &Path, registry: &vigia_core::Registry, busy: bool) -> post::Advice {
+    let env = |key: &str| std::env::var(key).ok();
+    let windows = cfg!(windows);
+    let Some(files) =
+        setup::Files::of(workdir, windows, env).filter(|files| files.in_use(windows, env))
+    else {
+        return post::Advice::None;
+    };
+    let there = busy || setup::registered(registry, post::probe);
+    post::Advice::of(&setup::read(&files, windows, there), there)
 }
 
 /// Claude Code's setup, and what a press on it came to when one asked.
@@ -1885,8 +1913,7 @@ impl Shell {
             return;
         }
         self.sessions_read = Some(reads);
-        let listed = others.list();
-        let sessions = worktrees::own_sessions(others.own_key(), &listed, |key| others.agents(key));
+        let sessions = self.own_sessions();
         // Stub: oldest registration first until the prompt time is recorded.
         let agents = sessions.iter().map(|session| outbox::Agent {
             id: session.id.clone(),
@@ -2390,10 +2417,7 @@ impl Shell {
         });
         if let Some(session) = ended {
             self.app.box_drop_target(&session.id);
-            let said = notes::ended_said(&session.label);
-            self.app
-                .flash_narrow(said.clone(), notes::ENDED_NARROW.to_owned());
-            self.say(said, Voice::Alert, now);
+            self.say(notes::ended_said(&session.label), Voice::Alert, now);
             return;
         }
         let Some(store) = self.store.clone() else {
@@ -2477,15 +2501,45 @@ impl Shell {
         };
         // Asked on the posting thread, when it lists.
         let registry = registry.reading(process::directories());
+        let asked = registry.clone();
         let (root, note, tx) = (self.root.clone(), note.clone(), tx.clone());
+        let (workdir, visit) = (PathBuf::from(&root), self.visit);
+        let named = self.own_sessions();
+        let name = move |id: &str| {
+            let held = named.iter().find(|session| session.id == id);
+            held.map(|session| session.label.clone())
+        };
         post::spawn(
             registry,
             to,
             move || post::content(&note, &post::context_for(Path::new(&root), &note)),
             move |posted| {
-                let _ = tx.send(Wake::Posted(posted));
+                let busy = posted == Posted::Busy;
+                let say = move || {
+                    let advice = match posted {
+                        Posted::Sent(_) => post::Advice::None,
+                        _ => advice_for(&workdir, &asked, busy),
+                    };
+                    let _ = tx.send(Wake::Posted(visit, post::words(&posted, name, advice)));
+                };
+                // With no slot free this is the frame's thread, and the advice
+                // reads files.
+                if busy {
+                    std::thread::spawn(say);
+                } else {
+                    say();
+                }
             },
         );
+    }
+
+    /// The agent sessions in the pane's own worktree, as the menus name them.
+    fn own_sessions(&self) -> Vec<notes::Recipient> {
+        let Some(others) = &self.others else {
+            return Vec::new();
+        };
+        let listed = others.list();
+        worktrees::own_sessions(others.own_key(), &listed, |key| others.agents(key))
     }
 
     /// Esc, or a press anywhere outside the box: the keys are the pane's again
@@ -3142,6 +3196,12 @@ impl Shell {
     /// The one place a notice is armed, so the one place its effect is.
     fn show(&mut self, message: String, voice: Voice, linger: std::time::Duration, now: Instant) {
         self.leaving = None;
+        if let Some(narrow) = notes::ended_narrow(&message) {
+            self.app.flash_narrow(message.clone(), narrow.to_owned());
+        } else if let Some((narrow, press)) = post::shown(&message) {
+            self.app.flash_narrow(message.clone(), narrow.to_owned());
+            self.app.point_at_claude(press);
+        }
         // The departure comes out of the linger, so it is the whole of the time.
         let spent = now + linger.saturating_sub(duration_for(voice));
         self.app.flash(message, spent, voice);
@@ -3245,6 +3305,14 @@ impl Shell {
         self.written = false;
         self.app.leave_worktree();
         self.sessions_read = None;
+        self.waiting.leave_worktree();
+        if let Some(said) = self.app.flashed() {
+            let said = post::after_leaving(said.to_owned());
+            if let Some((narrow, _)) = post::shown(&said) {
+                self.app.flash_narrow(said.clone(), narrow.to_owned());
+                self.app.reword_flash(said);
+            }
+        }
     }
 
     /// Open `worktree` in the pane, as launch does: its notes, its first walk
@@ -4064,6 +4132,17 @@ mod tests {
                 owed(now, Voice::Alert, now + ALERT_ARRIVING * 2),
                 Duration::ZERO
             );
+        }
+
+        #[test]
+        fn left_worktree() {
+            let mut waiting = Waiting::default();
+            let connect = "saved · press m to connect Claude Code";
+            waiting.arrive(connect.into(), Voice::Said, leaving());
+            waiting.arrive("A".into(), Voice::Alert, leaving());
+            waiting.leave_worktree();
+            let left: Vec<String> = said(&mut waiting).into_iter().map(|it| it.0).collect();
+            assert_eq!(left, ["saved, but no agent got it", "A"]);
         }
 
         #[test]

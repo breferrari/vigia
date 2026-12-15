@@ -232,6 +232,8 @@ pub struct App {
     claude: Claude,
     claude_pressed: bool,
     claude_asked: u64,
+    /// Whether the footer said that `m` fixes the setup.
+    claude_next: bool,
     /// Whether the reader has asked for the list beside the diff. What the pane
     /// can give is [`Body::rail`].
     rail: bool,
@@ -400,6 +402,7 @@ impl Default for App {
             claude: Claude::default(),
             claude_pressed: false,
             claude_asked: 0,
+            claude_next: false,
             staged_files: 0,
             sheet: None,
             sheet_pages: 1,
@@ -616,6 +619,13 @@ impl App {
     pub fn box_drop_target(&mut self, id: &str) {
         if let Some(open) = self.open_mut() {
             open.drop_target(id);
+        }
+    }
+
+    /// Say `message` in place of the flash, for as long as that had left.
+    pub fn reword_flash(&mut self, message: String) {
+        if let Some((flashed, _, _)) = &mut self.flash {
+            *flashed = message;
         }
     }
 
@@ -969,6 +979,12 @@ impl App {
         refused
     }
 
+    /// Whether the next `m` opens the menu on the `Claude Code` row, which the
+    /// footer says after a note no agent got.
+    pub const fn point_at_claude(&mut self, next: bool) {
+        self.claude_next = next;
+    }
+
     /// Whether a press on the `Claude Code` row is being carried out.
     #[must_use]
     pub const fn fixing_claude(&self) -> bool {
@@ -1161,6 +1177,7 @@ impl App {
     pub fn leave_worktree(&mut self) {
         self.claude = Claude::default();
         self.claude_pressed = false;
+        self.claude_next = false;
         self.close_overlays();
         self.worktrees_asked = false;
         self.mode = Mode::default();
@@ -1726,6 +1743,7 @@ impl App {
                 let menu = self.menu;
                 self.close_overlays();
                 self.menu = match menu {
+                    None if std::mem::take(&mut self.claude_next) => Some(Caret::on(Row::Claude)),
                     None => Some(Caret::default()),
                     Some(_) => None,
                 };

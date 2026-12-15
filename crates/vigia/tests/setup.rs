@@ -9,6 +9,7 @@ use std::io;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
+use vigia::post::Advice;
 use vigia::setup::{Files, Fixed, Hook, Setup, add_server, fix, read, registered};
 use vigia_core::Registry;
 
@@ -324,6 +325,8 @@ fn hooks_off() {
         (lines(&setup), setup.value()),
         ([false; 4], "hooks off".into())
     );
+    // A press adds the server and leaves the hooks off, so no note would follow.
+    assert_eq!(Advice::of(&setup, true), Advice::None);
     let fixed = place.fix(UNIX);
     assert!(fixed.server && fixed.hooks.is_empty(), "{fixed:?}");
     assert_eq!(place.settings(), off, "the settings were written");
@@ -488,6 +491,28 @@ fn press_runs_claude() {
     assert!(said.contains("1 passed"), "the press never ran: {said}");
     let args = fs::read_to_string(place.path("claude/args")).expect("claude never ran");
     assert_eq!(args.trim(), "mcp add --scope user vigia -- vigia mcp");
+}
+
+#[test]
+fn in_use() {
+    // By its folder, or by a `claude` on `PATH`.
+    let place = Place::new("setup-in-use");
+    let with = |path: &str| {
+        let path = path.to_owned();
+        move |name: &str| (name == "PATH").then(|| path.clone())
+    };
+    let bin = place.path("bin").display().to_string();
+    let found = |windows| place.files.in_use(windows, with(&bin));
+    assert!(found(UNIX), "its folder is there");
+    fs::remove_dir_all(place.path("claude")).expect("remove");
+    assert!(!found(UNIX) && !found(WINDOWS), "nothing of it is there");
+    place.put("bin/claude.txt", "");
+    assert!(!found(UNIX), "another file on `PATH`");
+    place.put("bin/claude.cmd", "");
+    assert!(found(WINDOWS) && !found(UNIX));
+    place.put("bin/claude", "");
+    assert!(found(UNIX));
+    assert!(!place.files.in_use(UNIX, |_| None), "with no `PATH`");
 }
 
 #[test]
@@ -709,4 +734,17 @@ mod unix {
         );
         assert!(began.elapsed() < Duration::from_secs(15), "it waited on");
     }
+}
+
+#[test]
+fn note_advice() {
+    let place = Place::new("setup-advice");
+    let nothing = read(&place.files, UNIX, false);
+    assert_eq!(Advice::of(&nothing, false), Advice::Connect);
+    place.fix(UNIX);
+    place.served();
+    let setup = read(&place.files, UNIX, false);
+    assert!(setup.ready(), "{setup:?}");
+    assert_eq!(Advice::of(&setup, false), Advice::Start);
+    assert_eq!(Advice::of(&setup, true), Advice::Prompt);
 }

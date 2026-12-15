@@ -1851,6 +1851,30 @@ fn claude_refusal_said() {
 }
 
 #[test]
+fn claude_next_menu() {
+    // After the footer's `m to fix`, one `m` opens the menu on the row.
+    let mut pane = Pane::open("menu-claude-next");
+    pane.with(|app, frame, _, _| {
+        app.point_at_claude(true);
+        apply(app, frame, area(), Action::ToggleMenu);
+        assert_eq!(app.menu_row(), Some(Row::Claude));
+        apply(app, frame, area(), Action::ToggleMenu);
+        apply(app, frame, area(), Action::ToggleMenu);
+        assert_eq!(app.menu_row(), Some(TABS[0].1[0]), "the second `m` too");
+        apply(app, frame, area(), Action::ToggleMenu);
+        app.point_at_claude(true);
+        app.point_at_claude(false);
+        apply(app, frame, area(), Action::ToggleMenu);
+        assert_eq!(app.menu_row(), Some(TABS[0].1[0]), "a later note arrived");
+        // Said with the menu open, closing it does not use the advice up.
+        app.point_at_claude(true);
+        apply(app, frame, area(), Action::ToggleMenu);
+        apply(app, frame, area(), Action::ToggleMenu);
+        assert_eq!(app.menu_row(), Some(Row::Claude));
+    });
+}
+
+#[test]
 fn claude_room() {
     // As the pane gets shorter the description goes, then the blank rows, then
     // the four lines together, and only then do the rows scroll.

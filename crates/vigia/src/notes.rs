@@ -430,7 +430,15 @@ impl NoteBox {
 /// The footer when the session a note was aimed at has ended.
 #[must_use]
 pub fn ended_said(label: &str) -> String {
-    format!("{label} ended; note not sent")
+    format!("{label}{ENDED}")
+}
+
+const ENDED: &str = " ended; note not sent";
+
+/// The short form of `message` when it is one of [`ended_said`].
+#[must_use]
+pub fn ended_narrow(message: &str) -> Option<&'static str> {
+    message.ends_with(ENDED).then_some(ENDED_NARROW)
 }
 
 /// [`ended_said`] where the whole of it does not fit.

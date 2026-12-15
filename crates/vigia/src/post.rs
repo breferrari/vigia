@@ -12,10 +12,10 @@
 //!
 //! **Nothing is written back.** The connection is accepted, the frame is taken,
 //! and the peer says nothing and holds the connection open, so no word here can
-//! ever mean *delivered*. [`word`] says `sent`, which claims only that the line
+//! ever mean *delivered*. [`words`] says `sent`, which claims only that the line
 //! left this process.
 //!
-//! [`word`]: crate::post::word
+//! [`words`]: crate::post::words
 
 use std::fmt::Write as _;
 use std::io::{self, Write};
@@ -24,6 +24,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::json;
 use vigia_core::{Note, Registration, Registry, Side};
+
+use crate::setup::Setup;
 
 /// How many posts may be in flight at once.
 ///
@@ -58,27 +60,110 @@ pub fn permit() -> Option<Permit> {
         .map(|_| Permit(()))
 }
 
-/// What Enter's post came to, and the only thing the footer is told.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What Enter's post came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Posted {
     /// No session has registered against this worktree: the hook is not
     /// installed, or the agent is not Claude Code. Nothing was opened.
     Unregistered,
-    /// At least one registered session took the line.
-    Sent,
-    /// Nothing took it: every registered session refused, the registry could
-    /// not be read, or [`IN_FLIGHT_MAX`] posts were already out. The note is in
-    /// the store either way, which is what the footer's word says.
+    /// The sessions that took the line, by id, never empty. One that refused is
+    /// left out: a killed session stays registered, so it is mostly one that
+    /// has ended.
+    Sent(Vec<String>),
+    /// A session is there and did not take it, or [`IN_FLIGHT_MAX`] posts were
+    /// already out. It is told of the note at its next prompt.
+    Busy,
+    /// Every registered session has gone, or the registry could not be read.
     Failed,
 }
 
-/// What the footer says. *noted* means nothing live took the line.
-#[must_use]
-pub fn word(posted: Posted) -> &'static str {
-    match posted {
-        Posted::Sent => "sent",
-        Posted::Unregistered | Posted::Failed => "noted",
+/// What a reader can do about a note no session took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Advice {
+    /// Claude Code is set up and no session is there: one started now is told of
+    /// the note at its first prompt.
+    Start,
+    /// Claude Code is set up and a session is there: it is told of the note at
+    /// its next prompt.
+    Prompt,
+    /// Claude Code is in use and a press in the config menu completes its setup.
+    Connect,
+    /// Nothing that is known to help.
+    None,
+}
+
+impl Advice {
+    /// The advice under `setup`, with `there` whether a session answers.
+    #[must_use]
+    pub fn of(setup: &Setup, there: bool) -> Self {
+        if setup.hooks_off {
+            Self::None
+        } else if setup.fixable() {
+            Self::Connect
+        } else if !setup.ready() {
+            Self::None
+        } else if there {
+            Self::Prompt
+        } else {
+            Self::Start
+        }
     }
+}
+
+/// The footer's words for a note no session took, whole and where that does not
+/// fit.
+const START: (&str, &str) = (
+    "saved · start an agent to pick it up",
+    "saved · start an agent",
+);
+const PROMPT: (&str, &str) = (
+    "saved · prompt your agent to pick it up",
+    "saved · prompt your agent",
+);
+const CONNECT: (&str, &str) = ("saved · press m to connect Claude Code", "saved · press m");
+const SAVED: (&str, &str) = ("saved, but no agent got it", "saved, not sent");
+
+/// What the footer says of `posted`, with `name` giving a session's name where
+/// the menus have one.
+#[must_use]
+pub fn words(posted: &Posted, name: impl Fn(&str) -> Option<String>, advice: Advice) -> String {
+    match (posted, advice) {
+        (Posted::Sent(ids), _) => match ids.as_slice() {
+            [id] => name(id).map_or_else(|| "sent".to_owned(), |name| format!("sent to {name}")),
+            _ => "sent".to_owned(),
+        },
+        (_, Advice::Prompt) => PROMPT.0.to_owned(),
+        (_, Advice::Start) => START.0.to_owned(),
+        (_, Advice::Connect) => CONNECT.0.to_owned(),
+        (_, Advice::None) => SAVED.0.to_owned(),
+    }
+}
+
+/// `said` of a note in a worktree the pane has left: its advice was for there.
+#[must_use]
+pub fn after_leaving(said: String) -> String {
+    if [START.0, PROMPT.0, CONNECT.0].contains(&said.as_str()) {
+        SAVED.0.to_owned()
+    } else {
+        said
+    }
+}
+
+/// For a message of [`words`], its short form and whether it says to press `m`.
+#[must_use]
+pub fn shown(message: &str) -> Option<(&'static str, bool)> {
+    if message == "sent" || message.starts_with("sent to ") {
+        return Some(("sent", false));
+    }
+    [
+        (START, false),
+        (PROMPT, false),
+        (CONNECT, true),
+        (SAVED, false),
+    ]
+    .into_iter()
+    .find(|((wide, _), _)| *wide == message)
+    .map(|((_, narrow), press)| (narrow, press))
 }
 
 /// The first line of the connection. Optional on unix and required on native
@@ -268,11 +353,25 @@ pub fn post_each(
         return Posted::Unregistered;
     }
     let content = content();
-    let mut sent = false;
-    for registration in &registered {
-        sent |= send(registration, &content).is_ok();
+    let mut busy = false;
+    registered.retain(|registration| match send(registration, &content) {
+        Ok(()) => true,
+        Err(e) => {
+            // As `mcp::sweep` tells a session that has gone from a busy one, and
+            // a name no socket can have, which no session is behind.
+            let gone = [
+                io::ErrorKind::NotFound,
+                io::ErrorKind::ConnectionRefused,
+                io::ErrorKind::InvalidInput,
+            ];
+            busy |= !gone.contains(&e.kind());
+            false
+        }
+    });
+    if registered.is_empty() {
+        return if busy { Posted::Busy } else { Posted::Failed };
     }
-    if sent { Posted::Sent } else { Posted::Failed }
+    Posted::Sent(registered.into_iter().map(|taker| taker.session).collect())
 }
 
 /// The lines the agent is shown around the note's own, read from the working
@@ -311,7 +410,7 @@ pub fn spawn(
     report: impl FnOnce(Posted) + Send + 'static,
 ) {
     let Some(permit) = permit() else {
-        report(Posted::Failed);
+        report(Posted::Busy);
         return;
     };
     std::thread::spawn(move || {

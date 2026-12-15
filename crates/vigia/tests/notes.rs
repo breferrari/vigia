@@ -7921,6 +7921,8 @@ fn box_aim_ended() {
     // The narrow form where the footer cannot hold the whole line.
     assert_eq!(vigia::ended_said("mind"), "mind ended; note not sent");
     let said = vigia::ended_said("review pass");
+    assert_eq!(vigia::ended_narrow(&said), Some(vigia::ENDED_NARROW));
+    assert_eq!(vigia::ended_narrow("sent to review pass"), None);
     let flash = |rig: &mut Rig| {
         rig.app.flash(
             said.clone(),
