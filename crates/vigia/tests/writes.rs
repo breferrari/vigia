@@ -558,6 +558,54 @@ fn a_registered_session_is_read_and_never_written() {
     );
 }
 
+/// Reading the Claude Code setup writes nothing, and fixing it writes the
+/// user's settings alone.
+#[test]
+fn setup_writes_settings() {
+    let dir = TempDir::new("writes-setup");
+    let root = dir.path();
+    for folder in ["claude/hooks", "home/.claude", "project/.claude"] {
+        std::fs::create_dir_all(root.join(folder)).expect("a folder");
+    }
+    for file in [
+        "claude/settings.json",
+        "claude/.claude.json",
+        "claude/hooks/mine.sh",
+        "home/.claude.json",
+        "home/.claude/settings.json",
+        "project/.mcp.json",
+        "project/.claude/settings.json",
+    ] {
+        std::fs::write(root.join(file), "{}").expect("write");
+    }
+    let files = vigia::setup::Files::of(&root.join("project"), false, |name| {
+        let folder = match name {
+            "HOME" => "home",
+            "CLAUDE_CONFIG_DIR" => "claude",
+            _ => return None,
+        };
+        Some(root.join(folder).display().to_string())
+    })
+    .expect("a home");
+
+    settle_tree(root);
+    let before = snapshot(root);
+    let setup = vigia::setup::read(&files, false, false);
+    assert!(setup.fixable(), "there was nothing to fix: {setup:?}");
+    assert_eq!(snapshot(root), before, "reading the setup wrote");
+
+    let fixed = vigia::setup::fix(&files, false, false, || Ok(()));
+    assert!(fixed.refused.is_empty(), "{fixed:?}");
+    let after = snapshot(root);
+    let moved: Vec<_> = after
+        .iter()
+        .filter(|(path, stamp)| !stamp.dir && before.get(*path) != Some(stamp))
+        .map(|(path, _)| path.clone())
+        .collect();
+    assert_eq!(moved, [Path::new("claude").join("settings.json")]);
+    assert_eq!(after.len(), before.len(), "a file was left behind");
+}
+
 /// A change made in the menu, written as the shell writes it.
 fn menu_change(
     app: &mut App,
