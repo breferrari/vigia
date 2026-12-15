@@ -2,8 +2,8 @@
 source: crates/vigia/tests/render.rs
 expression: "worktrees_frame(Glyphs::Braille, 80)"
 ---
- ╭app ⣤⣶⣿⣤ ▴ ╮ main · current ▾ · 3 changed                           watching  
- │           ╰────────────────────────────────────────────────────────────────╮ 
+ ╭app ⣤⣶⣿⣤ ▴╮· main · current ▾ · 3 changed                           watching  
+ │          ╰─────────────────────────────────────────────────────────────────╮ 
 ▸│   worktree   activity        commits                               changes │ 
  │                                                                            │ 
  ╰ ↑↓ move · esc close ───────────────────────────────────────────────────────╯

@@ -37,7 +37,7 @@
     <circle class="faint" cx="548.3" cy="96.3" r="1.1"/>
     <circle class="faint" cx="553.1" cy="96.3" r="1.1"/>
     <circle class="faint" cx="556.4" cy="96.3" r="1.1"/>
-    <text class="m row" y="116" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/</tspan><tspan x="89.0" class="faint"> ┐</tspan><tspan x="105.2" class="fg"> config </tspan><tspan x="170.0" class="faint">┌─────────────────────────────────────────────────</tspan><tspan x="623.6" class="fg"> -40</tspan></text>
+    <text class="m row" y="116" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/</tspan><tspan x="89.0" class="faint"> ─</tspan><tspan x="105.2" class="fg"> config </tspan><tspan x="170.0" class="faint">──────────────────────────────────────────────────</tspan><tspan x="623.6" class="fg"> -40</tspan></text>
     <path class="faint ln" d="M97.1 111.8H97.1A4.0 4.0 0 0 0 93.0 115.8V120.1"/>
     <path class="cyn ln" d="M584.6 107.0L589.6 114.0M589.6 107.0L584.6 114.0"/>
     <path class="faint ln" d="M599.3 111.8H599.3A4.0 4.0 0 0 1 603.4 115.8V120.1"/>

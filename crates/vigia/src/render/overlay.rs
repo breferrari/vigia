@@ -81,9 +81,8 @@ pub fn age_due(since: std::time::Duration) -> std::time::Duration {
 
 impl Painter<'_> {
     /// A dropped menu's top edge, open under the header token it drops from,
-    /// which the token's own box wraps on the header row. `pad` is the blank
-    /// columns between the token and its right corner.
-    pub(super) fn drop_top(&mut self, area: Rect, notch: Option<Token>, pad: u16) {
+    /// which the token's own box wraps on the header row.
+    pub(super) fn drop_top(&mut self, area: Rect, notch: Option<Token>) {
         let frame = self.theme.chrome_dim;
         let (top_left, top_right) = self.corners(true);
         let bottom = self.corners(false);
@@ -101,7 +100,7 @@ impl Painter<'_> {
         };
         let header = area.y - 1;
         let open = token.left - 1;
-        let close = token.left + token.width + pad;
+        let close = token.left + token.width;
         self.put(open, header, &top_left.to_string(), 1, frame);
         self.put(close, header, &top_right.to_string(), 1, frame);
         if open > area.x {
@@ -156,9 +155,7 @@ impl Painter<'_> {
     }
 
     /// An overlay's ground and its title bar: the cells blanked, the frame's top
-    /// edge with the word spliced into it, and the close control. Shared, because
-    /// the glyph rung decides the corners and the splice together (`SPEC.md` §11.2
-    /// B18) and a second copy would be left behind by the next rung.
+    /// edge with the title on its rule, and the close control.
     pub(super) fn overlay_head(
         &mut self,
         area: Rect,
@@ -182,34 +179,19 @@ impl Painter<'_> {
             }
         }
 
-        let rounded = !matches!(self.glyphs, Glyphs::Block);
+        let (left, right) = self.corners(true);
         let mut top = String::with_capacity(width * 3);
-        if rounded {
-            top.push('╭');
-            top.push('┐');
-            top.push_str(splice);
-            top.push_str(counter);
-            top.push('┌');
-            // The same fixed cells the square spelling costs, which is what keeps
-            // every width rung where it was.
-            let fixed = 3 + width_of(splice) + width_of(counter) + 4;
-            for _ in 0..width.saturating_sub(fixed) {
-                top.push(RULE);
-            }
-            top.push_str("   ╮");
-        } else {
-            top.push('┌');
-            top.push_str(title);
-            top.push_str(counter);
-            // The rule cannot go negative because each plan's own floor charges
-            // the title and the counter before it chooses a width.
-            for _ in 0..width.saturating_sub(width_of(title) + width_of(counter) + 5) {
-                top.push(RULE);
-            }
-            top.push_str("   ┐");
-        }
+        top.push(left);
+        top.push_str(title);
+        top.push_str(counter);
+        // The rule cannot go negative because each plan's own floor charges
+        // the title and the counter before it chooses a width.
+        let rule = width.saturating_sub(width_of(title) + width_of(counter) + 5);
+        top.extend(std::iter::repeat_n(RULE, rule));
+        top.push_str("   ");
+        top.push(right);
         self.put(area.x, area.y, &top, width, frame);
-        if rounded {
+        if !matches!(self.glyphs, Glyphs::Block) {
             // In the chrome's own weight, which is what makes the title read as a
             // label on the box rather than a break in it.
             self.put(area.x + 2, area.y, splice, width_of(splice), lit);

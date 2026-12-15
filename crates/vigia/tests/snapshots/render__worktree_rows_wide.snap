@@ -1,10 +1,9 @@
 ---
 source: crates/vigia/tests/render.rs
-assertion_line: 8036
 expression: "rows.join(\"\\n\")"
 ---
- ╭app ⣤⣶⣿⣤ ▴ ╮ main · current ▾ · 3 changed                           watching  
- │           ╰────────────────────────────────────────────────────────────────╮ 
+ ╭app ⣤⣶⣿⣤ ▴╮· main · current ▾ · 3 changed                           watching  
+ │          ╰─────────────────────────────────────────────────────────────────╮ 
 ▸│   worktree                           agent            activity             │ 
  │                                                                            │ 
  │   main                               mind             you are here         │ 

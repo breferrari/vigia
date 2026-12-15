@@ -346,7 +346,7 @@ const SHEET_FRAME: usize = 2;
 /// What the sheet's own title bar spells, corner excluded.
 const SHEET_TITLE: &str = "─ gestures ";
 
-/// What the rounded rungs splice into the top border, `┐` and `┌` either side.
+/// The title's word, which the rounded rungs draw brighter than the rule.
 pub const SHEET_SPLICE: &str = " gestures ";
 
 /// What the sheet says the pane is, above the gestures, widest spelling first.

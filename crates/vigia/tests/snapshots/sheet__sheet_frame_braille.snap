@@ -7,7 +7,7 @@ expression: "sheet(Glyphs::Braille)"
 ▸ M src/mod_0.rs                                                   ■■■■■■■■■■■■ ⣀⣀⣀⣀⣀⣀   +40   -40  
   M src/mod_1.rs                                                   ■■■■■■■■■■■■ ⣀⣀⣀⣀⣀⣀   +40   -40  
   M src/mod_2.rs                                                   ■■■■■■■■■■■■ ⣀⣀⣀⣀⣀⣀   +40   -40  
-──────────────╭┐ gestures ┌────────────────────────────────────────────────────── ✕ ╮───────────────
+──────────────╭─ gestures ─────────────────────────────────────────────────────── ✕ ╮───────────────
   M src/mod_0.│ working tree's diff, live · it follows on its own                   │⣀   +40   -40 ▲
   @@ -1,40 +1,│ keyboard ─────────────────────── mouse ──────────────────────────── │              █
    1 - fn befo│ j  k  ↓  ↑   scroll a row        wheel          what you point at   │              █

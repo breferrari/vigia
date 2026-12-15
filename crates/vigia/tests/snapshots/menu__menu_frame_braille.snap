@@ -1,12 +1,11 @@
 ---
 source: crates/vigia/tests/menu.rs
-assertion_line: 1168
 expression: "menu(Glyphs::Braille)"
 ---
   fixture · main · current ▾ · 3 changed                            +120  -120  
                                                                                 
 ▸ M src/mod_0.rs                               ■■■■■■■■■■■■ ⣀⣀⣀⣀⣀⣀   +40   -40  
-  M src/╭┐ config ┌───────────────────────────────────────────────── ✕ ╮   -40  
+  M src/╭─ config ────────────────────────────────────────────────── ✕ ╮   -40  
   M src/│    View · Look · Pictures · Notes · App                      │   -40  
 ────────│                                                              │────────
   M src/│  ▸ Follow changes                                      on    │   -40 ▲
