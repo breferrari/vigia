@@ -731,6 +731,10 @@ mod tests {
         pane.toggle();
         let late = pane.read_page(8);
         pane.toggle();
+        assert!(
+            !pane.pager.rests(),
+            "a read still out would never be taken in"
+        );
         pane.land(late);
 
         assert!(!pane.app.positions_open(), "a late page opened the list");
@@ -1179,6 +1183,57 @@ mod tests {
             pane.caret_row(),
             Some(Row::Point),
             "the caret opens on now while the pane stands at an older commit"
+        );
+    }
+
+    #[test]
+    fn runs_reopen_after_drop() {
+        let scratch = branched("pager-runs");
+        let tree = scratch.worktree();
+        let (at, named) = tree.branch_point().expect("a branch point");
+        let stamp = Stamp {
+            list: 0,
+            opening: 1,
+        };
+        let count = || {
+            let ask = RunAsk::Count {
+                point: Some(Standing::Since {
+                    at,
+                    named: named.clone(),
+                }),
+                current: false,
+                under: here(Standing::Current).under,
+            };
+            (stamp, ask)
+        };
+        let (asks, asked) = mpsc::channel();
+        for ask in [count(), (stamp, RunAsk::Drop), count()] {
+            asks.send(ask).expect("send");
+        }
+        drop(asks);
+        let answers = std::cell::RefCell::new(Vec::new());
+        read_runs(tree.workdir(), &asked, &|(_, read)| {
+            // Gone between the two asks, which only a thread that opens the
+            // repository again can notice.
+            if matches!(read, Read::Done) && answers.borrow().len() == 1 {
+                std::fs::remove_file(scratch.0.join(".git/HEAD")).expect("remove");
+            }
+            answers.borrow_mut().push(read);
+            true
+        });
+        let answers = answers.into_inner();
+        assert!(
+            matches!(
+                answers[..],
+                [
+                    Read::Facts(Standing::Current, Some(_)),
+                    Read::Done,
+                    Read::Point(None),
+                    Read::Done,
+                ]
+            ),
+            "at a commit the current state is counted, and a closed list keeps no \
+             repository open: {answers:?}"
         );
     }
 
