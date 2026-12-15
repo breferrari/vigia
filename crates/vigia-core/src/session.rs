@@ -14,6 +14,7 @@
 //!
 //! [`Store::watch`]: crate::Store::watch
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
@@ -77,9 +78,9 @@ const LINEAGE_LINE: &str = "vigia lineage 1";
 /// The file a [`Lineage::turn`] locks. Its name is no session's.
 const TURN_FILE: &str = "turn.lock";
 
-/// How long a hook waits for its turn. Longer than the one a holder sleeps before
-/// it asks a refusing socket again.
-const TURN_WAIT: Duration = Duration::from_secs(2);
+/// How long a hook waits for its turn, which is a few small files. Claude Code
+/// stops a `SessionEnd` hook after 1.5 seconds.
+const TURN_WAIT: Duration = Duration::from_millis(500);
 
 /// How often a file operation that fails is tried again, and how far apart.
 const STEADY_TRIES: u32 = 5;
@@ -1061,6 +1062,15 @@ impl Lineage {
         remove_if_present(&self.dir.join(session))
     }
 
+    /// Whether `session` went on as another after `then`, so that what began before
+    /// is out of date.
+    #[must_use]
+    pub fn went_on_since(&self, session: &str, then: SystemTime) -> bool {
+        let link = is_id(session).then(|| self.dir.join(session));
+        let written = link.and_then(|link| fs::metadata(link).ok()?.modified().ok());
+        written.is_some_and(|at| at > then)
+    }
+
     /// What `session` goes on as, through every `/clear` since: itself when there
     /// was none.
     #[must_use]
@@ -1229,15 +1239,24 @@ fn read_whole(path: &Path) -> Option<Vec<u8>> {
 }
 
 /// `work`, tried again for a moment when it fails for any reason but a missing
-/// file: Windows refuses a file that another process is replacing.
+/// file: Windows refuses a file that another process is replacing. A thread where
+/// that never helped tries once from then on, since the pane draws on one.
 fn steadily<T>(mut work: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    thread_local!(static GAVE_UP: Cell<bool> = const { Cell::new(false) });
+    let failed = |done: &io::Result<T>| {
+        let why = done.as_ref().err();
+        why.is_some_and(|why| why.kind() != io::ErrorKind::NotFound)
+    };
+    let mut done = work();
     for _ in 0..STEADY_TRIES {
-        match work() {
-            Err(why) if why.kind() != io::ErrorKind::NotFound => std::thread::sleep(STEADY_WAIT),
-            done => return done,
+        if !failed(&done) || GAVE_UP.get() {
+            return done;
         }
+        std::thread::sleep(STEADY_WAIT);
+        done = work();
     }
-    work()
+    GAVE_UP.set(failed(&done));
+    done
 }
 
 /// Remove the file at `path`. One already gone is not an error.
@@ -1345,4 +1364,22 @@ fn decode(bytes: &[u8]) -> Option<Registration> {
         // came off the disk.
         written: UNIX_EPOCH.checked_add(Duration::from_secs(secs))?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gives_up_retrying() {
+        let tries = Cell::new(0);
+        let refused = || {
+            tries.set(tries.get() + 1);
+            Err::<(), _>(io::Error::from(io::ErrorKind::PermissionDenied))
+        };
+        assert!(steadily(refused).is_err());
+        assert_eq!(tries.replace(0), STEADY_TRIES + 1);
+        assert!(steadily(refused).is_err());
+        assert_eq!(tries.get(), 1, "a pane would sleep for every note");
+    }
 }

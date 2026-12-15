@@ -4076,6 +4076,55 @@ fn hooks_take_turns() {
     assert_eq!(with(&store, "n1"), "s3");
 }
 
+#[test]
+fn old_prompt_leaves_clear() {
+    // A prompt hook that waited while a `/clear` ended its session.
+    let (moves, store, _) = held_rig("clear-overtakes");
+    give(&store, "n1", "s1");
+    let root = state_of(moves.root.path());
+    let lineage = Lineage::open(&root);
+    let turn = lineage.turn(true).expect("a turn");
+    thread::scope(|scope| {
+        let cwd = moves.main.root().to_str().expect("a path");
+        for event in ["UserPromptSubmit", "CwdChanged"] {
+            let cwd = json!({ "cwd": cwd });
+            scope.spawn(|| moves.hook(event, "s1", "inbox.sock", cwd));
+        }
+        thread::sleep(Duration::from_millis(100));
+        lineage.put("s1", "s3").expect("link");
+        let registry = Registry::of_session(&root, "s1").expect("placed");
+        registry.remove("s1").expect("remove");
+        Whereabouts::open(&root).clear("s1").expect("clear");
+        drop(turn);
+    });
+    assert_eq!(with(&store, "n1"), "s3");
+    assert!(
+        Registry::of_session(&root, "s1").is_none(),
+        "registered again"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn asking_holds_no_turn() {
+    // The session is registered in a terminal that was killed, so its socket
+    // refuses and is asked twice.
+    let (moves, _, _) = held_rig("clear-asking");
+    let dead = moves.root.path().join("dead.sock");
+    drop(std::os::unix::net::UnixListener::bind(&dead).expect("bind"));
+    let dead = dead.to_str().expect("a path").to_owned();
+    moves.hook("SessionStart", "s7", &dead, json!({}));
+    let dir = state_of(moves.root.path()).join("sessions/lineage");
+    thread::scope(|scope| {
+        let clear = json!({"reason": "clear"});
+        let end = scope.spawn(|| moves.hook("SessionEnd", "s7", "inbox.sock", clear));
+        thread::sleep(Duration::from_millis(100));
+        let lock = fs::File::open(dir.join("turn.lock")).expect("the lock");
+        assert!(lock.try_lock().is_ok(), "every other hook waits");
+        assert!(!end.is_finished(), "it asked once");
+    });
+}
+
 #[cfg(unix)]
 #[test]
 fn unreadable_for_a_moment() {
