@@ -7,7 +7,7 @@
 //! directory per worktree under a root the shell resolves, one file per note,
 //! and every write is a temp-and-rename so a reader lists whole files or none.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
@@ -424,12 +424,12 @@ pub struct StoreWatch {
 /// itself appearing, or a note file inside it. A temporary in flight is not,
 /// so one write is one event rather than two, and an agent's file is
 /// neither: the note it names is written or moved right after it.
-fn concerns(dir: &Path, path: &Path) -> bool {
+fn concerns(dir: &Path, path: &Path, exts: &[&str]) -> bool {
     path == dir
         || (path.starts_with(dir)
             && path
                 .extension()
-                .is_some_and(|ext| [NOTE_EXT, HELD_EXT].iter().any(|it| ext == *it)))
+                .is_some_and(|ext| exts.iter().any(|it| ext == *it)))
 }
 
 /// The agent a note was sent to.
@@ -439,6 +439,17 @@ pub struct Holder {
     pub session: String,
     /// What the pane called it, kept for when the session is gone.
     pub name: String,
+}
+
+/// What became of an agent's change to a note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Changed {
+    /// Written: the note as it now is.
+    Done(Box<Note>),
+    /// The reader sent it to this agent instead, and nothing was written.
+    Elsewhere(Holder),
+    /// There is no such note to change.
+    Gone,
 }
 
 /// What a listing found: every note that read whole, and every file that did
@@ -453,6 +464,9 @@ pub struct Listing {
     /// The agent each sent note is with, by note id. One with none is for any
     /// agent in the worktree.
     pub holders: HashMap<String, Holder>,
+    /// The sent notes whose agent could not be read, by id. Only the reader is
+    /// shown one.
+    pub unplaced: HashSet<String>,
     /// Files skipped, each with the reason, so the pane can say so once and
     /// the server can report them beside the rest.
     pub skipped: Vec<(PathBuf, String)>,
@@ -568,6 +582,35 @@ impl Store {
                 Err(fs::TryLockError::Error(_)) => return None,
             }
         }
+    }
+
+    /// Change the note `id` for the agent `session`, as it is now rather than as
+    /// the agent last read it, and only while it is that agent's to answer.
+    ///
+    /// # Errors
+    ///
+    /// The note or its agent cannot be read, or the note cannot be written.
+    pub fn change_as(
+        &self,
+        id: &str,
+        session: &str,
+        change: impl FnOnce(&mut Note),
+    ) -> Result<Changed> {
+        let _turn = self.turn(true);
+        let Some(mut note) = self.get(id)? else {
+            return Ok(Changed::Gone);
+        };
+        if let Some(holder) = self.holder(id)?
+            && holder.session != session
+        {
+            return Ok(Changed::Elsewhere(holder));
+        }
+        change(&mut note);
+        Ok(if self.write(&note, true)? {
+            Changed::Done(Box::new(note))
+        } else {
+            Changed::Gone
+        })
     }
 
     fn write(&self, note: &Note, only_present: bool) -> Result<bool> {
@@ -730,19 +773,25 @@ impl Store {
         }
     }
 
-    /// The agent the note `id` is with, or `None` when any agent may have it: no
-    /// agent was named, or the file naming it does not parse.
+    /// The agent the note `id` is with, or `None` when any agent may have it.
     ///
     /// # Errors
     ///
-    /// The file exists and cannot be read, so the note may be another agent's.
+    /// The file exists and cannot be read or does not parse, so the note may be
+    /// another agent's.
     pub fn holder(&self, id: &str) -> Result<Option<Holder>> {
         let Ok(path) = self.path_of(id) else {
             return Ok(None);
         };
         let path = path.with_extension(HOLDER_EXT);
         match fs::read(&path) {
-            Ok(bytes) => Ok(decode_holder(&bytes)),
+            Ok(bytes) => decode_holder(&bytes).map(Some).ok_or_else(|| {
+                let why = io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "does not name an agent this version reads",
+                );
+                Error::store(&path, why)
+            }),
             Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(source) => Err(Error::store(&path, source)),
         }
@@ -849,6 +898,7 @@ impl Store {
             notes,
             held,
             holders,
+            unplaced,
             skipped,
         } = &mut listing;
         notes.retain(|note| {
@@ -863,8 +913,9 @@ impl Store {
                 }
                 Ok(None) => true,
                 Err(e) => {
-                    skipped.push((path, e.to_string()));
-                    false
+                    skipped.push((path.with_extension(HOLDER_EXT), e.to_string()));
+                    unplaced.insert(note.id.clone());
+                    true
                 }
             }
         });
@@ -887,6 +938,23 @@ impl Store {
     ///
     /// The platform's watcher cannot be created or cannot watch the directory.
     pub fn watch(&self, changed: impl Fn() + Send + 'static) -> Result<Option<StoreWatch>> {
+        self.arm(&[NOTE_EXT, HELD_EXT], changed)
+    }
+
+    /// [`Store::watch`] for an agent, which a held note never wakes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::watch`].
+    pub fn watch_sent(&self, changed: impl Fn() + Send + 'static) -> Result<Option<StoreWatch>> {
+        self.arm(&[NOTE_EXT], changed)
+    }
+
+    fn arm(
+        &self,
+        exts: &'static [&'static str],
+        changed: impl Fn() + Send + 'static,
+    ) -> Result<Option<StoreWatch>> {
         let (target, mode) = if self.dir.is_dir() {
             (self.dir.clone(), RecursiveMode::NonRecursive)
         } else if let Some(root) = self.dir.parent().filter(|root| root.is_dir()) {
@@ -909,7 +977,7 @@ impl Store {
         let backend = arm(
             &[target],
             mode,
-            move |path, _| dirs.iter().any(|dir| concerns(dir, path)),
+            move |path, _| dirs.iter().any(|dir| concerns(dir, path, exts)),
             changed,
         )?;
         Ok(Some(StoreWatch { _backend: backend }))
@@ -938,9 +1006,11 @@ impl Listing {
         self.skipped
             .retain(|(path, _)| path.extension().is_none_or(|ext| ext != HELD_EXT));
         self.notes.retain(|note| {
-            self.holders
-                .get(&note.id)
-                .is_none_or(|holder| holder.session == session)
+            !self.unplaced.contains(&note.id)
+                && self
+                    .holders
+                    .get(&note.id)
+                    .is_none_or(|holder| holder.session == session)
         });
         self
     }
@@ -1327,6 +1397,20 @@ mod tests {
         assert!(
             !store.stuck.load(Ordering::Relaxed),
             "a lock found free is not waited for again"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn change_takes_turn() {
+        let (base, store) = store("notes-change-turn", Duration::from_millis(20));
+        store.put(&note("n1")).expect("put");
+        let other = fs::File::open(store.dir().with_extension("lock")).expect("the lock");
+        other.lock().expect("lock");
+        store.change_as("n1", "one", |_| {}).expect("change");
+        assert!(
+            store.stuck.load(Ordering::Relaxed),
+            "an agent changed a note while another process had its turn"
         );
         let _ = fs::remove_dir_all(&base);
     }

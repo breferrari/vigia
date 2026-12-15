@@ -16,9 +16,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use vigia_core::{
-    CONTEXT, Directories, FileDiff, Frame, Hunk, LineKind, Listing, Note, Placement, Registration,
-    Registry, Side, Status, Store, StoreWatch, Whereabouts, Worktree, first_of, names_a_record,
-    resolve, run_of,
+    CONTEXT, Changed, Directories, FileDiff, Frame, Hunk, LineKind, Listing, Note, Placement,
+    Registration, Registry, Side, Status, Store, StoreWatch, Whereabouts, Worktree, first_of,
+    names_a_record, resolve, run_of,
 };
 
 use crate::config::{self, Config};
@@ -64,6 +64,9 @@ pub struct Server {
     site: Result<Site, String>,
     /// The session this server runs for, when the client names it.
     follows: Option<Follows>,
+    /// The session the call in hand is for, or empty where the client names
+    /// none: it has the notes sent to no agent in particular.
+    session: String,
     /// The site moved since [`Server::take_moved`] last asked.
     moved: bool,
     /// The state root, for a site opened with no session to follow.
@@ -144,6 +147,7 @@ impl Server {
         Self {
             site,
             follows,
+            session: String::new(),
             root,
             moved: false,
             config,
@@ -158,8 +162,9 @@ impl Server {
         let Some(follows) = &mut self.follows else {
             return;
         };
-        let place = follows
-            .now()
+        let now = follows.now();
+        self.session = now.clone().unwrap_or_default();
+        let place = now
             .and_then(|session| Registry::place_now(&follows.root, &session, &follows.directories));
         let Some(wanted) = place
             .map(|place| place.workdir)
@@ -421,13 +426,13 @@ impl Server {
                         )));
                     }
                 };
-                match site.listing(all) {
+                match site.listing(all, &self.session) {
                     Ok(document) => answer(pretty(&document), document),
                     Err(why) => failed(&why),
                 }
             }
-            ("resolve", Ok(site)) => site.resolve(&args),
-            ("reply", Ok(site)) => site.reply(&args),
+            ("resolve", Ok(site)) => site.resolve(&args, &self.session),
+            ("reply", Ok(site)) => site.reply(&args, &self.session),
             (other, _) => {
                 return Err((
                     INVALID_PARAMS,
@@ -448,7 +453,9 @@ impl Server {
             .site
             .as_ref()
             .map_err(|why| (INTERNAL_ERROR, why.clone()))?;
-        let document = site.listing(false).map_err(|why| (INTERNAL_ERROR, why))?;
+        let document = site
+            .listing(false, &self.session)
+            .map_err(|why| (INTERNAL_ERROR, why))?;
         Ok(json!({
             "contents": [{
                 "uri": RESOURCE_URI,
@@ -540,7 +547,8 @@ impl Site {
         })
     }
 
-    /// The document `notes` and the resource answer: every note placed against
+    /// The document `notes` and the resource answer: every note `session` may
+    /// see placed against
     /// the diff as it is now, open ones marked seen, resolved ones passed over
     /// unless `all` asked to read them.
     ///
@@ -550,8 +558,9 @@ impl Site {
     /// one turn of the agent's loop, and a pane that was closed for either has
     /// not seen the note at all. The pane removes the file at the end of the
     /// departure it draws, which is the only place that knowledge exists.
-    fn listing(&self, all: bool) -> Result<Value, String> {
-        let mut listing = self.store.list().map_err(|e| e.to_string())?;
+    fn listing(&self, all: bool, session: &str) -> Result<Value, String> {
+        let listing = self.store.list().map_err(|e| e.to_string())?;
+        let mut listing = listing.of_session(session);
         let mut frame = self.worktree.frame();
         // Only the run the file's toggle asks for. The `hide` pattern is not
         // armed here and that is a ruling rather than an omission: it says what
@@ -572,15 +581,23 @@ impl Site {
                 continue;
             }
             if note.status == Status::Open {
-                note.status = Status::Seen;
-                match self.store.rewrite(note) {
-                    Ok(true) => {}
-                    // Withdrawn by the reader since the listing read it, so it is
-                    // not a note any more.
-                    Ok(false) => continue,
+                let seen = |note: &mut Note| {
+                    if note.status == Status::Open {
+                        note.status = Status::Seen;
+                    }
+                };
+                match self.store.change_as(&note.id, session, seen) {
+                    // Resolved by another agent since the listing read it.
+                    Ok(Changed::Done(now)) if now.status == Status::Resolved => continue,
+                    Ok(Changed::Done(now)) => *note = *now,
+                    // Withdrawn by the reader or sent to another agent since.
+                    Ok(Changed::Elsewhere(_) | Changed::Gone) => continue,
                     Err(e) => {
-                        note.status = Status::Open;
                         warnings.push(format!("could not mark {} seen: {e}", note.id));
+                        // It may have just been sent to another agent.
+                        if self.store.holder(&note.id).is_err() {
+                            continue;
+                        }
                     }
                 }
             }
@@ -724,7 +741,7 @@ impl Site {
         notes::around(self.worktree.workdir(), path, centre)
     }
 
-    fn resolve(&self, args: &Value) -> Value {
+    fn resolve(&self, args: &Value, session: &str) -> Value {
         let Some(id) = string_arg(args, "id") else {
             return failed("resolve needs the note's id, which notes lists");
         };
@@ -734,21 +751,21 @@ impl Site {
                  arrive under theirs",
             );
         };
-        self.rewrite(&id, |note| {
+        self.rewrite(&id, session, |note| {
             note.status = Status::Resolved;
             note.reply = Some(line);
             format!("resolved {} on {}:{}", note.id, note.path, note.line)
         })
     }
 
-    fn reply(&self, args: &Value) -> Value {
+    fn reply(&self, args: &Value, session: &str) -> Value {
         let Some(id) = string_arg(args, "id") else {
             return failed("reply needs the note's id, which notes lists");
         };
         let Some(text) = string_arg(args, "text") else {
             return failed("reply needs the text to draw under the note");
         };
-        self.rewrite(&id, |note| {
+        self.rewrite(&id, session, |note| {
             if note.status == Status::Open {
                 note.status = Status::Seen;
             }
@@ -759,29 +776,27 @@ impl Site {
 
     /// Change the note `id` and write it back, or say that there is no such
     /// note, which is not an error: the reader may have withdrawn it, or a
-    /// listing pruned it.
-    fn rewrite(&self, id: &str, change: impl FnOnce(&mut Note) -> String) -> Value {
+    /// listing pruned it. Nor is a note the reader sent to another agent, which
+    /// is told apart so this one stops work on it.
+    fn rewrite(&self, id: &str, session: &str, change: impl FnOnce(&mut Note) -> String) -> Value {
         let store = std::iter::once(&self.store)
             .chain(&self.left)
             .find(|store| matches!(store.get(id), Ok(Some(_))))
             .unwrap_or(&self.store);
-        let mut note = match store.get(id) {
-            Ok(Some(note)) => note,
-            Ok(None) => {
-                return answer(
-                    format!("no such note: {id}"),
-                    json!({ "id": id, "found": false }),
-                );
-            }
-            Err(e) => return failed(&e.to_string()),
-        };
-        let said = change(&mut note);
-        match store.rewrite(&note) {
-            Ok(true) => answer(
+        let mut said = String::new();
+        match store.change_as(id, session, |note| said = change(note)) {
+            Ok(Changed::Done(note)) => answer(
                 said,
                 json!({ "id": id, "found": true, "status": note.status.name() }),
             ),
-            Ok(false) => answer(
+            Ok(Changed::Elsewhere(holder)) => answer(
+                format!(
+                    "{id} is with {} now: the reader sent it there, so stop any work on it",
+                    holder.name
+                ),
+                json!({ "id": id, "found": false, "with": holder.name }),
+            ),
+            Ok(Changed::Gone) => answer(
                 format!("no such note: {id}"),
                 json!({ "id": id, "found": false }),
             ),
@@ -1487,7 +1502,9 @@ pub fn pending() -> ExitCode {
 /// first registers a session that is not, or moves one whose prompt comes from
 /// another worktree, and the line is about the notes of the one it is in.
 pub fn pending_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Option<String> {
-    let workdir = follow(&hook_payload(payload), &env).or_else(|| {
+    let payload = hook_payload(payload);
+    let session = payload.get("session_id").and_then(Value::as_str);
+    let workdir = follow(&payload, &env).or_else(|| {
         let project = project_dir(&env).unwrap_or_else(|| PathBuf::from("."));
         Some(Worktree::discover(project).ok()?.workdir().to_path_buf())
     });
@@ -1496,7 +1513,9 @@ pub fn pending_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Opti
             Some(Ok(store)) => store.list().ok(),
             _ => None,
         })
-        .map_or_else(Pending::default, |listing| pending_of(&listing));
+        .map_or_else(Pending::default, |listing| {
+            pending_of(&listing.of_session(session.unwrap_or_default()))
+        });
     pending_line(pending)
 }
 
@@ -1573,7 +1592,7 @@ fn arm(server: &Server, out: &Arc<Mutex<io::Stdout>>) -> Armed {
     let Some(store) = server.store() else {
         return Armed::Failed;
     };
-    let watch = match store.watch(announcer(out)) {
+    let watch = match store.watch_sent(announcer(out)) {
         Ok(Some(watch)) => watch,
         Ok(None) => return Armed::NotYet,
         Err(e) => {
