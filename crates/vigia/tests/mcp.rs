@@ -3364,3 +3364,34 @@ fn prompt_counts_own() {
     let said = moves.prompt("s2", moves.main.root());
     assert!(said.is_some_and(|said| said.starts_with("1 open note")));
 }
+
+#[test]
+fn prompt_time_follows() {
+    let moves = Moves::new("prompt-time");
+    let prompted = |workdir: &Path| {
+        Registry::open(&state_of(moves.root.path()), workdir)
+            .expect("registry")
+            .prompted("s1")
+    };
+    moves.register("SessionStart", "s1", moves.main.root());
+    assert_eq!(prompted(moves.main.root()), None, "a start is no prompt");
+    let before = std::time::SystemTime::now() - std::time::Duration::from_millis(5);
+    let _ = moves.prompt("s1", moves.main.root());
+    let at = prompted(moves.main.root()).expect("the prompt was not recorded");
+    assert!(at >= before, "an old time: {at:?}");
+
+    // A move with no prompt: the time goes along.
+    moves.register("CwdChanged", "s1", &moves.linked);
+    assert_eq!(prompted(&moves.linked), Some(at), "a move lost the time");
+    assert_eq!(prompted(moves.main.root()), None, "it stayed behind");
+
+    moves.register("SessionEnd", "s1", &moves.linked);
+    assert_eq!(prompted(&moves.linked), None, "it outlived the session");
+    let _ = moves.prompt("s9", &moves.linked);
+    let registry = Registry::open(&state_of(moves.root.path()), &moves.linked).expect("registry");
+    assert_eq!(
+        registry.prompted("s9").is_some(),
+        registry.get("s9").is_some(),
+        "a time was left for a session that is not registered"
+    );
+}

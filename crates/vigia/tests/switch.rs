@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use support::{Scratch, TempDir};
-use vigia_core::Store;
+use vigia_core::{Registration, Registry, Store};
 
 /// A main worktree and a linked one beside it, each with a change of its own.
 fn fixture(name: &str) -> Scratch {
@@ -350,4 +350,128 @@ fn long_history_fills_pane() {
         !drawn.contains("began"),
         "the menu says where the branch began with commits still to come: {drawn:?}"
     );
+}
+
+/// An agent's session registered in `worktree`, and the messages it was sent.
+struct Agent {
+    said: Arc<Mutex<Vec<String>>>,
+    socket: std::path::PathBuf,
+}
+
+impl Agent {
+    fn new(state: &std::path::Path, worktree: &std::path::Path, session: &str) -> Self {
+        // Short, because a socket's address holds about a hundred bytes.
+        let socket = std::path::PathBuf::from("/tmp")
+            .join(format!("vigia-{}-{session}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&socket);
+        let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
+        Registry::open(state, worktree)
+            .expect("registry")
+            .put(&Registration {
+                session: session.to_owned(),
+                socket: socket.to_string_lossy().into_owned(),
+                token: "t".to_owned(),
+                written: std::time::SystemTime::now(),
+            })
+            .expect("register");
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&said);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut text = String::new();
+                let _ = stream.expect("stream").read_to_string(&mut text);
+                if text.contains("_note_body") {
+                    into.lock().expect("said").push(text);
+                }
+            }
+        });
+        Self { said, socket }
+    }
+
+    fn messages(&self) -> Vec<String> {
+        self.said.lock().expect("said").clone()
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
+fn held(store: &Store, id: &str, body: &str) {
+    let mut note = support::note(id, 1, "edit", body);
+    note.path = "a.txt".to_owned();
+    store.hold(&note).expect("hold");
+}
+
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let until = Instant::now() + support::ceiling(Duration::from_secs(10));
+    while !done() {
+        assert!(Instant::now() < until, "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn closed_list_sends() {
+    // Two presses in one write, with the list closed: one message.
+    let scratch = fixture("send-closed");
+    let home = TempDir::new("send-closed-home");
+    let state = home.path().join("state/vigia");
+    let store = Store::open(&state, scratch.root()).expect("store");
+    held(&store, "n1", "alpha_note_body");
+    let agent = Agent::new(&state, scratch.root(), "sc");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    shown_after(&seen, 0, "alpha_note_body");
+
+    keys.write_all(b"SS").expect("send");
+    wait_for("one press never sent the note", || {
+        !agent.messages().is_empty()
+    });
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(agent.messages().len(), 1, "sent twice");
+    let holder = store.holder("n1").expect("holder").expect("no agent");
+    assert_eq!(holder.session, "sc");
+    assert!(store.list().expect("list").held.is_empty(), "still held");
+
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn switch_drops_send() {
+    // `S` and then the key that changes worktree, in one write.
+    let scratch = fixture("send-switch");
+    let home = TempDir::new("send-switch-home");
+    let state = home.path().join("state/vigia");
+    let linked = scratch.root().join("b");
+    let alpha = Store::open(&state, scratch.root()).expect("store");
+    let beta = Store::open(&state, &linked).expect("store");
+    held(&alpha, "n1", "alpha_note_body");
+    held(&beta, "n2", "beta_note_body");
+    let main = Agent::new(&state, scratch.root(), "sa");
+    let other = Agent::new(&state, &linked, "sb");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    shown_after(&seen, 0, "alpha_note_body");
+    let from = written(&seen);
+    open_other(&mut keys, &seen);
+    shown_after(&seen, from, "beta_note_body");
+
+    let from = written(&seen);
+    keys.write_all(b"S-").expect("send and leave");
+    shown_after(&seen, from, "alpha_note_body");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(main.messages(), [""; 0], "sent in the worktree it opened");
+    assert_eq!(alpha.list().expect("list").held.len(), 1);
+    assert!(other.messages().len() <= 1, "sent twice");
+    assert!(
+        other.messages().iter().all(|it| it.contains("beta_note")),
+        "{:?}",
+        other.messages()
+    );
+
+    // A later press still sends.
+    keys.write_all(b"S").expect("send");
+    wait_for("the next press never sent", || main.messages().len() == 1);
+    quit(&mut child, &mut keys);
 }

@@ -260,6 +260,8 @@ fn with_rules(failed: String, named: &[vigia_core::UnreadableRule], past_cap: bo
     said
 }
 
+/// What Send says with no note to take.
+const NOTHING_DUE: &str = "nothing to send";
 /// The alert for a rule file the search stopped before finding.
 const RULES_PAST_CAP: &str = "unreadable ignore file: run git status";
 
@@ -573,7 +575,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         config_watch: None,
         others: None,
         menu_read: None,
-        sessions_read: None,
+        sessions_read: outbox::Reads::default(),
         asked_reread: None,
         counter: None,
         pager: None,
@@ -1134,7 +1136,7 @@ fn visit<'w>(
                         shell.say(said, Voice::Said, Instant::now());
                     }
                     if action == Action::ToggleNotesList {
-                        shell.sessions_read = None;
+                        shell.sessions_read.again();
                     }
                     // Asked for only by the one action that reads it, and that is the
                     // drain's doing rather than tidiness.
@@ -1705,7 +1707,7 @@ struct Shell {
     /// listing changes.
     menu_read: Option<MenuRead>,
     /// The session reads the open note box was last handed.
-    sessions_read: Option<u64>,
+    sessions_read: outbox::Reads,
     /// The re-reads done when `W` found nothing listed, until the one it asked
     /// for is done.
     asked_reread: Option<u64>,
@@ -1923,31 +1925,33 @@ impl Shell {
         let Some(others) = self.others.as_ref() else {
             return;
         };
-        let open = self.app.box_open() || self.app.outbox().is_open();
+        let open = self.app.box_open() || self.app.outbox().wants_agents();
         // Before the want: a read it asks for can finish before the next line.
         let reads = others.agent_reads();
         let wanted = others.want_sessions(open);
         if !open {
             return;
         }
-        if !wanted {
-            // What is held was read while the menu was last shown; the read the
-            // want asked for is the first one handed over.
-            self.sessions_read = Some(reads);
+        if !self.sessions_read.due(reads, wanted) {
             return;
         }
-        if self.sessions_read == Some(reads) {
-            return;
-        }
-        self.sessions_read = Some(reads);
         let sessions = self.own_sessions();
-        // Stub: oldest registration first until the prompt time is recorded.
-        let agents = sessions.iter().map(|session| outbox::Agent {
-            id: session.id.clone(),
-            name: session.label.clone(),
-            elsewhere: None,
-        });
-        self.app.outbox_mut().set_agents(agents.collect());
+        let active: std::collections::HashMap<String, SystemTime> = others
+            .agents(others.own_key())
+            .into_iter()
+            .map(|agent| (agent.id, agent.active))
+            .collect();
+        let mut agents: Vec<outbox::Agent> = sessions
+            .iter()
+            .map(|session| outbox::Agent {
+                id: session.id.clone(),
+                name: session.label.clone(),
+                elsewhere: None,
+            })
+            .collect();
+        // The one prompted last leads. The sort keeps the menu's order on a tie.
+        agents.sort_by_key(|agent| std::cmp::Reverse(active.get(&agent.id).copied()));
+        self.app.outbox_mut().set_agents(agents);
         self.app.set_box_sessions(sessions);
     }
 
@@ -2421,7 +2425,7 @@ impl Shell {
         // note beside the first.
         let existing = existing.or_else(|| self.app.box_over(&anchor).cloned());
         self.app.open_box(anchor, existing.as_ref());
-        self.sessions_read = None;
+        self.sessions_read.again();
         self.box_effect = Some(Timed::armed(notes::box_entrance(&self.theme), now));
     }
 
@@ -2732,16 +2736,10 @@ impl Shell {
         let now = Instant::now();
         match wish {
             Wish::Send => {
-                let outbox = self.app.outbox();
-                if outbox.due().ids.is_empty() {
-                    self.say("nothing to send".to_owned(), Voice::Said, now);
-                } else {
-                    // With nobody to take them the list stays, for another choice.
-                    let refused = outbox.recipient().is_err();
-                    self.send_due(tx, now);
-                    if refused {
-                        return;
-                    }
+                let refused = self.app.outbox().recipient().is_err();
+                // With nobody to take them the list stays, for another choice.
+                if self.send_due(tx, now) == outbox::Press::Now && refused {
+                    return;
                 }
                 self.app.close_notes_list();
             }
@@ -3057,7 +3055,9 @@ impl Shell {
             self.say(told, Voice::Alert, now);
         }
         if let Ok(listing) = listing {
-            self.fill_outbox(&listing);
+            self.app
+                .outbox_mut()
+                .set_entries(outbox::entries_of(&listing));
             let all = listing.notes.into_iter().chain(listing.held).collect();
             let changes = self.ledger.reload(all, now);
             self.note_effects.arm(changes, &self.theme, now);
@@ -3065,31 +3065,33 @@ impl Shell {
         }
     }
 
-    /// Hand the list in the header what the store holds now.
-    fn fill_outbox(&mut self, listing: &vigia_core::Listing) {
-        let held = listing.held.iter().map(|note| outbox::Entry {
-            note: note.clone(),
-            post: outbox::Post::Held,
-        });
-        let sent = listing.notes.iter().map(|note| outbox::Entry {
-            note: note.clone(),
-            post: match listing.holders.get(&note.id) {
-                Some(agent) => outbox::Post::With {
-                    // Stub: no agent is seen to have ended.
-                    ended: false,
-                    agent: agent.clone(),
-                },
-                None => outbox::Post::Open,
-            },
-        });
-        let entries = held.chain(sent).collect();
-        self.app.outbox_mut().set_entries(entries);
+    /// Send everything the list has due, now or when the agents have been read,
+    /// and say which.
+    fn send_due(&mut self, tx: &Sender<Wake>, now: Instant) -> outbox::Press {
+        let press = self.app.outbox_mut().press();
+        match press {
+            outbox::Press::Nothing => self.say(NOTHING_DUE.to_owned(), Voice::Said, now),
+            outbox::Press::Now => {
+                let due = self.app.outbox().due().ids;
+                self.send_notes(&due, tx, now);
+            }
+            outbox::Press::Waits => self.sessions_read.again(),
+        }
+        press
     }
 
-    /// Send everything the list has due, as one message.
-    fn send_due(&mut self, tx: &Sender<Wake>, now: Instant) {
+    /// Make the send that waited for the agents, once they are read.
+    fn send_waiting(&mut self, now: Instant) {
+        if !self.app.outbox_mut().take_waiting() {
+            return;
+        }
         let due = self.app.outbox().due().ids;
-        self.send_notes(&due, tx, now);
+        if due.is_empty() {
+            self.say(NOTHING_DUE.to_owned(), Voice::Said, now);
+            return;
+        }
+        let tx = self.wakes.clone();
+        self.send_notes(&due, &tx, now);
     }
 
     /// Send `ids` to the agent the list has chosen, in their order, as one
@@ -3098,10 +3100,9 @@ impl Shell {
         let Some(store) = self.store.clone() else {
             return;
         };
-        let holder = match self.app.outbox().recipient() {
+        let holder = match self.app.outbox_mut().take_recipient() {
             Ok(holder) => holder,
             Err(why) => {
-                // The choice stays, or the next press would send to another agent.
                 self.say(why, Voice::Alert, now);
                 return;
             }
@@ -3113,7 +3114,6 @@ impl Shell {
                 Err(e) => self.say(format!("could not send a note: {e}"), Voice::Alert, now),
             }
         }
-        self.app.outbox_mut().choose(outbox::To::Auto);
         self.reload_notes(now);
         // Stub: one message per note until they are written as one.
         for note in &sent {
@@ -3406,7 +3406,7 @@ impl Shell {
         self.warming = None;
         self.written = false;
         self.app.leave_worktree();
-        self.sessions_read = None;
+        self.sessions_read = outbox::Reads::default();
         self.waiting.leave_worktree();
         if let Some(said) = self.app.flashed() {
             let said = post::after_leaving(said.to_owned());
@@ -3635,6 +3635,7 @@ impl Shell {
         // is one of those.
         self.sync_others();
         self.sync_sessions();
+        self.send_waiting(now);
         let chrome = self.chrome(frame);
         let area = self.area()?;
         let body = body_layout(

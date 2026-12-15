@@ -42,6 +42,13 @@ const TITLE_EXT: &str = "title";
 /// The first line of every title file.
 const TITLE_LINE: &str = "vigia title 1";
 
+/// The extension of the file holding when a session was last prompted, beside
+/// its registration.
+const PROMPT_EXT: &str = "prompt";
+
+/// The first line of every such file.
+const PROMPT_LINE: &str = "vigia prompt 1";
+
 /// The directory registrations live in, under the state root and beside the
 /// stores.
 const SESSIONS_DIR: &str = "sessions";
@@ -235,7 +242,8 @@ impl Registry {
     /// and cannot be removed.
     pub fn remove(&self, session: &str) -> Result<()> {
         remove_if_present(&self.path_of(session, SESSION_EXT)?)?;
-        remove_if_present(&self.path_of(session, TITLE_EXT)?)
+        remove_if_present(&self.path_of(session, TITLE_EXT)?)?;
+        remove_if_present(&self.path_of(session, PROMPT_EXT)?)
     }
 
     /// Forget `gone` and its title, unless the session has registered again
@@ -289,6 +297,42 @@ impl Registry {
         }
         let title = cursor.block("title").ok()?;
         (cursor.at_end() && !title.is_empty()).then_some(title)
+    }
+
+    /// Record that the reader prompted `session` at `at`.
+    ///
+    /// A file of its own for [`Registry::put_title`]'s reason, and because the
+    /// registration's own time orders the worktree menu and ages a dead session.
+    ///
+    /// # Errors
+    ///
+    /// The session is not one the registry names files after, or the file cannot
+    /// be written or moved into place.
+    pub fn put_prompt(&self, session: &str, at: SystemTime) -> Result<()> {
+        let done = self.path_of(session, PROMPT_EXT)?;
+        let millis = at
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        write_into(&self.dir, &done, &format!("{PROMPT_LINE}\n{millis}\n"))
+    }
+
+    /// When the reader last prompted `session`, if that is recorded here.
+    #[must_use]
+    pub fn prompted(&self, session: &str) -> Option<SystemTime> {
+        let bytes = fs::read(self.path_of(session, PROMPT_EXT).ok()?).ok()?;
+        let mut cursor = Cursor::over(&bytes);
+        if cursor.line().ok()? != PROMPT_LINE {
+            return None;
+        }
+        let millis = cursor.line().ok()?.parse().ok()?;
+        UNIX_EPOCH.checked_add(Duration::from_millis(millis))
+    }
+
+    /// [`Registry::prompted`], here or in the registry holding its file.
+    pub(crate) fn placed_prompt(&self, session: &str) -> Option<SystemTime> {
+        self.prompted(session)
+            .or_else(|| Self::of_session(&self.root, session)?.prompted(session))
     }
 
     /// Every session registered against this worktree, oldest first. A registry

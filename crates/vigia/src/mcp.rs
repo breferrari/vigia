@@ -1163,6 +1163,11 @@ fn place(
     let registry = Registry::open(root, workdir)?;
     registry.put(registration)?;
     registry.put_title(&registration.session, title)?;
+    if let Some(old) = before.as_ref().filter(|old| old.dir() != registry.dir())
+        && let Some(at) = old.prompted(&registration.session)
+    {
+        registry.put_prompt(&registration.session, at)?;
+    }
     let places = Whereabouts::open(root);
     let process = process::directory_of(&registration.socket);
     let moved = before
@@ -1498,13 +1503,28 @@ pub fn pending() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Record that the reader has just prompted `session`, which orders the agents a
+/// pane sends to. A write that fails leaves the time before.
+fn note_prompt(session: &str, workdir: &Path, env: &impl Fn(&str) -> Option<String>) {
+    let registry = state::state_root(cfg!(windows), env)
+        .and_then(|root| Registry::open(&root, workdir).ok())
+        .filter(|registry| registry.get(session).is_some());
+    if let Some(registry) = registry {
+        let _ = registry.put_prompt(session, SystemTime::now());
+    }
+}
+
 /// The line [`pending`] puts up, given its payload and environment. The payload
 /// first registers a session that is not, or moves one whose prompt comes from
 /// another worktree, and the line is about the notes of the one it is in.
 pub fn pending_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Option<String> {
     let payload = hook_payload(payload);
     let session = payload.get("session_id").and_then(Value::as_str);
-    let workdir = follow(&payload, &env).or_else(|| {
+    let followed = follow(&payload, &env);
+    if let Some((session, workdir)) = session.zip(followed.as_deref()) {
+        note_prompt(session, workdir, &env);
+    }
+    let workdir = followed.or_else(|| {
         let project = project_dir(&env).unwrap_or_else(|| PathBuf::from("."));
         Some(Worktree::discover(project).ok()?.workdir().to_path_buf())
     });

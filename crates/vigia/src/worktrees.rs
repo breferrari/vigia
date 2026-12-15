@@ -277,6 +277,7 @@ mod tests {
             id: id.to_owned(),
             title: title.map(str::to_owned),
             written: std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(at),
+            active: std::time::SystemTime::UNIX_EPOCH,
         }
     }
 
