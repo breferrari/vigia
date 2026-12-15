@@ -1,5 +1,6 @@
 //! One screenful, and nothing more than one screenful.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use vigia_core::{
@@ -345,7 +346,7 @@ pub enum Row {
         /// [`Row::Wrap`]'s indent, so wrapped code keeps its block shape.
         indent: usize,
         /// The note's state: every row's `▎` takes its ink, the last draws the word.
-        state: &'static str,
+        state: Cow<'static, str>,
         /// Whether this is that last row.
         last: bool,
         /// Whether the whole row takes the dim weight, which is a note whose
@@ -573,7 +574,7 @@ struct Pin {
     body: String,
     reply: Option<Answer>,
     /// The word on the last body row.
-    word: &'static str,
+    word: Cow<'static, str>,
     /// Whether the note's line was edited under it, which dims its rows.
     faded: bool,
     /// Whether `row` is the note's own line, which carries the mark, rather than
@@ -886,7 +887,7 @@ fn answer_row(rows: &mut Vec<Row>, pin: &Pin, lead: NoteLead, drawn: CodeRow, la
         text: drawn.text,
         runs: drawn.runs,
         indent: drawn.indent,
-        state: pin.word,
+        state: pin.word.clone(),
         last,
         faded: pin.faded,
     });
@@ -950,7 +951,8 @@ impl Pin {
     fn word_takes_a_row(&self, room: usize) -> bool {
         let last = last_prose_width(&self.body, room);
         let gap = usize::from(last > 0);
-        self.word.len() <= room && last + gap + self.word.len() > room
+        let word = crate::render::width_of(&self.word);
+        word <= room && last + gap + word > room
     }
 
     /// Whether the body is drawn, which is every note but a resolved one that
@@ -962,7 +964,7 @@ impl Pin {
     /// The note's rows as sections in draw order, counted without building a
     /// row. The count sums them and the build walks them.
     fn sections(&self, content: usize) -> Vec<Section> {
-        let (room, boxed, inner) = note_widths(self.word, content);
+        let (room, boxed, inner) = note_widths(&self.word, content);
         let mut out = Vec::new();
         if self.draws_body() {
             if boxed {
@@ -999,7 +1001,7 @@ impl Pin {
         take: usize,
         mut pass: Option<&mut Pass<'_>>,
     ) -> Vec<Row> {
-        let (room, _, inner) = note_widths(self.word, content);
+        let (room, _, inner) = note_widths(&self.word, content);
         let mut rows = Vec::new();
         let mut passed = 0usize;
         for &section in sections {
@@ -1013,7 +1015,7 @@ impl Pin {
                             &mut rows,
                             self,
                             NoteLead::Bottom,
-                            self.word.to_owned(),
+                            self.word.clone().into_owned(),
                             true,
                         );
                     }
@@ -1330,6 +1332,29 @@ pub struct Position {
     /// Rows hung under that row already scrolled past: its note box, picture
     /// and note rows. Zero is the row itself.
     pub under: usize,
+}
+
+/// The notes a collect places under their lines.
+#[derive(Debug, Clone, Copy)]
+pub struct Placing<'n> {
+    /// The notes.
+    pub notes: &'n [Note],
+    /// What each says on its frame, by id. One with no entry says its state.
+    pub words: &'n HashMap<String, String>,
+    /// Whether they are drawn as marks alone, with no rows of their own.
+    pub hidden: bool,
+}
+
+impl Default for Placing<'_> {
+    fn default() -> Self {
+        static NONE: std::sync::LazyLock<HashMap<String, String>> =
+            std::sync::LazyLock::new(HashMap::new);
+        Self {
+            notes: &[],
+            words: &NONE,
+            hidden: false,
+        }
+    }
 }
 
 /// Everything [`View::collect`] needs to know about where the screen is looking.
@@ -1832,11 +1857,18 @@ impl View {
         history: &History,
         viewport: Viewport,
     ) -> Result<Self> {
-        Self::collect_noted(frame, highlighter, history, viewport, &[], true, None)
+        Self::collect_noted(
+            frame,
+            highlighter,
+            history,
+            viewport,
+            Placing::default(),
+            None,
+        )
     }
 
     /// [`View::collect`] with the reader's notes placed under the lines they are
-    /// pinned to, as rows when `rows` is set and as marks alone otherwise.
+    /// pinned to.
     ///
     /// # Errors
     ///
@@ -1846,12 +1878,11 @@ impl View {
         highlighter: &mut Highlighter,
         history: &History,
         viewport: Viewport,
-        notes: &[Note],
-        rows: bool,
+        placing: Placing<'_>,
         note_box: Option<&crate::notes::NoteBox>,
     ) -> Result<Self> {
         let mut view =
-            Self::collect_rows(frame, highlighter, history, viewport, notes, rows, note_box)?;
+            Self::collect_rows(frame, highlighter, history, viewport, placing, note_box)?;
         view.churn = frame.churn()?;
         Ok(view)
     }
@@ -1861,8 +1892,7 @@ impl View {
         highlighter: &mut Highlighter,
         history: &History,
         viewport: Viewport,
-        notes: &[Note],
-        rows: bool,
+        placing: Placing<'_>,
         note_box: Option<&crate::notes::NoteBox>,
     ) -> Result<Self> {
         let Viewport {
@@ -1881,6 +1911,12 @@ impl View {
             pictures,
             rise,
         } = viewport;
+        let Placing {
+            notes,
+            words,
+            hidden,
+        } = placing;
+        let rows = !hidden;
         // Off the frame, so a row and the sparkline beside it cannot describe two
         // moments. §11.1 says what a still picture silences and what survives it.
         let watched = frame.standing().reading().is_live();
@@ -2171,6 +2207,7 @@ impl View {
                 index += 1;
             }
 
+            reword(&mut walked.pins, words);
             // Two ways to finish with a body that is not full, and only one
             // of them is obvious.
             let landed_inside = view.landed && view.top.row > 0;
@@ -3388,6 +3425,30 @@ struct Hung {
     key: std::sync::Arc<crate::pictures::Key>,
 }
 
+/// The row of a file, its heading the first, that draws `note`'s line. The
+/// heading's own when the diff no longer has the line.
+#[must_use]
+pub fn note_row(diff: &FileDiff, note: &Note) -> usize {
+    let mut rows = Rows::of(diff);
+    let at = match resolve(note, rows.on(note.side)) {
+        Placement::At(number) | Placement::Moved(number) => number,
+        Placement::Changed => note.line,
+        Placement::Gone => return 0,
+    };
+    let mut row = 0;
+    for hunk in &diff.hunks {
+        // Its header.
+        row += 1;
+        for (number, line) in hunk.numbered() {
+            row += 1;
+            if number == at && Side::of(line.kind) == note.side {
+                return row;
+            }
+        }
+    }
+    0
+}
+
 /// Where a note landed: the logical row of its last line, the word it carries
 /// there, whether its rows dim, whether the row is the line rather than the
 /// heading, and the logical row its range begins on. `None` off this screen,
@@ -3443,6 +3504,28 @@ impl<'d> Rows<'d> {
     }
 }
 
+/// A note's state on its frame, as the reader knows it: an open note is one
+/// that was sent.
+fn state_of(note: &Note) -> &'static str {
+    match note.status {
+        Status::Open => "sent",
+        status => status.name(),
+    }
+}
+
+/// Say where each placed note stands with the agents, on the notes whose line is
+/// still the one they were written on.
+fn reword(pins: &mut [Pin], words: &HashMap<String, String>) {
+    for pin in pins {
+        if !matches!(&*pin.word, "changed" | "gone")
+            && !pin.resolved
+            && let Some(word) = words.get(&pin.id)
+        {
+            pin.word = word.clone().into();
+        }
+    }
+}
+
 fn placed_at(
     note: &Note,
     rows: &mut Rows<'_>,
@@ -3458,7 +3541,7 @@ fn placed_at(
     let last = resolve(note, rows.on(note.side));
     let (row, mut word, mut faded, marks) = match last {
         Placement::At(number) | Placement::Moved(number) => {
-            (row_of(note.side, number), note.status.name(), false, true)
+            (row_of(note.side, number), state_of(note), false, true)
         }
         Placement::Changed => (row_of(note.side, note.line), "changed", true, true),
         Placement::Gone => (heading, "gone", false, false),
@@ -3552,7 +3635,7 @@ fn pin(
             path: note.path.clone(),
             body: note.body.clone(),
             reply: note.reply.as_deref().map(answer_of),
-            word,
+            word: word.into(),
             faded,
             marks,
             from,
@@ -4174,7 +4257,7 @@ mod tests {
                         path: "src/a.rs".to_owned(),
                         body: body.to_owned(),
                         reply: reply.map(answer_of),
-                        word: "sent",
+                        word: "sent".into(),
                         faded: false,
                         marks: true,
                         from: None,

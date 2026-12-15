@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 681 628" width="681" height="628" role="img"
-     aria-label="The vigia pane with one changed file carrying four notes: one whose line has left the diff, drawn under the file's heading and marked gone; one the agent has read and answered, marked seen with its reply under it; one on the changed line, marked open; and one whose line was edited under it, marked changed.">
+     aria-label="The vigia pane with one changed file carrying four notes: one whose line has left the diff, drawn under the file's heading and marked gone; one the agent has read and answered, marked seen with its reply under it; one on the changed line, marked sent; and one whose line was edited under it, marked changed.">
   <!-- source: crates/vigia/tests/snapshots/notes__note_states_frame_braille.snap rows=1-27,40, rendered at 80x40. Drawn by the xtask frames binary; package.rs::frame_svgs_match holds it to the snapshot. -->
   <defs>
     <clipPath id="win"><rect x="8" y="8" width="665" height="612" rx="12"/></clipPath>
@@ -79,7 +79,7 @@
     <path class="faint ln" d="M80.9 411.8H80.9A4.0 4.0 0 0 0 76.8 415.9V420.1"/>
     <path class="faint ln" d="M647.9 411.8H647.9A4.0 4.0 0 0 1 651.9 415.9V420.1"/>
     <text class="m row" y="436" font-size="13.5" xml:space="preserve"><tspan x="72.8" class="faint">│</tspan><tspan x="80.9" class="fg"> use saturating_mul here                                             </tspan><tspan x="647.9" class="faint">│</tspan></text>
-    <text class="m row" y="456" font-size="13.5" xml:space="preserve"><tspan x="72.8" class="faint"> ─────────────────────────────────────────────────────────────</tspan><tspan x="583.1" class="con">open</tspan><tspan x="623.6" class="faint">─── </tspan></text>
+    <text class="m row" y="456" font-size="13.5" xml:space="preserve"><tspan x="72.8" class="faint"> ─────────────────────────────────────────────────────────────</tspan><tspan x="575.0" class="fg"> sent </tspan><tspan x="623.6" class="faint">─── </tspan></text>
     <path class="faint ln" d="M76.8 442.9V447.8A4.0 4.0 0 0 0 80.9 451.8H80.9"/>
     <path class="faint ln" d="M651.9 442.9V447.8A4.0 4.0 0 0 1 647.9 451.8H647.9"/>
     <text class="m row" y="476" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">6</tspan><tspan x="64.7" class="fg"> line 6</tspan></text>

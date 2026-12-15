@@ -23,11 +23,12 @@ Every note draws under its line with one word for where it stands.
 
 Four notes on one file, each in a different state:
 
-![The vigia pane with one changed file carrying four notes: one whose line has left the diff, drawn under the file's heading and marked gone; one the agent has read and answered, marked seen with its reply under it; one on the changed line, marked open; and one whose line was edited under it, marked changed.](../assets/frame-note-states.svg)
+![The vigia pane with one changed file carrying four notes: one whose line has left the diff, drawn under the file's heading and marked gone; one the agent has read and answered, marked seen with its reply under it; one on the changed line, marked sent; and one whose line was edited under it, marked changed.](../assets/frame-note-states.svg)
 
 | | |
 |---|---|
-| `open` | Sent. The agent has not looked yet |
+| `sent` | The agent has it and has not looked yet |
+| `noted` | Kept, with no agent here to take it |
 | `seen` | The agent has read it |
 | `changed` | You edited the line underneath, so the row draws dim |
 | `gone` | The line left the diff, and the note moved under the file's heading |
@@ -36,6 +37,19 @@ Four notes on one file, each in a different state:
 **No state loses a note.** An adrift one is back under its line the moment the file returns. A line's number stays lit while a note is on it, and the file's own row in the list carries `✎` while you are waiting and `↳` once the agent has answered, which is how you find one note in a run of thirty files. `c` hides the note rows without hiding those marks.
 
 **When the agent resolves one**, its answer arrives on a row under the note, holds for a minute, and the note leaves.
+
+**Your notes in one list.** The header counts them, `3 notes ▾`, or `2 to send ▾` while some have not gone out yet. Press `N` or click the count to open the list.
+
+| | |
+|---|---|
+| `Space` or click a note | Go to its line |
+| `s` or click its `to send` | Send that one |
+| `x` | Remove it |
+| `S`, or `Space` on the first row | Send everything that waits |
+| `Tab` or click the agent's name | Choose which session they go to |
+| `Clear 3 notes…` | Remove them all. It asks first |
+
+A note is with one session at a time. Send it to another and it moves there, and the first one no longer sees it. The first row says so before you do it: `Send 5 notes, 2 from another agent`.
 
 **To take one back**, point at the note's left side. The cell under your pointer becomes `✕`, and clicking it withdraws the note whether or not the agent has answered. Emptying the box and pressing `Enter` does the same. A note the agent resolved in the meantime is left alone, because its answer is already on its way to you.
 

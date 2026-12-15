@@ -4,11 +4,12 @@ use ratatui::layout::Rect;
 
 use super::Chrome;
 use super::footer::{Footer, footer_right};
-use super::header::{CELL_GAP, header_left, name_token, position_token};
+use super::header::{CELL_GAP, header_left, name_token, position_token, tray_token};
 use super::list::SETTLED_CELLS;
 use super::notes::word_tail;
 use super::overlay::history::{positions_drawn, positions_rows_of};
 use super::overlay::menu::{menu_plan, menu_rows_of};
+use super::overlay::notes_list::list_drawn;
 use super::overlay::sheet::{sheet_pages_of, sheet_plan};
 use super::overlay::worktrees::worktrees_plan;
 use super::scrollbar::{Bar, bar_for, planning_width, reserved};
@@ -684,6 +685,10 @@ pub fn regions(area: Rect, chrome: &Chrome, view: &View) -> Regions {
             .map(|plan| plan.target()),
         // The token, from the derivation the painter marks it with.
         position: position_token(area, chrome, view, margins_of(area.width)),
+        notes: list_drawn(area, footer.height(), chrome, view)
+            .zip(chrome.notes_list.as_ref())
+            .map(|(plan, menu)| plan.target(menu)),
+        tray: tray_token(area, chrome, view, margins_of(area.width)),
         worktrees: chrome.worktrees.as_ref().and_then(|menu| {
             worktrees_plan(area, footer.height(), margins_of(area.width), None, menu)
                 .map(|plan| plan.target())
@@ -693,7 +698,7 @@ pub fn regions(area: Rect, chrome: &Chrome, view: &View) -> Regions {
             chrome,
             view,
             margins_of(area.width),
-            &header_left(chrome, view),
+            &header_left(area, chrome, view, margins_of(area.width)),
             false,
         ),
     }

@@ -1,0 +1,24 @@
+---
+source: crates/vigia/tests/notes_list.rs
+expression: "pane.paint().join(\"\\n\")"
+---
+fixture · main        ┌2 ▴┐  +90   -90
+┌─────────────────────┘   └────────────┐
+│                                      │
+│ ▸ Send 2 notes      auto: agent-1 ▾  │
+│   Clear 4 notes…                     │
+│                                      │
+│   about a5                  to send  │
+│   about d20                 to send  │
+│   about c9                     sent  │
+│   about c2                     sent  │
+│                                      │
+│   Show notes in the code         on  │
+└ ↑↓ · Space · Tab · Esc ──────────────┘
+6 - old 6                              │
+7 - old 7                              │
+8 - old 8                              │
+9 - old 9                              ▼
+────────────────────────────────────────
+                  4 notes  follow ▶  1/3
+q quit · f follow · m config · ? keys

@@ -1,0 +1,865 @@
+//! The notes list: the header's count, the keys and the pointer, and what it draws.
+
+#[path = "../../vigia-core/tests/support/mod.rs"]
+mod support;
+
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use ratatui::buffer::Buffer;
+use ratatui::crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::Rect;
+use vigia::notes_list::{Routed, Wish};
+use vigia::outbox::{Agent, Entry, Post, To};
+use vigia::{
+    Action, App, Chrome, Glyphs, Hovered, Pointing, Regions, Theme, action_for, body_layout,
+    notes_list_cell, regions, render,
+};
+use vigia_core::{Frame, Highlighter, History, Holder, Note, Side, Standing, Status};
+
+use support::{Scratch, materialise};
+
+const FILES: usize = 3;
+
+/// Lines each fixture file has, every one changed.
+const LINES: u32 = 30;
+
+fn fixture(name: &str) -> Scratch {
+    let scratch = Scratch::new(name);
+    let text = |word: &str| {
+        (1..=LINES)
+            .map(|n| format!("{word} {n}\n"))
+            .collect::<String>()
+    };
+    for file in ["auth.rs", "cart.rs", "db.rs"] {
+        scratch.write(&format!("src/{file}"), text("old"));
+    }
+    scratch.commit_all("base");
+    for file in ["auth.rs", "cart.rs", "db.rs"] {
+        scratch.write(&format!("src/{file}"), text("new"));
+    }
+    scratch
+}
+
+fn entry(id: &str, path: &str, line: u32, post: Post) -> Entry {
+    Entry {
+        note: Note {
+            id: id.to_owned(),
+            path: format!("src/{path}"),
+            side: Side::New,
+            line,
+            text: format!("new {line}"),
+            first: None,
+            body: format!("about {id}"),
+            status: Status::Open,
+            reply: None,
+            written: UNIX_EPOCH + Duration::from_secs(u64::from(line)),
+        },
+        post,
+    }
+}
+
+fn with(session: &str) -> Post {
+    Post::With {
+        agent: Holder {
+            session: session.to_owned(),
+            name: format!("agent-{session}"),
+        },
+        ended: false,
+    }
+}
+
+fn agents() -> Vec<Agent> {
+    let agent = |id: &str, elsewhere: Option<&str>| Agent {
+        id: id.to_owned(),
+        name: format!("agent-{id}"),
+        elsewhere: elsewhere.map(str::to_owned),
+    };
+    vec![
+        agent("1", None),
+        agent("2", None),
+        agent("3", Some("other-tree")),
+    ]
+}
+
+/// Two that wait, then two the first agent has.
+fn four() -> Vec<Entry> {
+    vec![
+        entry("a5", "auth.rs", 5, Post::Held),
+        entry("d20", "db.rs", 20, Post::Held),
+        entry("c9", "cart.rs", 9, with("1")),
+        entry("c2", "cart.rs", 2, with("1")),
+    ]
+}
+
+/// A pane over the fixture, driven the way the loop drives one.
+struct Pane<'w> {
+    app: App,
+    frame: Frame<'w>,
+    highlighter: Highlighter,
+    history: History,
+    at: Rect,
+    hovered: Option<Hovered>,
+    laid: Regions,
+    now: Instant,
+}
+
+impl<'w> Pane<'w> {
+    fn new(worktree: &'w vigia_core::Worktree, width: u16, height: u16) -> Self {
+        let mut frame = worktree.frame();
+        materialise(&mut frame);
+        Self {
+            app: App::new(),
+            frame,
+            highlighter: Highlighter::new(),
+            history: History::default(),
+            at: Rect::new(0, 0, width, height),
+            hovered: None,
+            laid: Regions::default(),
+            now: Instant::now(),
+        }
+    }
+
+    fn filled(mut self, entries: Vec<Entry>) -> Self {
+        let notes = entries.iter().map(|entry| entry.note.clone()).collect();
+        self.app.set_notes(notes);
+        self.app.outbox_mut().fill(entries, agents());
+        self
+    }
+
+    fn chrome(&self) -> Chrome {
+        self.app.chrome(
+            "fixture",
+            Some("main"),
+            vigia::Stood {
+                standing: &Standing::Current,
+                now: 0,
+            },
+            Pointing {
+                hovered: self.hovered,
+                ..Pointing::default()
+            },
+            Default::default(),
+            "",
+        )
+    }
+
+    fn paint(&mut self) -> Vec<String> {
+        self.buffer(&Theme::default()).1
+    }
+
+    fn buffer(&mut self, theme: &Theme) -> (Buffer, Vec<String>) {
+        self.app.settle_notes_list();
+        let body = body_layout(self.at, &self.chrome(), FILES, FILES);
+        let view = self
+            .app
+            .view(&mut self.frame, &mut self.highlighter, &self.history, body)
+            .expect("view");
+        let chrome = self.chrome();
+        let mut buf = Buffer::empty(self.at);
+        render(&mut buf, self.at, &view, theme, Glyphs::default(), &chrome);
+        self.laid = regions(self.at, &chrome, &view);
+        if let Some(cells) = &self.laid.notes {
+            self.app.notes_list_drawn(cells);
+        }
+        let rows = (0..self.at.height)
+            .map(|y| {
+                let cells = (0..self.at.width).map(|x| buf[(x, y)].symbol());
+                cells.collect::<String>().trim_end().to_owned()
+            })
+            .collect();
+        (buf, rows)
+    }
+
+    /// One event, then the frame after it.
+    fn send(&mut self, event: &Event) -> Routed {
+        self.hovered = vigia::hover_after(event, self.laid, self.hovered);
+        let cells = self.laid.notes;
+        let routed = self.app.notes_list_event(event, cells.as_ref(), self.now);
+        self.paint();
+        routed
+    }
+
+    fn key(&mut self, code: KeyCode) -> Routed {
+        self.send(&Event::Key(KeyEvent::new(code, KeyModifiers::NONE)))
+    }
+
+    fn click(&mut self, column: u16, row: u16) -> Routed {
+        self.send(&mouse(MouseEventKind::Down(MouseButton::Left), column, row))
+    }
+
+    fn open(&mut self) {
+        self.paint();
+        self.app
+            .apply(Action::ToggleNotesList, &mut self.frame, 0)
+            .expect("open");
+        // Opening asks for the agents again, and here is the answer.
+        let agents = self.app.outbox().agents().to_vec();
+        if !agents.is_empty() {
+            self.app.outbox_mut().set_agents(agents);
+        }
+        self.paint();
+    }
+
+    /// The row whose text carries `said`, and the column it starts at.
+    fn find(&mut self, said: &str) -> (u16, u16) {
+        let rows = self.paint();
+        for (y, row) in rows.iter().enumerate() {
+            if let Some(at) = row.find(said) {
+                let x = row[..at].chars().count();
+                return (x as u16, y as u16);
+            }
+        }
+        panic!("{said:?} is not drawn:\n{}", rows.join("\n"));
+    }
+
+    /// The row the list's caret is on.
+    fn caret(&mut self) -> String {
+        let left = self.laid.notes.expect("the list is drawn").list.left;
+        let rows = self.paint();
+        rows.into_iter()
+            .map(|row| row.chars().skip(usize::from(left)).collect::<String>())
+            .find(|row| row.starts_with("│ ▸ "))
+            .expect("no caret is drawn")
+    }
+}
+
+fn mouse(kind: MouseEventKind, column: u16, row: u16) -> Event {
+    Event::Mouse(MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
+fn asked(wish: Wish) -> Routed {
+    Routed::Wish(wish)
+}
+
+/// The fixture's pane over `four`, opened.
+macro_rules! pane {
+    ($pane:ident, $name:literal, $width:literal x $height:literal, $entries:expr) => {
+        let scratch = fixture($name);
+        let worktree = scratch.worktree();
+        let mut $pane = Pane::new(&worktree, $width, $height).filled($entries);
+        $pane.open();
+    };
+    ($pane:ident, $name:literal) => {
+        pane!($pane, $name, 80 x 24, four());
+    };
+}
+
+#[test]
+fn list_frame() {
+    pane!(pane, "notes-list-frame");
+    insta::assert_snapshot!(pane.paint().join("\n"));
+}
+
+#[test]
+fn agents_frame() {
+    pane!(pane, "notes-list-agents");
+    pane.key(KeyCode::Tab);
+    insta::assert_snapshot!(pane.paint().join("\n"));
+}
+
+#[test]
+fn question_frame() {
+    pane!(pane, "notes-list-question");
+    pane.key(KeyCode::Down);
+    pane.key(KeyCode::Char(' '));
+    insta::assert_snapshot!(pane.paint().join("\n"));
+}
+
+#[test]
+fn narrow_frame() {
+    pane!(pane, "notes-list-narrow", 40 x 20, four());
+    insta::assert_snapshot!(pane.paint().join("\n"));
+}
+
+#[test]
+fn caret_opens() {
+    pane!(pane, "notes-list-opens");
+    assert!(pane.caret().contains("Send 2 notes"));
+    pane!(sent, "notes-list-opens-sent", 80 x 24, four().split_off(2));
+    assert!(
+        sent.caret().contains("about c9"),
+        "with nothing to send the caret is not on the first note"
+    );
+    assert!(sent.paint().join("\n").contains("Nothing new to send"));
+}
+
+/// The count gives way to the position and the totals, never the reverse.
+#[test]
+fn tray_widths() {
+    let scratch = fixture("notes-list-widths");
+    let worktree = scratch.worktree();
+    let mut narrowest = [u16::MAX; 2];
+    for width in (24..=100).rev() {
+        let mut bare = Pane::new(&worktree, width, 12);
+        let mut pane = Pane::new(&worktree, width, 12).filled(four());
+        let (without, with) = (bare.paint()[0].clone(), pane.paint()[0].clone());
+        for kept in ["current ▾", "+90", "-90"] {
+            assert!(
+                with.contains(kept) || !without.contains(kept),
+                "at {width} the count cost the header {kept:?}:\n{without}\n{with}"
+            );
+        }
+        let whole = with.contains("2 to send ▾");
+        let drawn = pane.laid.tray;
+        assert_eq!(
+            drawn.is_some(),
+            whole || with.contains("2 ▾"),
+            "at {width} the pointer and the header disagree:\n{with}"
+        );
+        if let Some(token) = drawn {
+            let cells: String = with
+                .chars()
+                .skip(usize::from(token.left))
+                .take(usize::from(token.width))
+                .collect();
+            assert_eq!(cells, if whole { "2 to send ▾" } else { "2 ▾" });
+            let rung = &mut narrowest[usize::from(!whole)];
+            assert!(width < *rung, "at {width} the count grew back:\n{with}");
+            *rung = width;
+        }
+    }
+    assert!(
+        narrowest[1] < narrowest[0] && narrowest[1] <= 40,
+        "the count does not shorten, or is gone by forty columns: {narrowest:?}"
+    );
+}
+
+#[test]
+fn tray_counts() {
+    let scratch = fixture("notes-list-counts");
+    let worktree = scratch.worktree();
+    for (entries, said) in [
+        (four(), "2 to send ▾"),
+        (four().split_off(2), "2 notes ▾"),
+        (four().split_off(3), "1 note ▾"),
+    ] {
+        let mut pane = Pane::new(&worktree, 80, 12).filled(entries);
+        assert!(pane.paint()[0].contains(said), "{:?}", pane.paint()[0]);
+    }
+    let mut none = Pane::new(&worktree, 80, 12);
+    assert!(!none.paint()[0].contains("note"));
+    none.open();
+    assert!(!none.app.notes_list_open(), "a list with no notes opened");
+}
+
+#[test]
+fn opens_from_header() {
+    let scratch = fixture("notes-list-token");
+    let worktree = scratch.worktree();
+    let mut pane = Pane::new(&worktree, 80, 24).filled(four());
+    pane.paint();
+    let token = pane.laid.tray.expect("the count is drawn");
+    let press = mouse(MouseEventKind::Down(MouseButton::Left), token.left, 0);
+    assert_eq!(action_for(&press, pane.laid), Some(Action::ToggleNotesList));
+    assert_eq!(pane.laid.hover_at(token.left, 0), Some(Hovered::Tray));
+}
+
+#[test]
+fn keys_ask() {
+    pane!(pane, "notes-list-keys");
+    assert_eq!(pane.key(KeyCode::Char(' ')), asked(Wish::Send));
+    assert_eq!(pane.key(KeyCode::Char('x')), Routed::Taken);
+    assert_eq!(pane.key(KeyCode::Char('s')), Routed::Taken);
+    pane.key(KeyCode::Down);
+    pane.key(KeyCode::Down);
+    assert_eq!(pane.key(KeyCode::Char(' ')), asked(Wish::Open("a5".into())));
+    assert_eq!(
+        pane.key(KeyCode::Char('x')),
+        asked(Wish::Remove("a5".into()))
+    );
+    assert_eq!(
+        pane.key(KeyCode::Char('s')),
+        asked(Wish::SendOne("a5".into()))
+    );
+    pane.key(KeyCode::Down);
+    pane.key(KeyCode::Down);
+    assert_eq!(
+        pane.key(KeyCode::Char('s')),
+        Routed::Taken,
+        "a note was sent again to the agent that has it"
+    );
+    for _ in 0..9 {
+        pane.key(KeyCode::Down);
+    }
+    assert!(pane.caret().contains("Show notes in the code"));
+    assert_eq!(pane.key(KeyCode::Char(' ')), asked(Wish::Shown));
+    assert_eq!(pane.key(KeyCode::Left), asked(Wish::Shown));
+    assert_eq!(pane.key(KeyCode::Esc), asked(Wish::Close));
+}
+
+/// A key the list does not take still reaches the pane under it.
+#[test]
+fn others_pass() {
+    pane!(pane, "notes-list-pass");
+    assert_eq!(pane.key(KeyCode::Char('r')), Routed::Through);
+    let quit = Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert_eq!(pane.send(&quit), Routed::Through);
+    pane.key(KeyCode::Down);
+    pane.key(KeyCode::Char(' '));
+    assert_eq!(
+        pane.send(&quit),
+        Routed::Through,
+        "the question held Ctrl+C"
+    );
+    let half = Event::Key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+    assert_eq!(
+        pane.send(&half),
+        Routed::Taken,
+        "Ctrl+D scrolled the diff under the question"
+    );
+}
+
+#[test]
+fn question_keeps() {
+    pane!(pane, "notes-list-keeps");
+    pane.key(KeyCode::Down);
+    assert_eq!(pane.key(KeyCode::Enter), Routed::Taken, "it did not ask");
+    assert_eq!(
+        pane.key(KeyCode::Enter),
+        Routed::Taken,
+        "a second Enter cleared the notes"
+    );
+    pane.key(KeyCode::Enter);
+    assert_eq!(pane.key(KeyCode::Char('x')), Routed::Taken);
+    assert_eq!(pane.key(KeyCode::Esc), Routed::Taken);
+    assert!(
+        pane.app.notes_list_open(),
+        "Esc on the question closed the list"
+    );
+    pane.key(KeyCode::Enter);
+    pane.key(KeyCode::Right);
+    assert_eq!(pane.key(KeyCode::Esc), Routed::Taken, "Esc cleared");
+    pane.key(KeyCode::Enter);
+    pane.key(KeyCode::Right);
+    assert_eq!(pane.key(KeyCode::Enter), asked(Wish::Clear));
+}
+
+#[test]
+fn question_clicks() {
+    pane!(pane, "notes-list-answers");
+    pane.key(KeyCode::Down);
+    pane.key(KeyCode::Enter);
+    let (x, y) = pane.find("Clear them");
+    assert_eq!(pane.click(0, 20), Routed::Taken, "a press outside answered");
+    assert!(pane.paint().join("\n").contains("Clear 4 notes?"));
+    assert_eq!(pane.click(x, y), asked(Wish::Clear));
+}
+
+#[test]
+fn clicks_ask() {
+    pane!(pane, "notes-list-clicks");
+    let (x, y) = pane.find("about d20");
+    assert_eq!(pane.click(x, y), asked(Wish::Open("d20".into())));
+    let word = pane.find("to send  │").0;
+    pane.send(&mouse(MouseEventKind::Moved, word, y));
+    assert!(
+        pane.paint()[usize::from(y)].contains("   send  │"),
+        "the word does not say what a click on it does"
+    );
+    assert_eq!(pane.click(word, y), asked(Wish::SendOne("d20".into())));
+    let (x, y) = pane.find("sent  │");
+    assert_eq!(
+        pane.click(x, y),
+        asked(Wish::Open("c9".into())),
+        "a sent note's word took a click of its own"
+    );
+    assert_eq!(pane.click(0, 20), asked(Wish::Close));
+}
+
+#[test]
+fn wheel_moves() {
+    pane!(pane, "notes-list-wheel");
+    let (x, y) = pane.find("Send 2 notes");
+    let down = mouse(MouseEventKind::ScrollDown, x, y);
+    assert_eq!(pane.send(&down), Routed::Taken);
+    assert!(pane.caret().contains("Clear 4 notes"));
+    let outside = mouse(MouseEventKind::ScrollDown, 0, 20);
+    assert_eq!(pane.send(&outside), Routed::Through);
+}
+
+#[test]
+fn agent_picked() {
+    pane!(pane, "notes-list-pick");
+    pane.key(KeyCode::Tab);
+    pane.key(KeyCode::Down);
+    pane.key(KeyCode::Down);
+    assert_eq!(pane.key(KeyCode::Char(' ')), asked(Wish::Chose));
+    assert_eq!(*pane.app.outbox().to(), To::Named("2".into()));
+    let drawn = pane.paint().join("\n");
+    for said in [
+        "Send 4 notes, 2 from another agent",
+        "to agent-2 ▾",
+        "with agent-1",
+    ] {
+        assert!(drawn.contains(said), "{said:?} is not drawn:\n{drawn}");
+    }
+    let chrome = pane.chrome();
+    let body = body_layout(pane.at, &chrome, FILES, FILES);
+    let view = pane
+        .app
+        .view(&mut pane.frame, &mut pane.highlighter, &pane.history, body)
+        .expect("view");
+    let cell = notes_list_cell(pane.at, &chrome, &view)
+        .expect("the agent's word has no cells to arrive over");
+    let at = pane.find("to agent-2");
+    assert_eq!((cell.x, cell.y), at);
+    assert_eq!(cell.width, 10);
+}
+
+#[test]
+fn move_all() {
+    pane!(pane, "notes-list-move", 80 x 24, four().split_off(2));
+    pane.app.outbox_mut().choose(To::Named("2".into()));
+    assert!(pane.paint().join("\n").contains("Move 2 notes"));
+}
+
+#[test]
+fn elsewhere_clicked() {
+    pane!(pane, "notes-list-elsewhere");
+    let (x, y) = pane.find("auto: agent-1");
+    assert_eq!(pane.click(x, y), Routed::Taken);
+    let (x, y) = pane.find("Elsewhere");
+    assert_eq!(pane.click(x, y), Routed::Taken);
+    assert_eq!(*pane.app.outbox().to(), To::Auto, "the heading was picked");
+    let (x, y) = pane.find("agent-3");
+    assert_eq!(pane.click(x, y), asked(Wish::Chose));
+    assert_eq!(*pane.app.outbox().to(), To::Named("3".into()));
+}
+
+#[test]
+fn double_click_keeps() {
+    pane!(pane, "notes-list-double");
+    let (x, y) = pane.find("auto: agent-1");
+    pane.click(x, y);
+    pane.click(x, y);
+    assert!(
+        pane.paint().join("\n").contains("Elsewhere"),
+        "a double click opened the agents and closed them again"
+    );
+    pane.now += Duration::from_secs(1);
+    pane.click(x, y);
+    assert!(!pane.paint().join("\n").contains("Elsewhere"));
+}
+
+#[test]
+fn window_scrolls() {
+    let many = (1..=23)
+        .map(|line| entry(&format!("n{line}"), "auth.rs", line, Post::Held))
+        .collect();
+    pane!(pane, "notes-list-scroll", 80 x 24, many);
+    assert!(pane.paint().join("\n").contains(" 1-8 of 23 ┘"));
+    for _ in 0..24 {
+        pane.key(KeyCode::Down);
+    }
+    assert!(pane.caret().contains("about n23"));
+    assert!(pane.paint().join("\n").contains(" 16-23 of 23 ┘"));
+    pane.key(KeyCode::Down);
+    let drawn = pane.paint().join("\n");
+    assert!(
+        drawn.contains(" 16-23 of 23 ┘") && drawn.contains("▸ Show notes"),
+        "the setting's row moved the notes:\n{drawn}"
+    );
+}
+
+/// The caret stays with its note when the order changes, and on its line when
+/// that note was sent from it.
+#[test]
+fn caret_follows() {
+    pane!(pane, "notes-list-follows");
+    for _ in 0..3 {
+        pane.key(KeyCode::Down);
+    }
+    assert!(pane.caret().contains("about d20"));
+    let mut more = four();
+    more.push(entry("a1", "auth.rs", 1, Post::Held));
+    pane.app.outbox_mut().fill(more.clone(), agents());
+    assert!(pane.caret().contains("about d20"));
+
+    pane.key(KeyCode::Up);
+    assert!(pane.caret().contains("about a5"));
+    // The shell sends before it draws again, so no frame falls between.
+    let cells = pane.laid.notes;
+    let press = Event::Key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+    assert_eq!(
+        pane.app.notes_list_event(&press, cells.as_ref(), pane.now),
+        asked(Wish::SendOne("a5".into()))
+    );
+    let mut sent = more.remove(0);
+    sent.post = with("1");
+    more.push(sent);
+    pane.app.outbox_mut().fill(more.clone(), agents());
+    assert!(
+        pane.caret().contains("about d20"),
+        "the next note to send is not under the caret"
+    );
+
+    more.retain(|it| it.note.id == "c9");
+    pane.app.outbox_mut().fill(more, agents());
+    assert!(pane.caret().contains("about c9"));
+    pane.app.outbox_mut().fill(Vec::new(), agents());
+    pane.paint();
+    assert!(
+        !pane.app.notes_list_open(),
+        "the list outlived its last note"
+    );
+}
+
+#[test]
+fn note_reached() {
+    pane!(pane, "notes-list-jump");
+    let note = four()[1].note.clone();
+    pane.app.close_notes_list();
+    assert!(pane.app.show_note(&note, &mut pane.frame).expect("jump"));
+    let drawn = pane.paint().join("\n");
+    assert!(
+        drawn.contains("new 20") && drawn.contains("about d20"),
+        "the note's line is not on screen:\n{drawn}"
+    );
+    let mut gone = note;
+    gone.path = "src/none.rs".into();
+    assert!(!pane.app.show_note(&gone, &mut pane.frame).expect("jump"));
+}
+
+#[test]
+fn one_overlay() {
+    pane!(pane, "notes-list-overlay");
+    pane.app.outbox_mut().choose(To::Named("2".into()));
+    pane.app
+        .apply(Action::ToggleMenu, &mut pane.frame, 0)
+        .expect("menu");
+    assert!(!pane.app.notes_list_open());
+    assert_eq!(
+        *pane.app.outbox().to(),
+        To::Auto,
+        "a closed list kept the agent chosen in it"
+    );
+}
+
+/// A pane too small to draw the list gives it no key but `Esc`.
+#[test]
+fn undrawn_is_inert() {
+    pane!(pane, "notes-list-short", 80 x 7, four());
+    assert!(pane.laid.notes.is_none());
+    assert_eq!(pane.key(KeyCode::Down), Routed::Through);
+    assert_eq!(pane.key(KeyCode::Char(' ')), Routed::Through);
+    assert_eq!(pane.key(KeyCode::Esc), asked(Wish::Close));
+}
+
+/// Every size draws inside the pane, with the caret on screen, whatever is open.
+#[test]
+fn sizes_hold() {
+    let scratch = fixture("notes-list-sizes");
+    let worktree = scratch.worktree();
+    for (width, height) in [(28, 30), (30, 13), (34, 12), (40, 11), (60, 10), (140, 60)] {
+        for open in [None, Some(KeyCode::Tab), Some(KeyCode::Down)] {
+            let mut pane = Pane::new(&worktree, width, height).filled(four());
+            pane.open();
+            if let Some(code) = open {
+                pane.key(code);
+                if code == KeyCode::Down {
+                    pane.key(KeyCode::Enter);
+                }
+            }
+            let drawn = pane.paint().join("\n");
+            let Some(cells) = pane.laid.notes else {
+                assert!(width < 30 || height < 13, "{width}x{height} drew no list");
+                continue;
+            };
+            for over in [Some(cells.list), cells.agents].into_iter().flatten() {
+                assert!(
+                    over.left + over.width <= width && over.top + over.height < height,
+                    "{width}x{height} drew past the pane:\n{drawn}"
+                );
+            }
+            assert!(drawn.contains("▸ "), "{width}x{height}:\n{drawn}");
+        }
+    }
+}
+
+/// A chosen agent that ends is named as ended, and no other takes its place.
+#[test]
+fn ended_choice() {
+    pane!(pane, "notes-list-ended");
+    pane.app.outbox_mut().choose(To::Named("2".into()));
+    let mut left = agents();
+    left.remove(1);
+    pane.app.outbox_mut().set_agents(left);
+    let drawn = pane.paint().join("\n");
+    assert!(drawn.contains("agent-2 ended ▾"), "{drawn}");
+    pane.key(KeyCode::Tab);
+    let drawn = pane.paint().join("\n");
+    assert!(
+        !drawn.contains('✓'),
+        "an ended choice ticked another:\n{drawn}"
+    );
+    assert_eq!(pane.key(KeyCode::Char(' ')), asked(Wish::Chose));
+    assert_eq!(
+        *pane.app.outbox().to(),
+        To::Auto,
+        "Auto could not be picked"
+    );
+}
+
+/// Until the agents are read the row does not say there are none.
+#[test]
+fn unread_agents() {
+    let scratch = fixture("notes-list-unread");
+    let worktree = scratch.worktree();
+    let mut pane = Pane::new(&worktree, 80, 24);
+    pane.app.outbox_mut().set_entries(four());
+    pane.open();
+    assert!(pane.paint().join("\n").contains("  auto ▾"));
+    pane.app.outbox_mut().set_agents(Vec::new());
+    assert!(pane.paint().join("\n").contains("no agent here ▾"));
+}
+
+/// Agents that change places under the caret do not change who it is on.
+#[test]
+fn agents_reorder() {
+    pane!(pane, "notes-list-reorder");
+    let mut turned = agents();
+    turned.swap(0, 1);
+    pane.key(KeyCode::Tab);
+    pane.key(KeyCode::Down);
+    pane.app.outbox_mut().set_agents(turned.clone());
+    pane.key(KeyCode::Char(' '));
+    assert_eq!(*pane.app.outbox().to(), To::Named("1".into()));
+
+    // A press on a row drawn before they changed places.
+    pane.app.outbox_mut().choose(To::Auto);
+    pane.key(KeyCode::Tab);
+    let (x, y) = pane.find("agent-3");
+    pane.app.outbox_mut().set_agents(agents());
+    assert_eq!(pane.click(x, y - 3), asked(Wish::Chose));
+    assert_eq!(*pane.app.outbox().to(), To::Named("1".into()));
+}
+
+/// The caret of an agent that ends goes to Auto, and nothing is chosen for it.
+#[test]
+fn agent_ends_picked() {
+    pane!(pane, "notes-list-ends");
+    pane.key(KeyCode::Tab);
+    pane.key(KeyCode::Down);
+    pane.key(KeyCode::Down);
+    let (x, y) = pane.find("agent-2");
+    let mut left = agents();
+    left.remove(1);
+    pane.app.outbox_mut().set_agents(left.clone());
+    assert_eq!(pane.click(x, y), Routed::Taken);
+    assert_eq!(*pane.app.outbox().to(), To::Auto);
+
+    pane.app.outbox_mut().set_agents(agents());
+    pane.key(KeyCode::Tab);
+    pane.key(KeyCode::Down);
+    pane.key(KeyCode::Down);
+    pane.app.outbox_mut().set_agents(left);
+    assert!(pane.paint().join("\n").contains("▸ Auto"));
+    assert_eq!(pane.key(KeyCode::Char(' ')), Routed::Taken);
+    assert_eq!(*pane.app.outbox().to(), To::Auto);
+}
+
+/// Notes read again since the frame: a press takes the one drawn, and a key the
+/// one the caret was on.
+#[test]
+fn notes_reorder() {
+    pane!(pane, "notes-list-stale");
+    let (x, y) = pane.find("about d20");
+    let word = pane.find("to send  │").0;
+    let mut more = four();
+    more.push(entry("a1", "auth.rs", 1, Post::Held));
+    pane.app.outbox_mut().fill(more.clone(), agents());
+    assert_eq!(pane.click(word, y), asked(Wish::SendOne("d20".into())));
+
+    more.retain(|it| it.note.id != "a1");
+    pane.app.outbox_mut().fill(more.clone(), agents());
+    pane.paint();
+    more.retain(|it| it.note.id != "d20");
+    pane.app.outbox_mut().fill(more, agents());
+    assert_eq!(pane.click(x, y), Routed::Taken, "a press took another note");
+
+    pane.app.outbox_mut().fill(four(), agents());
+    pane.paint();
+    let (x, y) = pane.find("about a5");
+    pane.click(x, y);
+    let mut more = four();
+    more.push(entry("a1", "auth.rs", 1, Post::Held));
+    pane.app.outbox_mut().fill(more, agents());
+    assert_eq!(
+        pane.key(KeyCode::Char('x')),
+        asked(Wish::Remove("a5".into()))
+    );
+}
+
+/// The caret on the setting stays there when a note arrives.
+#[test]
+fn setting_keeps_caret() {
+    pane!(pane, "notes-list-setting");
+    for _ in 0..9 {
+        pane.key(KeyCode::Down);
+    }
+    assert!(pane.caret().contains("Show notes"));
+    let mut more = four();
+    more.push(entry("a1", "auth.rs", 1, Post::Held));
+    pane.app.outbox_mut().fill(more, agents());
+    assert!(pane.caret().contains("Show notes"));
+}
+
+/// `N` with no notes leaves another overlay open.
+#[test]
+fn empty_list_closes_nothing() {
+    let scratch = fixture("notes-list-empty");
+    let worktree = scratch.worktree();
+    let mut pane = Pane::new(&worktree, 80, 24);
+    for action in [Action::ToggleMenu, Action::ToggleNotesList] {
+        pane.app.apply(action, &mut pane.frame, 0).expect("apply");
+    }
+    assert!(pane.chrome().menu.is_some(), "the menu closed for nothing");
+}
+
+/// A press in a list laid out again since it was drawn takes the drawn row.
+#[test]
+fn press_after_scroll() {
+    let many = (1..=23)
+        .map(|line| entry(&format!("n{line}"), "auth.rs", line, Post::Held))
+        .collect();
+    pane!(pane, "notes-list-press", 80 x 24, many);
+    let (x, y) = pane.find("about n5 ");
+    let mut cells = pane.laid.notes.expect("the list is drawn");
+    cells.layout.top += 2;
+    let press = mouse(MouseEventKind::Down(MouseButton::Left), x, y);
+    assert_eq!(
+        pane.app.notes_list_event(&press, Some(&cells), pane.now),
+        asked(Wish::Open("n5".into()))
+    );
+}
+
+/// A note kept under a file's old name is drawn, so the list goes to it.
+#[test]
+fn renamed_note_reached() {
+    let scratch = fixture("notes-list-renamed");
+    scratch.commit_all("changed");
+    let text = std::fs::read_to_string(scratch.root().join("src/auth.rs")).expect("read");
+    scratch.write("src/login.rs", text.replace("new 20\n", "newer 20\n"));
+    std::fs::remove_file(scratch.root().join("src/auth.rs")).expect("remove");
+    scratch.git(&["add", "-N", "src/login.rs"]);
+    let worktree = scratch.worktree();
+    let held = vec![entry("a21", "auth.rs", 21, Post::Held)];
+    let mut pane = Pane::new(&worktree, 80, 24).filled(held.clone());
+    let files = pane.frame.files();
+    assert!(
+        files.len() == 1 && files[0].paths().count() == 2,
+        "the fixture is not a rename: {files:?}"
+    );
+    let reached = pane.app.show_note(&held[0].note, &mut pane.frame);
+    assert!(
+        reached.expect("jump"),
+        "a renamed file's note is not reached"
+    );
+}

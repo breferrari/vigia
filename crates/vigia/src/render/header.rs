@@ -38,6 +38,9 @@ const FOLLOWING: &str = "follow ▶";
 /// it stays dim.
 const FOLLOW_MARK: char = '▶';
 
+/// Columns between the notes' count and what follows it.
+const TRAY_GAP: usize = 3;
+
 /// What joins two facts drawn on one line.
 pub(super) const FACT_SEPARATOR: &str = " · ";
 
@@ -315,13 +318,18 @@ fn facts_of(files: usize, binary: usize, hidden: usize, staged: Option<usize>) -
 /// directory names. `U+2800` and `U+115F` escape deliberately: they draw a real
 /// glyph that happens to be blank, and whether a font inks something is not a
 /// question this process can ask.
-pub(super) fn header_left(chrome: &Chrome, view: &View) -> Vec<(String, Option<usize>)> {
+pub(super) fn header_left(
+    area: Rect,
+    chrome: &Chrome,
+    view: &View,
+    margins: (u16, u16),
+) -> Vec<(String, Option<usize>)> {
+    let tray = tray_of(area, chrome, view, margins).is_some();
     let (worktree, branch, position) = (
         chrome.worktree.as_str(),
         chrome.branch.as_deref(),
         chrome.position.as_str(),
     );
-    let open = chrome.positions.is_some();
     let (files, staged) = (view.files, chrome.staged);
     let binary = view.churn.map_or(0, |run| run.binary);
     let hidden = hidden_of(view, chrome);
@@ -371,7 +379,7 @@ pub(super) fn header_left(chrome: &Chrome, view: &View) -> Vec<(String, Option<u
     // The chevron travels with the word, because the thing a click opens is the
     // token and not the two columns after it, and a rung that kept one without the
     // other would offer half a target.
-    let token = format!("{position} {}", if open { OPENED } else { OPENS });
+    let token = token_of(chrome);
     // `current` names the pane a reader already has, so the token drops first; say
     // anything else and it outlives every fact on this side, the branch included:
     // a pane that stops naming where it stands reads exactly like the live one.
@@ -380,6 +388,13 @@ pub(super) fn header_left(chrome: &Chrome, view: &View) -> Vec<(String, Option<u
         // One rung with it, then today's whole ladder without it. Pushed with no
         // fact to qualify too: a tree with nothing in it is still standing somewhere.
         rungs.push(rung(&kept, named, standing));
+        // Beside the notes' count the facts give way before the token does, so
+        // the count never costs a reader the place they stand.
+        if tray {
+            for end in (0..kept.len()).rev() {
+                rungs.push(rung(&kept[..end], named, standing));
+            }
+        }
         for end in (1..=kept.len()).rev() {
             rungs.push(rung(&kept[..end], named, None));
         }
@@ -493,9 +508,74 @@ fn left_room(area: Rect, chrome: &Chrome, view: &View, margins: (u16, u16)) -> (
     let text = text_within(header, margins);
     let edge = counts_edge(area.width, margins.1);
     let room = usize::from(text.width);
-    let right = Right::of(view, chrome, room, edge).width(chrome, edge);
+    let right = Right::of(view, chrome, room, edge).width(chrome, edge)
+        + tray_of(area, chrome, view, margins).map_or(0, |tray| width_of(&tray) + TRAY_GAP);
     let taken = flush_right(text, right).map_or(0, |_| right + 1);
     (text, room.saturating_sub(taken))
+}
+
+/// The notes' count as the header draws it: whole, then short, then not at all.
+/// It takes only what the name, the branch, the position and the right side
+/// leave.
+fn tray_of(area: Rect, chrome: &Chrome, view: &View, margins: (u16, u16)) -> Option<String> {
+    let words = chrome.tray.words()?;
+    let text = text_within(Rect { height: 1, ..area }, margins);
+    let room = usize::from(text.width);
+    let edge = counts_edge(area.width, margins.1);
+    let right = Right::of(view, chrome, room, edge).width(chrome, edge);
+    let name = worktree_name(&chrome.worktree);
+    let name = name_text(chrome, &name, false).unwrap_or(name);
+    let branch = chrome.branch.as_deref().map_or("", str::trim);
+    let token = token_of(chrome);
+    let joined = |facts: &[&str]| {
+        let widths = facts.iter().map(|fact| width_of(fact));
+        let drawn: Vec<usize> = widths.filter(|width| *width > 0).collect();
+        drawn.iter().sum::<usize>() + width_of(FACT_SEPARATOR) * drawn.len().saturating_sub(1)
+    };
+    let mark = if chrome.notes_list.is_some() {
+        OPENED
+    } else {
+        OPENS
+    };
+    let [whole, short] = words.map(|word| format!("{word} {mark}"));
+    let fits = |left: usize, word: &str| left + 1 + width_of(word) + TRAY_GAP + right <= room;
+    let placed = joined(&[&name, branch, &token]);
+    if let Some(word) = [&whole, &short].into_iter().find(|word| fits(placed, word)) {
+        return Some(word.clone());
+    }
+    // `current` goes before the facts do, so on a pane that draws no position
+    // anyway the count costs it nothing.
+    let facts = facts_of(
+        view.files,
+        view.churn.map_or(0, |run| run.binary),
+        hidden_of(view, chrome),
+        chrome.staged,
+    );
+    let all = joined(&[&name, branch, &token, &facts.join(FACT_SEPARATOR)]);
+    let unplaced = chrome.position == vigia_core::Standing::CURRENT && all + 1 + right > room;
+    (unplaced && fits(joined(&[&name, branch]), &short)).then_some(short)
+}
+
+/// Where the notes' count lands, for the pointer and for the list's notch.
+pub(super) fn tray_token(
+    area: Rect,
+    chrome: &Chrome,
+    view: &View,
+    margins: (u16, u16),
+) -> Option<Token> {
+    if area.width == 0 || area.height == 0 {
+        return None;
+    }
+    let width = u16::try_from(width_of(&tray_of(area, chrome, view, margins)?)).ok()?;
+    let text = text_within(Rect { height: 1, ..area }, margins);
+    let edge = counts_edge(area.width, margins.1);
+    let right = Right::of(view, chrome, usize::from(text.width), edge).width(chrome, edge);
+    let after = u16::try_from(right + TRAY_GAP).ok()? + width;
+    Some(Token {
+        left: (text.x + text.width).checked_sub(after)?,
+        row: text.y,
+        width,
+    })
 }
 
 /// Where the header's position token lands, or `None` on a rung that dropped it. **The
@@ -507,7 +587,13 @@ pub(super) fn position_token(
     view: &View,
     margins: (u16, u16),
 ) -> Option<Token> {
-    token_in(area, chrome, view, margins, &header_left(chrome, view))
+    token_in(
+        area,
+        chrome,
+        view,
+        margins,
+        &header_left(area, chrome, view, margins),
+    )
 }
 
 /// The same, for a caller holding the ladder already. The painter is one: letting it
@@ -596,8 +682,19 @@ impl Painter<'_> {
         // of forty columns telling the reader which program they started, and what they
         // cannot tell by looking is which *tree*.
         let edge = counts_edge(area.width, self.trailing);
-        let owned = Right::of(view, chrome, self.text_area(area).width as usize, edge)
+        let mut owned = Right::of(view, chrome, self.text_area(area).width as usize, edge)
             .parts(chrome, self.theme, edge);
+        if let Some(tray) = tray_of(area, chrome, view, (self.inset, self.trailing)) {
+            let ink = if chrome.notes_list.is_none() && self.hovered == Some(Hovered::Tray) {
+                self.theme.path_hover
+            } else if chrome.tray.held > 0 {
+                self.theme.note_ink("to send")
+            } else {
+                self.theme.chrome
+            };
+            owned.insert(0, (tray, ink));
+            owned.insert(1, (" ".repeat(TRAY_GAP), self.theme.chrome_dim));
+        }
         let right: Vec<(&str, Style)> = owned
             .iter()
             .map(|(text, ink)| (text.as_str(), *ink))
@@ -605,7 +702,7 @@ impl Painter<'_> {
         // One style across both facts on the left, and that is a ruling. Drawing the
         // count in the mode word's dim grey gives one clause two weights, telling the
         // reader in colour that these are separate claims.
-        let rungs = header_left(chrome, view);
+        let rungs = header_left(area, chrome, view, (self.inset, self.trailing));
         let texts: Vec<&str> = rungs.iter().map(|(text, _)| text.as_str()).collect();
         self.status_line(area, &texts, self.theme.chrome, &right);
         if let Some(beat) = &chrome.pulse

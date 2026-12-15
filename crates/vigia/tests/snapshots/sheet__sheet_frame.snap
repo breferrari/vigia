@@ -24,7 +24,7 @@ expression: "sheet(Glyphs::default())"
   12 - fn befo│ a            staged changes      just point     it marks itself     │              │
   13 - fn befo│ b  B  O      branch point        Shift+drag     select text         │              │
   14 - fn befo│ w            wrap long lines                                        │              │
-  15 - fn befo│ c            the note rows                                          │              │
+  15 - fn befo│ c  N  S      note rows, list                                        │              │
   16 - fn befo│ Enter  Esc   send the note                                          │              │
   17 - fn befo│ m  W  -      menus                                                  │              │
   18 - fn befo│ ?  Esc       this sheet                                             │              │

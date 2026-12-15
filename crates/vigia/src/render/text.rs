@@ -165,6 +165,16 @@ pub(crate) fn content_width(gutter: usize, width: usize) -> usize {
     width.saturating_sub(line_origin(gutter))
 }
 
+/// `text` in at most `room` columns, saying so when it was cut.
+pub(crate) fn clipped(text: &str, room: usize) -> String {
+    if width_of(text) <= room {
+        return text.to_owned();
+    }
+    let room = room.saturating_sub(1);
+    let at = split_at(text, room).unwrap_or(0);
+    format!("{}{CONTINUES}", &text[..at])
+}
+
 /// Keep the tail of `text`, marking the loss, when it will not fit.
 pub(super) fn elide_head(text: &str, room: usize) -> String {
     if width_of(text) <= room {

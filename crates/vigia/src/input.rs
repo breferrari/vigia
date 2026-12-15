@@ -161,12 +161,87 @@ pub struct Regions {
     /// The header's name, which a click opens the worktree menu from, when the
     /// repository has another worktree.
     pub name: Option<Token>,
+    /// The notes list, when it is drawn. Never beside the others.
+    pub notes: Option<NotesCells>,
+    /// The header's count of notes, which a click opens the list from.
+    pub tray: Option<Token>,
+}
+
+/// Where the notes list and what is open over it are.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NotesCells {
+    /// The list's own box.
+    pub list: Sheet,
+    /// What each of its lines draws.
+    pub layout: crate::notes_list::Layout,
+    /// The agent's word on the Send row.
+    pub who: Token,
+    /// The `to send` words: their first row, how many rows, then their columns.
+    pub waiting: (u16, u16),
+    /// The columns of those words, start inclusive and end exclusive.
+    pub words: (u16, u16),
+    /// The agent list, while it is open, and the first of its lines drawn.
+    pub agents: Option<Sheet>,
+    /// The first line of it drawn.
+    pub agents_top: usize,
+    /// The question's two answers while it is asked: keep, then clear.
+    pub answers: Option<[Token; 2]>,
+}
+
+impl NotesCells {
+    /// The line drawn on screen row `row`.
+    #[must_use]
+    pub fn line_at(&self, row: u16) -> Option<crate::notes_list::Line> {
+        self.layout.line(usize::from(self.list.row_at(row)?))
+    }
+
+    /// Whether this cell is a word with a click of its own: the agent, or a
+    /// waiting note's `to send`.
+    #[must_use]
+    pub fn on_word(&self, column: u16, row: u16) -> bool {
+        let (first, rows) = self.waiting;
+        let (from, to) = self.words;
+        self.who.covers(column, row)
+            || (row >= first && row - first < rows && column >= from && column < to)
+    }
+
+    /// The answer this cell is, `true` for the one that clears.
+    #[must_use]
+    pub fn answer_at(&self, column: u16, row: u16) -> Option<bool> {
+        let [keep, clear] = self.answers?;
+        if clear.covers(column, row) {
+            return Some(true);
+        }
+        keep.covers(column, row).then_some(false)
+    }
+
+    /// Whether any box of it is drawn over this cell.
+    fn covers(&self, column: u16, row: u16) -> bool {
+        self.list.covers(column, row) || self.agents.is_some_and(|over| over.covers(column, row))
+    }
+
+    fn hover_at(&self, column: u16, row: u16) -> Option<Hovered> {
+        if self.answers.is_some() {
+            return self.answer_at(column, row).map(Hovered::NotesAnswer);
+        }
+        if let Some(over) = self.agents {
+            return over
+                .covers(column, row)
+                .then(|| over.row_at(row))
+                .flatten()
+                .map(|_| Hovered::NotesAgent(row));
+        }
+        if self.on_word(column, row) {
+            return Some(Hovered::NotesWord(row));
+        }
+        self.line_at(row).map(|_| Hovered::NotesRow(row))
+    }
 }
 
 /// Where the header's position token is, so a pointer can be told it is over one. A
 /// span on one row, the header being one row and a fact inside it moving along the
 /// ladder as the pane narrows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Token {
     /// Left column, inclusive.
     pub left: u16,
@@ -286,6 +361,7 @@ impl Regions {
             .chain(self.positions)
             .chain(self.worktrees)
             .any(|over| over.covers(column, row))
+            || self.notes.is_some_and(|notes| notes.covers(column, row))
     }
 
     /// The step a pointer at `column`, `row` is over, whatever it is doing there.
@@ -314,6 +390,7 @@ impl Regions {
             && self.menu.is_none()
             && self.positions.is_none()
             && self.worktrees.is_none()
+            && self.notes.is_none()
             && self.diff.covers(column, row)
             && !self.diff.on_bar(column, row)
     }
@@ -353,6 +430,11 @@ impl Regions {
     /// §11.2 B10 adopts.
     pub fn hover_at(self, column: u16, row: u16) -> Option<Hovered> {
         // Whichever overlay is up first, because one is drawn over everything.
+        if let Some(notes) = &self.notes
+            && notes.covers(column, row)
+        {
+            return notes.hover_at(column, row);
+        }
         if let Some(list) = self.positions
             && list.covers(column, row)
         {
@@ -386,6 +468,11 @@ impl Regions {
             && name.covers(column, row)
         {
             return Some(Hovered::Name);
+        }
+        if let Some(tray) = self.tray
+            && tray.covers(column, row)
+        {
+            return Some(Hovered::Tray);
         }
         if let Some(menu) = self.worktrees
             && menu.covers(column, row)
@@ -547,6 +634,17 @@ pub enum Hovered {
     Position,
     /// The header's name, which opens the worktree menu, for the same reason.
     Name,
+    /// The header's count of notes, which opens their list, for the same reason.
+    Tray,
+    /// A line of the notes list, by the screen row, for [`Hovered::MenuRow`]'s
+    /// reason.
+    NotesRow(u16),
+    /// The word on a line of the notes list that has a click of its own.
+    NotesWord(u16),
+    /// A line of the list of agents, by the screen row.
+    NotesAgent(u16),
+    /// An answer to the question before clearing, `true` for the one that clears.
+    NotesAnswer(bool),
     /// The diff's gutter, by the screen row; drawn only where that row is a line.
     Gutter(u16),
     /// A note's left side, by the screen row; drawn only on a row of a note's own.
@@ -660,6 +758,8 @@ pub fn scroll_mark(action: Action, regions: Regions) -> Option<(Grabbed, isize)>
         | Action::WorktreesPick
         | Action::WorktreesAt(_)
         | Action::WorktreesPrevious
+        | Action::ToggleNotesList
+        | Action::SendNotes
         | Action::Escape
         | Action::Redraw
         | Action::Refresh
@@ -894,6 +994,11 @@ pub enum Action {
     WorktreesAt(usize),
     /// Open the worktree the pane was in before. `-`.
     WorktreesPrevious,
+    /// Open the notes list, or close it. `N`, and the header's count under a
+    /// click.
+    ToggleNotesList,
+    /// Send every note that waits. `S`.
+    SendNotes,
     /// Leave the frontmost thing: the gestures sheet if one is up, and the
     /// program if none is. `Esc`.
     Escape,
@@ -960,6 +1065,8 @@ impl Action {
             | Self::WorktreesPick
             | Self::WorktreesAt(_)
             | Self::WorktreesPrevious
+            | Self::ToggleNotesList
+            | Self::SendNotes
             | Self::Escape
             | Self::Redraw
             | Self::Refresh
@@ -1041,6 +1148,8 @@ impl Action {
             | Self::WorktreesPick
             | Self::WorktreesAt(_)
             | Self::WorktreesPrevious
+            | Self::ToggleNotesList
+            | Self::SendNotes
             | Self::ScrollList(_) => false,
             // Dragging the list's bar moves the map and not the diff, so it
             // is `ScrollList` by another input device. Dragging the diff's
@@ -1102,7 +1211,9 @@ impl Action {
             | Self::WorktreesMove(_)
             | Self::WorktreesPick
             | Self::WorktreesAt(_)
-            | Self::WorktreesPrevious => false,
+            | Self::WorktreesPrevious
+            | Self::ToggleNotesList
+            | Self::SendNotes => false,
         }
     }
 
@@ -1212,6 +1323,10 @@ fn key_action(key: &KeyEvent) -> Option<Action> {
         // `W` for the worktrees, a rung up from `w` as `B` is from `b`.
         KeyCode::Char('W') => Some(Action::ToggleWorktrees),
         KeyCode::Char('-') => Some(Action::WorktreesPrevious),
+        // `N` for the notes, and `S` to send what waits. `c` hides them and `s` is
+        // single file, so the capitals are the list's as `B` and `W` are.
+        KeyCode::Char('N') => Some(Action::ToggleNotesList),
+        KeyCode::Char('S') => Some(Action::SendNotes),
         // `O` for the word it puts in the token. `Ctrl+B` is tmux's own prefix on a
         // tool built to sit in a tmux pane, and no two terminals deliver `Alt` alike.
         KeyCode::Char('O') => Some(Action::ToggleReading),
@@ -1268,6 +1383,12 @@ fn mouse_action(mouse: &MouseEvent, regions: Regions) -> Option<Action> {
     {
         return matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
             .then_some(Action::ToggleWorktrees);
+    }
+    if let Some(tray) = regions.tray
+        && tray.covers(mouse.column, mouse.row)
+    {
+        return matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+            .then_some(Action::ToggleNotesList);
     }
 
     // The bar is checked before the region it sits in. A press on the scrollbar column

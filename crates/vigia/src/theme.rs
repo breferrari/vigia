@@ -286,10 +286,11 @@ impl Theme {
     /// note's rather than as furniture; `palette.rs` gates that none exists.
     #[must_use]
     pub fn note_ink(&self, word: &str) -> Style {
-        match word {
-            "open" => self.note_open,
-            "seen" | "resolved" => self.note_seen,
-            "changed" => self.note_changed,
+        // An agent's name can stand before the state.
+        match word.rsplit(" · ").next().unwrap_or(word) {
+            "open" | "sent" | "noted" => self.note_open,
+            "seen" | "answered" | "resolved" => self.note_seen,
+            "changed" | "to send" => self.note_changed,
             "gone" => self.note_gone,
             _ => self.note_frame,
         }

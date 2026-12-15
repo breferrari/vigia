@@ -1009,11 +1009,11 @@ fn enter_writes_one_file_and_the_rows_arrive_under_the_line() {
     let settled = rig.paint(&mut frame, PANE, Pointing::default());
     let under = settled.notes_under(y);
     assert_eq!(
-        rejoined(&under, "open"),
+        rejoined(&under, "sent"),
         BODY,
         "the rows do not carry the body"
     );
-    assert!(settled.note_word(y).contains("open"));
+    assert!(settled.note_word(y).contains("sent"));
     // And the rows settle on what the renderer drew, in the ink the box showed
     // the reader's words in while they were being typed.
     rig.advance(ARRIVING_FRAME);
@@ -1191,7 +1191,7 @@ fn a_rewritten_note_is_open_again_and_keeps_its_id_and_reply() {
     let drawn = rig.paint(&mut frame, PANE, Pointing::default());
     let under = drawn.notes_under(y);
     assert!(under[0].starts_with("short, the settle one"), "{under:?}");
-    assert!(drawn.note_word(y).contains("open"), "{under:?}");
+    assert!(drawn.note_word(y).contains("sent"), "{under:?}");
     assert!(under[1].starts_with("which margin?"), "{under:?}");
 }
 
@@ -1949,7 +1949,7 @@ fn a_note_draws_under_its_line_enclosed_with_the_word_on_the_bottom_edge() {
     assert_eq!(bottom.chars().nth(at), Some('└'), "{bottom:?}");
     assert!(bottom.trim_end().ends_with('┘'), "{bottom:?}");
     assert!(
-        painted.note_word(y).contains("open"),
+        painted.note_word(y).contains("sent"),
         "the word is not on the surface that carries it: {:?}",
         painted.note_word(y)
     );
@@ -1960,14 +1960,14 @@ fn a_note_draws_under_its_line_enclosed_with_the_word_on_the_bottom_edge() {
         !first.is_empty() && BODY.starts_with(first) && BODY.as_bytes()[first.len()] == b' ',
         "the first row broke inside a word: {first:?}"
     );
-    assert_eq!(rejoined(&under, "open"), BODY);
+    assert_eq!(rejoined(&under, "sent"), BODY);
     // The word rides the bottom edge, set in from the corner, so it reads as a
     // label on the frame rather than the frame ending. Counted in characters:
     // the rule and the corners are three bytes each.
     let edge: Vec<char> = bottom.trim_end().chars().collect();
     let word_at = edge
         .windows(4)
-        .position(|four| four.iter().copied().eq("open".chars()))
+        .position(|four| four.iter().copied().eq("sent".chars()))
         .unwrap_or_else(|| panic!("the word is not on the bottom edge: {bottom:?}"));
     assert!(
         word_at > at + 1 && word_at + 4 + WORD_INSET < edge.len(),
@@ -2009,9 +2009,9 @@ fn a_note_wraps_at_the_content_width_at_forty_columns() {
             narrow.text(row)
         );
     }
-    assert_eq!(rejoined(&under, "open"), BODY);
+    assert_eq!(rejoined(&under, "sent"), BODY);
     assert!(
-        narrow.note_word(y).contains("open"),
+        narrow.note_word(y).contains("sent"),
         "the word is not on the surface that carries it: {:?}",
         narrow.note_word(y)
     );
@@ -2047,7 +2047,7 @@ fn a_moved_line_keeps_its_note_and_the_store_is_not_rewritten() {
     assert_eq!(under.len(), 1, "{under:?}");
     assert!(under[0].starts_with("short"), "{:?}", under[0]);
     assert!(
-        painted.note_word(y).contains("open"),
+        painted.note_word(y).contains("sent"),
         "{:?}",
         painted.note_word(y)
     );
@@ -3279,13 +3279,13 @@ fn a_committed_note_is_enclosed_and_the_word_rides_the_bottom_edge() {
     // The word rides the bottom edge, where the box being typed in carries its
     // two keys, rather than taking a row of the body.
     assert!(
-        painted.text(bottom).contains("open"),
+        painted.text(bottom).contains("sent"),
         "the status word is not on the bottom edge: {:?}",
         painted.text(bottom)
     );
     for row in top + 1..bottom {
         assert!(
-            !painted.text(row).contains("open"),
+            !painted.text(row).contains("sent"),
             "the word is still in the body at row {row}: {:?}",
             painted.text(row)
         );
@@ -4199,7 +4199,7 @@ fn two_notes_on_one_line_draw_both_and_the_box_reopens_the_first() {
     let under = painted.notes_under(y);
     assert_eq!(under.len(), 2, "{under:?}");
     assert!(
-        painted.note_word(y).contains("open") && under[1].starts_with("second"),
+        painted.note_word(y).contains("sent") && under[1].starts_with("second"),
         "{under:?}"
     );
     // One of the two has a body, so the line keeps its number rather than the icon.
@@ -4588,20 +4588,20 @@ fn on_the_bar_rung_a_full_row_pushes_the_word_onto_its_own() {
     );
     assert_eq!(
         under[1].trim(),
-        "open",
+        "sent",
         "the word did not take a row of its own"
     );
-    assert!(word.ends_with("open"), "{word:?}");
+    assert!(word.ends_with("sent"), "{word:?}");
 
     let short = "y".repeat(moved - 1);
     let (under, word, _) = rows_at(&mut rig, &mut frame, &short);
     assert_eq!(under.len(), 1, "{under:?}");
     assert!(
-        under[0].starts_with(&short) && under[0].trim_end().ends_with("open"),
+        under[0].starts_with(&short) && under[0].trim_end().ends_with("sent"),
         "one column short of the boundary the word left the row: {:?}",
         under[0]
     );
-    assert!(word.ends_with("open"), "{word:?}");
+    assert!(word.ends_with("sent"), "{word:?}");
 }
 
 #[test]
@@ -4642,7 +4642,7 @@ fn a_body_that_fills_the_enclosure_is_not_cut_by_the_word() {
         "the body was cut or wrapped early"
     );
     assert!(
-        painted.note_word(y).contains("open"),
+        painted.note_word(y).contains("sent"),
         "the word left the edge when the body filled the row: {:?}",
         painted.note_word(y)
     );
@@ -4716,7 +4716,7 @@ fn the_bar_is_the_rung_under_the_enclosure_and_keeps_the_word() {
                 .expect("the enclosure's bottom edge");
             let edge = painted.text(painted.laid.diff.top + bottom as u16);
             assert!(
-                edge.contains("open"),
+                edge.contains("sent"),
                 "at {width} columns the enclosure lost the word: {edge:?}"
             );
             // And the edge closes. This is where the rung's boundary is pinned:
@@ -4747,7 +4747,7 @@ fn the_bar_is_the_rung_under_the_enclosure_and_keeps_the_word() {
             };
             let text = painted.text(painted.laid.diff.top + offset as u16);
             let trimmed = text.trim_end();
-            if trimmed.ends_with(word) {
+            if trimmed.ends_with(&**word) {
                 drawn += 1;
             } else {
                 assert!(
@@ -4786,7 +4786,7 @@ fn a_seen_landing_from_another_handle_crossfades_the_word() {
     rig.reload();
     let open = rig.paint(&mut frame, PANE, Pointing::default());
     let y = open.row_of(EDITED);
-    assert!(open.note_word(y).contains("open"));
+    assert!(open.note_word(y).contains("sent"));
 
     // The agent lists the store: the file is rewritten under the pane's hand and
     // the wake reads it back.
@@ -5843,7 +5843,7 @@ fn the_four_states_draw_their_word_and_their_bar_in_four_different_inks() {
     // together and no one frame holds all four.
     let mut inks: Vec<(&str, Option<Color>, Option<Color>)> = Vec::new();
 
-    for (word, status) in [("open", Status::Open), ("seen", Status::Seen)] {
+    for (word, status) in [("sent", Status::Open), ("seen", Status::Seen)] {
         let scratch = fixture(&format!("notes-ink-{word}"));
         let worktree = scratch.worktree();
         let mut frame = worktree.frame();
@@ -6055,7 +6055,7 @@ fn a_tabbed_note_wraps_as_the_columns_its_tabs_are_drawn_in() {
     assert!(
         !tabbed
             .iter()
-            .any(|row| row.trim_end().is_empty() || row.trim_end() == "open"),
+            .any(|row| row.trim_end().is_empty() || row.trim_end() == "sent"),
         "the body broke onto a row that draws nothing but its word: {tabbed:?}"
     );
     assert_eq!(
@@ -6418,8 +6418,10 @@ fn a_note_on_a_path_in_both_runs_marks_one_entry_wherever_the_list_is_looking() 
             &mut highlighter,
             &history,
             viewport,
-            &notes,
-            true,
+            vigia::Placing {
+                notes: &notes,
+                ..Default::default()
+            },
             None,
         )
         .expect("collect");

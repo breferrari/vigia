@@ -5,6 +5,9 @@
 
 use vigia_core::{Holder, Note, Status};
 
+/// Columns of an agent's name on a note's frame, which a pane of forty holds.
+const NAME: usize = 16;
+
 /// One note, with where it stands between the reader and the agents.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -62,7 +65,7 @@ pub struct Due {
 }
 
 /// The list's notes and agents, and who the next send goes to.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Outbox {
     entries: Vec<Entry>,
     agents: Vec<Agent>,
@@ -88,7 +91,7 @@ impl Entry {
         match &self.post {
             Post::Held => "to send".to_owned(),
             Post::With { agent, .. } if auto.is_none_or(|auto| auto.id != agent.session) => {
-                format!("{} · {state}", agent.name)
+                format!("{} · {state}", crate::render::clipped(&agent.name, NAME))
             }
             Post::With { .. } => state.to_owned(),
             Post::Open if state == "sent" => "noted".to_owned(),
@@ -208,6 +211,18 @@ impl Outbox {
             })),
             (None, To::Auto) => Ok(None),
             (None, To::Named(_)) => Err(format!("{} ended; not sent", self.chosen)),
+        }
+    }
+
+    /// Who the Send row names: `auto` alone until the agents are read.
+    #[must_use]
+    pub fn who(&self) -> String {
+        match (&self.to, self.target()) {
+            (To::Auto, _) if !self.read => "auto".to_owned(),
+            (To::Auto, None) => "no agent here".to_owned(),
+            (To::Auto, Some(agent)) => format!("auto: {}", agent.name),
+            (To::Named(_), Some(agent)) => format!("to {}", agent.name),
+            (To::Named(_), None) => format!("{} ended", self.chosen),
         }
     }
 
