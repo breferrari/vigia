@@ -180,6 +180,15 @@ fn server_forms() {
     let turned = json!({ "projects": { project.replace('/', "\\"): entry } });
     place.put("claude/.claude.json", &turned.to_string());
     assert!(place.read(UNIX).reads, "the other spelling did not count");
+    let twice = json!({ "projects": { project.clone(): {}, project.replace('/', "\\"): entry } });
+    place.put("claude/.claude.json", &twice.to_string());
+    let turned_first = place.read(UNIX).reads;
+    let twice = json!({ "projects": { project.clone(): entry, project.replace('/', "\\"): {} } });
+    place.put("claude/.claude.json", &twice.to_string());
+    assert!(
+        turned_first && place.read(UNIX).reads,
+        "one spelling hid the other's server"
+    );
     let other = json!({ "projects": { "/elsewhere": entry } });
     place.put("claude/.claude.json", &other.to_string());
     assert!(!place.read(UNIX).reads, "another project's server counted");
@@ -263,6 +272,17 @@ fn partial_matchers() {
         (
             "startup, resume, clear, compact, fork",
             &["^(EnterWorktree|ExitWorktree)$"],
+            [true, true],
+        ),
+        // With any other character it is a pattern, where `,` and a space are literal.
+        (
+            "^startup, resume, clear, compact, fork$",
+            &["(EnterWorktree | ExitWorktree)"],
+            [false, false],
+        ),
+        (
+            "^startup$|^resume$|^clear$|^compact$|^fork$",
+            &["(EnterWorktree)|(ExitWorktree)"],
             [true, true],
         ),
         ("", &["*"], [true, true]),

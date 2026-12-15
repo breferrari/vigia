@@ -436,14 +436,14 @@ fn serves(files: &Files, parsed: &mut impl FnMut(&Path) -> Option<Value>) -> boo
     let state = parsed(&files.state);
     // One spelling of a path on Windows, which has two.
     let plain = |path: &str| path.replace('\\', "/");
-    let local = state.as_ref().and_then(|state| {
+    let local = || {
         let here = plain(files.workdir.to_str()?);
-        let projects = state.get("projects")?.as_object()?;
-        let found = projects.iter().find(|(path, _)| plain(path) == here);
-        found.map(|(_, project)| project)
-    });
+        let projects = state.as_ref()?.get("projects")?.as_object()?;
+        let mut found = projects.iter().filter(|(path, _)| plain(path) == here);
+        Some(found.any(|(_, project)| any(project)))
+    };
     state.as_ref().is_some_and(any)
-        || local.is_some_and(any)
+        || local().unwrap_or(false)
         || parsed(&files.workdir.join(".mcp.json"))
             .as_ref()
             .is_some_and(any)
@@ -487,13 +487,19 @@ fn runs_hook(settings: &Value, hook: Hook, files: &Files) -> bool {
         .filter(runs)
         .map(|group| group.get("matcher").and_then(Value::as_str).unwrap_or(""))
         .collect();
-    // Of the patterns, only an anchored list is read; any other counts as no.
+    // Claude Code reads a matcher with any other character as a pattern. Of
+    // those, only a list of whole names is understood; the rest count as no.
     let covers = |matcher: &str, value: &str| {
+        let list = matcher
+            .chars()
+            .all(|letter| letter.is_ascii_alphanumeric() || "_- ,|".contains(letter));
         matches!(matcher, "" | "*" | ".*")
-            || matcher
-                .trim_matches(['^', '$', '(', ')'])
-                .split(['|', ','])
-                .any(|one| one.trim() == value)
+            || if list {
+                matcher.split(['|', ',']).any(|one| one.trim() == value)
+            } else {
+                let bare = |one: &str| one.trim_matches(['^', '$', '(', ')']) == value;
+                matcher.split('|').any(bare)
+            }
     };
     !matchers.is_empty()
         && hook
