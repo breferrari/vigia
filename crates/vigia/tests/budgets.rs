@@ -506,11 +506,7 @@ fn frame_budget_on(
         )),
         Overlay::Menu => Some((vigia::Action::ToggleMenu, vigia::MENU_SPLICE.trim(), None)),
         // The caret opens on now, whose show line names it.
-        Overlay::Positions => Some((
-            vigia::Action::TogglePositions,
-            "current",
-            None,
-        )),
+        Overlay::Positions => Some((vigia::Action::TogglePositions, "current", None)),
     };
     // Retained state, so one toggle covers every frame the loop below times.
     if let Some((action, _, _)) = asked {
