@@ -553,10 +553,20 @@ fn deep(name: &str, count: usize) -> Scratch {
 
 /// A pane `width` by `height` drawing `view` with `app`'s chrome, as the buffer.
 fn screen(view: &View, app: &App, width: u16, height: u16) -> ratatui::buffer::Buffer {
+    screen_named(view, app, (width, height), ("fixture", "work"))
+}
+
+/// [`screen`], with the header naming `named`'s worktree and branch.
+fn screen_named(
+    view: &View,
+    app: &App,
+    (width, height): (u16, u16),
+    (worktree, branch): (&str, &str),
+) -> ratatui::buffer::Buffer {
     let standing = Standing::Current;
     let chrome = app.chrome(
-        "fixture",
-        Some("work"),
+        worktree,
+        Some(branch),
         vigia::Stood {
             standing: &standing,
             now: 0,
@@ -2782,6 +2792,7 @@ fn click_past_blank() {
 #[test]
 fn token_notch() {
     let scratch = deep("standing-notch", 3);
+    committed(&scratch);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     let mut app = App::new();
@@ -2791,9 +2802,9 @@ fn token_notch() {
     // Hung from the token, its side runs straight down; spanning, the rule
     // from the left turns up into the token's box.
     for (width, side) in [(80, '│'), (60, '┘')] {
-        let rows = rows_of(&screen(&view, &app, width, 20));
+        let rows = rows_of(&screen_named(&view, &app, (width, 20), LONG_NAMES));
         assert!(
-            rows[0].contains("┌current ▴┐·"),
+            rows[0].contains("┌current ▴┐"),
             "the header does not wrap the token: {:?}",
             rows[0]
         );
@@ -2848,15 +2859,30 @@ fn point_caret_stays() {
 /// The menu at `width`, with each commit's id swapped for a fixed stand-in so
 /// the picture holds from run to run.
 fn history_picture(width: u16) -> String {
+    history_named(width, ("fixture", "work"), false)
+}
+
+/// [`history_picture`], under a header naming `named`, on a tree with nothing
+/// changed when `clean`.
+fn history_named(width: u16, named: (&str, &str), clean: bool) -> String {
     let scratch = deep("standing-picture", 4);
+    if clean {
+        committed(&scratch);
+    }
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     let mut app = App::new();
     let view = drawn(&mut frame, Standing::Current);
     opened(&worktree, &mut frame, &mut app, 8);
+    if clean {
+        // `opened` counts a live run that a clean tree does not have.
+        let mut places = app.places().clone();
+        places.current = None;
+        app.set_places(places);
+    }
     app.apply(Action::PositionsMove(2), &mut frame, 20)
         .expect("move");
-    let mut picture = rows_of(&screen(&view, &app, width, 20)).join("\n");
+    let mut picture = rows_of(&screen_named(&view, &app, (width, 20), named)).join("\n");
     for (nth, commit) in app.places().commits.iter().enumerate() {
         let stand_in = format!("{nth:0>width$}", width = commit.named.len());
         picture = picture.replace(&commit.named, &stand_in);
@@ -2870,10 +2896,37 @@ fn history_hung() {
     insta::assert_snapshot!(history_picture(110));
 }
 
-/// Spanning from the left, where the wide form does not fit right of the token.
+/// Spanning from the left, where not even the tight form fits right of the
+/// token. A clean tree, whose header leaves the token less room after it.
 #[test]
 fn history_spanning() {
-    insta::assert_snapshot!(history_picture(60));
+    insta::assert_snapshot!(history_named(60, LONG_NAMES, true));
+}
+
+/// Commit what `deep` left written, so the tree has nothing changed.
+fn committed(scratch: &Scratch) {
+    scratch.git(&["add", "-A"]);
+    scratch.git(&["commit", "-m", "clean"]);
+}
+
+/// A header that puts the token at column 33.
+const LONG_NAMES: (&str, &str) = ("fixture-app-doc", "docs/readme");
+
+/// Hung in the tight form, at 80 columns with the token at column 33: the pane
+/// beside an agent.
+#[test]
+fn history_hung_tight() {
+    let picture = history_named(80, LONG_NAMES, false);
+    let rows: Vec<&str> = picture.lines().collect();
+    let token = rows[0].chars().position(|c| c == '┌').expect("the token");
+    assert_eq!(token, 33, "the header moved the token:\n{picture}");
+    let rule = rows.iter().find(|row| row.contains('├')).expect("a rule");
+    assert_eq!(
+        rule.chars().position(|c| c == '├'),
+        Some(token),
+        "the box did not hang from the token:\n{picture}"
+    );
+    insta::assert_snapshot!(picture);
 }
 
 /// A branch whose newest commit adds eight text files and one binary one.
@@ -3383,15 +3436,21 @@ fn ahead_words() {
     let mut app = App::new();
     let view = drawn(&mut frame, Standing::Current);
     opened(&worktree, &mut frame, &mut app, 8);
-    let point = |app: &App, width: u16| {
-        list_rows(&screen(&view, app, width, 30))
+    let point_named = |app: &App, width: u16, named: (&str, &str)| {
+        list_rows(&screen_named(&view, app, (width, 30), named))
             .into_iter()
             .find(|row| row.contains("where this branch began"))
             .expect("the branch point row")
     };
-    // A box spanning from the left widens to hold the clause.
+    let point = |app: &App, width: u16| point_named(app, width, ("fixture", "work"));
+    // A box spanning from the left widens to hold the clause: a header with no
+    // room for the token, so the box cannot hang.
     app.set_ahead(Some(2));
-    let row = point(&app, 66);
+    let row = point_named(
+        &app,
+        70,
+        ("fixture-app-documentation-site", "docs/readme-rewrite"),
+    );
     assert!(
         row.contains("main is 2 commits ahead"),
         "the box did not widen for the clause: {row:?}"

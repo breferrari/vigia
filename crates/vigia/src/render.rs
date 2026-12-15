@@ -3960,10 +3960,11 @@ fn positions_plan(
     // right corner one inside the box's.
     let notch = notch.filter(|token| token.left > left && margins.0 > 0);
     // Hung from the token down to the right margin, leaving the pane to its left
-    // in view, while the wide form fits there; spanning from the left otherwise.
+    // in view, while even the tight form fits there; spanning from the left
+    // otherwise.
     let hung = notch
         .map(|token| token.left - 1)
-        .filter(|hang| right.saturating_sub(*hang) >= HISTORY_TIGHT);
+        .filter(|hang| right.saturating_sub(*hang) >= HISTORY_FLOOR);
     let reach = notch.map_or(0, |token| token.left + token.width + 2 - left);
     let fit = usize::from(body - HISTORY_FRAME);
     let rows = list.places.lines().min(fit);
