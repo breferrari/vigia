@@ -1229,36 +1229,34 @@ impl App {
     pub fn positions_caret(&self) -> Option<positions::Caret> {
         self.positions
     }
-
-    /// Rows its window has on the pane last drawn for, which is what a page of the
-    /// walk is measured in: a page tied to the window extends on a resize rather
-    /// than re-walking, where a fixed chunk would draw blank rows on a tall pane.
-    #[must_use]
-    pub const fn positions_rows(&self) -> usize {
-        self.positions_rows
-    }
-
     /// Put the places the list draws where the shell walked them.
     ///
     /// The caret is settled with them, because a page that grew or a branch point
     /// that stopped resolving changes how many rows there are.
     pub fn set_places(&mut self, places: Places) {
+        self.edit_places(|held| *held = places);
+    }
+
+    /// The same, changing the places held.
+    pub fn edit_places(&mut self, edit: impl FnOnce(&mut Places)) {
         // The branch point row is last, so new rows above it move its index.
         let on_point = self
             .positions
             .is_some_and(|caret| self.places.row_at(caret.at) == Some(positions::Row::Point));
-        self.places = places;
+        edit(&mut self.places);
         if on_point && let Some(caret) = self.positions.as_mut() {
             caret.at = self.places.rows() - 1;
         }
         // Only where the list holds the row: a checkout takes the pane's commit off
         // the branch the list walks without taking the pane off it, and a caret sent
         // to row 0 there marks a commit the reader is not at as the one they are.
-        if std::mem::take(&mut self.caret_owed)
+        // Owed until then: the row can arrive in a later answer.
+        if self.caret_owed
             && let Some(at) = self.standing_row()
             && let Some(caret) = self.positions.as_mut()
         {
             caret.at = at;
+            self.caret_owed = false;
         }
         self.settle_positions();
     }
@@ -1434,7 +1432,18 @@ impl App {
                 .is_some_and(|commit| Some(commit.id) == standing.at()),
             _ => false,
         };
-        (0..self.places.rows()).find(|at| wanted(*at))
+        (0..self.places.rows()).find(|at| wanted(*at)).or_else(|| {
+            // A commit under the branch point has no row, and the point's stands
+            // for what is below it.
+            let Asked::At(standing) = &self.asked else {
+                return None;
+            };
+            let hidden = self.places.commits.get(self.places.branch()..)?;
+            hidden
+                .iter()
+                .any(|commit| Some(commit.id) == standing.at())
+                .then(|| self.places.rows() - 1)
+        })
     }
 
     /// What standing the row at `at` asks for, under the reading the list is titled
