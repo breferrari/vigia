@@ -288,7 +288,7 @@ impl Theme {
     pub fn note_ink(&self, word: &str) -> Style {
         // An agent's name can stand before the state.
         match word.rsplit(" · ").next().unwrap_or(word) {
-            "open" | "sent" | "noted" => self.note_open,
+            "open" | "sent" | "saved" => self.note_open,
             "seen" | "answered" | "resolved" => self.note_seen,
             "changed" | "to send" => self.note_changed,
             "gone" => self.note_gone,

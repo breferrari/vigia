@@ -28,7 +28,7 @@ Four notes on one file, each in a different state:
 | | |
 |---|---|
 | `sent` | The agent has it and has not looked yet |
-| `noted` | Kept, with no agent here to take it |
+| `saved` | Kept, with no agent here to take it |
 | `seen` | The agent has read it |
 | `changed` | You edited the line underneath, so the row draws dim |
 | `gone` | The line left the diff, and the note moved under the file's heading |

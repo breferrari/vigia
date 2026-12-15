@@ -165,6 +165,9 @@ pub struct Agent {
     pub title: Option<String>,
     /// When it registered.
     pub written: SystemTime,
+    /// When the reader last prompted it, or when it registered where that is not
+    /// recorded.
+    pub active: SystemTime,
 }
 
 /// The repository's other worktrees and the pulse of what is written in them.
@@ -1574,6 +1577,9 @@ fn agents_of(registry: &Registry, placed: &[(Place, Registration)]) -> Vec<Agent
         .into_iter()
         .map(|registration| Agent {
             title: registry.placed_title(&registration.session),
+            active: registry
+                .placed_prompt(&registration.session)
+                .unwrap_or(registration.written),
             id: registration.session,
             written: registration.written,
         })

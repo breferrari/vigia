@@ -3364,3 +3364,68 @@ fn prompt_counts_own() {
     let said = moves.prompt("s2", moves.main.root());
     assert!(said.is_some_and(|said| said.starts_with("1 open note")));
 }
+
+#[test]
+fn prompt_time_follows() {
+    let moves = Moves::new("prompt-time");
+    let prompted = |workdir: &Path| {
+        Registry::open(&state_of(moves.root.path()), workdir)
+            .expect("registry")
+            .prompted("s1")
+    };
+    moves.register("SessionStart", "s1", moves.main.root());
+    assert_eq!(prompted(moves.main.root()), None, "a start is no prompt");
+    let before = std::time::SystemTime::now() - std::time::Duration::from_millis(5);
+    let _ = moves.prompt("s1", moves.main.root());
+    let at = prompted(moves.main.root()).expect("the prompt was not recorded");
+    assert!(at >= before, "an old time: {at:?}");
+
+    let at = at - std::time::Duration::from_secs(60);
+    let after = |prompt: &str| {
+        Registry::open(&state_of(moves.root.path()), moves.main.root())
+            .expect("registry")
+            .put_prompt("s1", at)
+            .expect("an older prompt");
+        let payload = json!({
+            "session_id": "s1",
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": moves.main.root(),
+            "prompt": prompt,
+        });
+        drop(pending_with(&payload.to_string(), moves.env()));
+        prompted(moves.main.root()).expect("a time")
+    };
+    for typed in [
+        "fix the test",
+        "/loop 1m check the build",
+        "I saw <task-notification> in a log",
+        "why does it say vigia note on a.txt?",
+        "what is a <cross-session-message from=\"a\">?",
+    ] {
+        assert!(after(typed) > at, "typed, and not counted: {typed}");
+    }
+    // As Claude Code 2.1.347 gives them to the hook.
+    for sent in [
+        &*vigia::post::content(&note("n1", 1, "one", "look here"), &[]),
+        "<cross-session-message from=\"uds:/tmp/a.sock\" from-name=\"b\">\nhi\n</cross-session-message>",
+        "<task-notification>\n<task-id>b3f</task-id>\n</task-notification>",
+        "[Cross-session idle notice] \"b\", which you asked to be notified about, is idle now",
+    ] {
+        assert_eq!(after(sent), at, "nobody typed this: {sent}");
+    }
+
+    // A move with no prompt: the time goes along.
+    moves.register("CwdChanged", "s1", &moves.linked);
+    assert_eq!(prompted(&moves.linked), Some(at), "a move lost the time");
+    assert_eq!(prompted(moves.main.root()), None, "it stayed behind");
+
+    moves.register("SessionEnd", "s1", &moves.linked);
+    assert_eq!(prompted(&moves.linked), None, "it outlived the session");
+    let _ = moves.prompt("s9", &moves.linked);
+    let registry = Registry::open(&state_of(moves.root.path()), &moves.linked).expect("registry");
+    assert_eq!(
+        registry.prompted("s9").is_some(),
+        registry.get("s9").is_some(),
+        "a time was left for a session that is not registered"
+    );
+}

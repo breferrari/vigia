@@ -3,7 +3,7 @@
 //!
 //! Nothing here reads or writes the store. The shell fills it and acts on it.
 
-use vigia_core::{Holder, Note, Status};
+use vigia_core::{Holder, Listing, Note, Status};
 
 /// Columns of an agent's name on a note's frame, which a pane of forty holds.
 const NAME: usize = 16;
@@ -75,6 +75,19 @@ pub struct Outbox {
     read: bool,
     /// The name of the agent chosen, kept for when it is gone.
     chosen: String,
+    /// A send asked for before the agents were read, and who it was for.
+    waiting: Option<To>,
+}
+
+/// What a press of Send comes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Press {
+    /// There is nothing to send.
+    Nothing,
+    /// The agents are known: send now.
+    Now,
+    /// It goes out when the agents have been read.
+    Waits,
 }
 
 impl Entry {
@@ -94,10 +107,68 @@ impl Entry {
                 format!("{} · {state}", crate::render::clipped(&agent.name, NAME))
             }
             Post::With { .. } => state.to_owned(),
-            Post::Open if state == "sent" => "noted".to_owned(),
+            Post::Open if state == "sent" => "saved".to_owned(),
             Post::Open => state.to_owned(),
         }
     }
+}
+
+/// Which reads of the agents were handed over.
+#[derive(Debug, Default)]
+pub struct Reads {
+    /// The count when a read was asked for. What is held then can be old.
+    asked: Option<u64>,
+    /// The count last handed over.
+    taken: Option<u64>,
+}
+
+impl Reads {
+    /// Whether the read numbered `reads` is new. `wanted` is false on the turn
+    /// that asks for one.
+    pub fn due(&mut self, reads: u64, wanted: bool) -> bool {
+        if !wanted {
+            *self = Self {
+                asked: Some(reads),
+                taken: None,
+            };
+            return false;
+        }
+        if self.asked == Some(reads) || self.taken == Some(reads) {
+            return false;
+        }
+        self.taken = Some(reads);
+        true
+    }
+
+    /// Hand the last read over again, once the one asked for has landed.
+    pub const fn again(&mut self) {
+        self.taken = None;
+    }
+}
+
+/// What the list shows of a store's `listing`.
+#[must_use]
+pub fn entries_of(listing: &Listing) -> Vec<Entry> {
+    let held = listing.held.iter().map(|note| (note, Post::Held));
+    let sent = listing.notes.iter().map(|note| {
+        let post = match listing.holders.get(&note.id) {
+            Some(agent) => Post::With {
+                // Stub: no agent is seen to have ended.
+                ended: false,
+                agent: agent.clone(),
+            },
+            // No agent is shown it, and sending it again repairs it.
+            None if listing.unplaced.contains(&note.id) => Post::Held,
+            None => Post::Open,
+        };
+        (note, post)
+    });
+    held.chain(sent)
+        .map(|(note, post)| Entry {
+            note: note.clone(),
+            post,
+        })
+        .collect()
 }
 
 impl Outbox {
@@ -139,6 +210,53 @@ impl Outbox {
         self.open = open;
         self.read &= !open;
         self.to = To::Auto;
+    }
+
+    /// Send was pressed. With the list closed the agents may be long out of date,
+    /// so the send waits for one read of them. A second press adds none.
+    pub fn press(&mut self) -> Press {
+        if self.waiting.is_some() {
+            return Press::Waits;
+        }
+        if self.entries.is_empty() {
+            return Press::Nothing;
+        }
+        if self.open && self.read {
+            return if self.due().ids.is_empty() {
+                Press::Nothing
+            } else {
+                Press::Now
+            };
+        }
+        self.read = false;
+        self.waiting = Some(self.to.clone());
+        Press::Waits
+    }
+
+    /// Whether the agents are wanted: the list shows them, or a send waits.
+    #[must_use]
+    pub const fn wants_agents(&self) -> bool {
+        self.open || self.waiting.is_some()
+    }
+
+    /// The send that waited may go now, to whom it was pressed for. True once.
+    pub fn take_waiting(&mut self) -> bool {
+        if !self.read {
+            return false;
+        }
+        let Some(to) = self.waiting.take() else {
+            return false;
+        };
+        self.to = to;
+        true
+    }
+
+    /// The send that waited is over, whatever it came to. Its choice goes with it
+    /// unless the list is open to show it.
+    pub fn sent_waiting(&mut self) {
+        if !self.open {
+            self.to = To::Auto;
+        }
     }
 
     /// Take the agents alone. A chosen one that is gone stays chosen, so a send
@@ -224,6 +342,19 @@ impl Outbox {
             (To::Named(_), Some(agent)) => format!("to {}", agent.name),
             (To::Named(_), None) => format!("{} ended", self.chosen),
         }
+    }
+
+    /// [`Outbox::recipient`] for a send made now, which puts the choice back on
+    /// [`To::Auto`]. A refused one keeps it, so a second press goes to no other
+    /// agent.
+    ///
+    /// # Errors
+    ///
+    /// As [`Outbox::recipient`].
+    pub fn take_recipient(&mut self) -> Result<Option<Holder>, String> {
+        let holder = self.recipient()?;
+        self.to = To::Auto;
+        Ok(holder)
     }
 
     /// The agent the next send goes to, or `None` with nobody to take it.
@@ -426,6 +557,120 @@ mod tests {
         assert_eq!(word(Post::Held), "to send");
         assert_eq!(word(with("one", false)), "sent");
         assert_eq!(word(with("two", false)), "two · sent");
-        assert_eq!(word(Post::Open), "noted");
+        assert_eq!(word(Post::Open), "saved");
+    }
+
+    #[test]
+    fn waiting_choice_ends() {
+        // Chosen in a list closed since, and gone by the time the agents are read.
+        let mut outbox = filled();
+        outbox.show(true);
+        outbox.choose(To::Named("two".to_owned()));
+        assert_eq!(outbox.press(), Press::Waits);
+        outbox.show(false);
+        outbox.set_agents(vec![agent("one", None)]);
+        assert!(outbox.take_waiting());
+        assert!(outbox.take_recipient().is_err());
+        outbox.sent_waiting();
+        assert_eq!(*outbox.to(), To::Auto, "the next send is to that agent too");
+    }
+
+    #[test]
+    fn old_read_is_kept_back() {
+        let mut reads = Reads::default();
+        assert!(!reads.due(3, false));
+        reads.again();
+        assert!(!reads.due(3, true), "agents read before the ask");
+        assert!(reads.due(4, true));
+        assert!(!reads.due(4, true), "the same read twice");
+        reads.again();
+        assert!(reads.due(4, true), "the list opened on a read it has");
+    }
+
+    #[test]
+    fn refused_send_keeps_choice() {
+        let mut outbox = filled();
+        outbox.show(true);
+        outbox.set_agents(vec![agent("one", None), agent("two", None)]);
+        outbox.choose(To::Named("two".to_owned()));
+        outbox.set_agents(vec![agent("one", None)]);
+        for press in ["first", "second"] {
+            assert_eq!(outbox.press(), Press::Now);
+            assert_eq!(
+                outbox.take_recipient(),
+                Err("two ended; not sent".to_owned()),
+                "the {press} press"
+            );
+            assert_eq!(*outbox.to(), To::Named("two".to_owned()));
+        }
+
+        outbox.choose(To::Named("one".to_owned()));
+        assert!(outbox.take_recipient().is_ok());
+        assert_eq!(*outbox.to(), To::Auto, "a choice outlived its send");
+    }
+
+    #[test]
+    fn unplaced_is_to_send() {
+        let note = |id| entry(id, "a.rs", 1, Post::Held).note;
+        let mut listing = Listing {
+            notes: vec![note("lost"), note("open")],
+            ..Listing::default()
+        };
+        listing.unplaced.insert("lost".to_owned());
+        let posts: Vec<Post> = entries_of(&listing).into_iter().map(|it| it.post).collect();
+        assert_eq!(
+            posts,
+            [Post::Held, Post::Open],
+            "a note no agent can read is not due"
+        );
+    }
+
+    #[test]
+    fn closed_list_sends_once() {
+        let mut outbox = filled();
+        assert_eq!(outbox.press(), Press::Waits);
+        assert!(outbox.wants_agents(), "nothing asks for the agents");
+        assert!(
+            !outbox.take_waiting(),
+            "sent to the agents of the last read"
+        );
+        assert_eq!(outbox.press(), Press::Waits);
+        outbox.set_agents(vec![agent("new", None)]);
+        assert!(outbox.take_waiting());
+        assert_eq!(
+            outbox.recipient().map(|to| to.map(|agent| agent.session)),
+            Ok(Some("new".to_owned()))
+        );
+        assert!(!outbox.take_waiting(), "two presses sent twice");
+        assert!(!outbox.wants_agents());
+    }
+
+    #[test]
+    fn opened_list_keeps_send() {
+        let mut outbox = filled();
+        outbox.press();
+        outbox.show(true);
+        assert!(!outbox.take_waiting(), "opening the list did not wait");
+        outbox.set_agents(vec![agent("one", None), agent("two", None)]);
+        outbox.choose(To::Named("two".to_owned()));
+        assert!(outbox.take_waiting());
+        assert_eq!(
+            *outbox.to(),
+            To::Auto,
+            "a choice made after the press took its notes"
+        );
+        assert!(!outbox.take_waiting());
+    }
+
+    #[test]
+    fn open_list_sends_now() {
+        let mut outbox = filled();
+        outbox.show(true);
+        outbox.set_agents(vec![agent("one", None)]);
+        assert_eq!(outbox.press(), Press::Now);
+        outbox.set_entries(Vec::new());
+        assert_eq!(outbox.press(), Press::Nothing);
+        outbox.show(false);
+        assert_eq!(outbox.press(), Press::Nothing);
     }
 }
