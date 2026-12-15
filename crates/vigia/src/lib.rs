@@ -560,6 +560,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         menu_read: None,
         asked_reread: None,
         counter: None,
+        positions_shown: false,
         pulse_due: std::cell::Cell::new(None),
         config_armed: false,
         untracked_said: None,
@@ -1620,6 +1621,8 @@ struct Shell {
     /// Counts each listed commit while the history list is open, and how many
     /// of its counts the list holds.
     counter: Option<(commits::Counter, u64)>,
+    /// Whether the history list was open on the last paint.
+    positions_shown: bool,
     /// When the pulse drawn last changes with nothing written, so the wait lapses to a frame.
     pulse_due: std::cell::Cell<Option<Instant>>,
     /// Whether arming the watch was tried on a folder that exists, so a failure is
@@ -1834,6 +1837,7 @@ impl Shell {
                 counter.reset();
                 *seen = counter.counts();
                 self.app.set_counted(std::collections::HashMap::new());
+                self.app.set_ahead(None);
             }
             return;
         }
@@ -1848,6 +1852,7 @@ impl Shell {
         // A new counter starts from nothing, so nothing counted before is kept.
         if self.counter.is_none() {
             self.app.set_counted(std::collections::HashMap::new());
+            self.app.set_ahead(None);
         }
         let (counter, seen) = self.counter.get_or_insert_with(|| {
             let wakes = TreeWakes::new(&self.wakes, self.visit);
@@ -1864,6 +1869,7 @@ impl Shell {
         if counter.counts() != *seen {
             let (counted, counts) = counter.counted();
             *seen = counts;
+            self.app.set_ahead(counter.ahead());
             self.app.set_counted(counted);
         }
         counter.ask(&self.app.uncounted());
@@ -3059,6 +3065,9 @@ impl Shell {
     /// Let go of the worktree the pane is in: keep where the reader stood in
     /// it, stop its watches, and drop what was drawn from it.
     fn leave_worktree(&mut self, here: &Path) {
+        if std::mem::take(&mut self.positions_shown) {
+            self.app.mark_seen();
+        }
         self.kept.insert(here.to_path_buf(), self.app.kept());
         self.visit += 1;
         if let Some(stop) = self.watch_stop.take() {
@@ -3354,10 +3363,20 @@ impl Shell {
 
         // Beside `elsewhere` and for its reason: both say what a run this pane is not
         // drawing holds, and both are owed only by the frames that draw the answer.
+        // Before the walk, which can empty a closed list.
+        let open = self.app.positions_open();
+        if std::mem::replace(&mut self.positions_shown, open) && !open {
+            self.app.mark_seen();
+        }
         self.refresh_places(frame, worktree, aside);
         // After the walk, so the commits it just loaded are asked for on this
         // frame.
         self.sync_counts(worktree);
+        // After the walk, so the open list's newest commit is HEAD's and not the
+        // one the list held when it last closed.
+        if self.app.positions_open() {
+            self.app.hold_newest();
+        }
 
         // On a frame with nothing to draw, where the work went, which for a commit
         // that changed nothing is not whatever happens to be staged now.

@@ -45,6 +45,9 @@ struct Done {
     counts: u64,
     /// Bumped by [`Counter::reset`], so a count begun before it is dropped.
     generation: u64,
+    /// Commits on the branch point's ref and not on HEAD, counted once for
+    /// each generation that asks for anything.
+    ahead: Option<u32>,
 }
 
 /// The counts done so far, and a worker counting the ones asked for.
@@ -86,6 +89,7 @@ impl Counter {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         done.counted.clear();
+        done.ahead = None;
         done.generation += 1;
     }
 
@@ -120,6 +124,15 @@ impl Counter {
         (done.counted.clone(), done.counts)
     }
 
+    /// The branch point's ref's commits not on HEAD, once counted.
+    #[must_use]
+    pub fn ahead(&self) -> Option<u32> {
+        self.done
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .ahead
+    }
+
     /// How many counts there have been.
     #[must_use]
     pub fn counts(&self) -> u64 {
@@ -148,6 +161,7 @@ fn count_asked(
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
     let mut wanted: Vec<Landmark> = Vec::new();
+    let mut ahead_for = None;
     loop {
         if wanted.is_empty() {
             match asked.recv() {
@@ -166,6 +180,19 @@ fn count_asked(
         // An empty ask means nothing is wanted.
         if wanted.is_empty() {
             continue;
+        }
+        // Once per open: a reset begins the next.
+        let generation = lock().generation;
+        if ahead_for != Some(generation) {
+            ahead_for = Some(generation);
+            let ahead = worktree.point_ahead().ok();
+            let mut done = lock();
+            if done.generation == generation {
+                done.ahead = ahead;
+                done.counts += 1;
+                drop(done);
+                wake();
+            }
         }
         let commit = wanted.remove(0);
         let key = commit.id.to_string();

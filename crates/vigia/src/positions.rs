@@ -60,6 +60,12 @@ pub struct Places {
     /// The commit, by index, whose files are drawn under it, and how many
     /// lines they take. Set by [`Places::open_on`].
     pub open: Option<(usize, usize)>,
+    /// Commits on the branch point's ref and not on HEAD, once counted.
+    pub ahead: Option<u32>,
+    /// The newest commit held when the list last closed in this worktree.
+    pub seen: Option<vigia_core::Landmark>,
+    /// The newest commit held when the list opened.
+    pub newest: Option<vigia_core::Landmark>,
 }
 
 /// One line of the list.
@@ -133,6 +139,20 @@ impl Places {
             let lines = counted.rows.len() + usize::from(counted.more > 0);
             (lines > 0).then_some((nth, lines))
         });
+    }
+
+    /// Whether commit `nth` was made after the list last closed and before
+    /// it opened.
+    #[must_use]
+    pub fn is_new(&self, nth: usize) -> bool {
+        let index = |held: &Option<vigia_core::Landmark>| {
+            let held = held.as_ref()?;
+            self.commits.iter().position(|commit| commit.id == held.id)
+        };
+        match (index(&self.newest), index(&self.seen)) {
+            (Some(from), Some(until)) => (from..until).contains(&nth),
+            _ => false,
+        }
     }
 
     /// Commit `nth`'s own files and changes, once counted.

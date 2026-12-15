@@ -3683,6 +3683,25 @@ const HISTORY_SHOW: &str = "show";
 /// What the branch point row says after the branch's name.
 const HISTORY_POINT: &str = "where this branch began";
 
+/// The mark on a commit made since the list last closed.
+const HISTORY_NEW: &str = "new";
+
+/// The least subject room that still takes [`HISTORY_NEW`] beside the subject.
+const HISTORY_NEW_ROOM: usize = 10;
+
+/// How far the branch point's ref has moved past it, or `None` at zero.
+fn ahead_clause(named: &str, ahead: u32) -> Option<String> {
+    match ahead {
+        0 => None,
+        1 => Some(format!(" · {named} is 1 commit ahead")),
+        _ if ahead > vigia_core::AHEAD_CAP => Some(format!(
+            " · {named} is {}+ commits ahead",
+            vigia_core::AHEAD_CAP
+        )),
+        _ => Some(format!(" · {named} is {ahead} commits ahead")),
+    }
+}
+
 /// Rows the menu's frame takes: its top edge, the labels and the blank row under
 /// them, the rule and the `show` line, and the hint edge.
 const HISTORY_FRAME: u16 = 6;
@@ -5412,13 +5431,22 @@ impl Painter<'_> {
                 let after = self.put(from, y, named, usize::from(end.saturating_sub(from)), ink);
                 let gap = u16::try_from(HISTORY_GAP[usize::from(columns.tight)]).unwrap_or(0);
                 let said = (x + columns.commit).max(after + gap);
-                self.put(
+                let after = self.put(
                     said,
                     y,
                     HISTORY_POINT,
                     usize::from(end.saturating_sub(said)),
                     dim,
                 );
+                // Whole or not at all: a cut count reads as a smaller one.
+                if let Some(clause) = list
+                    .places
+                    .ahead
+                    .and_then(|ahead| ahead_clause(named, ahead))
+                    && width_of(&clause) <= usize::from(end.saturating_sub(after))
+                {
+                    self.put(after, y, &clause, width_of(&clause), dim);
+                }
             }
             Some(positions::Row::Commit(nth)) => {
                 let Some(commit) = list.places.commits.get(nth) else {
@@ -5427,7 +5455,17 @@ impl Painter<'_> {
                 let age = spelled_age(commit.when, now);
                 self.put(x + columns.when, y, &age, width_of(&age), dim);
                 self.put(x + columns.commit, y, &commit.named, POSITIONS_ID, dim);
-                self.put_marked(subject_at, y, &commit.subject, subject_room, ink);
+                let gap = HISTORY_GAP[usize::from(columns.tight)];
+                let marked = list.places.is_new(nth) && subject_room >= HISTORY_NEW_ROOM;
+                let room = if marked {
+                    let word = width_of(HISTORY_NEW);
+                    let at = stop - u16::try_from(word).unwrap_or(0);
+                    self.put(at, y, HISTORY_NEW, word, self.theme.path_live);
+                    subject_room - word - gap
+                } else {
+                    subject_room
+                };
+                self.put_marked(subject_at, y, &commit.subject, room, ink);
                 if let Some(counted) = list.places.counted_of(nth) {
                     self.history_facts(columns, x, y, counted.facts);
                 }

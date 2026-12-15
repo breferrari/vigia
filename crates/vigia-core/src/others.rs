@@ -1209,7 +1209,7 @@ struct Tree {
 
 /// Commits on `theirs` and not on `own`, up to one past [`AHEAD_CAP`]. Zero
 /// when they share no ancestor: the count would be all of `theirs`' history.
-fn ahead(repo: &gix::Repository, own: gix::ObjectId, theirs: gix::ObjectId) -> u32 {
+pub(crate) fn ahead(repo: &gix::Repository, own: gix::ObjectId, theirs: gix::ObjectId) -> u32 {
     if own == theirs || git::merge_base(repo, own, theirs).is_none() {
         return 0;
     }

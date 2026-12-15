@@ -67,6 +67,7 @@ pub struct Kept {
     asked: Asked,
     position: Position,
     following: bool,
+    seen: Option<vigia_core::Landmark>,
 }
 
 /// A track fraction resolved against a count, saturating at the last index.
@@ -1045,6 +1046,7 @@ impl App {
             asked: self.asked.clone(),
             position: self.position,
             following: self.following,
+            seen: self.places.seen.clone(),
         }
     }
 
@@ -1075,6 +1077,27 @@ impl App {
     pub fn restore_place(&mut self, kept: &Kept) {
         self.position = kept.position;
         self.following = kept.following;
+        self.places.seen.clone_from(&kept.seen);
+    }
+
+    /// Hold the newest commit the open list has, once it has one.
+    pub fn hold_newest(&mut self) {
+        if self.places.newest.is_none() {
+            self.places.newest = self.places.commits.first().cloned();
+        }
+    }
+
+    /// The list closed: what it held is no longer new.
+    pub fn mark_seen(&mut self) {
+        if let Some(commit) = self.places.commits.first() {
+            self.places.seen = Some(commit.clone());
+        }
+        self.places.newest = None;
+    }
+
+    /// The branch point's ref's commits not on HEAD, once counted.
+    pub fn set_ahead(&mut self, ahead: Option<u32>) {
+        self.places.ahead = ahead;
     }
 
     /// The caret's stops in the worktree menu: its rows, then the folded line.
