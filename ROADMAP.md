@@ -463,6 +463,9 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ⬜ | Pair moved files by git's rule wherever gix would have guessed | [#750](https://github.com/breferrari/vigia/pull/750) |
 | ✅ | Place a session in the worktree it is working in | [#976](https://github.com/breferrari/vigia/issues/976) |
 | ✅ | Open the history menu with all the commits that fit. **Found while building #974** | [#996](https://github.com/breferrari/vigia/issues/996) |
+| ✅ | Read the history menu off the frame thread | [#974](https://github.com/breferrari/vigia/issues/974) |
+| ⬜ | Find the branch point for `b` off the frame thread. **Found while building #974** | [#989](https://github.com/breferrari/vigia/issues/989) |
+| ⬜ | Resolve a note posted in a worktree the server never served. **Found while building #976** | [#988](https://github.com/breferrari/vigia/issues/988) |
 | ⬜ | Run the session placement hooks on Windows **Found while building #976** | [#980](https://github.com/breferrari/vigia/issues/980) |
 | ⬜ | Move SVG drawing to resvg 0.51. **Waits for the reader to see the drawing changes** | [#977](https://github.com/breferrari/vigia/issues/977) |
 

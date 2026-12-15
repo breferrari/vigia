@@ -1254,11 +1254,13 @@ impl App {
         // Only where the list holds the row: a checkout takes the pane's commit off
         // the branch the list walks without taking the pane off it, and a caret sent
         // to row 0 there marks a commit the reader is not at as the one they are.
-        if std::mem::take(&mut self.caret_owed)
+        // Owed until then: the row can arrive in a later answer.
+        if self.caret_owed
             && let Some(at) = self.standing_row()
             && let Some(caret) = self.positions.as_mut()
         {
             caret.at = at;
+            self.caret_owed = false;
         }
         self.settle_positions();
     }
