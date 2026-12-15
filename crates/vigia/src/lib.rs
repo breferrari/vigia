@@ -1812,7 +1812,6 @@ impl Shell {
         chrome
     }
 
-    /// Tell the app whether there is another worktree for its menu to list.
     /// Start, feed and read the commit counter while the history list is open,
     /// and drop it and its counts when the list closes.
     fn sync_counts(&mut self, worktree: &Worktree) {
@@ -1854,6 +1853,7 @@ impl Shell {
         counter.ask(&self.app.uncounted());
     }
 
+    /// Tell the app whether there is another worktree for its menu to list.
     fn sync_others(&mut self) {
         let any = self.others.as_ref().is_some_and(vigia_core::Others::any);
         self.app.set_listable(any);

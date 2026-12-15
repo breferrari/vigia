@@ -3843,13 +3843,22 @@ fn history_columns(list: &Positions, width: u16) -> HistoryColumns {
 
 /// The changes column's width: its label, or the widest pair a row draws.
 fn changes_width(list: &Positions) -> usize {
+    let places = &list.places;
+    let counted = places.counted.values();
+    let commits = counted.clone().map(|counted| counted.facts);
+    let files = counted
+        .flat_map(|counted| &counted.rows)
+        .filter_map(|row| row.churn);
     [
-        list.places.current,
-        list.places.point.as_ref().and_then(|point| point.1),
+        places.current,
+        places.point.as_ref().and_then(|point| point.1),
     ]
     .into_iter()
     .flatten()
-    .map(|facts| width_of(&total_cells(facts.added, facts.removed).concat()))
+    .chain(commits)
+    .map(|facts| (facts.added, facts.removed))
+    .chain(files)
+    .map(|(added, removed)| width_of(&total_cells(added, removed).concat()))
     .chain([width_of(HISTORY_LABELS[4])])
     .max()
     .unwrap_or(0)
@@ -5402,7 +5411,7 @@ impl Painter<'_> {
                 self.put(x + columns.when, y, &age, width_of(&age), dim);
                 self.put(x + columns.commit, y, &commit.named, POSITIONS_ID, dim);
                 self.put_marked(subject_at, y, &commit.subject, subject_room, ink);
-                if let Some(counted) = list.places.counted.get(&commit.id.to_string()) {
+                if let Some(counted) = list.places.counted_of(nth) {
                     self.history_facts(columns, x, y, counted.facts);
                 }
             }
@@ -5435,9 +5444,7 @@ impl Painter<'_> {
     ) {
         let Some(row) = list
             .places
-            .commits
-            .get(nth)
-            .and_then(|commit| list.places.counted.get(&commit.id.to_string()))
+            .counted_of(nth)
             .and_then(|counted| counted.rows.get(file))
         else {
             return;
@@ -5459,12 +5466,7 @@ impl Painter<'_> {
 
     /// The open commit's files past those drawn.
     fn history_more(&mut self, plan: &PositionsPlan, list: &Positions, nth: usize, y: u16) {
-        let Some(counted) = list
-            .places
-            .commits
-            .get(nth)
-            .and_then(|commit| list.places.counted.get(&commit.id.to_string()))
-        else {
+        let Some(counted) = list.places.counted_of(nth) else {
             return;
         };
         let (from, room) = Self::history_file_room(plan);

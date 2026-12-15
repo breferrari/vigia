@@ -9,9 +9,6 @@ use vigia_core::Landmark;
 
 use crate::positions::Facts;
 
-/// File rows a commit opens into under the caret, as the worktree menu lists.
-pub const COMMIT_FILES: usize = 5;
-
 /// One commit, against its first parent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Counted {
@@ -161,7 +158,7 @@ fn count(frame: &mut vigia_core::Frame<'_>, commit: &Landmark) -> Option<Counted
     let churn = frame.churn().ok()??;
     let files = frame.files().len();
     let mut rows = Vec::new();
-    for index in 0..files.min(COMMIT_FILES) {
+    for index in 0..files.min(vigia_core::FILE_ROWS) {
         let path = frame.files()[index].path.clone();
         let mut read = |of: fn(&vigia_core::FileSpan) -> u32| {
             frame.rows_of(index, |_, span| of(span) as usize).ok()
@@ -184,6 +181,6 @@ fn count(frame: &mut vigia_core::Frame<'_>, commit: &Landmark) -> Option<Counted
             removed: churn.removed,
         },
         rows,
-        more: files.saturating_sub(COMMIT_FILES),
+        more: files.saturating_sub(vigia_core::FILE_ROWS),
     })
 }

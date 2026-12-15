@@ -2925,11 +2925,7 @@ fn commit_counts() {
     let wide = of("wide");
     assert_eq!(wide.facts.files, 9, "the wide commit's files");
     assert_eq!(wide.facts.added, 15, "the wide commit's added lines");
-    assert_eq!(
-        wide.rows.len(),
-        vigia::commits::COMMIT_FILES,
-        "rows past five"
-    );
+    assert_eq!(wide.rows.len(), vigia_core::FILE_ROWS, "rows past five");
     assert_eq!(wide.more, 4, "the files past five were not counted");
     let binary = wide
         .rows
@@ -3098,7 +3094,7 @@ fn open_files_in_view() {
     app.apply(Action::PositionsMove(1), &mut frame, 20)
         .expect("move");
     let mut places = app.places().clone();
-    places.open = Some(0);
+    places.open_on(Some(0));
     let (_, lines) = places.opened().expect("the wide commit opens");
     let caret = vigia::positions::Caret { at: 1, top: 0 };
     let fit = 4;
@@ -3113,5 +3109,34 @@ fn open_files_in_view() {
     assert!(
         tall <= at && at + lines < tall + 8,
         "the caret's files left a window that fits them: top {tall}, row {at}, {lines} lines"
+    );
+}
+
+#[test]
+fn wide_counts_fit() {
+    // A commit's changes wider than now's widen the column instead of
+    // running over its files count.
+    let scratch = wide("standing-wide-counts");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    let view = drawn(&mut frame, Standing::Current);
+    opened(&worktree, &mut frame, &mut app, 8);
+    let mut counted = counted_all(&worktree);
+    let id = app.places().commits[1].id.to_string();
+    counted.get_mut(&id).expect("counted").facts = vigia::Facts {
+        files: 3,
+        added: 1_234_567,
+        removed: 7_654_321,
+    };
+    app.set_counted(counted);
+    let rows = list_rows(&screen(&view, &app, 110, 30));
+    let row = rows
+        .iter()
+        .find(|row| row.contains("+1234567"))
+        .expect("the wide counts are drawn");
+    assert!(
+        row.contains(" 3 ") && row.contains("-7654321"),
+        "the changes ran over the files count: {row:?}"
     );
 }

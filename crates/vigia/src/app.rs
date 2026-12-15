@@ -888,14 +888,17 @@ impl App {
     /// The same, for the position list, whose row count is its own.
     fn settle_positions(&mut self) {
         let (rows, of) = (self.positions_rows, self.places.rows());
-        self.places.open = None;
+        let mut open = None;
         if let Some(mut caret) = self.positions {
             caret.at = caret.at.min(of.saturating_sub(1));
             if let Some(positions::Row::Commit(nth)) = self.places.row_at(caret.at) {
-                self.places.open = Some(nth);
+                open = Some(nth);
             }
+            self.places.open_on(open);
             caret.top = self.places.window(caret, rows);
             self.positions = Some(caret);
+        } else {
+            self.places.open_on(open);
         }
     }
 

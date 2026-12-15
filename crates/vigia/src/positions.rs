@@ -57,8 +57,9 @@ pub struct Places {
     pub point: Option<(vigia_core::Standing, Option<Facts>)>,
     /// Each commit's own files and changes, by full id, as counted so far.
     pub counted: std::collections::HashMap<String, crate::commits::Counted>,
-    /// The commit, by index, whose files are drawn under it: the caret's.
-    pub open: Option<usize>,
+    /// The commit, by index, whose files are drawn under it, and how many
+    /// lines they take. Set by [`Places::open_on`].
+    pub open: Option<(usize, usize)>,
 }
 
 /// One line of the list.
@@ -121,11 +122,23 @@ impl Places {
 
     /// The commit drawn open, and how many lines its files take under it.
     #[must_use]
-    pub fn opened(&self) -> Option<(usize, usize)> {
-        let nth = self.open.filter(|nth| *nth < self.branch())?;
-        let counted = self.counted.get(&self.commits[nth].id.to_string())?;
-        let lines = counted.rows.len() + usize::from(counted.more > 0);
-        (lines > 0).then_some((nth, lines))
+    pub const fn opened(&self) -> Option<(usize, usize)> {
+        self.open
+    }
+
+    /// Open commit `nth`, or none, once its files are counted.
+    pub fn open_on(&mut self, nth: Option<usize>) {
+        self.open = nth.filter(|nth| *nth < self.branch()).and_then(|nth| {
+            let counted = self.counted_of(nth)?;
+            let lines = counted.rows.len() + usize::from(counted.more > 0);
+            (lines > 0).then_some((nth, lines))
+        });
+    }
+
+    /// Commit `nth`'s own files and changes, once counted.
+    #[must_use]
+    pub fn counted_of(&self, nth: usize) -> Option<&crate::commits::Counted> {
+        self.counted.get(&self.commits.get(nth)?.id.to_string())
     }
 
     /// The line row `at` is drawn on. A blank line follows now, another goes
