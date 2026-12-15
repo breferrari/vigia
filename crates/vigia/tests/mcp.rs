@@ -1516,7 +1516,7 @@ fn listing_of(states: &[(Status, Option<&str>)]) -> Listing {
         .collect();
     Listing {
         notes,
-        skipped: Vec::new(),
+        ..Listing::default()
     }
 }
 

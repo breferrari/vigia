@@ -31,6 +31,8 @@ pub mod motion;
 mod notes;
 /// The history list's reads, off the loop thread.
 pub mod pager;
+/// Public for [`menu`]'s reason: the suite drives the list as the loop does.
+pub mod outbox;
 /// `SPEC.md` §11.1's pictures of a changed image. Public because the suite
 /// builds them as the pane does.
 pub mod pictures;
@@ -1844,7 +1846,7 @@ impl Shell {
         let Some(others) = self.others.as_ref() else {
             return;
         };
-        let open = self.app.box_open();
+        let open = self.app.box_open() || self.app.outbox().is_open();
         // Before the want: a read it asks for can finish before the next line.
         let reads = others.agent_reads();
         let wanted = others.want_sessions(open);
@@ -1863,6 +1865,13 @@ impl Shell {
         self.sessions_read = Some(reads);
         let listed = others.list();
         let sessions = worktrees::own_sessions(others.own_key(), &listed, |key| others.agents(key));
+        // Stub: oldest registration first until the prompt time is recorded.
+        let agents = sessions.iter().map(|session| outbox::Agent {
+            id: session.id.clone(),
+            name: session.label.clone(),
+            elsewhere: None,
+        });
+        self.app.outbox_mut().set_agents(agents.collect());
         self.app.set_box_sessions(sessions);
     }
 
@@ -2805,10 +2814,82 @@ impl Shell {
             self.say(told, Voice::Alert, now);
         }
         if let Ok(listing) = listing {
-            let changes = self.ledger.reload(listing.notes, now);
+            self.fill_outbox(&listing);
+            let all = listing.notes.into_iter().chain(listing.held).collect();
+            let changes = self.ledger.reload(all, now);
             self.note_effects.arm(changes, &self.theme, now);
             self.publish_notes();
         }
+    }
+
+    /// Hand the list in the header what the store holds now.
+    fn fill_outbox(&mut self, listing: &vigia_core::Listing) {
+        let held = listing.held.iter().map(|note| outbox::Entry {
+            note: note.clone(),
+            post: outbox::Post::Held,
+        });
+        let agents = self.app.outbox().agents().to_vec();
+        let sent = listing.notes.iter().map(|note| outbox::Entry {
+            note: note.clone(),
+            post: match listing.holders.get(&note.id) {
+                Some(agent) => outbox::Post::With {
+                    // Stub: no agent is seen to have ended.
+                    ended: false,
+                    agent: agent.clone(),
+                },
+                None => outbox::Post::Open,
+            },
+        });
+        let entries = held.chain(sent).collect();
+        self.app.outbox_mut().fill(entries, agents);
+    }
+
+    /// Send everything the list has due, as one message.
+    #[expect(dead_code, reason = "the list's keys call it")]
+    fn send_due(&mut self, tx: &Sender<Wake>, now: Instant) {
+        let due = self.app.outbox().due().ids;
+        self.send_notes(&due, tx, now);
+    }
+
+    /// Send `ids` to the agent the list has chosen, in their order, as one
+    /// message, and put the choice back on auto. The footer says who got them.
+    fn send_notes(&mut self, ids: &[String], tx: &Sender<Wake>, now: Instant) {
+        let holder = self.app.outbox().target().map(|agent| vigia_core::Holder {
+            session: agent.id.clone(),
+            name: agent.name.clone(),
+        });
+        let Some(store) = self.store.clone() else {
+            return;
+        };
+        let mut sent = Vec::new();
+        for id in ids {
+            match store.send(id, holder.as_ref()) {
+                Ok(note) => sent.extend(note),
+                Err(e) => self.say(format!("could not send a note: {e}"), Voice::Alert, now),
+            }
+        }
+        self.app.outbox_mut().choose(outbox::To::Auto);
+        self.reload_notes(now);
+        // Stub: one message per note until they are written as one.
+        for note in &sent {
+            self.post_note(tx, note, holder.as_ref().map(|it| it.session.clone()));
+        }
+    }
+
+    /// Remove every note the list shows, sent or not.
+    #[expect(dead_code, reason = "the list's popup calls it")]
+    fn clear_notes(&mut self, now: Instant) {
+        let Some(store) = self.store.clone() else {
+            return;
+        };
+        let entries = self.app.outbox().entries();
+        let ids: Vec<String> = entries.iter().map(|it| it.note.id.clone()).collect();
+        for id in ids {
+            if let Err(e) = store.remove(&id) {
+                self.say(format!("could not remove a note: {e}"), Voice::Alert, now);
+            }
+        }
+        self.reload_notes(now);
     }
 
     /// Take the notes through one frame: read the store back if a wake said it

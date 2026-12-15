@@ -245,6 +245,8 @@ pub struct App {
     /// The box the reader is typing a note into, or one still drawn while it
     /// leaves; `None` when the pane has no mode.
     note_box: Option<NoteBox>,
+    /// The list in the header: every note, its agent, and who the next send goes to.
+    outbox: crate::outbox::Outbox,
     /// The notes as the footer counts them, from the last collect.
     note_count: NoteCount,
     /// Where the last frame stood when it drew the diff's last row.
@@ -372,6 +374,7 @@ impl Default for App {
             notes: Vec::new(),
             notes_shown: true,
             note_box: None,
+            outbox: crate::outbox::Outbox::default(),
             note_count: NoteCount::default(),
             end: None,
             shown: 0,
@@ -691,6 +694,16 @@ impl App {
     /// Replace the notes the next collect places, with what the store lists.
     pub fn set_notes(&mut self, notes: Vec<Note>) {
         self.notes = notes;
+    }
+
+    /// The notes and agents the list in the header shows.
+    pub const fn outbox(&self) -> &crate::outbox::Outbox {
+        &self.outbox
+    }
+
+    /// The same, to choose an agent or to be filled.
+    pub const fn outbox_mut(&mut self) -> &mut crate::outbox::Outbox {
+        &mut self.outbox
     }
 
     /// The notes the next collect places.

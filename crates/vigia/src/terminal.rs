@@ -1371,6 +1371,7 @@ mod tests {
         ("motion.rs", include_str!("motion.rs")),
         ("notes.rs", include_str!("notes.rs")),
         ("pager.rs", include_str!("pager.rs")),
+        ("outbox.rs", include_str!("outbox.rs")),
         ("pictures.rs", include_str!("pictures.rs")),
         ("pictures/pdf.rs", include_str!("pictures/pdf.rs")),
         ("positions.rs", include_str!("positions.rs")),

@@ -5510,8 +5510,8 @@ fn the_listing_alert_is_said_once_per_change() {
     let newer = (std::path::PathBuf::from("b.note"), "newer".to_owned());
     let skipping = |files: &[(std::path::PathBuf, String)]| {
         Ok(Listing {
-            notes: Vec::new(),
             skipped: files.to_vec(),
+            ..Listing::default()
         })
     };
     let mut alerts = Alerts::default();

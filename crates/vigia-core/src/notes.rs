@@ -7,6 +7,7 @@
 //! directory per worktree under a root the shell resolves, one file per note,
 //! and every write is a temp-and-rename so a reader lists whole files or none.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
@@ -30,6 +31,14 @@ const VERSION_LINE: &str = "vigia note 1";
 /// The extension of a note file. A write in flight carries `.tmp` and is
 /// never listed.
 const NOTE_EXT: &str = "note";
+
+/// The extension of a note the reader has not sent. A version that does not know
+/// it skips the file, so an agent still running one cannot see the note.
+const HELD_EXT: &str = "held";
+
+/// The extension of the file beside a sent note that names its agent. Not a
+/// field of the note, which a version that does not know it would refuse whole.
+const HOLDER_EXT: &str = "with";
 
 /// The longest id the store accepts.
 const ID_MAX: usize = 64;
@@ -406,15 +415,34 @@ pub struct StoreWatch {
 /// itself appearing, or a note file inside it. A temporary in flight is not,
 /// so one write is one event rather than two.
 fn concerns(dir: &Path, path: &Path) -> bool {
-    path == dir || (path.starts_with(dir) && path.extension().is_some_and(|ext| ext == NOTE_EXT))
+    path == dir
+        || (path.starts_with(dir)
+            && path
+                .extension()
+                .is_some_and(|ext| [NOTE_EXT, HELD_EXT, HOLDER_EXT].iter().any(|it| ext == *it)))
+}
+
+/// The agent a note was sent to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    /// Its session id.
+    pub session: String,
+    /// What the pane called it, kept for when the session is gone.
+    pub name: String,
 }
 
 /// What a listing found: every note that read whole, and every file that did
 /// not, with why.
 #[derive(Debug, Default)]
 pub struct Listing {
-    /// Oldest first, then by id.
+    /// The sent notes, oldest first, then by id.
     pub notes: Vec<Note>,
+    /// The notes the reader has not sent, in the same order. No agent may be
+    /// shown one, or told how many there are.
+    pub held: Vec<Note>,
+    /// The agent each sent note is with, by note id. One with none is for any
+    /// agent in the worktree.
+    pub holders: HashMap<String, Holder>,
     /// Files skipped, each with the reason, so the pane can say so once and
     /// the server can report them beside the rest.
     pub skipped: Vec<(PathBuf, String)>,
@@ -504,12 +532,81 @@ impl Store {
     /// The id is not one the store names files after, or the file exists and
     /// cannot be removed.
     pub fn remove(&self, id: &str) -> Result<()> {
-        let path = self.path_of(id)?;
+        self.delete(id, NOTE_EXT)?;
+        self.delete(id, HELD_EXT)?;
+        self.delete(id, HOLDER_EXT)
+    }
+
+    fn delete(&self, id: &str, ext: &str) -> Result<()> {
+        let path = self.path_of(id)?.with_extension(ext);
         match fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(source) => Err(Error::store(&path, source)),
         }
+    }
+
+    /// Keep `note` unsent, where no agent can see it. One already sent is taken
+    /// back from its agent.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::put`].
+    pub fn hold(&self, note: &Note) -> Result<()> {
+        let path = self.path_of(&note.id)?.with_extension(HELD_EXT);
+        self.replace(&note.id, &path, &encode(note))?;
+        self.delete(&note.id, NOTE_EXT)?;
+        self.delete(&note.id, HOLDER_EXT)
+    }
+
+    /// Send the note `id` to `holder`, or with `None` to any agent in the
+    /// worktree. A held note becomes visible, and a sent one leaves the agent it
+    /// is with, unread and unanswered again. The note as the store now has it, or
+    /// `None` when there is none to send.
+    ///
+    /// # Errors
+    ///
+    /// The note cannot be read, or a file cannot be written or moved into place.
+    pub fn send(&self, id: &str, holder: Option<&Holder>) -> Result<Option<Note>> {
+        let done = self.path_of(id)?;
+        let held = done.with_extension(HELD_EXT);
+        let found = match read_note(&held, id)? {
+            Some(note) => Some(note),
+            None => self.get(id)?,
+        };
+        let Some(found) = found.filter(|note| note.status != Status::Resolved) else {
+            return Ok(None);
+        };
+        let note = Note {
+            status: Status::Open,
+            reply: None,
+            ..found
+        };
+        // Named first, so no other agent sees the note in between.
+        match holder {
+            Some(holder) => {
+                let path = done.with_extension(HOLDER_EXT);
+                self.replace(id, &path, &encode_holder(holder))?;
+            }
+            None => self.delete(id, HOLDER_EXT)?,
+        }
+        self.put(&note)?;
+        self.delete(id, HELD_EXT)?;
+        Ok(Some(note))
+    }
+
+    /// The agent the note `id` is with, or `None` when any agent may have it.
+    #[must_use]
+    pub fn holder(&self, id: &str) -> Option<Holder> {
+        let path = self.path_of(id).ok()?.with_extension(HOLDER_EXT);
+        decode_holder(&fs::read(path).ok()?)
+    }
+
+    fn replace(&self, id: &str, done: &Path, text: &str) -> Result<()> {
+        fs::create_dir_all(&self.dir).map_err(|source| Error::store(&self.dir, source))?;
+        let tmp = self.dir.join(temp_name(id));
+        fs::write(&tmp, text).map_err(|source| Error::store(&tmp, source))?;
+        rename_into_place(&tmp, done).map_err(|source| Error::store(done, source))
     }
 
     /// The note `id`, or `None` when the store holds none: the file is not
@@ -520,25 +617,10 @@ impl Store {
     /// The file exists and cannot be read, or reads as something other than a
     /// note of this version.
     pub fn get(&self, id: &str) -> Result<Option<Note>> {
-        let Ok(path) = self.path_of(id) else {
-            return Ok(None);
-        };
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(source) => return Err(Error::store(&path, source)),
-        };
-        decode(&bytes)
-            .ok()
-            .filter(|note| note.id == id)
-            .map(Some)
-            .ok_or_else(|| {
-                let why = io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "is not a note this version reads",
-                );
-                Error::store(&path, why)
-            })
+        match self.path_of(id) {
+            Ok(path) => read_note(&path, id),
+            Err(_) => Ok(None),
+        }
     }
 
     /// Every note in the store. A store that does not exist yet lists nothing.
@@ -557,7 +639,9 @@ impl Store {
             let entry = entry.map_err(|source| Error::store(&self.dir, source))?;
             let name = entry.file_name();
             let file = Path::new(&name);
-            if file.extension().and_then(|ext| ext.to_str()) != Some(NOTE_EXT) {
+            let ext = file.extension().and_then(|ext| ext.to_str());
+            let held = ext == Some(HELD_EXT);
+            if !held && ext != Some(NOTE_EXT) {
                 continue;
             }
             let path = entry.path();
@@ -584,6 +668,7 @@ impl Store {
             }
             match fs::read(&path) {
                 Ok(bytes) => match decode(&bytes) {
+                    Ok(note) if note.id == stem && held => listing.held.push(note),
                     Ok(note) if note.id == stem => listing.notes.push(note),
                     Ok(note) => {
                         let why = format!("names itself {:?}, which is not its file name", note.id);
@@ -596,9 +681,22 @@ impl Store {
                 Err(source) => listing.skipped.push((path, source.to_string())),
             }
         }
-        listing
-            .notes
-            .sort_by(|a, b| a.written.cmp(&b.written).then_with(|| a.id.cmp(&b.id)));
+        // Cut off between its two files, a note is held: the reader's latest word.
+        let Listing {
+            notes,
+            held,
+            holders,
+            ..
+        } = &mut listing;
+        notes.retain(|note| !held.iter().any(|other| other.id == note.id));
+        for list in [&mut *notes, held] {
+            list.sort_by(|a, b| a.written.cmp(&b.written).then_with(|| a.id.cmp(&b.id)));
+        }
+        for note in notes {
+            if let Some(holder) = self.holder(&note.id) {
+                holders.insert(note.id.clone(), holder);
+            }
+        }
         Ok(listing)
     }
 
@@ -655,6 +753,65 @@ impl Store {
         }
         Ok(self.dir.join(format!("{id}.{NOTE_EXT}")))
     }
+}
+
+impl Listing {
+    /// What the agent `session` may be shown: the notes sent to it and those sent
+    /// to any agent.
+    #[must_use]
+    pub fn of_session(mut self, session: &str) -> Self {
+        self.held.clear();
+        self.notes.retain(|note| {
+            self.holders
+                .get(&note.id)
+                .is_none_or(|holder| holder.session == session)
+        });
+        self
+    }
+}
+
+/// The note `id` in the file `path`, or `None` when there is no file.
+fn read_note(path: &Path, id: &str) -> Result<Option<Note>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(Error::store(path, source)),
+    };
+    decode(&bytes)
+        .ok()
+        .filter(|note| note.id == id)
+        .map(Some)
+        .ok_or_else(|| {
+            let why = io::Error::new(
+                io::ErrorKind::InvalidData,
+                "is not a note this version reads",
+            );
+            Error::store(path, why)
+        })
+}
+
+/// The first line of every holder file.
+const HOLDER_LINE: &str = "vigia holder 1";
+
+fn encode_holder(holder: &Holder) -> String {
+    let Holder { session, name } = holder;
+    format!(
+        "{HOLDER_LINE}\nsession {}\n{session}\nname {}\n{name}\n",
+        session.len(),
+        name.len()
+    )
+}
+
+/// Anything after the two fields is a later version's, and is passed over.
+fn decode_holder(bytes: &[u8]) -> Option<Holder> {
+    let mut cursor = Cursor::over(bytes);
+    if cursor.line().ok()? != HOLDER_LINE {
+        return None;
+    }
+    Some(Holder {
+        session: cursor.block("session").ok()?,
+        name: cursor.block("name").ok()?,
+    })
 }
 
 /// The file: a version line, one `key: value` line per field that cannot hold

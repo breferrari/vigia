@@ -67,8 +67,8 @@ pub use history::{
 };
 pub use hunk::{CONTEXT, FileDiff, FileSpan, Hunk, Line, LineKind};
 pub use notes::{
-    First, LineRef, Listing, NEAR, Note, Placement, Side, Status, Store, StoreWatch, first_of, key,
-    names_a_record, resolve, run_of,
+    First, Holder, LineRef, Listing, NEAR, Note, Placement, Side, Status, Store, StoreWatch,
+    first_of, key, names_a_record, resolve, run_of,
 };
 pub use others::{
     AHEAD_CAP, Activity, Agent, Coverage, FILE_ROWS, FileRow, Files, Head, Other, Others, Reach,
