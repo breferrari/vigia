@@ -30,7 +30,8 @@
 | `Enter` `Esc` | in a box: send, or cancel |
 | `m` `Esc` | the config menu |
 | `?` `Esc` | all of this, on screen |
-| `q` `Ctrl+C` | quit |
+| `q` | quit, after asking; `q` again quits at once |
+| `Ctrl+C` | quit |
 
 **Mouse**
 
@@ -57,7 +58,7 @@
 
 <br>
 
-`Ctrl+D` quits too, and `Home` / `End` are aliases for `g` / `G`, `Shift+↑` / `Shift+↓` for `J` / `K`.
+`Esc` only closes what is open and never quits. `Ctrl+D` quits like `Ctrl+C`, and `Home` / `End` are aliases for `g` / `G`, `Shift+↑` / `Shift+↓` for `J` / `K`.
 
 **`Ctrl+L` draws the pane again, pictures included.** Press it after you reattach tmux from another terminal, where the pictures would otherwise stay blank.
 

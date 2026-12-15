@@ -471,6 +471,8 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ⬜ | Find the branch point for `b` off the frame thread. **Found while building #974** | [#989](https://github.com/breferrari/vigia/issues/989) |
 | ⬜ | Resolve a note posted in a worktree the server never served. **Found while building #976** | [#988](https://github.com/breferrari/vigia/issues/988) |
 | ⬜ | Keep a note with its agent in rare races. **Found by review on #1021 and #1023** | [#1028](https://github.com/breferrari/vigia/issues/1028) |
+| 🔨 | Stop `Esc` from quitting and ask before `q` quits. **Asked by the reader, 2026-12-15** | [#1031](https://github.com/breferrari/vigia/issues/1031) |
+| ⬜ | Include the chosen commit in everything since it. **Asked by the reader, 2026-12-15** | [#1032](https://github.com/breferrari/vigia/issues/1032) |
 | ⬜ | Run the session placement hooks on Windows **Found while building #976** | [#980](https://github.com/breferrari/vigia/issues/980) |
 | ⬜ | Move SVG drawing to resvg 0.51. **Waits for the reader to see the drawing changes** | [#977](https://github.com/breferrari/vigia/issues/977) |
 

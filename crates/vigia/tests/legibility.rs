@@ -352,6 +352,7 @@ fn chrome() -> Chrome {
         worktrees: None,
         tray: Default::default(),
         notes_list: None,
+        quitting: None,
         notes: Default::default(),
     }
 }
@@ -369,6 +370,7 @@ fn diagnostics() -> Chrome {
         worktrees: None,
         tray: Default::default(),
         notes_list: None,
+        quitting: None,
         notes: Default::default(),
         ..following()
     }

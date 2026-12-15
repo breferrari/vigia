@@ -259,6 +259,8 @@ pub struct App {
     note_box: Option<NoteBox>,
     /// The notes list, when it is open.
     notes_list: Option<crate::notes_list::NotesList>,
+    /// The caret of the question before quitting, while it is asked.
+    quitting: Option<bool>,
     /// The list in the header: every note, its agent, and who the next send goes to.
     outbox: crate::outbox::Outbox,
     /// The notes as the footer counts them, from the last collect.
@@ -390,6 +392,7 @@ impl Default for App {
             auto_send: true,
             note_box: None,
             notes_list: None,
+            quitting: None,
             outbox: crate::outbox::Outbox::default(),
             note_count: NoteCount::default(),
             end: None,
@@ -937,6 +940,7 @@ impl App {
                     shown: self.notes_shown,
                     auto_send: self.auto_send,
                 }),
+            quitting: self.quitting,
             frame: self.frames.percentile(0.99),
             memory: self.memory,
             pulse: None,
@@ -1351,6 +1355,18 @@ impl App {
         self.close_notes_list();
     }
 
+    /// The caret of the question before quitting, while it is asked: whether it is
+    /// on the answer that quits.
+    #[must_use]
+    pub const fn asks_to_quit(&self) -> Option<bool> {
+        self.quitting
+    }
+
+    /// Put that question up with its caret there, or away.
+    pub const fn ask_to_quit(&mut self, caret: Option<bool>) {
+        self.quitting = caret;
+    }
+
     /// Whether the notes list is open.
     #[must_use]
     pub const fn notes_list_open(&self) -> bool {
@@ -1748,15 +1764,13 @@ impl App {
 
         match action {
             Action::Quit => return Ok(false),
-            // `Esc` leaves the frontmost thing, and the sheet is a thing. Reported from
-            // a real pane: a reader pressed `Esc` to put the help away and the monitor
-            // exited.
+            Action::AskQuit => self.quitting = Some(false),
+            // `Esc` leaves the frontmost thing and never the program.
             Action::Escape if self.menu.is_some() => self.menu = None,
             Action::Escape if self.worktrees.is_some() => self.worktrees = None,
             Action::Escape if self.sheet.is_some() => self.sheet = None,
             Action::Escape if self.notes_list.is_some() => self.close_notes_list(),
-            Action::Escape => return Ok(false),
-            Action::Redraw | Action::Refresh => {}
+            Action::Escape | Action::Redraw | Action::Refresh => {}
             // Re-engaging jumps rather than arming: `less +F` goes to the end when you
             // ask it to follow, and a reader who presses `f` is asking to see what
             // changed, not to wait for the next thing that does.

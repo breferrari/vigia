@@ -721,7 +721,7 @@ fn a_screen_with_no_room_for_a_body_still_resolves() {
 }
 
 /// How many variants [`Action`] has.
-const VARIANTS: usize = 29;
+const VARIANTS: usize = 30;
 
 /// One number per [`Action`] variant, from an exhaustive `match`.
 fn tag(action: Action) -> usize {
@@ -777,6 +777,7 @@ fn tag(action: Action) -> usize {
         Action::MenuTab(_) => 28,
         Action::MenuTabTo(_) => 29,
         Action::MenuChange(_) => 30,
+        Action::AskQuit => 29,
     }
 }
 
@@ -793,6 +794,7 @@ fn only_the_action_that_reads_the_height_is_given_one() {
     // comment saying so.
     let actions = [
         Action::Quit,
+        Action::AskQuit,
         Action::Escape,
         Action::Scroll(SPAN as isize * 3),
         Action::Scroll(-(SPAN as isize)),

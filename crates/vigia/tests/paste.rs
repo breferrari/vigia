@@ -183,7 +183,7 @@ fn paste_runs_nothing() {
         child.exited_unread(Duration::from_secs(1)).is_none(),
         "the `q` in a paste quit the pane"
     );
-    master.write_all(b"q").expect("press q");
+    master.write_all(b"qq").expect("press q");
     assert!(
         child.exited_unread(Duration::from_secs(5)).is_some(),
         "a typed `q` did not quit the pane, so the paste left it in a state that proves nothing"

@@ -177,7 +177,8 @@ Each row answers one question: the caret says where you are, the pulse `●` whi
 | `S` | send the notes that wait |
 | `Ctrl+L` | redraw, and send pictures again after a tmux reattach |
 | `?` `Esc` | every gesture, on screen |
-| `q` `Ctrl+C` | quit |
+| `q` | quit, after asking; `q` again quits at once |
+| `Ctrl+C` | quit |
 
 The mouse works too: the wheel scrolls what you point at, a click on a file jumps to it, and dragging the diff copies those rows. [**Keys and mouse**](https://github.com/breferrari/vigia/blob/main/docs/KEYS.md) has every key and gesture.
 

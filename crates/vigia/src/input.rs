@@ -163,8 +163,35 @@ pub struct Regions {
     pub name: Option<Token>,
     /// The notes list, when it is drawn. Never beside the others.
     pub notes: Option<NotesCells>,
+    /// The question before quitting, while it is drawn.
+    pub quit: Option<QuitCells>,
     /// The header's count of notes, which a click opens the list from.
     pub tray: Option<Token>,
+}
+
+/// Where the question before quitting is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct QuitCells {
+    /// Its box.
+    pub area: Sheet,
+    /// Its two answers: stay, then quit.
+    pub answers: [Token; 2],
+}
+
+impl QuitCells {
+    /// The answer this cell is, `true` for the one that quits.
+    #[must_use]
+    pub fn answer_at(&self, column: u16, row: u16) -> Option<bool> {
+        answer_at(self.answers, column, row)
+    }
+}
+
+/// The answer this cell is, `true` for the second.
+fn answer_at([first, second]: [Token; 2], column: u16, row: u16) -> Option<bool> {
+    if second.covers(column, row) {
+        return Some(true);
+    }
+    first.covers(column, row).then_some(false)
 }
 
 /// Where the notes list and what is open over it are.
@@ -208,11 +235,7 @@ impl NotesCells {
     /// The answer this cell is, `true` for the one that clears.
     #[must_use]
     pub fn answer_at(&self, column: u16, row: u16) -> Option<bool> {
-        let [keep, clear] = self.answers?;
-        if clear.covers(column, row) {
-            return Some(true);
-        }
-        keep.covers(column, row).then_some(false)
+        answer_at(self.answers?, column, row)
     }
 
     /// Whether any box of it is drawn over this cell.
@@ -362,6 +385,7 @@ impl Regions {
             .chain(self.worktrees)
             .any(|over| over.covers(column, row))
             || self.notes.is_some_and(|notes| notes.covers(column, row))
+            || self.quit.is_some_and(|quit| quit.area.covers(column, row))
     }
 
     /// The step a pointer at `column`, `row` is over, whatever it is doing there.
@@ -391,6 +415,7 @@ impl Regions {
             && self.positions.is_none()
             && self.worktrees.is_none()
             && self.notes.is_none()
+            && self.quit.is_none()
             && self.diff.covers(column, row)
             && !self.diff.on_bar(column, row)
     }
@@ -429,6 +454,10 @@ impl Regions {
     /// What a pointer at `column`, `row` is over, for the mark `SPEC.md`
     /// §11.2 B10 adopts.
     pub fn hover_at(self, column: u16, row: u16) -> Option<Hovered> {
+        // The question takes every press, so nothing under it lights.
+        if let Some(quit) = &self.quit {
+            return quit.answer_at(column, row).map(Hovered::QuitAnswer);
+        }
         // Whichever overlay is up first, because one is drawn over everything.
         if let Some(notes) = &self.notes
             && notes.covers(column, row)
@@ -645,6 +674,8 @@ pub enum Hovered {
     NotesAgent(u16),
     /// An answer to the question before clearing, `true` for the one that clears.
     NotesAnswer(bool),
+    /// An answer to the question before quitting, `true` for the one that quits.
+    QuitAnswer(bool),
     /// The diff's gutter, by the screen row; drawn only where that row is a line.
     Gutter(u16),
     /// A note's left side, by the screen row; drawn only on a row of a note's own.
@@ -764,6 +795,7 @@ pub fn scroll_mark(action: Action, regions: Regions) -> Option<(Grabbed, isize)>
         | Action::Escape
         | Action::Redraw
         | Action::Refresh
+        | Action::AskQuit
         | Action::Quit => return None,
     };
     (way != 0 && whose.region(regions).rows > 0).then_some((whose, way))
@@ -907,8 +939,10 @@ pub const TRACK_SCALE: u32 = 1 << 16;
 /// What the reader asked the shell to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
-    /// Leave.
+    /// Leave. `Ctrl+C` and `Ctrl+D`.
     Quit,
+    /// Ask whether to leave. `q`.
+    AskQuit,
     /// Move the viewport by this many rows, negative for up.
     Scroll(isize),
     /// Move the pinned file list's window by this many rows, negative for up.
@@ -1002,8 +1036,7 @@ pub enum Action {
     ToggleNotesList,
     /// Send every note that waits. `S`.
     SendNotes,
-    /// Leave the frontmost thing: the gestures sheet if one is up, and the
-    /// program if none is. `Esc`.
+    /// Close the frontmost thing, if one is open. `Esc`.
     Escape,
     /// Put the pinned list's window at this fraction of the changed set.
     ListTo(u32),
@@ -1074,6 +1107,7 @@ impl Action {
             | Self::Escape
             | Self::Redraw
             | Self::Refresh
+            | Self::AskQuit
             | Self::Quit => self,
             // A caret steps, so `n` steps is one action with `n` in it.
             Self::MenuMove(by) => Self::MenuMove(by.saturating_mul(times)),
@@ -1100,6 +1134,7 @@ impl Action {
             // agent is resized constantly, so treating it as a scroll would disengage
             // follow mode for free.
             Self::Quit
+            | Self::AskQuit
             | Self::Escape
             | Self::Redraw
             | Self::Refresh
@@ -1180,6 +1215,7 @@ impl Action {
             // A toggle changes the region's height; it does not need to be
             // told one to decide what it means.
             Self::Quit
+            | Self::AskQuit
             | Self::Escape
             | Self::Redraw
             | Self::Refresh
@@ -1279,7 +1315,7 @@ fn key_action(key: &KeyEvent) -> Option<Action> {
     }
 
     match key.code {
-        KeyCode::Char('q') => Some(Action::Quit),
+        KeyCode::Char('q') => Some(Action::AskQuit),
         KeyCode::Esc => Some(Action::Escape),
         KeyCode::Down | KeyCode::Char('j') => Some(Action::Scroll(1)),
         KeyCode::Up | KeyCode::Char('k') => Some(Action::Scroll(-1)),

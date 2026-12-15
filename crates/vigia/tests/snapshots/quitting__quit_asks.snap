@@ -1,0 +1,28 @@
+---
+source: crates/vigia/tests/quitting.rs
+expression: text
+---
+  fixture · main · current ▾ · 3 changed                            +120  -120  
+                                                                                
+▸ M src/mod_0.rs                         ■■■■■■■■■■■■ ▁▁▁▁▁▁▁▁▁▁▁▁   +40   -40  
+  M src/mod_1.rs                         ■■■■■■■■■■■■ ▁▁▁▁▁▁▁▁▁▁▁▁   +40   -40  
+  M src/mod_2.rs                         ■■■■■■■■■■■■ ▁▁▁▁▁▁▁▁▁▁▁▁   +40   -40  
+────────────────┌─ quit ───────────────────────────────────────┐────────────────
+  M src/mod_0.rs│                                              │▁▁   +40   -40 ▲
+  @@ -1,40 +1,40│  Quit vigia?                                 │               █
+   1 - fn before│  Your notes are kept.                        │               │
+   2 - fn before│                                              │               │
+   3 - fn before│  ▸ Stay            Quit                      │               │
+   4 - fn before│                                              │               │
+   5 - fn before└ ←→ move · Space choose · q quit · Esc stay ──┘               │
+   6 - fn before_6() { let value = 42; }                                       │
+   7 - fn before_7() { let value = 49; }                                       │
+   8 - fn before_8() { let value = 56; }                                       │
+   9 - fn before_9() { let value = 63; }                                       │
+  10 - fn before_10() { let value = 70; }                                      │
+  11 - fn before_11() { let value = 77; }                                      │
+  12 - fn before_12() { let value = 84; }                                      │
+  13 - fn before_13() { let value = 91; }                                      │
+  14 - fn before_14() { let value = 98; }                                      ▼
+────────────────────────────────────────────────────────────────────────────────
+  q quit · f follow · m config · ? keys                          follow ▶  1/3
