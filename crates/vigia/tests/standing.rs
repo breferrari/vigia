@@ -590,11 +590,32 @@ fn screen(view: &View, app: &App, width: u16, height: u16) -> ratatui::buffer::B
 /// several of them at once.
 fn list_rows(buffer: &ratatui::buffer::Buffer) -> Vec<String> {
     let rows = box_rows(buffer);
-    let air = vigia::OVERLAY_FRAME / 2;
-    if rows.len() <= vigia::OVERLAY_FRAME {
+    let Some(rule) = rows.iter().position(|row| row.contains('├')) else {
         return Vec::new();
-    }
-    rows[air..rows.len() - air].to_vec()
+    };
+    // From the box's left edge: a hung box leaves the pane drawn to its left.
+    let left = rows[rule].chars().position(|c| c == '├').unwrap_or(0);
+    // Under the notch's row, the top edge, the labels and the blank row.
+    rows.get(4..rule)
+        .unwrap_or_default()
+        .iter()
+        .map(|row| row.chars().skip(left).collect::<String>())
+        .filter(|row| {
+            row.chars()
+                .any(|c| !matches!(c, ' ' | '│' | '┃' | '╎' | '▁'))
+        })
+        .collect()
+}
+
+/// The box's `show` line.
+fn show_line(buffer: &ratatui::buffer::Buffer) -> String {
+    let rows = box_rows(buffer);
+    let rule = rows
+        .iter()
+        .position(|row| row.contains('├'))
+        .expect("the box draws no rule");
+    let left = rows[rule].chars().position(|c| c == '├').unwrap_or(0);
+    rows[rule + 1].chars().skip(left).collect()
 }
 
 /// The chrome a pane draws with, so a gate asking `regions` asks about the screen it
@@ -677,7 +698,6 @@ fn opened(worktree: &Worktree, frame: &mut Frame, app: &mut App, page: usize) {
         .expect("the key asked the shell to quit");
     let walk = worktree.commits_from(None, page).expect("a page");
     let (at, named) = worktree.branch_point().expect("a branch point");
-    let _ = at;
     app.set_places(vigia::Places {
         commits: walk.commits,
         more: walk.more,
@@ -687,7 +707,7 @@ fn opened(worktree: &Worktree, frame: &mut Frame, app: &mut App, page: usize) {
             removed: 0,
         }),
         point: Some((
-            named,
+            Standing::Since { at, named },
             Some(vigia::Facts {
                 files: 2,
                 added: 3,
@@ -851,9 +871,10 @@ fn the_token_carries_the_hover_mark() {
     );
 }
 
-/// Its title is the reading, so the list says what a chosen row will do.
+/// The `show` line says what Space shows: `current` on now, both readings on a
+/// commit with the chosen one first, and `since` the branch on its row.
 #[test]
-fn the_title_is_the_reading() {
+fn show_line_words() {
     let scratch = deep("standing-title", 3);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
@@ -861,19 +882,39 @@ fn the_title_is_the_reading() {
     let view = drawn(&mut frame, Standing::Current);
     opened(&worktree, &mut frame, &mut app, 8);
 
-    let drawn_box = box_rows(&screen(&view, &app, 80, 20));
-    let top = drawn_box.first().expect("the pane draws no box at all");
+    let show = show_line(&screen(&view, &app, 80, 20));
     assert!(
-        top.contains(Standing::SINCE),
-        "the box's title is not the reading, so nothing says what choosing a row \
-         does: {top:?}"
+        show.contains("show") && show.contains(Standing::CURRENT),
+        "the show line on now does not say current: {show:?}"
+    );
+    app.apply(Action::PositionsMove(1), &mut frame, 20)
+        .expect("move");
+    let newest = worktree.commits_from(None, 1).expect("a page").commits[0].clone();
+    let show = show_line(&screen(&view, &app, 80, 20));
+    assert!(
+        show.contains(&format!("everything since {}", newest.named))
+            && show.contains(&format!("only {}", newest.named)),
+        "the show line on a commit does not offer both readings: {show:?}"
+    );
+    let last = app.places().rows() - 1;
+    app.apply(
+        Action::PositionsMove(isize::try_from(last).expect("rows")),
+        &mut frame,
+        20,
+    )
+    .expect("move");
+    let (_, point) = worktree.branch_point().expect("a branch point");
+    let show = show_line(&screen(&view, &app, 80, 20));
+    assert!(
+        show.contains(&format!("everything since {point}")) && show.contains("+3"),
+        "the show line on the branch point does not say since it with its totals: {show:?}"
     );
 }
 
-/// `current` and the branch point lead the list, and the point is named by the
-/// branch rather than by a hash.
+/// Now leads the list and the branch point ends it, named by the branch
+/// rather than by a hash.
 #[test]
-fn current_and_the_branch_point_are_the_top_two_rows() {
+fn timeline_ends() {
     let scratch = deep("standing-named", 3);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
@@ -882,17 +923,16 @@ fn current_and_the_branch_point_are_the_top_two_rows() {
     opened(&worktree, &mut frame, &mut app, 8);
 
     let rows = list_rows(&screen(&view, &app, 80, 20));
-    let named: Vec<&String> = rows.iter().take(2).collect();
     assert!(
-        named[0].contains(Standing::CURRENT),
-        "the first row is not the live pane: {:?}",
-        named[0]
+        rows[0].contains("now") && rows[0].contains("not committed yet"),
+        "the first row is not now: {:?}",
+        rows[0]
     );
     let (_, point) = worktree.branch_point().expect("a branch point");
+    let last = rows.last().expect("rows");
     assert!(
-        named[1].contains(&point),
-        "the second row does not name the branch point by its branch: {:?}",
-        named[1]
+        last.contains(&point) && last.contains("where this branch began") && last.contains('┴'),
+        "the last row does not name the branch point by its branch: {last:?}"
     );
     assert!(
         point.chars().any(|c| !c.is_ascii_hexdigit()),
@@ -901,10 +941,10 @@ fn current_and_the_branch_point_are_the_top_two_rows() {
     );
 }
 
-/// Each named row carries the facts of the run it names, and a commit row carries
-/// its own three cells instead.
+/// Now carries the live run's files and changes, and a commit row its age,
+/// abbreviation and subject.
 #[test]
-fn a_named_row_carries_the_facts_of_the_run_it_names() {
+fn now_row_facts() {
     let scratch = deep("standing-facts-rows", 3);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
@@ -914,26 +954,16 @@ fn a_named_row_carries_the_facts_of_the_run_it_names() {
 
     let rows = list_rows(&screen(&view, &app, 80, 20));
     assert!(
-        rows[0].contains("1 changed") && rows[0].contains("+1") && rows[0].contains("-0"),
+        rows[0].contains(" 1 ") && rows[0].contains("+1") && rows[0].contains("-0"),
         "the live row does not carry the run's count and total: {:?}",
         rows[0]
-    );
-    assert!(
-        rows[1].contains("2 changed") && rows[1].contains("+3"),
-        "the branch point row does not carry its own run's facts: {:?}",
-        rows[1]
     );
     let walked = worktree.commits_from(None, 1).expect("a page");
     let newest = walked.commits.first().expect("a commit");
     assert!(
-        rows[2].contains(&newest.named) && rows[2].contains(&newest.subject),
+        rows[1].contains(&newest.named) && rows[1].contains(&newest.subject),
         "a commit row does not carry its abbreviation and its subject: {:?}",
-        rows[2]
-    );
-    assert!(
-        !rows[2].contains("changed"),
-        "a commit row counts a run, and a commit is a point rather than a run: {:?}",
-        rows[2]
+        rows[1]
     );
 }
 
@@ -983,11 +1013,9 @@ fn choosing_a_row_moves_the_position() {
     let _ = drawn(&mut frame, Standing::Current);
     opened(&worktree, &mut frame, &mut app, 8);
 
-    // Down twice from `current` lands on the newest commit, past the branch point.
-    for _ in 0..2 {
-        app.apply(Action::PositionsMove(1), &mut frame, 20)
-            .expect("move");
-    }
+    // Down once from now lands on the newest commit.
+    app.apply(Action::PositionsMove(1), &mut frame, 20)
+        .expect("move");
     app.apply(Action::PositionsPick, &mut frame, 20)
         .expect("pick");
 
@@ -1142,19 +1170,19 @@ fn the_list_extends_before_the_caret_reaches_its_end() {
 
     let top = vigia::positions::Caret { at: 0, top: 0 };
     assert!(
-        vigia::resume_from(top, &places, Reading::Since).is_none(),
+        vigia::resume_from(top, &places).is_none(),
         "a caret at the top asked for another page, so opening the list walks the \
          whole history"
     );
     let last = vigia::positions::Caret {
-        at: places.rows(Reading::Since) - 1,
+        at: places.rows() - 1,
         top: 0,
     };
     // The commit as well as the decision: a caret near the end that resumed from the
     // wrong place would draw a second page that is not behind the first, and nothing
     // on screen would say so.
     assert_eq!(
-        vigia::resume_from(last, &places, Reading::Since).map(|at| at.id),
+        vigia::resume_from(last, &places).map(|at| at.id),
         places.commits.last().map(|at| at.id),
         "the walk resumes from something other than the last commit it holds"
     );
@@ -1164,7 +1192,7 @@ fn the_list_extends_before_the_caret_reaches_its_end() {
         ..places.clone()
     };
     assert!(
-        vigia::resume_from(last, &exhausted, Reading::Since).is_none(),
+        vigia::resume_from(last, &exhausted).is_none(),
         "a walk with nothing left behind it still asks for another page"
     );
 
@@ -1172,20 +1200,20 @@ fn the_list_extends_before_the_caret_reaches_its_end() {
     // comes from the page that knows it, and a tip handed back twice is dropped rather
     // than drawn twice.
     let mut grown = places.clone();
-    let from = vigia::resume_from(last, &places, Reading::Since)
+    let from = vigia::resume_from(last, &places)
         .expect("a resume point")
         .id;
     let next = worktree
         .commits_from(Some(from), page)
         .expect("a second page");
-    let (was, coming) = (grown.rows(Reading::Since), next.commits.len());
+    let (was, coming) = (grown.rows(), next.commits.len());
     assert!(
         coming > 0,
         "the second page is empty, so the append is unasserted"
     );
     grown.extend(next);
     assert_eq!(
-        grown.rows(Reading::Since),
+        grown.rows(),
         was + coming,
         "the second page did not go onto the end of the first"
     );
@@ -1203,10 +1231,10 @@ fn the_list_extends_before_the_caret_reaches_its_end() {
     let repeat = worktree
         .commits_from(None, page)
         .expect("the first page again");
-    let held = grown.rows(Reading::Since);
+    let held = grown.rows();
     grown.extend(repeat);
     assert_eq!(
-        grown.rows(Reading::Since),
+        grown.rows(),
         held,
         "a page of commits already held was appended a second time"
     );
@@ -1262,7 +1290,7 @@ fn current_keeps_counting_while_the_list_is_open() {
 
     let before = list_rows(&screen(&view, &app, 80, 20))[0].clone();
     assert!(
-        before.contains("1 changed"),
+        before.contains(" 1   +"),
         "the live row does not count the tree the fixture wrote: {before:?}"
     );
 
@@ -1281,7 +1309,7 @@ fn current_keeps_counting_while_the_list_is_open() {
 
     let after = list_rows(&screen(&view, &app, 80, 20))[0].clone();
     assert!(
-        after.contains("2 changed"),
+        after.contains(" 2   +"),
         "the live row did not count the write that arrived while the list was open: \
          {after:?}"
     );
@@ -1386,17 +1414,17 @@ fn the_caret_lands_on_the_branch_point_once_its_row_is_walked() {
     );
 
     // The walk arrives, and the caret lands on the row it was owed.
-    let (_, named) = worktree.branch_point().expect("a branch point");
+    let (at, named) = worktree.branch_point().expect("a branch point");
     let walk = worktree.commits_from(None, 8).expect("a page");
     app.set_places(vigia::Places {
         commits: walk.commits,
         more: walk.more,
         current: Some(vigia::Facts::default()),
-        point: Some((named, Some(vigia::Facts::default()))),
+        point: Some((Standing::Since { at, named }, Some(vigia::Facts::default()))),
     });
     assert_eq!(
         app.positions_caret().expect("no caret").at,
-        1,
+        app.places().rows() - 1,
         "the list opened on the live pane's row while the pane was standing at the \
          branch point, so it says the reader is somewhere they are not"
     );
@@ -1443,7 +1471,7 @@ fn a_commit_grows_the_list_and_a_checkout_replaces_it() {
     };
     let from = first.commits.last().expect("three commits").id;
     places.extend(worktree.commits_from(Some(from), 3).expect("a second page"));
-    let scrolled = places.rows(Reading::Since);
+    let scrolled = places.rows();
     let deepest = places.commits.last().expect("commits").id;
     assert!(
         scrolled > 3,
@@ -1457,7 +1485,7 @@ fn a_commit_grows_the_list_and_a_checkout_replaces_it() {
         "a page of the history already held was read as another branch"
     );
     assert_eq!(
-        places.rows(Reading::Since),
+        places.rows(),
         scrolled,
         "an unchanged history moved the rows"
     );
@@ -1472,7 +1500,7 @@ fn a_commit_grows_the_list_and_a_checkout_replaces_it() {
         "a commit on the branch the list is already on replaced every row"
     );
     assert_eq!(
-        places.rows(Reading::Since),
+        places.rows(),
         scrolled + 1,
         "the new commit did not go onto the front of what was already walked"
     );
@@ -1564,49 +1592,6 @@ fn a_standing_commit_the_list_does_not_hold_opens_on_the_first_row() {
         0,
         "a pane standing on a commit the list does not hold opened somewhere other \
          than the live pane's row, which is the one row that is always there"
-    );
-}
-
-/// A named row's totals hold the header's own field widths, not just its words.
-///
-/// `-N` ends on the box's right inset and `+N` sits a count cell to its left, so the
-/// two are read against each other by their sigils. Asserting the words alone leaves
-/// the arithmetic free: drop a column from the field and every number still appears.
-#[test]
-fn a_named_rows_totals_stand_in_the_columns_the_header_counts_in() {
-    let scratch = deep("standing-columns", 3);
-    let worktree = scratch.worktree();
-    let mut frame = worktree.frame();
-    let mut app = App::new();
-    let view = drawn(&mut frame, Standing::Current);
-    opened(&worktree, &mut frame, &mut app, 8);
-
-    let buffer = screen(&view, &app, 80, 20);
-    let row = list_rows(&buffer)[0].clone();
-    let plus = row.find("+1").expect("the live row draws no added total");
-    let minus = row.find("-0").expect("the live row draws no removed total");
-    assert_eq!(
-        minus - plus,
-        "+1".len() + vigia::COUNT_CELL - "-0".len() + 1,
-        "the gap between the two totals is not the count cell the header lays its own \
-         out against, so the sigils no longer line up down the column: {row:?}"
-    );
-
-    // The count sits a gap left of the added total, so the three cells are one field
-    // rather than two that happen to be near each other.
-    let changed = row.find("1 changed").expect("the live row draws no count");
-    assert_eq!(
-        plus - (changed + "1 changed".len()),
-        vigia::positions_gap(),
-        "the count is not a gap from the totals, so the row reads as two fields: {row:?}"
-    );
-
-    // And the right edge: `-0` ends on the box's inset, whatever the numbers spell.
-    let edge = row.rfind('│').expect("the row draws no frame");
-    assert_eq!(
-        edge - (minus + "-0".len()),
-        vigia::OVERLAY_FRAME / 2 + 1,
-        "the removed total does not end on the box's own inset: {row:?}"
     );
 }
 
@@ -1922,9 +1907,10 @@ fn the_key_refuses_where_no_commit_is_named() {
     );
 }
 
-/// Under `only` the list is commit rows alone, and its title is the reading.
+/// Under `only` the list keeps now and the branch point, which go back to
+/// `since` when chosen.
 #[test]
-fn the_list_under_only_draws_commits_alone() {
+fn only_keeps_ends() {
     let scratch = history("only-list");
     let worktree = scratch.worktree();
     let commit = tip(&worktree);
@@ -1933,32 +1919,17 @@ fn the_list_under_only_draws_commits_alone() {
         commits: page.commits.clone(),
         more: page.more,
         current: Some(vigia::Facts::default()),
-        point: Some(("main".to_owned(), None)),
+        point: None,
     };
-
-    let live = places.rows(Reading::Since);
-    let parked = places.rows(Reading::Only);
     assert_eq!(
-        parked,
-        page.commits.len(),
-        "the list under `only` draws something other than the commits"
-    );
-    assert_eq!(
-        live - parked,
-        2,
-        "the list lost {} rows rather than the two named places, which is the \
-         explanation the box gives instead of a line of text",
-        live - parked
+        places.rows(),
+        page.commits.len() + 1,
+        "the list draws something other than now and the commits"
     );
     assert_matches!(
-        places.row_at(0, Reading::Only),
+        places.row_at(1),
         Some(vigia::positions::Row::Commit(0)),
-        "the first row under `only` is not the newest commit"
-    );
-    assert_eq!(
-        vigia::positions::title(Reading::Only),
-        "only",
-        "the box is titled with something other than the reading it will apply"
+        "the row under now is not the newest commit"
     );
 
     // And the caret opens on the row the pane stands on, under the reading it
@@ -1971,8 +1942,19 @@ fn the_list_under_only_draws_commits_alone() {
         .expect("open the list");
     assert_eq!(
         app.positions_caret().map(|caret| caret.at),
-        Some(0),
+        Some(1),
         "the caret did not open on the commit the pane is standing at"
+    );
+
+    // Now has one reading, so choosing it from `only` goes back to `since`.
+    app.apply(Action::PositionsMove(-1), &mut frame, 0)
+        .expect("up");
+    app.apply(Action::PositionsPick, &mut frame, 0)
+        .expect("pick");
+    assert_eq!(
+        app.reading(),
+        Reading::Since,
+        "choosing now under `only` kept the pane in `only`"
     );
 }
 
@@ -2461,7 +2443,7 @@ fn a_caret_never_marks_a_row_the_pane_is_not_standing_on() {
         .expect("open the list");
     assert_eq!(
         app.positions_caret().map(|caret| caret.at),
-        Some(1),
+        Some(2),
         "the caret did not open on the commit the pane is standing at, so the \
          move below is unasserted"
     );
@@ -2485,7 +2467,7 @@ fn a_caret_never_marks_a_row_the_pane_is_not_standing_on() {
 
     assert_eq!(
         app.positions_caret().map(|caret| caret.at),
-        Some(1),
+        Some(2),
         "the caret moved to a row of a branch the pane is not standing on, so \
          the box marks a commit the reader never chose as the one they are at"
     );
@@ -2614,7 +2596,7 @@ fn closed_list_kept() {
     app.apply(Action::TogglePositions, &mut frame, 0)
         .expect("open the list");
     let at = app.positions_caret().expect("the list is open").at;
-    let row = app.places().row_at(at, Reading::Since).expect("a row");
+    let row = app.places().row_at(at).expect("a row");
     assert_eq!(
         app.places().commit_at(row).map(|landmark| landmark.id),
         Some(commit.id),
@@ -2627,4 +2609,252 @@ fn closed_list_kept() {
         app.places().frees(frame.standing()),
         "a list closed with the pane back on the current state kept its rows"
     );
+}
+
+/// `Tab` flips the reading the `show` line chooses, and `Space` stands there in
+/// it.
+#[test]
+fn tab_flips_reading() {
+    let scratch = deep("standing-tab", 3);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    let view = drawn(&mut frame, Standing::Current);
+    opened(&worktree, &mut frame, &mut app, 8);
+
+    let regions = vigia::regions(
+        ratatui::layout::Rect::new(0, 0, 80, 20),
+        &chrome_of(&app),
+        &view,
+    );
+    let over = regions.positions.expect("the pane drew no box");
+    assert_eq!(
+        vigia::positions_route(&key(KeyCode::Tab), Some(over)),
+        vigia::PositionsRoute::Reading(None),
+        "`Tab` is not the list's"
+    );
+    app.apply(Action::PositionsMove(1), &mut frame, 20)
+        .expect("move");
+    app.apply(Action::PositionsReading(None), &mut frame, 20)
+        .expect("tab");
+    app.apply(Action::PositionsPick, &mut frame, 20)
+        .expect("pick");
+    let newest = worktree.commits_from(None, 1).expect("a page").commits[0].clone();
+    assert_eq!(
+        *app.asked(),
+        Asked::At(Standing::Only {
+            at: newest.id,
+            named: newest.named.clone(),
+        }),
+        "`Tab` then `Space` did not stand the pane at the commit alone"
+    );
+}
+
+/// A click on a reading in the `show` line chooses it.
+#[test]
+fn click_reading() {
+    let scratch = deep("standing-click-reading", 3);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    let view = drawn(&mut frame, Standing::Current);
+    opened(&worktree, &mut frame, &mut app, 8);
+    app.apply(Action::PositionsMove(1), &mut frame, 20)
+        .expect("move");
+
+    let regions = vigia::regions(
+        ratatui::layout::Rect::new(0, 0, 80, 20),
+        &chrome_of(&app),
+        &view,
+    );
+    let over = regions.positions.expect("the pane drew no box");
+    let (only, _) = over.strip.spans[1];
+    let since = over.strip.spans[0].0;
+    let row = over.strip.row;
+    let show = show_line(&screen(&view, &app, 80, 20));
+    let cells: Vec<char> = rows_of(&screen(&view, &app, 80, 20))[usize::from(row)]
+        .chars()
+        .collect();
+    assert!(
+        cells[usize::from(only)..]
+            .iter()
+            .collect::<String>()
+            .starts_with("only")
+            && cells[usize::from(since)..]
+                .iter()
+                .collect::<String>()
+                .starts_with("everything since"),
+        "the click targets are not on the words: {show:?}"
+    );
+    assert_eq!(
+        vigia::positions_route(&press(only, row), Some(over)),
+        vigia::PositionsRoute::Reading(Some(Reading::Only)),
+        "a click on `only` does not choose it"
+    );
+}
+
+/// The rail is lit over what the caret's row would show: the commits after it
+/// under `since`, that commit alone under `only`.
+#[test]
+fn rail_lit_rows() {
+    let scratch = deep("standing-rail", 4);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    let view = drawn(&mut frame, Standing::Current);
+    opened(&worktree, &mut frame, &mut app, 8);
+    app.apply(Action::PositionsMove(2), &mut frame, 20)
+        .expect("move");
+
+    let lit = |app: &App| -> Vec<bool> {
+        list_rows(&screen(&view, app, 80, 20))
+            .iter()
+            .map(|row| row.contains('┃'))
+            .collect()
+    };
+    let since = lit(&app);
+    assert_eq!(
+        &since[..4],
+        &[true, true, false, false],
+        "under `since` the rail is not lit over now and the newer commit alone"
+    );
+    app.apply(Action::PositionsReading(None), &mut frame, 20)
+        .expect("tab");
+    let only = lit(&app);
+    assert_eq!(
+        &only[..4],
+        &[false, false, true, false],
+        "under `only` the rail is not lit over the caret's commit alone"
+    );
+}
+
+/// A click maps through the blank line under now to the row drawn there.
+#[test]
+fn click_past_blank() {
+    let scratch = deep("standing-click-row", 3);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    let _ = drawn(&mut frame, Standing::Current);
+    opened(&worktree, &mut frame, &mut app, 8);
+    // A paint, which is what tells the app how many lines its window holds.
+    let watch = watched(&frame);
+    let _ = painted(&mut app, &mut frame, &watch);
+
+    app.apply(Action::PositionsRow(1), &mut frame, 20)
+        .expect("blank");
+    assert_eq!(
+        *app.asked(),
+        Asked::Current,
+        "a click on the blank line chose a row"
+    );
+    app.apply(Action::PositionsRow(2), &mut frame, 20)
+        .expect("row");
+    let newest = worktree.commits_from(None, 1).expect("a page").commits[0].clone();
+    assert_eq!(
+        *app.asked(),
+        Asked::At(Standing::Since {
+            at: newest.id,
+            named: newest.named.clone(),
+        }),
+        "a click on the line under the blank did not choose the newest commit"
+    );
+}
+
+/// The token's own box opens into the menu's top edge.
+#[test]
+fn token_notch() {
+    let scratch = deep("standing-notch", 3);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    let view = drawn(&mut frame, Standing::Current);
+    opened(&worktree, &mut frame, &mut app, 8);
+
+    // Hung from the token, its side runs straight down; spanning, the rule
+    // from the left turns up into the token's box.
+    for (width, side) in [(80, '│'), (60, '┘')] {
+        let rows = rows_of(&screen(&view, &app, width, 20));
+        assert!(
+            rows[0].contains("┌current ▴┐·"),
+            "the header does not wrap the token: {:?}",
+            rows[0]
+        );
+        let open = rows[0].chars().position(|c| c == '┌').expect("corner");
+        assert_eq!(
+            rows[1].chars().nth(open),
+            Some(side),
+            "the menu's top edge is wrong under the token at {width}: {:?}",
+            rows[1]
+        );
+    }
+}
+
+/// The caret on the branch point stays there when commits land in front of it.
+#[test]
+fn point_caret_stays() {
+    let scratch = deep("standing-point-stays", 4);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    let _ = drawn(&mut frame, Standing::Current);
+    opened(&worktree, &mut frame, &mut app, 8);
+    let last = app.places().rows() - 1;
+    app.apply(
+        Action::PositionsMove(isize::try_from(last).expect("rows")),
+        &mut frame,
+        20,
+    )
+    .expect("move");
+    assert_eq!(
+        app.places().row_at(last),
+        Some(vigia::positions::Row::Point),
+        "the caret is not on the branch point, so the gate is unasserted"
+    );
+
+    // A commit lands in front of the rows held.
+    scratch.write("src/later.rs", "later\n");
+    scratch.git(&["add", "-A"]);
+    scratch.git(&["commit", "-m", "later"]);
+    let page = worktree.commits_from(None, 8).expect("a page");
+    let mut places = app.places().clone();
+    let _ = places.re_anchor(page);
+    app.set_places(places);
+    let at = app.positions_caret().expect("caret").at;
+    assert_eq!(
+        app.places().row_at(at),
+        Some(vigia::positions::Row::Point),
+        "a commit landing moved the caret off the branch point"
+    );
+}
+
+/// The menu at `width`, with each commit's id swapped for a fixed stand-in so
+/// the picture holds from run to run.
+fn history_picture(width: u16) -> String {
+    let scratch = deep("standing-picture", 4);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    let view = drawn(&mut frame, Standing::Current);
+    opened(&worktree, &mut frame, &mut app, 8);
+    app.apply(Action::PositionsMove(2), &mut frame, 20)
+        .expect("move");
+    let mut picture = rows_of(&screen(&view, &app, width, 20)).join("\n");
+    for (nth, commit) in app.places().commits.iter().enumerate() {
+        let stand_in = format!("{nth:0>width$}", width = commit.named.len());
+        picture = picture.replace(&commit.named, &stand_in);
+    }
+    picture
+}
+
+/// Hung from the token, with the file list and the diff in view to its left.
+#[test]
+fn history_hung() {
+    insta::assert_snapshot!(history_picture(110));
+}
+
+/// Spanning from the left, where the wide form does not fit right of the token.
+#[test]
+fn history_spanning() {
+    insta::assert_snapshot!(history_picture(60));
 }

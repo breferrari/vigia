@@ -265,6 +265,8 @@ pub struct App {
     positions: Option<positions::Caret>,
     /// Rows that list's window has on this pane, from [`Body::positions_rows`].
     positions_rows: usize,
+    /// The reading `Tab` chose in the open list, over the pane's own.
+    positions_reading: Option<Reading>,
     /// Where the reader is inside the worktree menu, or `None` while it is away.
     worktrees: Option<positions::Caret>,
     /// Whether there is another worktree for the menu to list. Without one `W`
@@ -382,6 +384,7 @@ impl Default for App {
             switch: None,
             caret_unplaced: false,
             positions_rows: 0,
+            positions_reading: None,
             places: Places::default(),
             caret_owed: false,
             anchored: false,
@@ -606,9 +609,16 @@ impl App {
         &self.asked
     }
 
+    /// The reading the open list's `show` line chooses: `Tab`'s, or the pane's.
+    #[must_use]
+    pub fn list_reading(&self) -> Reading {
+        self.positions_reading.unwrap_or_else(|| self.reading())
+    }
+
     /// Which of the two readings of a position is on. Derived from the request and
     /// never kept beside it: a second copy is how a token saying one word and a list
     /// titled with the other come about.
+    #[must_use]
     pub fn reading(&self) -> Reading {
         match &self.asked {
             Asked::Current | Asked::BranchPoint => Reading::Since,
@@ -791,6 +801,7 @@ impl App {
             positions: self.positions.map(|caret| Positions {
                 caret,
                 places: self.places.clone(),
+                reading: self.list_reading(),
             }),
             menu: self.menu.map(|caret| Menu {
                 caret,
@@ -873,10 +884,11 @@ impl App {
 
     /// The same, for the position list, whose row count is its own.
     fn settle_positions(&mut self) {
-        let (rows, of) = (self.positions_rows, self.places.rows(self.reading()));
-        if let Some(caret) = self.positions.as_mut() {
+        let (rows, of) = (self.positions_rows, self.places.rows());
+        if let Some(mut caret) = self.positions {
             caret.at = caret.at.min(of.saturating_sub(1));
-            caret.top = caret.window(rows, of);
+            caret.top = self.places.window(caret, rows);
+            self.positions = Some(caret);
         }
     }
 
@@ -1068,7 +1080,14 @@ impl App {
     /// The caret is settled with them, because a page that grew or a branch point
     /// that stopped resolving changes how many rows there are.
     pub fn set_places(&mut self, places: Places) {
+        // The branch point row is last, so new rows above it move its index.
+        let on_point = self
+            .positions
+            .is_some_and(|caret| self.places.row_at(caret.at) == Some(positions::Row::Point));
         self.places = places;
+        if on_point && let Some(caret) = self.positions.as_mut() {
+            caret.at = self.places.rows() - 1;
+        }
         // Only where the list holds the row: a checkout takes the pane's commit off
         // the branch the list walks without taking the pane off it, and a caret sent
         // to row 0 there marks a commit the reader is not at as the one they are.
@@ -1242,8 +1261,7 @@ impl App {
     /// list does not hold it. Found by id rather than by a remembered index: the walk
     /// can have grown, and an index into a changed list names a different commit.
     fn standing_row(&self) -> Option<usize> {
-        let reading = self.reading();
-        let wanted = |at: usize| match (&self.asked, self.places.row_at(at, reading)) {
+        let wanted = |at: usize| match (&self.asked, self.places.row_at(at)) {
             (Asked::Current, Some(positions::Row::Current))
             | (Asked::BranchPoint, Some(positions::Row::Point)) => true,
             (Asked::At(standing), Some(positions::Row::Commit(nth))) => self
@@ -1253,14 +1271,14 @@ impl App {
                 .is_some_and(|commit| Some(commit.id) == standing.at()),
             _ => false,
         };
-        (0..self.places.rows(reading)).find(|at| wanted(*at))
+        (0..self.places.rows()).find(|at| wanted(*at))
     }
 
     /// What standing the row at `at` asks for, under the reading the list is titled
     /// with, so a second commit does not put the reader quietly back in the other.
     fn asked_at(&self, at: usize) -> Option<Asked> {
-        let reading = self.reading();
-        match self.places.row_at(at, reading)? {
+        let reading = self.list_reading();
+        match self.places.row_at(at)? {
             positions::Row::Current => Some(Asked::Current),
             positions::Row::Point => Some(Asked::BranchPoint),
             positions::Row::Commit(nth) => {
@@ -1276,9 +1294,10 @@ impl App {
 
     /// The same for the position list, where every row is selectable.
     fn positions_at(&self, offset: usize) -> Option<usize> {
-        let of = self.places.rows(self.reading());
-        let top = self.positions?.window(self.positions_rows, of);
-        (offset < self.positions_rows && top + offset < of).then_some(top + offset)
+        let top = self.places.window(self.positions?, self.positions_rows);
+        (offset < self.positions_rows)
+            .then(|| self.places.row_of_line(top + offset))
+            .flatten()
     }
 
     /// Record what changed most recently, and move to it if following (I5).
@@ -1403,6 +1422,7 @@ impl App {
                     Some(asked) => self.stands(asked),
                     None => self.warn(NOTHING_TO_READ.to_owned()),
                 }
+                self.positions_reading = None;
             }
             // The one toggle that changes what the frame *walks*.
             Action::ToggleStaged => {
@@ -1506,9 +1526,26 @@ impl App {
                 // list on a pane whose branch point row has not been walked yet, so the
                 // row the pane stands on does not exist to land on.
                 self.caret_owed = self.positions.is_some();
+                self.positions_reading = None;
                 self.settle_positions();
             }
             Action::ClosePositions => self.positions = None,
+            // Only a commit has two readings.
+            Action::PositionsReading(reading) => {
+                let on_commit = self.positions.is_some_and(|caret| {
+                    matches!(
+                        self.places.row_at(caret.at),
+                        Some(positions::Row::Commit(_))
+                    )
+                });
+                if on_commit {
+                    let flipped = match self.list_reading() {
+                        Reading::Since => Reading::Only,
+                        Reading::Only => Reading::Since,
+                    };
+                    self.positions_reading = Some(reading.unwrap_or(flipped));
+                }
+            }
             Action::ToggleWorktrees if self.listable => {
                 let worktrees = self.worktrees;
                 self.close_overlays();
@@ -1551,7 +1588,7 @@ impl App {
                 }
             }
             Action::PositionsMove(rows) => {
-                let of = self.places.rows(self.reading());
+                let of = self.places.rows();
                 // The reader has moved it, so it is no longer owed a row: landing it
                 // again when the next page arrives would drag them back up.
                 self.caret_owed = false;

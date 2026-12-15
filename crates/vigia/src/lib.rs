@@ -83,8 +83,8 @@ pub use ratatui_textarea::{Input, Key};
 pub use render::{
     Areas, Band, Beat, Body, COUNT_CELL, Chrome, HINT_SEPARATOR, Heat, LIST_SETTLED, MENU_SPLICE,
     Mode, NoteCells, NoteCount, PaintStats, SHEET_PURPOSE, SHEET_SPLICE, WORD_INSET, body_layout,
-    box_cells, count_cell, diff_height, menu_cell, note_cells, notice_area, positions_gap, regions,
-    render, voice_style,
+    box_cells, count_cell, diff_height, menu_cell, note_cells, notice_area, regions, render,
+    voice_style,
 };
 pub use state::state_root;
 #[cfg(unix)]
@@ -933,6 +933,14 @@ fn visit<'w>(
                                 shell.apply_menu(Action::ClosePositions, frame, worktree);
                                 continue;
                             }
+                            PositionsRoute::Reading(reading) => {
+                                shell.apply_menu(
+                                    Action::PositionsReading(reading),
+                                    frame,
+                                    worktree,
+                                );
+                                continue;
+                            }
                             PositionsRoute::Inert => continue,
                             PositionsRoute::Through => {}
                         }
@@ -958,7 +966,7 @@ fn visit<'w>(
                                     shell.apply_menu(Action::WorktreesAt(stop), frame, worktree);
                                 }
                             }
-                            PositionsRoute::Inert => {}
+                            PositionsRoute::Reading(_) | PositionsRoute::Inert => {}
                             PositionsRoute::Through => through = true,
                         }
                         if let Some(to) = shell.app.take_switch() {
@@ -2303,9 +2311,7 @@ impl Shell {
 
     /// Walk a page on from where the caret asks; a caret with room asks for none.
     fn extend_places(&mut self, worktree: &Worktree, caret: positions::Caret) {
-        let Some(from) =
-            positions::resume_from(caret, self.app.places(), self.app.reading()).map(|at| at.id)
-        else {
+        let Some(from) = positions::resume_from(caret, self.app.places()).map(|at| at.id) else {
             return;
         };
         match worktree.commits_from(Some(from), self.positions_page()) {
@@ -2366,13 +2372,6 @@ impl Shell {
             Err(e) => self.app.warn(e.to_string()),
         }
 
-        // Neither named row is drawn under `only`, so I4's aside frame is not built.
-        if !frame.is_live() {
-            *aside = None;
-            self.app.set_places(places);
-            return;
-        }
-
         // The name alone, from the resolution the shell holds: a place a reader can go
         // is worth naming before it is worth counting.
         let point = match branch_point_of(&mut self.branch_point, worktree) {
@@ -2396,7 +2395,8 @@ impl Shell {
             self.facts_at(worktree, aside, &vigia_core::Standing::Current)
         };
         places.point = point.map(|(at, named)| {
-            let facts = if here == Some(at) {
+            // Under `only` the drawn run is that commit alone, never the point's.
+            let facts = if here == Some(at) && frame.is_live() {
                 drawn
             } else if here.is_none() {
                 self.facts_at(
@@ -2411,7 +2411,7 @@ impl Shell {
                 // `current` took the one aside frame; a second would double the walk.
                 None
             };
-            (named, facts)
+            (vigia_core::Standing::Since { at, named }, facts)
         });
         self.app.set_places(places);
     }

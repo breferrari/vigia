@@ -653,6 +653,7 @@ pub fn scroll_mark(action: Action, regions: Regions) -> Option<(Grabbed, isize)>
         | Action::PositionsMove(_)
         | Action::PositionsPick
         | Action::PositionsRow(_)
+        | Action::PositionsReading(_)
         | Action::ToggleWorktrees
         | Action::CloseWorktrees
         | Action::WorktreesMove(_)
@@ -876,6 +877,9 @@ pub enum Action {
     PositionsPick,
     /// Stand where the row this many rows down its drawn window names.
     PositionsRow(u16),
+    /// Set the reading its `show` line chooses for a commit, or flip it at
+    /// `None`. `Tab`, and a click on either reading.
+    PositionsReading(Option<vigia_core::Reading>),
     /// Draw the worktree menu, or stop drawing it. `W`, and the header's name under
     /// a click.
     ToggleWorktrees,
@@ -947,6 +951,7 @@ impl Action {
             | Self::ClosePositions
             | Self::PositionsPick
             | Self::PositionsRow(_)
+            | Self::PositionsReading(_)
             | Self::ToggleWorktrees
             | Self::CloseWorktrees
             | Self::WorktreesPick
@@ -1024,6 +1029,7 @@ impl Action {
             | Self::PositionsMove(_)
             | Self::PositionsPick
             | Self::PositionsRow(_)
+            | Self::PositionsReading(_)
             // And the worktree menu's, the same way again.
             | Self::ToggleWorktrees
             | Self::CloseWorktrees
@@ -1085,6 +1091,7 @@ impl Action {
             | Self::PositionsMove(_)
             | Self::PositionsPick
             | Self::PositionsRow(_)
+            | Self::PositionsReading(_)
             | Self::ToggleWorktrees
             | Self::CloseWorktrees
             | Self::WorktreesMove(_)
