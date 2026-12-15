@@ -940,8 +940,13 @@ impl Counting {
             let (counted, files) = self.count_all(&trees, hide.as_ref(), focus.as_deref());
             let mut shared = lock(shared);
             shared.stale.clear();
+            // A focus that moved during the count was not in it, and stays due.
+            if shared.focus == focus {
+                shared.files = files;
+            } else if let Some(key) = shared.focus.clone() {
+                shared.stale.insert(key, Instant::now());
+            }
             shared.tallies = counted.into_iter().collect();
-            shared.files = files;
             shared.tally_reads += 1;
             drop(shared);
             wake();

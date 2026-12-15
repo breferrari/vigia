@@ -1247,3 +1247,22 @@ fn dropped_stops() {
         "a dropped `Others` woke the pane"
     );
 }
+
+/// The cursor's worktree is listed when it lands while the rows are being
+/// counted for opening.
+#[test]
+fn focus_during_count() {
+    let scratch = three_trees("others-focus-count");
+    // Enough files that counting `two` outlasts the gap below.
+    for at in 0..20_000 {
+        scratch.write(&format!("two/many/f{at}.txt"), "m\n");
+    }
+    let (others, _) = started(&scratch);
+    let key = key_of(&others, "one");
+    others.show(true);
+    std::thread::sleep(Duration::from_millis(100));
+    others.focus(Some(&key));
+    until("the files were never listed", || {
+        others.files().is_some_and(|files| files.key == key)
+    });
+}
