@@ -3,7 +3,8 @@
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 
-use super::{BAR_WIDTH, Painter, Scroll, inset_of};
+use super::Painter;
+use super::layout::{BAR_WIDTH, Scroll, inset_of};
 use crate::input::{Grabbed, Hovered, Region};
 
 /// What separates the pinned file list from the diff under it.

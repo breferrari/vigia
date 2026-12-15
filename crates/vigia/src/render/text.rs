@@ -2,7 +2,7 @@
 
 use ratatui::text::Span as TextSpan;
 
-use super::line_origin;
+use super::layout::line_origin;
 use crate::view::Row;
 
 /// Columns a tab advances to the next multiple of.
@@ -217,7 +217,7 @@ pub(super) fn walk_of(room: usize) -> u64 {
 }
 
 /// A worktree's name as a content row draws it, so what is measured is what is drawn.
-pub(crate) fn worktree_name(name: &str) -> String {
+pub(super) fn worktree_name(name: &str) -> String {
     printable(name, &mut 0, usize::MAX, 0).text
 }
 
