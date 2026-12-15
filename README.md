@@ -44,10 +44,11 @@ It shows the working-tree diff live, as the agent writes it. Click a line, type 
 ## ⏱️ Try it in 30 seconds
 
 ```sh
-brew install breferrari/tap/vigia                 # macOS and Linux
-vigia                                             # in the pane beside your agent, inside a repo
-claude mcp add --scope user vigia -- vigia mcp    # optional: notes for Claude Code
+brew install breferrari/tap/vigia    # macOS and Linux
+vigia                                # in the pane beside your agent, inside a repo
 ```
+
+Using Claude Code? Press `m` in vigia, open the Notes tab, and press `Space` on `Claude Code`. That one press sets up everything your notes need.
 
 No Homebrew, or on Windows? [Install](#install) has a prebuilt installer for each.
 
@@ -59,12 +60,20 @@ No Homebrew, or on Windows? [Install](#install) has a prebuilt installer for eac
 
 You see a line you want changed. Click its line number, type one sentence, press `Enter`.
 
+**Set it up with one press.** In vigia, press `m`, open the Notes tab, and press `Space` on `Claude Code`. You do it once, for every project you open.
+
+![The vigia pane with the config menu open on the Notes tab. The Claude Code row reads ready, and the four lines under it each read yes: the agent can read your notes, a note reaches a running session, open notes are mentioned at each prompt, and notes follow the agent to its worktree.](https://raw.githubusercontent.com/breferrari/vigia/main/assets/frame-claude.svg)
+
+The press adds vigia's MCP server and its hooks to your own Claude Code settings, not to the repository, and only what is missing. It needs `claude` on your `PATH`. Agents you start from then on have it all. [Prefer to do it by hand?](https://github.com/breferrari/vigia/blob/main/docs/NOTES.md#by-hand) Using another agent? [It has its own steps](https://github.com/breferrari/vigia/blob/main/docs/NOTES.md#other-agents).
+
+**Then write a note:**
+
 ```
   40 +          self.deadline = Instant::now() + DEBOUNCE;
      ✎ should this reset on every event, or just the first?
 ```
 
-1. **The pane writes the note first.** Each note is a file in a directory kept for this worktree under your state directory, never inside the worktree or `.git`. So a note survives a restart of the pane or the agent, and two repositories never see each other's notes.
+1. **The pane writes the note first.** Each note is a file in a directory kept for this worktree under your state directory, never inside the worktree or `.git`. So a note survives a restart of the pane or the agent, and an agent in another project sees only the notes you send it.
 2. **Then it hands the note to the agent.** The footer says which agent session took it, such as `sent to session1`, or what to do when none did, such as `saved · start an agent to pick it up`. The note then waits for the agent to look. `sent` means the session took the line. It does not mean the agent has read it. If the agent is waiting on a permission prompt, the note queues and is handled once you answer (observed 2026-10-20 with Claude Code 2.1.304 on macOS).
 3. **The agent gets the file, the line, your words and the code around it**, as plain text:
 
@@ -86,6 +95,10 @@ You see a line you want changed. Click its line number, type one sentence, press
 
 4. **The agent fixes the line and resolves the note** with one line saying what it did. That line appears under your note, and then the note leaves. If it declines the note, it resolves it with the reason. If the note is unclear, it asks you in its own session, because you cannot answer in the pane.
 
+**See your notes in one list.** Press `N` to open it. To write several notes before any goes out, turn off `Send each note as I write it` there: `Enter` then keeps each one, and `S` sends them all as one message. `Tab` picks which Claude Code session gets them, in this project or another. Wherever that session works, its answer shows under your note.
+
+![The vigia pane with the notes list open from the header. The first row sends the two notes that wait to the agent named at its right end. Under it are four notes with their file and line, two to send and two sent, then the settings to show notes in the code and to send each note as it is written.](https://raw.githubusercontent.com/breferrari/vigia/main/assets/frame-notes-list.svg)
+
 `vigia` calls no model, summarises nothing and judges nothing. It carries your words, and the agent answers.
 
 **How it reaches the agent.** `vigia mcp` is an MCP server with four tools: `notes`, `reply` and `resolve` for the notes, and `worktree`, with which an agent says which worktree it is working in. Hooks do the rest: `vigia mcp register` records a running Claude Code session so `Enter` can post the note straight into it, and `vigia mcp pending` puts one line in front of your next prompt when a note is waiting.
@@ -99,13 +112,7 @@ Without the live post, a note waits until the agent next calls `notes` or you se
 
 **How fast.** From `Enter` to the note arriving on the session's socket. Measured 2026-10-20: 3.4 ms at the median and 21 ms at the slowest, over 32 notes on an Apple M1 Max with a release build ([how](https://github.com/breferrari/vigia/blob/main/docs/NOTES.md#how-fast-a-note-leaves)). How soon the agent acts on it after that is up to the agent.
 
-**Set it up once**, for every project you open: press `m`, open the Notes tab, and press `Space` on `Claude Code`. Or by hand:
-
-```sh
-claude mcp add --scope user vigia -- vigia mcp
-```
-
-Then add the hooks to `~/.claude/settings.json`. [**Notes to the agent**](https://github.com/breferrari/vigia/blob/main/docs/NOTES.md) has the hooks, what each note state means, other agents, and the small print.
+[**Notes to the agent**](https://github.com/breferrari/vigia/blob/main/docs/NOTES.md) has what each note state means, other agents, and the small print.
 
 ---
 
@@ -207,7 +214,7 @@ removed         = #f85149
 
 It is read every time the pane starts. [**Theme**](https://github.com/breferrari/vigia/blob/main/docs/THEME.md) lists every colour you can set.
 
-**Settings** (staged changes, wrapping, the note rows, how pictures are drawn, the update check, what the pane opens as) live in `~/.config/vigia/config`. Press `m` in the pane to switch them, and every change you make there is saved to that file. An edit you save to the file yourself is applied at once.
+**Settings** (staged changes, wrapping, the note rows, when notes are sent, how pictures are drawn, the update check, what the pane opens as) live in `~/.config/vigia/config`. Press `m` in the pane to switch them, and every change you make there is saved to that file. An edit you save to the file yourself is applied at once.
 
 For a single run, `VIGIA_THEME` and `NO_COLOR` still work, and so do `VIGIA_PICTURES` for how pictures are drawn and `VIGIA_UPDATE=off` for the update check. `pictures` and `update` set the same things in the config file. [**Configuration**](https://github.com/breferrari/vigia/blob/main/docs/CONFIG.md) covers them.
 

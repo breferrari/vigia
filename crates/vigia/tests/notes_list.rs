@@ -106,6 +106,7 @@ struct Pane<'w> {
     history: History,
     at: Rect,
     hovered: Option<Hovered>,
+    glyphs: Glyphs,
     laid: Regions,
     now: Instant,
 }
@@ -121,6 +122,7 @@ impl<'w> Pane<'w> {
             history: History::default(),
             at: Rect::new(0, 0, width, height),
             hovered: None,
+            glyphs: Glyphs::default(),
             laid: Regions::default(),
             now: Instant::now(),
         }
@@ -163,7 +165,7 @@ impl<'w> Pane<'w> {
             .expect("view");
         let chrome = self.chrome();
         let mut buf = Buffer::empty(self.at);
-        render(&mut buf, self.at, &view, theme, Glyphs::default(), &chrome);
+        render(&mut buf, self.at, &view, theme, self.glyphs, &chrome);
         self.laid = regions(self.at, &chrome, &view);
         if let Some(cells) = &self.laid.notes {
             self.app.notes_list_drawn(cells);
@@ -260,6 +262,34 @@ macro_rules! pane {
 fn list_frame() {
     pane!(pane, "notes-list-frame");
     insta::assert_snapshot!(pane.paint().join("\n"));
+}
+
+/// The list as the README shows it.
+#[test]
+fn readme_frame() {
+    insta::assert_snapshot!(readme_list(Glyphs::default()));
+}
+
+/// [`readme_frame`] on the braille rung, which the README picture draws.
+#[test]
+fn readme_frame_braille() {
+    insta::assert_snapshot!(readme_list(Glyphs::Braille));
+}
+
+fn readme_list(glyphs: Glyphs) -> String {
+    let bodies = [
+        "return an error, not a panic",
+        "cache this query",
+        "round to whole cents",
+        "is this still needed?",
+    ];
+    let mut entries = four();
+    for (entry, body) in entries.iter_mut().zip(bodies) {
+        entry.note.body = body.to_owned();
+    }
+    pane!(pane, "notes-list-readme", 80 x 17, entries);
+    pane.glyphs = glyphs;
+    pane.paint().join("\n")
 }
 
 #[test]

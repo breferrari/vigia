@@ -1,0 +1,28 @@
+---
+source: crates/vigia/tests/menu.rs
+expression: "claude_ready(Glyphs::default())"
+---
+  fixture · main · current ▾ · 3 changed                            +120  -120  
+                                                                                
+▸ M src/mod_0.rs                         ■■■■■■■■■■■■ ▁▁▁▁▁▁▁▁▁▁▁▁   +40   -40  
+  M src/┌─ config ────────────────────────────────────────────────── ✕ ┐   -40  
+  M src/│    View · Look · Pictures · Notes · App                      │   -40  
+────────│                                                              │────────
+  M src/│    Notes                                               on    │   -40 ▲
+  @@ -1,│    Send each note as I write it                        on    │       █
+   1 - f│  ▸ Claude Code                                      ready    │       │
+   2 - f│      The agent can read your notes                    yes    │       │
+   3 - f│      A note reaches a running session                 yes    │       │
+   4 - f│      Open notes are mentioned at each prompt          yes    │       │
+   5 - f│      Notes follow the agent to its worktree           yes    │       │
+   6 - f│                                                              │       │
+   7 - f│                                                              │       │
+   8 - f│    Your notes reach the agent.                               │       │
+   9 - f│                                                              │       │
+  10 - f│                                                              │       │
+  11 - f└ Tab switch · ↑↓ move · ←→ Space change · Esc close ──────────┘       │
+  12 - fn before_12() { let value = 84; }                                      │
+  13 - fn before_13() { let value = 91; }                                      │
+  14 - fn before_14() { let value = 98; }                                      ▼
+────────────────────────────────────────────────────────────────────────────────
+  q quit · f follow · m config · ? keys                          follow ▶  1/3
