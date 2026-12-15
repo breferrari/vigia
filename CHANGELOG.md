@@ -4,6 +4,36 @@ Every released version of `vigia`, newest first. The date is the day the release
 
 Each version lists the pull requests labelled `release`, one line each: what the pane shows or does, a key or gesture, a theme, installation, or the MCP tools. Internal work such as CI, tests and documentation is not listed.
 
+## [1.4.0] - 2026-12-15
+
+- With several Claude Code sessions in one worktree, the note box says which one a note goes to, and Tab picks another or all of them.
+- The history menu marks commits made since it was last closed, and its branch point row says how many commits main has moved ahead.
+- Each commit in the history menu shows how many files it changed and how many lines, and the commit under the cursor lists its files.
+- - opens the worktree the pane was in before, and the worktree menu tags it previous.
+- A worktree added while the pane missed it now shows in the worktree menu within a few seconds, and W pressed before any worktree was listed opens the menu once one is found.
+- B drops a history menu from the position token: now on top, the branch's commits, and where the branch began at the bottom, with a rail showing what the diff holds.
+- When the worktree the pane opened is removed, the pane goes back to the one it was launched in.
+- The worktree menu no longer leaves the file list empty, or shows another worktree's files, when the cursor moves while the menu is counting the worktrees.
+- Space, Enter or a click on a worktree in the worktree menu opens it in the pane.
+- The worktree menu folds worktrees with nothing changed into one line that opens.
+- The worktree menu lists the changed files of the worktree under the cursor.
+- The worktree menu shows how many commits each worktree is ahead and how many lines it has changed.
+- The worktree menu shows each worktree's agent sessions, and a session that starts while it is open appears in it.
+- The worktree menu lists every worktree with its branch and how recently it was written.
+- W, or a click on the worktree's name, opens a menu of the repository's other worktrees.
+- A session that ended without cleaning up no longer stays a target for notes: the next session start in that worktree removes it, and that start can take about a second longer.
+- The header shows a small pulse when another worktree of the same repository is being written.
+- A worktree name with control characters in it shows them as dots in the header, and is marked as cut only when something drawn was lost.
+- The settings menu has a Clean up config row that removes lines this version does not use, such as newer keys and typos.
+- When a .gitattributes file inside a folder cannot be read, the pane leaves out that folder and lists the rest, and says which folder is left out.
+- The m menu's Protocol row says which way of drawing pictures automatic chose.
+- The positions list no longer drops commits from merged branches when it loads more history, starts again from the top when HEAD moves other than by new commits on the branch, and reopens at the top after closing, rather than where it was left, unless the pane stands on one of its commits.
+- The sparkline's glyph style can be chosen in the config file and in the m menu's Look tab.
+- On Linux, a folder that could not be read when the pane started is followed once it can be read.
+- An empty stretch of a sparkline draws as a low bar instead of an underscore.
+- An ignore or attributes file the pane cannot read is now named in an alert.
+- On Linux, a folder in the worktree that cannot be read no longer stops the pane from following changes everywhere else.
+
 ## [1.3.1] - 2026-12-14
 
 vigia 1.3.1 starts when its config or theme file was written by a newer version. A key or a value it does not know is skipped, and the rest of the file still applies. Versions before 1.3.1 still refuse such a file, so update every install that shares the file.
