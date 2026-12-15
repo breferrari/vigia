@@ -1503,6 +1503,22 @@ pub fn pending() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// How a prompt begins that no reader typed: a note from the pane, a message from
+/// another session, the end of a background task, and word that a session went
+/// idle. Observed on Claude Code 2.1.347, whose payload has no field for it. A
+/// scheduled prompt looks like a typed one.
+const AUTOMATIC: [&str; 4] = [
+    post::OPENING,
+    "<cross-session-message ",
+    "<task-notification>",
+    "[Cross-session idle notice]",
+];
+
+/// Whether the reader typed `prompt`, as far as it shows.
+fn typed(prompt: &str) -> bool {
+    !AUTOMATIC.iter().any(|opening| prompt.starts_with(opening))
+}
+
 /// Record that the reader has just prompted `session`, which orders the agents a
 /// pane sends to. A write that fails leaves the time before.
 fn note_prompt(session: &str, workdir: &Path, env: &impl Fn(&str) -> Option<String>) {
@@ -1521,12 +1537,10 @@ pub fn pending_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Opti
     let payload = hook_payload(payload);
     let session = payload.get("session_id").and_then(Value::as_str);
     let followed = follow(&payload, &env);
-    // The hook runs for a note the pane posts too, which nobody typed.
-    let typed = !payload
-        .get("prompt")
-        .and_then(Value::as_str)
-        .is_some_and(|prompt| prompt.starts_with(post::OPENING));
-    if typed && let Some((session, workdir)) = session.zip(followed.as_deref()) {
+    let prompt = payload.get("prompt").and_then(Value::as_str);
+    if prompt.is_none_or(typed)
+        && let Some((session, workdir)) = session.zip(followed.as_deref())
+    {
         note_prompt(session, workdir, &env);
     }
     let workdir = followed.or_else(|| {
