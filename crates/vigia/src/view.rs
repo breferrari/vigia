@@ -558,8 +558,10 @@ struct BoxPin {
     from: Option<usize>,
     /// `path:line` or `path:first-last`, for the top edge.
     label: String,
-    /// Who the note goes to, when there is a choice.
+    /// Who the note goes to, when the box names it.
     to: Option<String>,
+    /// Whether Tab chooses another.
+    choice: bool,
     /// Whether Enter keeps the note to send later.
     keeps: bool,
     lines: Vec<String>,
@@ -860,7 +862,7 @@ fn box_rows(pin: &BoxPin, content: usize) -> (Vec<Row>, usize) {
     );
     rows.push(Row::Box {
         part: BoxPart::Bottom {
-            aimed: pin.to.is_some(),
+            aimed: pin.choice,
             keeps: pin.keeps,
         },
     });
@@ -3602,6 +3604,7 @@ fn place_box(
         from: landed.from,
         label,
         to: stand_in.to.clone(),
+        choice: stand_in.choice,
         keeps: stand_in.keeps,
         lines: stand_in.lines.to_vec(),
         cursor: stand_in.cursor,
@@ -3667,6 +3670,7 @@ mod tests {
             from: None,
             label: "src/watch.rs:5".to_owned(),
             to: None,
+            choice: false,
             keeps: false,
             lines: lines.iter().map(|line| (*line).to_owned()).collect(),
             cursor,

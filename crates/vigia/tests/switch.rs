@@ -519,7 +519,12 @@ fn screen(seen: &Arc<Mutex<Vec<u8>>>) -> Vec<String> {
 /// Wait until a row of the screen holds `needle`, and say which, from one.
 fn on_screen(seen: &Arc<Mutex<Vec<u8>>>, needle: &str) -> usize {
     let at = || screen(seen).iter().position(|row| row.contains(needle));
-    wait_for(needle, || at().is_some());
+    let until = Instant::now() + support::ceiling(Duration::from_secs(10));
+    while at().is_none() {
+        let late = Instant::now() >= until;
+        assert!(!late, "no {needle:?} on:\n{}", screen(seen).join("\n"));
+        std::thread::sleep(Duration::from_millis(20));
+    }
     at().expect("gone again") + 1
 }
 
@@ -559,5 +564,183 @@ fn kept_until_sent() {
     let listing = store.list().expect("list");
     assert!(listing.held.is_empty(), "still held");
     assert_eq!(listing.holders.len(), 1, "not with one agent");
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn box_sends_to_one() {
+    // Enter sends a new note to one of two agents; Tab in the edit moves it to
+    // the other, with the edit.
+    let scratch = fixture("box-one");
+    let home = TempDir::new("box-one-home");
+    let state = home.path().join("state/vigia");
+    let store = Store::open(&state, scratch.root()).expect("store");
+    let agents = ["xa", "xb"].map(|id| Agent::new(&state, scratch.root(), id));
+    let sent = || agents.each_ref().map(|agent| agent.messages().len());
+    let total = || sent().iter().sum::<usize>();
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    let row = on_screen(&seen, "alpha_edit");
+    let click = format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m");
+
+    keys.write_all(click.as_bytes()).expect("click");
+    on_screen(&seen, "Enter sends · Tab changes who");
+    keys.write_all(b"alpha_note_body\r").expect("write");
+    wait_for("the note was not sent", || total() == 1);
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(total(), 1, "sent to both");
+    let first = sent();
+    let with = || {
+        let listing = store.list().expect("list");
+        assert_eq!(listing.notes.len(), 1);
+        listing.holders[&listing.notes[0].id].session.clone()
+    };
+    assert_eq!(with(), if first[0] == 1 { "xa" } else { "xb" });
+
+    keys.write_all(click.as_bytes()).expect("click");
+    on_screen(&seen, "Enter sends · Tab changes who");
+    keys.write_all(b"_again\t\r").expect("edit");
+    wait_for("the edit was not sent", || total() == 2);
+    assert_eq!(sent(), [1, 1], "the edit went to the same agent");
+    assert_eq!(with(), if first[0] == 1 { "xb" } else { "xa" });
+    let at = usize::from(first[0] == 1);
+    assert!(agents[at].messages()[0].contains("alpha_note_body_again"));
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn box_agent_ended() {
+    // The agent the box names has ended: nothing is written. With only the
+    // other left, Enter then sends to it.
+    let scratch = fixture("box-ended");
+    let home = TempDir::new("box-ended-home");
+    let state = home.path().join("state/vigia");
+    let store = Store::open(&state, scratch.root()).expect("store");
+    let registry = Registry::open(&state, scratch.root()).expect("registry");
+    let agents = ["ya", "yb"].map(|id| Agent::new(&state, scratch.root(), id));
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    let row = on_screen(&seen, "alpha_edit");
+    let click = format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m");
+    keys.write_all(click.as_bytes()).expect("click");
+    on_screen(&seen, "Enter sends · Tab changes who");
+    let ids = ["ya", "yb"];
+    let named = || {
+        let drawn = screen(&seen).concat();
+        ids.iter()
+            .position(|id| drawn.contains(&format!(" to session {id} ")))
+    };
+    wait_for("the box named no agent", || named().is_some());
+    let first = named().expect("gone again");
+    registry.remove(ids[first]).expect("end");
+    std::thread::sleep(Duration::from_millis(1500));
+    keys.write_all(b"alpha_note_body\r").expect("write");
+    on_screen(&seen, "ended; note not sent");
+    assert!(store.list().expect("list").notes.is_empty(), "written");
+
+    keys.write_all(b"\r").expect("again");
+    wait_for("the other agent was not sent it", || {
+        agents[1 - first].messages().len() == 1
+    });
+    assert_eq!(agents[first].messages(), [""; 0]);
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn unsent_text_stays() {
+    // The store refuses the write: the box keeps the text, the footer says why,
+    // nothing goes out, and the next Enter sends it once.
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = fixture("box-refused");
+    let home = TempDir::new("box-refused-home");
+    let state = home.path().join("state/vigia");
+    let store = Store::open(&state, scratch.root()).expect("store");
+    std::fs::create_dir_all(store.dir()).expect("store folder");
+    let agent = Agent::new(&state, scratch.root(), "za");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    let row = on_screen(&seen, "alpha_edit");
+    let click = format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m");
+    keys.write_all(click.as_bytes()).expect("click");
+    on_screen(&seen, "Enter sends");
+    keys.write_all(b"alpha_note_body").expect("write");
+    on_screen(&seen, "alpha_note_body");
+    // The read of the agents, which the box does not show with only one.
+    std::thread::sleep(Duration::from_millis(1500));
+
+    let allow = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(store.dir(), mode).expect("permissions");
+    };
+    allow(0o555);
+    keys.write_all(b"\r").expect("enter");
+    on_screen(&seen, "could not save the note");
+    let drawn = screen(&seen).concat();
+    allow(0o755);
+    assert!(
+        drawn.contains("alpha_note_body"),
+        "the text was lost: {drawn}"
+    );
+    assert!(drawn.contains("Enter sends"), "the box closed: {drawn}");
+    let listing = store.list().expect("list");
+    assert!(listing.notes.is_empty() && listing.held.is_empty());
+    assert_eq!(agent.messages(), [""; 0]);
+
+    keys.write_all(b"\r").expect("again");
+    wait_for("the second Enter sent nothing", || {
+        !agent.messages().is_empty()
+    });
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(agent.messages().len(), 1, "sent twice");
+    let listing = store.list().expect("list");
+    assert_eq!(listing.notes.len(), 1);
+    assert_eq!(listing.holders[&listing.notes[0].id].session, "za");
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn failed_move_not_sent() {
+    // The edit is written and the move to the other agent then fails: neither
+    // is told, and the pane does not say one was.
+    let scratch = fixture("box-unmoved");
+    let home = TempDir::new("box-unmoved-home");
+    let state = home.path().join("state/vigia");
+    let store = Store::open(&state, scratch.root()).expect("store");
+    let agents = ["va", "vb"].map(|id| Agent::new(&state, scratch.root(), id));
+    let total = || -> usize { agents.iter().map(|agent| agent.messages().len()).sum() };
+    let mut note = support::note("n1", 1, "alpha_edit", "alpha_note_body");
+    note.path = "a.txt".to_owned();
+    store.put(&note).expect("put");
+    let holder = vigia_core::Holder {
+        session: "va".to_owned(),
+        name: "va".to_owned(),
+    };
+    store.send("n1", Some(&holder)).expect("send");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "alpha_note_body");
+    let row = on_screen(&seen, "alpha_edit");
+    let click = format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m");
+    keys.write_all(click.as_bytes()).expect("click");
+    on_screen(&seen, "Enter sends · Tab changes who");
+    keys.write_all(b"_again\t").expect("edit");
+    on_screen(&seen, "to session vb");
+
+    let with = store.dir().join("n1.with");
+    std::fs::remove_file(&with).expect("take the agent out");
+    std::fs::create_dir(&with).expect("block");
+    keys.write_all(b"\r").expect("enter");
+    on_screen(&seen, "could not save the note");
+    on_screen(&seen, "alpha_note_body_again");
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(total(), 0, "an agent was told");
+    let drawn = screen(&seen).join("\n");
+    assert!(drawn.contains("could not save the note"), "{drawn}");
+    assert!(!drawn.contains("sent to"), "{drawn}");
+
+    std::fs::remove_dir(&with).expect("unblock");
+    keys.write_all(b"\r").expect("again");
+    wait_for("the second Enter sent nothing", || total() == 1);
+    assert_eq!(agents[1].messages().len(), 1, "sent to the old agent");
+    assert_eq!(
+        store.holder("n1").expect("holder").expect("none").session,
+        "vb"
+    );
     quit(&mut child, &mut keys);
 }

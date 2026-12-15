@@ -85,10 +85,10 @@ pub use motion::{
     effect_interval, length,
 };
 pub use notes::{
-    Aim, Alerts, BoxRoute, Change, Committed, ENDED_NARROW, Ledger, NoteBox, NoteDrag, NoteEffects,
+    Alerts, BoxRoute, Change, Committed, ENDED_NARROW, Ledger, NoteBox, NoteDrag, NoteEffects,
     Recipient, SWEEP, Settled, TRANSITION, box_entrance, box_exit, box_route, commit, drag_after,
-    edge_at, ended_narrow, ended_said, has_room, leaving, opening, press_at, reader_of,
-    resolve_arrival, withdraw, word_arrival,
+    edge_at, ended_narrow, ended_said, has_room, leaving, opening, press_at, resolve_arrival,
+    withdraw, word_arrival,
 };
 pub use positions::{Facts, Places, Positions, PositionsRoute, positions_route, resume_from};
 pub use post::Posted;
@@ -1935,13 +1935,15 @@ impl Shell {
         if !self.sessions_read.due(reads, wanted) {
             return;
         }
-        let sessions = self.own_sessions();
+        let mut sessions = self.own_sessions();
         let active: std::collections::HashMap<String, SystemTime> = others
             .agents(others.own_key())
             .into_iter()
             .map(|agent| (agent.id, agent.active))
             .collect();
-        let mut agents: Vec<outbox::Agent> = sessions
+        // The one prompted last leads. The sort keeps the menu's order on a tie.
+        sessions.sort_by_key(|session| std::cmp::Reverse(active.get(&session.id).copied()));
+        let agents = sessions
             .iter()
             .map(|session| outbox::Agent {
                 id: session.id.clone(),
@@ -1949,8 +1951,6 @@ impl Shell {
                 elsewhere: None,
             })
             .collect();
-        // The one prompted last leads. The sort keeps the menu's order on a tie.
-        agents.sort_by_key(|agent| std::cmp::Reverse(active.get(&agent.id).copied()));
         self.app.outbox_mut().set_agents(agents);
         self.app.set_box_sessions(sessions);
     }
@@ -2437,19 +2437,17 @@ impl Shell {
         if self.store.is_none() {
             return;
         }
-        let live = self
-            .others
-            .as_ref()
-            .map(|others| others.agents(others.own_key()))
-            .unwrap_or_default();
         let ended = self.app.note_box().and_then(|open| {
-            open.ended(|id| live.iter().any(|agent| agent.id == id))
-                .cloned()
+            let agent = open.ended(|id| self.lives(id))?;
+            Some((agent.clone(), open.has_choice()))
         });
-        if let Some(session) = ended {
-            self.app.box_drop_target(&session.id);
-            self.say(notes::ended_said(&session.label), Voice::Alert, now);
-            return;
+        if let Some((agent, others)) = ended {
+            self.app.box_drop_target(&agent.id);
+            // With nobody else to take it, it is for the next agent here.
+            if others {
+                self.say(notes::ended_said(&agent.label), Voice::Alert, now);
+                return;
+            }
         }
         let Some(store) = self.store.clone() else {
             return;
@@ -2457,15 +2455,12 @@ impl Shell {
         let Some(open) = self.app.note_box() else {
             return;
         };
-        let to = match open.aim() {
-            Some(notes::Aim::One(session)) => Some(session.id.clone()),
-            _ => None,
-        };
         let arrived = match notes::commit(&store, open) {
             Ok(Committed::Written(id) | Committed::Rewritten(id)) => Some(id),
             Ok(Committed::Withdrawn(_) | Committed::Nothing) => None,
             Err(e) => {
-                self.say(format!("could not write the note: {e}"), Voice::Alert, now);
+                // The box stays, with what was typed.
+                self.say(format!("could not save the note: {e}"), Voice::Alert, now);
                 return;
             }
         };
@@ -2485,11 +2480,8 @@ impl Shell {
             Some(Ok(note)) => note,
             None => None,
         };
-        let to = match posting
-            .as_ref()
-            .map(|it| notes::reader_of(&store, &it.id, to))
-        {
-            Some(Ok(to)) => to,
+        let to = match posting.as_ref().map(|it| store.holder(&it.id)) {
+            Some(Ok(to)) => to.map(|agent| agent.session),
             Some(Err(e)) => {
                 self.say(
                     format!("wrote the note, but no agent was told: {e}"),
@@ -2517,7 +2509,18 @@ impl Shell {
         }
     }
 
-    /// Hand the note to every agent session registered against this worktree,
+    /// Whether the agent `id` was in a worktree of this repository when the
+    /// agents were last read.
+    fn lives(&self, id: &str) -> bool {
+        self.others.as_ref().is_some_and(|others| {
+            let own = others.agents(others.own_key());
+            let rest = others.list();
+            let rest = rest.iter().flat_map(|other| others.agents(other.key()));
+            own.into_iter().chain(rest).any(|agent| agent.id == id)
+        })
+    }
+
+    /// Hand the note to the agent `to`, or to every one in this worktree without it,
     /// which is `SPEC.md` §11.2 B21 ruling 6's second half: the store is written
     /// first either way, and this runs after it.
     ///

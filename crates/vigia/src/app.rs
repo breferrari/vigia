@@ -743,15 +743,24 @@ impl App {
     /// already carries a note. From here until Enter, Esc or a press elsewhere,
     /// every key but `Ctrl+L` is the box's.
     pub fn open_box(&mut self, anchor: Anchor, existing: Option<&Note>) {
+        let post = existing.and_then(|note| {
+            let entries = self.outbox.entries();
+            let entry = entries.iter().find(|entry| entry.note.id == note.id);
+            entry.map(|entry| &entry.post)
+        });
         let keeps = match existing {
-            Some(note) => {
-                let entries = self.outbox.entries();
-                let entry = entries.iter().find(|entry| entry.note.id == note.id);
-                entry.is_some_and(|entry| entry.post == crate::outbox::Post::Held)
-            }
+            Some(_) => post == Some(&crate::outbox::Post::Held),
             None => !self.auto_send,
         };
-        self.note_box = Some(NoteBox::open(anchor, existing).keeping(keeps));
+        let agent = match post {
+            Some(crate::outbox::Post::With { agent, .. }) => Some(crate::notes::Recipient {
+                id: agent.session.clone(),
+                label: agent.name.clone(),
+            }),
+            _ => None,
+        };
+        let open = NoteBox::open(anchor, existing);
+        self.note_box = Some(open.keeping(keeps).with_agent(agent));
     }
 
     /// Whether the reader's hand is in the box, so the keys are its and follow
