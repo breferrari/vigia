@@ -39,7 +39,7 @@ A file with no line diff says why. Here a binary file and a merge conflict say s
 <details>
 <summary><b>📝 The note mark is <i>whose turn it is</i></b></summary>
 
-`✎` is a note you left that the agent has not answered. `↳` is one it has answered and you have not resolved, and it is the only one of the three that means the pane is waiting on **you**: it draws the same arrow the agent's reply draws under your line. `✓` is one just resolved, and it stays for about a minute, until the note leaves.
+`✎` is a note you left that the agent has not answered. `↳` is one it has answered and left open, and it is the only one of the three that means the pane is waiting on **you**: it draws the same arrow the agent's reply draws under your line. `✓` is one just resolved, and it stays for about a minute, until the note leaves.
 
 A file with several notes shows the one that matters most, so an answer beats a note still waiting and a resolved one never hides either. The shape is what carries the state, not the colour, so all three still read on a terminal with `NO_COLOR` set. And the slice of the heat strip the note sits in is tinted, so on a long file you can see roughly where in it the conversation is without opening it.
 

@@ -20,10 +20,11 @@
 | `s` | one file, or the whole diff |
 | `o` | the file list alone, no diff |
 | `a` | show or hide staged changes |
-| `b` | stand at the branch point |
+| `b` | stand at the branch point, or come back to the live tree |
 | `B` | everywhere else it can stand |
 | `W` | the repository's other worktrees |
-| `O` | that commit alone, or everything since it |
+| `-` | back to the worktree you came from |
+| `O` | that commit alone, or everything since it, that commit included |
 | `w` | wrap a long line onto the row below, or clip it |
 | `c` | show or hide note rows |
 | `N` | your notes: send, clear, or go to one |

@@ -145,7 +145,7 @@ From source, with a Rust toolchain: `cargo install vigia`.
 1. **Point it at a repo.** `vigia` watches the tree you are in, or `vigia ~/code/some-repo`. Leave it in the pane beside your agent. There is nothing to configure and nothing to press.
 2. **Let it follow.** As your agent writes, files appear in the pinned list at the top and the diff scrolls to whatever landed last. The sparkline says *when*, the heat strip says *where in the file*, the counters say *how much*.
 3. **Say something about a line.** Click a line number, type, `Enter`, as in [Talk back to the line](#talk-back).
-4. **Look back when you need to.** `B` lists every place the pane can stand: the live tree, the branch point, or any commit behind it. `Esc` and you are back.
+4. **Look back when you need to.** `B` lists every place the pane can stand: the live tree, the branch point, or any commit behind it. `b` brings you back to the live tree.
 5. **Forget the rest.** `?` puts every gesture on screen, and `m` every on/off setting.
 
 ---

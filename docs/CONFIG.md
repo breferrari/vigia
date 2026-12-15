@@ -184,5 +184,3 @@ Same shape as the theme file: one key per line and `#` for a comment. A key this
 **`links`, `notes` and `auto-send` start on**, so all three are written above as the off switches they are. Every listed path is an OSC 8 hyperlink to its file, so a Ctrl+click (or however your terminal opens links) lands in your editor. A terminal that does not speak OSC 8 shows the same text and swallows the link, which is why nothing has to be detected. And a note you left for the agent draws its own rows under the line it is on, which `notes = off` turns down to the mark alone, the way `c` does for a session. `auto-send = off` keeps each note you write until you press `S`.
 
 **`follow = off` starts the pane without following.** Following the newest change is what makes the pane correct without being touched, so it is on unless the file says otherwise, and `f` turns it on or off for a session.
-
----

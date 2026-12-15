@@ -146,7 +146,3 @@ The depth ladder resolves every key on the way out of theme loading, so a palett
 - **256**: each RGB value quantised to the 6x6x6 cube or the grey ramp.
 - **16 colours** (the default when nothing advertises more): backgrounds are dropped, so the row washes disappear and `added_bar` / `removed_bar` carry the row signal. Foregrounds map to the sixteen names.
 - **`NO_COLOR` / `none`**: no colour at all. Glyphs and modifiers carry everything.
-
-## What lands next
-
-`SPEC.md` §11.2 B18 rules the 2026 vocabulary in, and each build adds its keys to this file as it lands: the diff washes and word emphasis with their gutter tones ([#321](https://github.com/breferrari/vigia/issues/321)), gradient stops for the glance ramps ([#322](https://github.com/breferrari/vigia/issues/322)), the segmented chrome and icon accents ([#323](https://github.com/breferrari/vigia/issues/323)), and the terminal-derived system palette ([#325](https://github.com/breferrari/vigia/issues/325)). A build that introduces a colour this file cannot name fails its own gate.
