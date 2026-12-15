@@ -16,9 +16,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use vigia_core::{
-    CONTEXT, Changed, Directories, FileDiff, Frame, Hunk, LineKind, Listing, Note, Placement,
-    Registration, Registry, SentFrom, Servers, Side, Status, Store, StoreWatch, Whereabouts,
-    Worktree, first_of, names_a_record, resolve, run_of,
+    CONTEXT, Changed, Directories, FileDiff, Frame, Hunk, LineKind, Lineage, Listing, Note,
+    Placement, Registration, Registry, SentFrom, Servers, Side, Status, Store, StoreWatch,
+    Whereabouts, Worktree, first_of, names_a_record, resolve, run_of,
 };
 
 use crate::config::{self, Config};
@@ -100,8 +100,8 @@ struct Site {
 /// The session a server follows, and the state root its place and its stores
 /// are kept under.
 struct Follows {
-    /// The session the client named when it started the server.
-    session: String,
+    /// The session the client named when it started the server, if it named one.
+    session: Option<String>,
     /// The socket in the server's own environment, which outlives a `/clear`
     /// where the session's id does not.
     socket: Option<String>,
@@ -157,11 +157,14 @@ impl Server {
         };
         let root = state::state_root(cfg!(windows), &env);
         // Observed in the server's environment, not documented.
-        let follows = env(SESSION_VAR)
-            .zip(root.clone())
-            .map(|(session, root)| Follows {
+        let (session, socket) = (env(SESSION_VAR), env(SOCKET_VAR));
+        let socket = socket.filter(|socket| !socket.is_empty());
+        let follows = root
+            .clone()
+            .filter(|_| session.is_some() || socket.is_some())
+            .map(|root| Follows {
                 session,
-                socket: env(SOCKET_VAR).filter(|socket| !socket.is_empty()),
+                socket,
                 directories: process::directories(),
                 root,
                 stuck: None,
@@ -554,22 +557,22 @@ impl Server {
     }
 }
 
+/// The registration of `session`, wherever it is registered.
+fn registered(root: &Path, session: &str) -> Option<Registration> {
+    Registry::of_session(root, session)?.get(session)
+}
+
 impl Follows {
-    /// The session now: the one named at the start while it is registered with
-    /// this server's socket, else the one that is, as after a `/clear`. `None`
-    /// where the named one is another terminal's now.
+    /// The session now: the one registered last with this server's socket, as
+    /// after a `/clear`, else what the one named at the start goes on as, unless
+    /// that is another terminal's now.
     fn now(&self) -> Option<String> {
-        let named = || Some(self.session.clone());
         let Some(socket) = self.socket.as_deref() else {
-            return named();
+            return self.session.clone();
         };
-        let registered = Registry::of_session(&self.root, &self.session)
-            .and_then(|registry| registry.get(&self.session));
-        match registered {
-            Some(registration) if registration.socket == socket => named(),
-            Some(_) => Registry::session_on(&self.root, socket),
-            None => Registry::session_on(&self.root, socket).or_else(named),
-        }
+        Registry::session_on(&self.root, socket)
+            .or_else(|| Some(Lineage::open(&self.root).now(self.session.as_deref()?)))
+            .filter(|session| registered(&self.root, session).is_none_or(|it| it.socket == socket))
     }
 
     /// Place the session in `workdir`, and say whether a note can be posted to
@@ -869,6 +872,8 @@ fn rewrite(
     let Some(store) = store else {
         return gone();
     };
+    let root = store.dir().parent();
+    let found = |session: &str| root.is_some_and(|root| registered(root, session).is_some());
     let mut said = String::new();
     match store.change_as(id, session, |note| said = change(note)) {
         Ok(Changed::Done(note)) => answer(
@@ -876,10 +881,18 @@ fn rewrite(
             json!({ "id": id, "found": true, "status": note.status.name() }),
         ),
         Ok(Changed::Elsewhere(holder)) => answer(
-            format!(
-                "{id} is with {} now: the reader sent it there, so stop any work on it",
-                holder.name
-            ),
+            if found(&holder.session) {
+                format!(
+                    "{id} is with {} now, another session, so stop any work on it",
+                    holder.name
+                )
+            } else {
+                format!(
+                    "{id} was sent to {}, a session vigia no longer finds. \
+                     The reader can send it to this one",
+                    holder.name
+                )
+            },
             json!({ "id": id, "found": false, "with": holder.name }),
         ),
         Ok(Changed::Gone) => gone(),
@@ -1388,6 +1401,10 @@ fn place(
 /// whose socket is not bound yet is never taken for a dead one.
 pub const SWEEP_AFTER: Duration = Duration::from_secs(5 * 60);
 
+/// How long a `/clear` waits for the session that goes on from it. One whose
+/// terminal was killed first is never claimed.
+const CLEARED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// How long a sweep waits before it probes a refusing socket again.
 pub const SWEEP_WAIT: Duration = Duration::from_secs(1);
 
@@ -1586,6 +1603,13 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
             // so a payload without one on any other keeps what the session has.
             let starting =
                 hook.get("hook_event_name").and_then(Value::as_str) == Some("SessionStart");
+            let opened = if starting {
+                opens(&root, registration, &hook)
+            } else {
+                Ok(())
+            };
+            // Before the registration, which is what wakes a pane.
+            let continued = carry_on(&root, &registration.socket, &registration.session);
             let before = Registry::of_session(&root, &registration.session);
             let kept = before
                 .as_ref()
@@ -1608,10 +1632,22 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
                     std::thread::sleep(SWEEP_WAIT);
                 });
                 Servers::open(&root).sweep(SWEEP_AFTER, post::is_bound);
+                Lineage::open(&root).sweep(CLEARED_FOR);
             }
-            placed
+            placed.and(opened).and(continued)
         }
-        Hooked::Clear(session) => forget(&root, session, &hook, &env),
+        Hooked::Clear(session) => {
+            let here = env(SOCKET_VAR).filter(|socket| !socket.is_empty());
+            let registered = registered(&root, session).map(|it| it.socket);
+            if here.is_some() && registered.is_some() && here != registered {
+                // It runs on in another terminal, whose registration this is.
+                return ExitCode::SUCCESS;
+            }
+            let closed = here
+                .or(registered)
+                .map_or(Ok(()), |socket| closes(&root, &socket, session, &hook));
+            forget(&root, session, &hook, &env).and(closed)
+        }
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -1620,6 +1656,68 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
             ExitCode::FAILURE
         }
     }
+}
+
+/// Note what `new` is to the session that was on its socket: the same agent after
+/// a `/clear`, and another conversation after anything else but a compaction.
+fn opens(root: &Path, new: &Registration, hook: &Value) -> vigia_core::Result<()> {
+    let lineage = Lineage::open(root);
+    let before = Registry::session_on(root, &new.socket).filter(|it| *it != new.session);
+    match hook.get("source").and_then(Value::as_str) {
+        Some("compact") => Ok(()),
+        Some("clear") => match before {
+            // Its end was not reported.
+            Some(before) if lineage.cleared(&new.socket).is_none() => {
+                lineage.put_cleared(&new.socket, &before)
+            }
+            _ => Ok(()),
+        },
+        _ => {
+            lineage.forget_cleared(&new.socket)?;
+            if let Some(before) = before {
+                unregister(root, &before)?;
+            }
+            lineage.forget(&new.session)
+        }
+    }
+}
+
+/// Note that `session` ends on `socket`. After a `/clear` the next one there goes
+/// on as it.
+fn closes(root: &Path, socket: &str, session: &str, hook: &Value) -> vigia_core::Result<()> {
+    let lineage = Lineage::open(root);
+    // For a start that was never reported.
+    let continued = carry_on(root, socket, session);
+    if hook.get("reason").and_then(Value::as_str) == Some("clear") {
+        lineage.put_cleared(socket, session)?;
+    }
+    continued
+}
+
+/// Record that `session` is what the session a `/clear` ended on `socket` goes on
+/// as, unless that one runs on in another terminal. Doing it twice changes
+/// nothing, and the next prompt does it when a hook did not.
+fn carry_on(root: &Path, socket: &str, session: &str) -> vigia_core::Result<()> {
+    let lineage = Lineage::open(root);
+    let Some(old) = lineage.cleared(socket).filter(|old| old != session) else {
+        return Ok(());
+    };
+    let there = registered(root, &old).map(|it| it.socket);
+    if there.as_deref().is_none_or(|there| there == socket) {
+        lineage.put(&old, session)?;
+        if there.is_some() {
+            unregister(root, &old)?;
+        }
+    }
+    lineage.forget_cleared(socket)
+}
+
+/// Forget that `session` is registered, for one whose end was not reported.
+fn unregister(root: &Path, session: &str) -> vigia_core::Result<()> {
+    if let Some(registry) = Registry::of_session(root, session) {
+        registry.remove(session)?;
+    }
+    Whereabouts::open(root).clear(session)
 }
 
 /// What the store holds that is not resolved, split by what each note is
@@ -1739,6 +1837,13 @@ fn note_prompt(session: &str, workdir: &Path, env: &impl Fn(&str) -> Option<Stri
 pub fn pending_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Option<String> {
     let payload = hook_payload(payload);
     let session = payload.get("session_id").and_then(Value::as_str);
+    if let Some(Hooked::Put(here)) = hooked(&payload, &env)
+        && let Some(root) = state::state_root(cfg!(windows), &env)
+    {
+        let _ = carry_on(&root, &here.socket, &here.session);
+        // It runs, so it is itself: one resumed whose start was not reported.
+        let _ = Lineage::open(&root).forget(&here.session);
+    }
     let followed = follow(&payload, &env);
     let prompt = payload.get("prompt").and_then(Value::as_str);
     if prompt.is_none_or(typed)

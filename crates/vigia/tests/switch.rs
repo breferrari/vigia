@@ -926,3 +926,38 @@ fn sends_elsewhere_together() {
     assert_eq!(said[0].matches(&folder).count(), 1, "{}", said[0]);
     quit(&mut child, &mut keys);
 }
+
+#[test]
+fn clear_renames_agent() {
+    // A `/clear` writes nothing in the store, and the open list still follows it.
+    let scratch = fixture("clear-renames");
+    let home = TempDir::new("clear-renames-home");
+    let state = home.path().join("state/vigia");
+    let store = Store::open(&state, scratch.root()).expect("store");
+    held(&store, "n1", "alpha_note_body");
+    let old = vigia_core::Holder {
+        session: "old".to_owned(),
+        name: "agent-9".to_owned(),
+    };
+    store.send("n1", Some(&old)).expect("send");
+    let next = Agent::new(&state, scratch.root(), "cb");
+    let registry = Registry::open(&state, scratch.root()).expect("registry");
+    registry.put_title("cb", Some("blue")).expect("title");
+    // Prompted last, so Auto is this one and the note's agent is named.
+    let auto = Agent::new(&state, scratch.root(), "cz");
+    let later = std::time::SystemTime::now() + Duration::from_secs(60);
+    registry.put_prompt("cz", later).expect("prompt");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    shown_after(&seen, 0, "alpha_note_body");
+    keys.write_all(b"N").expect("list");
+    shown_after(&seen, 0, "agent-9");
+
+    let from = written(&seen);
+    vigia_core::Lineage::open(&state)
+        .put("old", "cb")
+        .expect("put");
+    let woken = Agent::new(&state, scratch.root(), "cw");
+    shown_after(&seen, from, "blue");
+    drop((next, auto, woken));
+    quit(&mut child, &mut keys);
+}

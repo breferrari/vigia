@@ -205,6 +205,7 @@ impl Outbox {
             })
         });
         self.entries = entries;
+        self.name_agents();
     }
 
     /// Whether the list is open, which is when its agents are kept up to date.
@@ -273,6 +274,18 @@ impl Outbox {
     pub fn set_agents(&mut self, agents: Vec<Agent>) {
         self.agents = agents;
         self.read = true;
+        self.name_agents();
+    }
+
+    /// Show each note's agent by the name it has now. A gone one keeps the last.
+    fn name_agents(&mut self) {
+        for entry in &mut self.entries {
+            if let Post::With { agent, .. } = &mut entry.post
+                && let Some(now) = self.agents.iter().find(|it| it.id == agent.session)
+            {
+                agent.name.clone_from(&now.name);
+            }
+        }
     }
 
     /// The notes as the list orders them: the held by file and line, then the

@@ -22,7 +22,7 @@ use crate::error::{Error, Result};
 use crate::filewatch::arm;
 use crate::frame::Frame;
 use crate::hunk::LineKind;
-use crate::session::SentFrom;
+use crate::session::{Lineage, SentFrom};
 use crate::watch::roots_of;
 
 /// The first line of every note file. A file whose first line differs was
@@ -820,7 +820,8 @@ impl Store {
         }
     }
 
-    /// The agent the note `id` is with, or `None` when any agent may have it.
+    /// The agent the note `id` is with, or `None` when any agent may have it: the
+    /// one it was sent to, or what that one goes on as after a `/clear`.
     ///
     /// # Errors
     ///
@@ -832,15 +833,27 @@ impl Store {
         };
         let path = path.with_extension(HOLDER_EXT);
         match fs::read(&path) {
-            Ok(bytes) => decode_holder(&bytes).map(Some).ok_or_else(|| {
-                let why = io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "does not name an agent this version reads",
-                );
-                Error::store(&path, why)
-            }),
+            Ok(bytes) => decode_holder(&bytes)
+                .map(|it| Some(self.as_now(it)))
+                .ok_or_else(|| {
+                    let why = io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "does not name an agent this version reads",
+                    );
+                    Error::store(&path, why)
+                }),
             Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(source) => Err(Error::store(&path, source)),
+        }
+    }
+
+    fn as_now(&self, holder: Holder) -> Holder {
+        match self.dir.parent() {
+            Some(root) => Holder {
+                session: Lineage::open(root).now(&holder.session),
+                ..holder
+            },
+            None => holder,
         }
     }
 

@@ -2307,7 +2307,7 @@ fn worktree_flag_session() {
     let registries = fs::read_dir(state_of(moves.root.path()).join("sessions"))
         .expect("sessions")
         .filter_map(Result::ok)
-        .filter(|entry| entry.file_name() != "where")
+        .filter(|entry| entry.file_name().len() == 40)
         .count();
     assert_eq!(registries, 1, "registered in more than one worktree");
 }
@@ -2404,8 +2404,35 @@ impl Moves {
         let session = session.map(str::to_owned);
         Server::open(Some(self.main.root()), move |key: &str| match key {
             SESSION_VAR => session.clone(),
+            SOCKET_VAR if session.is_none() => None,
             _ => self.env()(key),
         })
+    }
+
+    /// Run the hook of `event` in the main checkout for the agent on `socket`,
+    /// with the fields of `more`: the prompt hook, or else the register one.
+    fn hook(&self, event: &str, session: &str, socket: &str, more: Value) {
+        let mut payload: Value =
+            serde_json::from_str(&Self::payload(event, session, self.main.root(), None))
+                .expect("a payload");
+        for (name, value) in more.as_object().expect("fields") {
+            payload[name] = value.clone();
+        }
+        let env = |key: &str| match key {
+            SOCKET_VAR => Some(socket.to_owned()),
+            _ => self.env()(key),
+        };
+        if event == "UserPromptSubmit" {
+            drop(pending_with(&payload.to_string(), env));
+        } else {
+            let _ = register_with(&payload.to_string(), env);
+        }
+    }
+
+    /// `/clear`, as Claude Code 2.1.347 reports it.
+    fn clear(&self, from: &str, to: &str) {
+        self.hook("SessionEnd", from, "inbox.sock", json!({"reason": "clear"}));
+        self.hook("SessionStart", to, "inbox.sock", json!({"source": "clear"}));
     }
 
     fn pin(&self, workdir: &Path, id: &str) {
@@ -3288,7 +3315,7 @@ fn swept_session_passed_over() {
 fn held_rig(name: &str) -> (Moves, Store, Server) {
     let moves = Moves::new(name);
     moves.register("SessionStart", "s1", moves.main.root());
-    moves.register("SessionStart", "s2", moves.main.root());
+    moves.hook("SessionStart", "s2", "other.sock", json!({}));
     let store = Store::open(&state_of(moves.root.path()), moves.main.root()).expect("store");
     let server = moves.server(Some("s1"));
     (moves, store, server)
@@ -3626,6 +3653,7 @@ fn server_offers_itself() {
     let named = |session: Option<&'static str>| {
         Server::open(Some(moves.main.root()), |key: &str| match key {
             SESSION_VAR => session.map(str::to_owned),
+            SOCKET_VAR if session.is_none() => None,
             _ => env(key),
         })
     };
@@ -3810,4 +3838,315 @@ fn swept_server_returns() {
     let (status, stderr, _) = client.finish();
     assert!(status.success(), "{status}: {stderr}");
     assert!(!servers.answers("inbox.sock"), "it ended");
+}
+
+fn with(store: &Store, id: &str) -> String {
+    let holder = store.holder(id).expect("holder").expect("an agent");
+    holder.session
+}
+
+#[test]
+fn clear_keeps_notes() {
+    let (moves, store, mut server) = held_rig("clear-keeps");
+    let there = Store::open(&state_of(moves.root.path()), &moves.linked).expect("store");
+    give(&store, "n1", "s1");
+    give(&store, "theirs", "s2");
+    give(&there, "far", "s1");
+    let args = json!({ "id": "n1", "text": "looking" });
+    let _ = call(&mut server, "reply", args);
+
+    moves.clear("s1", "s3");
+    assert_eq!(with(&store, "n1"), "s3");
+    assert_eq!(with(&there, "far"), "s3", "one in another worktree");
+    assert_eq!(with(&store, "theirs"), "s2", "another agent's note");
+    let kept = store.get("n1").expect("get").expect("a note");
+    assert_eq!(kept.reply.as_deref(), Some("looking"), "the answer went");
+    assert_eq!(kept.status, Status::Seen);
+    assert_eq!(ids(&mut server), ["n1"], "the running server lost it");
+    let mut fresh = moves.server(Some("s3"));
+    let far = document(&mut fresh, false)["elsewhere"]["worktrees"][0]["notes"][0].clone();
+    assert_eq!(far["id"], "far", "a new server does not find it");
+    let said = call(&mut server, "resolve", json!({ "id": "n1", "note": "ok" }));
+    assert_eq!(said["structuredContent"]["status"], "resolved", "{said}");
+
+    moves.clear("s3", "s4");
+    assert_eq!(with(&there, "far"), "s4", "a second clear");
+}
+
+#[test]
+fn resume_takes_nothing() {
+    // `/resume` inside a session keeps the socket and changes the conversation.
+    let (moves, store, _) = held_rig("resume-takes");
+    give(&store, "n1", "s1");
+    moves.hook(
+        "SessionEnd",
+        "s1",
+        "inbox.sock",
+        json!({"reason": "resume"}),
+    );
+    moves.hook(
+        "SessionStart",
+        "s3",
+        "inbox.sock",
+        json!({"source": "resume"}),
+    );
+    moves.hook("UserPromptSubmit", "s3", "inbox.sock", json!({}));
+    assert_eq!(with(&store, "n1"), "s1");
+
+    // The same with the end never reported.
+    give(&store, "n2", "s3");
+    let resumed = json!({"source": "resume"});
+    moves.hook("SessionStart", "s5", "inbox.sock", resumed);
+    assert_eq!(with(&store, "n2"), "s3");
+
+    // A fork is another agent on a socket of its own.
+    moves.hook("SessionStart", "s4", "fork.sock", json!({"source": "fork"}));
+    assert_eq!(with(&store, "n1"), "s1");
+
+    // Back in the conversation it was sent to.
+    moves.hook(
+        "SessionEnd",
+        "s3",
+        "inbox.sock",
+        json!({"reason": "resume"}),
+    );
+    moves.hook(
+        "SessionStart",
+        "s1",
+        "inbox.sock",
+        json!({"source": "resume"}),
+    );
+    assert_eq!(ids(&mut moves.server(Some("s1"))), ["n1"]);
+}
+
+#[test]
+fn clear_missing_hooks() {
+    // The end was never reported: the old session is still registered.
+    let (moves, store, mut server) = held_rig("clear-no-end");
+    give(&store, "n1", "s1");
+    moves.hook(
+        "SessionStart",
+        "s3",
+        "inbox.sock",
+        json!({"source": "clear"}),
+    );
+    assert_eq!(with(&store, "n1"), "s3");
+    assert_eq!(ids(&mut server), ["n1"], "the server is the old session");
+    assert!(
+        !moves.reached(moves.main.root()).contains(&"s1".to_owned()),
+        "the old session can still be sent notes"
+    );
+
+    // The start was never reported: the next prompt does it.
+    moves.hook("SessionEnd", "s3", "inbox.sock", json!({"reason": "clear"}));
+    assert_eq!(with(&store, "n1"), "s3");
+    moves.hook("UserPromptSubmit", "s4", "inbox.sock", json!({}));
+    assert_eq!(with(&store, "n1"), "s4");
+}
+
+#[test]
+fn clear_twice_unseen() {
+    // Two clears, and the start between them never reported.
+    let (moves, store, _) = held_rig("clear-twice");
+    give(&store, "n1", "s1");
+    moves.hook("SessionEnd", "s1", "inbox.sock", json!({"reason": "clear"}));
+    moves.clear("s3", "s4");
+    assert_eq!(with(&store, "n1"), "s4");
+}
+
+#[test]
+fn swept_session_served() {
+    // A sweep took the live session's registration after a `/clear`.
+    let (moves, store, mut server) = held_rig("swept-served");
+    moves.clear("s1", "s3");
+    give(&store, "n1", "s3");
+    let registry = Registry::open(&state_of(moves.root.path()), moves.main.root());
+    registry.expect("registry").remove("s3").expect("remove");
+    assert_eq!(ids(&mut server), ["n1"], "the server is the old session");
+}
+
+#[test]
+fn socket_names_session() {
+    // The client gives its server the socket and no session.
+    let (moves, store, _) = held_rig("socket-only");
+    give(&store, "n1", "s1");
+    let mut server = Server::open(Some(moves.main.root()), moves.env());
+    assert_eq!(ids(&mut server), ["n1"]);
+}
+
+#[test]
+fn lost_note_not_moved() {
+    // No claim that the reader moved a note nobody moved.
+    let (moves, store, mut server) = held_rig("lost-note");
+    give(&store, "n1", "s9");
+    let args = json!({ "id": "n1", "note": "ok" });
+    let said = text_of(&call(&mut server, "resolve", args.clone()));
+    assert!(said.contains("a session vigia no longer finds"), "{said}");
+    assert!(!said.contains("stop"), "{said}");
+    give(&store, "n1", "s2");
+    let said = text_of(&call(&mut server, "resolve", args));
+    assert!(said.contains("is with agent s2 now"), "{said}");
+    drop(moves);
+}
+
+#[test]
+fn clear_hooks_reversed() {
+    // The new session's start runs before the old one's end.
+    let (moves, store, mut server) = held_rig("clear-reversed");
+    give(&store, "n1", "s1");
+    let cleared = json!({"reason": "clear"});
+    let started = json!({"source": "clear"});
+    moves.hook("SessionStart", "s3", "inbox.sock", started.clone());
+    moves.hook("SessionEnd", "s1", "inbox.sock", cleared.clone());
+    assert_eq!(with(&store, "n1"), "s3");
+    assert_eq!(ids(&mut server), ["n1"]);
+    assert!(moves.reached(moves.main.root()).contains(&"s3".to_owned()));
+
+    moves.hook("SessionStart", "s4", "inbox.sock", started);
+    moves.hook("SessionEnd", "s3", "inbox.sock", cleared);
+    assert_eq!(with(&store, "n1"), "s4", "a second clear");
+    let compacted = json!({"source": "compact"});
+    moves.hook("SessionStart", "s4", "inbox.sock", compacted);
+    assert_eq!(with(&store, "n1"), "s4", "a compaction");
+}
+
+#[test]
+fn clear_hooks_at_once() {
+    // Both hooks in two processes' place, many times over.
+    let (moves, store, _) = held_rig("clear-at-once");
+    give(&store, "n1", "s1");
+    let mut from = "s1".to_owned();
+    for round in 0..40 {
+        let to = format!("c{round}");
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                moves.hook(
+                    "SessionEnd",
+                    &from,
+                    "inbox.sock",
+                    json!({"reason": "clear"}),
+                );
+            });
+            scope.spawn(|| {
+                moves.hook(
+                    "SessionStart",
+                    &to,
+                    "inbox.sock",
+                    json!({"source": "clear"}),
+                );
+            });
+        });
+        assert_eq!(with(&store, "n1"), to, "round {round}");
+        from = to;
+    }
+}
+
+#[test]
+fn late_note_follows_clear() {
+    // The pane had not heard of the clear when it sent the note.
+    let (moves, store, mut server) = held_rig("late-note");
+    let there = Store::open(&state_of(moves.root.path()), &moves.linked).expect("store");
+    moves.clear("s1", "s3");
+    give(&store, "n1", "s1");
+    give(&there, "far", "s1");
+    assert_eq!(ids(&mut server), ["n1"]);
+    let found = document(&mut server, false)["elsewhere"]["worktrees"][0]["notes"][0].clone();
+    assert_eq!(found["id"], "far");
+}
+
+#[test]
+fn resume_takes_notes_back() {
+    // `/clear`, then `/resume` of the conversation it ended, in one terminal.
+    let (moves, store, mut server) = held_rig("clear-resume");
+    give(&store, "n1", "s1");
+    moves.clear("s1", "s3");
+    give(&store, "n2", "s3");
+    let resume = json!({"reason": "resume"});
+    moves.hook("SessionEnd", "s3", "inbox.sock", resume);
+    let resumed = json!({"source": "resume"});
+    moves.hook("SessionStart", "s1", "inbox.sock", resumed);
+    assert_eq!(with(&store, "n1"), "s1");
+    assert_eq!(with(&store, "n2"), "s3", "another conversation's");
+    assert_eq!(ids(&mut server), ["n1"]);
+
+    // With its start never reported, its prompt says it runs.
+    moves.clear("s1", "s4");
+    moves.hook(
+        "SessionEnd",
+        "s4",
+        "inbox.sock",
+        json!({"reason": "resume"}),
+    );
+    assert_eq!(with(&store, "n1"), "s4");
+    moves.hook("UserPromptSubmit", "s1", "inbox.sock", json!({}));
+    assert_eq!(with(&store, "n1"), "s1");
+}
+
+#[test]
+fn clear_beside_twin() {
+    // One conversation in two terminals, and a `/clear` in the first.
+    let (moves, store, _) = held_rig("clear-twin");
+    give(&store, "n1", "s1");
+    let resumed = json!({"source": "resume"});
+    moves.hook("SessionStart", "s1", "twin.sock", resumed);
+    moves.clear("s1", "s3");
+    assert_eq!(with(&store, "n1"), "s1", "taken from the one still running");
+    let reached = moves.reached(moves.main.root());
+    assert!(reached.contains(&"s1".to_owned()), "{reached:?}");
+    moves.hook("UserPromptSubmit", "s3", "inbox.sock", json!({}));
+    assert_eq!(with(&store, "n1"), "s1");
+
+    // Resumed in the second terminal between the two hooks of a clear.
+    give(&store, "n2", "s3");
+    let cleared = json!({"reason": "clear"});
+    moves.hook("SessionEnd", "s3", "inbox.sock", cleared);
+    let resumed = json!({"source": "resume"});
+    moves.hook("SessionStart", "s3", "twin.sock", resumed);
+    let started = json!({"source": "clear"});
+    moves.hook("SessionStart", "s4", "inbox.sock", started);
+    assert_eq!(with(&store, "n2"), "s3");
+}
+
+#[test]
+fn clear_then_other_start() {
+    // The start after a `/clear` went unreported, and another conversation opens.
+    for source in ["resume", "startup"] {
+        let (moves, store, _) = held_rig("clear-other");
+        give(&store, "n1", "s1");
+        let cleared = json!({"reason": "clear"});
+        moves.hook("SessionEnd", "s1", "inbox.sock", cleared);
+        let started = json!({"source": source});
+        moves.hook("SessionStart", "s7", "inbox.sock", started);
+        moves.hook("UserPromptSubmit", "s7", "inbox.sock", json!({}));
+        assert_eq!(with(&store, "n1"), "s1", "{source}");
+    }
+}
+
+#[test]
+fn clear_then_exit() {
+    // The session that went on ends, and its notes wait with it.
+    let (moves, store, _) = held_rig("clear-exit");
+    give(&store, "n1", "s1");
+    moves.clear("s1", "s3");
+    let exit = json!({"reason": "prompt_input_exit"});
+    moves.hook("SessionEnd", "s3", "inbox.sock", exit);
+    moves.hook(
+        "SessionStart",
+        "s5",
+        "inbox.sock",
+        json!({"source": "startup"}),
+    );
+    assert_eq!(with(&store, "n1"), "s3");
+    moves.hook(
+        "SessionStart",
+        "s3",
+        "new.sock",
+        json!({"source": "resume"}),
+    );
+    assert_eq!(
+        ids(&mut moves.server(Some("s3"))),
+        [""; 0],
+        "on another socket"
+    );
+    assert_eq!(with(&store, "n1"), "s3");
 }

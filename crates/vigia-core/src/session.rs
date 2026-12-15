@@ -67,6 +67,15 @@ const SERVERS_DIR: &str = "servers";
 /// The first line of every file under [`SERVERS_DIR`].
 const SERVER_LINE: &str = "vigia server 1";
 
+/// The directory [`Lineage`] keeps its files in, under [`SESSIONS_DIR`].
+const LINEAGE_DIR: &str = "lineage";
+
+/// The first line of every [`Lineage`] file.
+const LINEAGE_LINE: &str = "vigia lineage 1";
+
+/// What a [`Lineage`] file about a socket ends in.
+const CLEARED_EXT: &str = "cleared";
+
 /// The extension of the file beside a session's place that is written when a
 /// note sent to it changes.
 const BELL_EXT: &str = "sent";
@@ -761,10 +770,10 @@ impl SentFrom {
     /// The directory exists and cannot be read.
     pub fn stores(&self) -> Result<Vec<(PathBuf, Store)>> {
         let mut found: Vec<(PathBuf, Store)> = self
-            .keys()?
+            .records()?
             .into_iter()
-            .filter_map(|key| {
-                let bytes = fs::read(self.dir.join(&key)).ok()?;
+            .filter_map(|(dir, key)| {
+                let bytes = fs::read(dir.join(&key)).ok()?;
                 let mut cursor = Cursor::over(&bytes);
                 if cursor.line().ok()? != SENT_LINE {
                     return None;
@@ -775,6 +784,7 @@ impl SentFrom {
             })
             .collect();
         found.sort_by(|a, b| a.0.cmp(&b.0));
+        found.dedup_by(|a, b| a.0 == b.0);
         Ok(found)
     }
 
@@ -786,10 +796,11 @@ impl SentFrom {
     ///
     /// The file cannot be written and moved into place.
     pub fn ring(&self) -> Result<()> {
-        if Whereabouts::open(&self.root).get(&self.session).is_none() {
+        let now = Self::open(&self.root, &Lineage::open(&self.root).now(&self.session))?;
+        if Whereabouts::open(&self.root).get(&now.session).is_none() {
             return Ok(());
         }
-        let bell = self.bell();
+        let bell = now.bell();
         let dir = bell.parent().unwrap_or(&self.root);
         write_into(dir, &bell, SENT_LINE)
     }
@@ -809,14 +820,31 @@ impl SentFrom {
     ///
     /// The directory exists and cannot be read, or a file cannot be removed.
     pub fn prune(&self) -> Result<()> {
-        for key in self.keys()? {
-            let record = self.dir.join(&key);
-            Store::keyed(&self.root, &key)
-                .when_none_with(&self.session, || remove_if_present(&record))?;
+        let now = Lineage::open(&self.root).now(&self.session);
+        for (dir, key) in self.records()? {
+            let record = dir.join(&key);
+            Store::keyed(&self.root, &key).when_none_with(&now, || remove_if_present(&record))?;
+            // Refused while anything is left in it.
+            let _ = fs::remove_dir(&dir);
         }
-        // Refused while anything is left in it.
-        let _ = fs::remove_dir(&self.dir);
         Ok(())
+    }
+
+    /// The worktrees recorded for the session and for those that go on as it, as
+    /// the folder and the key of each.
+    fn records(&self) -> Result<Vec<(PathBuf, String)>> {
+        let mut found = Vec::new();
+        for session in Lineage::open(&self.root).before(&self.session) {
+            let before = Self::open(&self.root, &session)?;
+            found.extend(
+                before
+                    .keys()?
+                    .into_iter()
+                    .map(|key| (before.dir.clone(), key)),
+            );
+        }
+        found.extend(self.keys()?.into_iter().map(|key| (self.dir.clone(), key)));
+        Ok(found)
     }
 
     /// The worktree keys recorded.
@@ -893,12 +921,8 @@ impl Servers {
     /// `there`: one that was killed does not remove its own record, and one just
     /// started can be recorded before its session has bound the socket.
     pub fn sweep(&self, aged: Duration, mut there: impl FnMut(&str) -> bool) {
-        let old = |file: &Path| {
-            let written = fs::metadata(file).and_then(|meta| meta.modified());
-            written.is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= aged))
-        };
         for (file, socket) in self.listed() {
-            if old(&file) && !there(&socket) {
+            if is_aged(&file, aged) && !there(&socket) {
                 let _ = remove_if_present(&file);
             }
         }
@@ -934,10 +958,172 @@ impl Servers {
     }
 
     fn file(&self, socket: &str, process: u32) -> Result<PathBuf> {
-        let name = crate::git::sha1_hex(socket.as_bytes())
-            .map_err(|why| Error::session(&self.dir, io::Error::other(why)))?;
+        let name = socket_name(&self.dir, socket)?;
         Ok(self.dir.join(format!("{name}-{process}")))
     }
+}
+
+/// What a file in `dir` about `socket` is named, as a socket's own name can hold
+/// any character.
+fn socket_name(dir: &Path, socket: &str) -> Result<String> {
+    crate::git::sha1_hex(socket.as_bytes())
+        .map_err(|why| Error::session(dir, io::Error::other(why)))
+}
+
+/// Which session each one that a `/clear` ended goes on as. The same agent has a
+/// new id then, so a note with the old one is with the new one. Only this says
+/// so: no note changes, and forgetting it gives the old session its notes back.
+#[derive(Debug, Clone)]
+pub struct Lineage {
+    dir: PathBuf,
+    root: PathBuf,
+}
+
+impl Lineage {
+    /// The lineage under the state `root`. Creates nothing.
+    #[must_use]
+    pub fn open(root: &Path) -> Self {
+        Self {
+            dir: root.join(SESSIONS_DIR).join(LINEAGE_DIR),
+            root: root.to_path_buf(),
+        }
+    }
+
+    /// Record that `old` goes on as `new`.
+    ///
+    /// # Errors
+    ///
+    /// Either is not a session id, or the file cannot be written and moved into
+    /// place.
+    pub fn put(&self, old: &str, new: &str) -> Result<()> {
+        checked_id(&self.dir, old)?;
+        checked_id(&self.dir, new)?;
+        // `new` is the one running, so it goes on as nothing.
+        self.forget(new)?;
+        self.write(&self.dir.join(old), new)
+    }
+
+    /// Forget that `session` went on as another: it runs again as itself.
+    ///
+    /// # Errors
+    ///
+    /// The session is not a session id, or the file exists and cannot be removed.
+    pub fn forget(&self, session: &str) -> Result<()> {
+        checked_id(&self.dir, session)?;
+        remove_if_present(&self.dir.join(session))
+    }
+
+    /// What `session` goes on as, through every `/clear` since: itself when there
+    /// was none.
+    #[must_use]
+    pub fn now(&self, session: &str) -> String {
+        let mut seen = vec![session.to_owned()];
+        while let Some(next) = seen.last().and_then(|last| self.next(last)) {
+            if seen.contains(&next) {
+                break;
+            }
+            seen.push(next);
+        }
+        seen.pop().unwrap_or_default()
+    }
+
+    /// The sessions that go on as `session`, without itself.
+    #[must_use]
+    pub fn before(&self, session: &str) -> Vec<String> {
+        let mut before = self.recorded();
+        before.retain(|old| old != session && self.now(old) == session);
+        before
+    }
+
+    /// Forget each that no note needs: what it goes on as is not registered, and
+    /// none that goes on as that one was sent any. And each `/clear` recorded longer
+    /// than `aged` ago that no session went on from.
+    pub fn sweep(&self, aged: Duration) {
+        let sent = |session: &String| {
+            SentFrom::open(&self.root, session).is_ok_and(|sent| sent.dir().exists())
+        };
+        for old in self.recorded() {
+            let now = self.now(&old);
+            let live = Registry::of_session(&self.root, &now)
+                .is_some_and(|registry| registry.get(&now).is_some());
+            if !live && !self.before(&now).iter().any(sent) {
+                let _ = self.forget(&old);
+            }
+        }
+        for entry in fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            let file = entry.path();
+            if file.extension().is_some_and(|ext| ext == CLEARED_EXT) && is_aged(&file, aged) {
+                let _ = remove_if_present(&file);
+            }
+        }
+    }
+
+    /// The session a `/clear` ended on `socket`, until the next one there is
+    /// known.
+    #[must_use]
+    pub fn cleared(&self, socket: &str) -> Option<String> {
+        self.read(&self.cleared_file(socket).ok()?)
+    }
+
+    /// Record that a `/clear` ended `session` on `socket`.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be written and moved into place.
+    pub fn put_cleared(&self, socket: &str, session: &str) -> Result<()> {
+        self.write(&self.cleared_file(socket)?, session)
+    }
+
+    /// Forget the session a `/clear` ended on `socket`.
+    ///
+    /// # Errors
+    ///
+    /// The file exists and cannot be removed.
+    pub fn forget_cleared(&self, socket: &str) -> Result<()> {
+        remove_if_present(&self.cleared_file(socket)?)
+    }
+
+    fn next(&self, session: &str) -> Option<String> {
+        checked_id(&self.dir, session).ok()?;
+        self.read(&self.dir.join(session))
+    }
+
+    fn recorded(&self) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| is_id(name))
+            .collect()
+    }
+
+    /// The extension keeps it from being read as a session's.
+    fn cleared_file(&self, socket: &str) -> Result<PathBuf> {
+        let name = socket_name(&self.dir, socket)?;
+        Ok(self.dir.join(format!("{name}.{CLEARED_EXT}")))
+    }
+
+    fn read(&self, file: &Path) -> Option<String> {
+        let bytes = fs::read(file).ok()?;
+        let mut cursor = Cursor::over(&bytes);
+        let known = cursor.line().ok()? == LINEAGE_LINE;
+        let session = cursor.block("session").ok()?;
+        (known && cursor.at_end() && is_id(&session)).then_some(session)
+    }
+
+    fn write(&self, file: &Path, session: &str) -> Result<()> {
+        let mut text = String::new();
+        let _ = writeln!(text, "{LINEAGE_LINE}");
+        block(&mut text, "session", session);
+        write_into(&self.dir, file, &text)
+    }
+}
+
+/// Whether `file` was written `aged` ago or longer.
+fn is_aged(file: &Path, aged: Duration) -> bool {
+    let written = fs::metadata(file).and_then(|meta| meta.modified());
+    written.is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= aged))
 }
 
 /// Whether `name` is a worktree key: forty hex digits.

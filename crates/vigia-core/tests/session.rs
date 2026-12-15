@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use support::{Scratch, TempDir, files_in, note, registration};
-use vigia_core::{Directories, Holder, Registry, SentFrom, Servers, Store, Whereabouts};
+use vigia_core::{Directories, Holder, Lineage, Registry, SentFrom, Servers, Store, Whereabouts};
 
 /// A registry on a fresh state root for a fresh repository.
 fn registry(name: &str) -> (Scratch, TempDir, Registry) {
@@ -672,6 +672,12 @@ fn sent_from_rings() {
     store.remove("n1").expect("withdraw");
     assert!(rang("s1"), "withdrawn");
 
+    Lineage::open(root.path()).put("s1", "s2").expect("put");
+    store.hold(&written).expect("hold");
+    store.send("n1", Some(&agent("s1"))).expect("send");
+    assert!(rang("s2") && !rang("s1"), "what it goes on as is told");
+    Lineage::open(root.path()).forget("s1").expect("forget");
+
     SentFrom::open(root.path(), "s1")
         .expect("an id")
         .ring()
@@ -700,4 +706,56 @@ fn servers_by_socket() {
     servers.sweep(Duration::ZERO, |socket| socket == "/tmp/two.sock");
     assert!(!servers.answers("/tmp/one.sock"), "its socket has gone");
     assert!(servers.answers("/tmp/two.sock"));
+}
+
+#[test]
+fn lineage_followed() {
+    let root = TempDir::new("lineage");
+    let lineage = Lineage::open(root.path());
+    assert_eq!(lineage.now("s1"), "s1");
+    lineage.put("s1", "s2").expect("put");
+    lineage.put("s2", "s3").expect("put");
+    assert_eq!(lineage.now("s1"), "s3");
+    let mut before = lineage.before("s3");
+    before.sort();
+    assert_eq!(before, ["s1", "s2"]);
+    assert!(lineage.before("s2").is_empty(), "it goes on as another");
+
+    // The one that runs goes on as nothing, so no circle can form.
+    lineage.put("s3", "s1").expect("put");
+    assert_eq!(lineage.now("s2"), "s1");
+    assert_eq!(lineage.now("s1"), "s1");
+    lineage.forget("s3").expect("forget");
+    assert_eq!(lineage.now("s2"), "s3");
+    assert!(lineage.put("../s1", "s2").is_err());
+    assert!(lineage.put("s1", "a/b").is_err());
+}
+
+#[test]
+fn lineage_swept() {
+    let scratch = Scratch::new("lineage-swept");
+    let root = TempDir::new("lineage-swept-state");
+    let lineage = Lineage::open(root.path());
+    let sent = |id: &str| SentFrom::open(root.path(), id).expect("an id");
+    // Nothing was sent to it or to one before it, and none of them runs.
+    lineage.put("a1", "a2").expect("put");
+    // A note was sent to the first of three.
+    sent("b1").add(scratch.root()).expect("add");
+    lineage.put("b1", "b2").expect("put");
+    lineage.put("b2", "b3").expect("put");
+    // What it goes on as runs.
+    lineage.put("c1", "c2").expect("put");
+    let registry = Registry::open(root.path(), scratch.root()).expect("registry");
+    registry.put(&registration("c2", "c.sock")).expect("put");
+    let places = Whereabouts::open(root.path());
+    places.set("c2", scratch.root(), "").expect("place");
+    lineage.put_cleared("d.sock", "d1").expect("put");
+
+    lineage.sweep(Duration::from_secs(60));
+    assert_eq!(lineage.now("a1"), "a1");
+    assert_eq!(lineage.now("b1"), "b3");
+    assert_eq!(lineage.now("c1"), "c2");
+    assert_eq!(lineage.cleared("d.sock").as_deref(), Some("d1"), "too new");
+    lineage.sweep(Duration::ZERO);
+    assert_eq!(lineage.cleared("d.sock"), None);
 }
