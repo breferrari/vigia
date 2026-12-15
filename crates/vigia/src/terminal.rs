@@ -1352,7 +1352,7 @@ mod tests {
     }
 
     /// Every source file the crate ships, for the scans below.
-    const SOURCES: [(&str, &str); 47] = [
+    const SOURCES: [(&str, &str); 48] = [
         ("lib.rs", include_str!("lib.rs")),
         ("main.rs", include_str!("main.rs")),
         ("app.rs", include_str!("app.rs")),
