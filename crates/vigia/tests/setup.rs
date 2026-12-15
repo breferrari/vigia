@@ -177,13 +177,16 @@ fn server_forms() {
     let local = json!({ "projects": { project.clone(): entry } });
     place.put("claude/.claude.json", &local.to_string());
     assert!(place.read(UNIX).reads, "a local server did not count");
-    let turned = json!({ "projects": { project.replace('/', "\\"): entry } });
-    place.put("claude/.claude.json", &turned.to_string());
-    assert!(place.read(UNIX).reads, "the other spelling did not count");
-    let twice = json!({ "projects": { project.clone(): {}, project.replace('/', "\\"): entry } });
+    let [slashed, turned] = [project.replace('\\', "/"), project.replace('/', "\\")];
+    for spelling in [&slashed, &turned] {
+        let one = json!({ "projects": { spelling.clone(): entry } });
+        place.put("claude/.claude.json", &one.to_string());
+        assert!(place.read(UNIX).reads, "{spelling} did not count");
+    }
+    let twice = json!({ "projects": { slashed.clone(): {}, turned.clone(): entry } });
     place.put("claude/.claude.json", &twice.to_string());
     let turned_first = place.read(UNIX).reads;
-    let twice = json!({ "projects": { project.clone(): entry, project.replace('/', "\\"): {} } });
+    let twice = json!({ "projects": { slashed.clone(): entry, turned.clone(): {} } });
     place.put("claude/.claude.json", &twice.to_string());
     assert!(
         turned_first && place.read(UNIX).reads,
