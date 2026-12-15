@@ -7987,7 +7987,11 @@ fn box_aim_held() {
     assert_eq!(aimed(&rig), None, "one session left still offered a choice");
     rig.app
         .set_box_sessions(sessions(&["mind", "review pass", "third"]));
-    assert_eq!(aimed(&rig).as_deref(), Some("third"), "the aim was not held");
+    assert_eq!(
+        aimed(&rig).as_deref(),
+        Some("third"),
+        "the aim was not held"
+    );
     rig.app.box_drop_target("id-0");
     assert_eq!(aimed(&rig).as_deref(), Some("third"));
 }
