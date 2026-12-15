@@ -31,6 +31,9 @@ use std::path::{Path, PathBuf};
 /// thirteen more lines of prose could land before the number moved and a
 /// deliberate mutation passed. One line moves this.
 ///
+/// A row counts its file and the folder of submodules beside it as one, so code
+/// moved into a submodule stays under the ceiling it had.
+///
 /// Files absent from this table are unbounded, which is deliberate: a table
 /// naming every file would need editing whenever one is added, and the ones
 /// worth bounding are the ones that were furthest out when the ratchet landed.
@@ -200,14 +203,22 @@ fn the_comment_to_code_ratio_only_falls() {
     let mut breaches = Vec::new();
     let mut measured = 0;
     for (name, ceiling) in RATIO_CEILING {
-        let Some((_, lines)) = files.iter().find(|(n, _)| n == name) else {
-            panic!("{name} is in the ceiling table and not in the tree");
-        };
-        let comments = discretionary(lines);
-        let code = lines
+        assert!(
+            files.iter().any(|(n, _)| n == name),
+            "{name} is in the ceiling table and not in the tree"
+        );
+        let folder = format!("{}/", name.strip_suffix(".rs").expect("a .rs file"));
+        let (mut comments, mut code) = (0, 0);
+        for (_, lines) in files
             .iter()
-            .filter(|l| !l.trim().is_empty() && !is_comment(l))
-            .count();
+            .filter(|(n, _)| n == name || n.starts_with(&folder))
+        {
+            comments += discretionary(lines);
+            code += lines
+                .iter()
+                .filter(|l| !l.trim().is_empty() && !is_comment(l))
+                .count();
+        }
         assert!(code > 0, "{name} has no code lines");
 
         let ten_thousandths = (comments as u64 * 10_000) / code as u64;
