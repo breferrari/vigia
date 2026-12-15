@@ -1321,3 +1321,46 @@ fn focus_during_count() {
         });
     }
 }
+
+/// While the rows are shown, the listing is read again with nothing heard.
+#[test]
+fn shown_rereads() {
+    let scratch = three_trees("others-shown-rereads");
+    let (others, _) = started(&scratch);
+    others.show(true);
+    std::thread::sleep(IDLE);
+    let refreshes = others.refreshes();
+    until(
+        &others,
+        "the shown rows never read the listing again",
+        || others.refreshes() > refreshes,
+    );
+}
+
+/// The pane's own index moving reads the listing again, with the rows closed.
+#[test]
+fn own_index_rereads() {
+    let scratch = three_trees("others-own-index");
+    let (others, _) = started(&scratch);
+    let refreshes = others.refreshes();
+    scratch.write("b.txt", "b\n");
+    scratch.git(&["add", "b.txt"]);
+    until(
+        &others,
+        "the pane's own index did not read the listing again",
+        || others.refreshes() > refreshes,
+    );
+}
+
+/// A re-read asked for is done and counted, and lists what is there.
+#[test]
+fn reread_counts() {
+    let scratch = three_trees("others-reread");
+    let (others, _) = started(&scratch);
+    let rereads = others.rereads();
+    others.reread();
+    until(&others, "the re-read asked for was never done", || {
+        others.rereads() > rereads
+    });
+    assert_eq!(others.list().len(), 2, "the re-read lost a worktree");
+}

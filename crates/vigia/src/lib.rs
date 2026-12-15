@@ -555,6 +555,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         config_watch: None,
         others: None,
         menu_read: None,
+        asked_reread: None,
         pulse_due: std::cell::Cell::new(None),
         config_armed: false,
         untracked_said: None,
@@ -1549,6 +1550,9 @@ struct Shell {
     /// The worktree menu's rows, read from disk when it opens and when the
     /// listing changes.
     menu_read: Option<MenuRead>,
+    /// The re-reads done when `W` found nothing listed, until the one it asked
+    /// for is done.
+    asked_reread: Option<u64>,
     /// When the pulse drawn last changes with nothing written, so the wait lapses to a frame.
     pulse_due: std::cell::Cell<Option<Instant>>,
     /// Whether arming the watch was tried on a folder that exists, so a failure is
@@ -1750,6 +1754,19 @@ impl Shell {
     fn sync_others(&mut self) {
         let any = self.others.as_ref().is_some_and(vigia_core::Others::any);
         self.app.set_listable(any);
+        if let Some(others) = self.others.as_ref() {
+            if self.app.take_worktrees_asked() && self.asked_reread.is_none() {
+                self.asked_reread = Some(others.rereads());
+                others.reread();
+            }
+            if self
+                .asked_reread
+                .is_some_and(|asked| others.rereads() > asked)
+            {
+                self.asked_reread = None;
+                self.app.worktrees_found();
+            }
+        }
         let now = Instant::now();
         let Some(others) = self.others.as_ref().filter(|_| self.app.worktrees_open()) else {
             if self.menu_read.take().is_some() {
