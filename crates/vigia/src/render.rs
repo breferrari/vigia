@@ -3812,7 +3812,7 @@ fn show_facts(list: &Positions) -> Option<positions::Facts> {
 }
 
 /// The columns for `list` in a box `width` wide.
-fn history_columns(list: &Positions, width: u16) -> HistoryColumns {
+fn history_columns(list: &Positions, width: u16, shown: std::ops::Range<usize>) -> HistoryColumns {
     let tight = width < HISTORY_TIGHT;
     let form = usize::from(tight);
     let gap = HISTORY_GAP[form];
@@ -3821,7 +3821,7 @@ fn history_columns(list: &Positions, width: u16) -> HistoryColumns {
     let commit = first + at(HISTORY_WHEN + gap);
     let subject = commit + at(POSITIONS_ID + gap);
     let end = width.saturating_sub(2);
-    let changes_width = changes_width(list);
+    let changes_width = changes_width(list, shown);
     let floor = usize::from(subject) + longest_subject(list).min(HISTORY_SUBJECT[1]);
     let with_changes = floor + gap + changes_width <= usize::from(end);
     let with_files =
@@ -3842,22 +3842,29 @@ fn history_columns(list: &Positions, width: u16) -> HistoryColumns {
 }
 
 /// The changes column's width: its label, or the widest pair a row draws.
-fn changes_width(list: &Positions) -> usize {
+fn changes_width(list: &Positions, shown: std::ops::Range<usize>) -> usize {
     let places = &list.places;
-    let counted = places.counted.values();
-    let commits = counted.clone().map(|counted| counted.facts);
-    let files = counted
-        .flat_map(|counted| &counted.rows)
-        .filter_map(|row| row.churn);
+    // Only the lines in the window: a count scrolled past or gone from the list
+    // would cut the subjects drawn.
+    let counts = shown.filter_map(|line| match places.line(line) {
+        positions::Line::Row(at) => match places.row_at(at)? {
+            positions::Row::Commit(nth) => {
+                let facts = places.counted_of(nth)?.facts;
+                Some((facts.added, facts.removed))
+            }
+            positions::Row::Current | positions::Row::Point => None,
+        },
+        positions::Line::File(nth, file) => places.counted_of(nth)?.rows.get(file)?.churn,
+        positions::Line::Blank | positions::Line::More(_) => None,
+    });
     [
         places.current,
         places.point.as_ref().and_then(|point| point.1),
     ]
     .into_iter()
     .flatten()
-    .chain(commits)
     .map(|facts| (facts.added, facts.removed))
-    .chain(files)
+    .chain(counts)
     .map(|(added, removed)| width_of(&total_cells(added, removed).concat()))
     .chain([width_of(HISTORY_LABELS[4])])
     .max()
@@ -3876,7 +3883,7 @@ fn longest_subject(list: &Positions) -> usize {
 
 /// The width the menu would take with room to spare: every subject whole up to
 /// the cap, then the counts.
-fn history_wanted(list: &Positions) -> usize {
+fn history_wanted(list: &Positions, shown: std::ops::Range<usize>) -> usize {
     let [_, _, first] = HISTORY_INSETS[0];
     let gap = HISTORY_GAP[0];
     let longest = longest_subject(list).min(HISTORY_SUBJECT[0]);
@@ -3889,7 +3896,7 @@ fn history_wanted(list: &Positions) -> usize {
         + gap
         + HISTORY_FILES
         + gap
-        + changes_width(list)
+        + changes_width(list, shown)
         + 2
 }
 
@@ -3918,16 +3925,16 @@ fn positions_plan(
         .map(|token| token.left - 1)
         .filter(|hang| right.saturating_sub(*hang) >= HISTORY_TIGHT);
     let reach = notch.map_or(0, |token| token.left + token.width + 2 - left);
-    let wanted = u16::try_from(history_wanted(list)).unwrap_or(u16::MAX);
+    let fit = usize::from(body - HISTORY_FRAME);
+    let rows = list.places.lines().min(fit);
+    let top = list.places.window(list.caret, rows);
+    let wanted = u16::try_from(history_wanted(list, top..top + rows)).unwrap_or(u16::MAX);
     let (left, width) = match hung {
         Some(hang) => (hang, right - hang),
         None => (left, wanted.max(reach).max(HISTORY_FLOOR).min(room)),
     };
     let notch = notch.filter(|token| token.left + token.width + 1 < left + width);
-    let columns = history_columns(list, width);
-    let fit = usize::from(body - HISTORY_FRAME);
-    let rows = list.places.lines().min(fit);
-    let top = list.places.window(list.caret, rows);
+    let columns = history_columns(list, width, top..top + rows);
     let height = HISTORY_FRAME + u16::try_from(rows).unwrap_or(0);
     let area = Rect {
         x: left,

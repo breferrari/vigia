@@ -2880,6 +2880,50 @@ fn wide(name: &str) -> Scratch {
     scratch
 }
 
+/// Wait for `counter` to hold `want` counts.
+fn counts_reach(
+    counter: &vigia::commits::Counter,
+    want: usize,
+) -> std::collections::HashMap<String, vigia::commits::Counted> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let (counted, _) = counter.counted();
+        if counted.len() >= want {
+            return counted;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{} of {want} commits counted",
+            counted.len()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn empty_ask() {
+    // Every commit counted leaves nothing to ask, which the worker takes and
+    // keeps counting after.
+    let scratch = deep("standing-empty-ask", 2);
+    let worktree = scratch.worktree();
+    let walk = worktree.commits_from(None, 20).expect("a page");
+    let mut counter = vigia::commits::Counter::start(
+        worktree.workdir().to_path_buf(),
+        vigia::commits::Under {
+            hide: None,
+            svg: false,
+        },
+        || {},
+    );
+    counter.ask(&walk.commits[..1]);
+    counts_reach(&counter, 1);
+    counter.ask(&[]);
+    // Long enough for the worker to take the empty ask by itself.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    counter.ask(&walk.commits);
+    counts_reach(&counter, walk.commits.len());
+}
+
 /// Each commit counted by the worker, by full id.
 fn counted_all(worktree: &Worktree) -> std::collections::HashMap<String, vigia::commits::Counted> {
     let walk = worktree.commits_from(None, 20).expect("a page");
@@ -3161,5 +3205,35 @@ fn wide_counts_fit() {
     assert!(
         at(row, "+1234567") >= at(header, "files").map(|start| start + "files".len()),
         "a file's changes ran into the files column:\n{header}\n{row}"
+    );
+}
+
+#[test]
+fn unshown_counts_unsized() {
+    // A count for a commit the window does not show sizes nothing.
+    let scratch = wide("standing-unshown-counts");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    let view = drawn(&mut frame, Standing::Current);
+    opened(&worktree, &mut frame, &mut app, 8);
+    let mut counted = counted_all(&worktree);
+    app.set_counted(counted.clone());
+    let before = box_rows(&screen(&view, &app, 110, 30));
+    let gone = vigia::commits::Counted {
+        facts: vigia::Facts {
+            files: 1,
+            added: 1_234_567,
+            removed: 7_654_321,
+        },
+        rows: Vec::new(),
+        more: 0,
+    };
+    counted.insert("0".repeat(40), gone);
+    app.set_counted(counted);
+    assert_eq!(
+        box_rows(&screen(&view, &app, 110, 30)),
+        before,
+        "a count for a commit not in the list moved the columns"
     );
 }

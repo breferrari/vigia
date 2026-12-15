@@ -1816,7 +1816,13 @@ impl Shell {
     /// and drop it and its counts when the list closes.
     fn sync_counts(&mut self, worktree: &Worktree) {
         if !self.app.positions_open() {
-            if self.counter.take().is_some() {
+            // Kept, idle, for the next open: a worker per open would leave one
+            // still counting behind each close.
+            if let Some((counter, seen)) = self.counter.as_mut()
+                && !counter.is_clear()
+            {
+                counter.reset();
+                *seen = counter.counts();
                 self.app.set_counted(std::collections::HashMap::new());
             }
             return;
@@ -3048,6 +3054,7 @@ impl Shell {
         self.others = None;
         self.menu_read = None;
         self.asked_reread = None;
+        self.counter = None;
         self.store_watch = None;
         self.hider = None;
         self.ledger = Ledger::default();
@@ -3281,7 +3288,6 @@ impl Shell {
         // second line at narrow widths and `body_layout` has to know whether this frame
         // is one of those.
         self.sync_others();
-        self.sync_counts(worktree);
         let chrome = self.chrome(frame);
         let area = self.area()?;
         let body = body_layout(
@@ -3336,6 +3342,9 @@ impl Shell {
         // Beside `elsewhere` and for its reason: both say what a run this pane is not
         // drawing holds, and both are owed only by the frames that draw the answer.
         self.refresh_places(frame, worktree, aside);
+        // After the walk, so the commits it just loaded are asked for on this
+        // frame.
+        self.sync_counts(worktree);
 
         // On a frame with nothing to draw, where the work went, which for a commit
         // that changed nothing is not whatever happens to be staged now.

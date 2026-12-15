@@ -38,10 +38,19 @@ pub struct Under {
     pub svg: bool,
 }
 
+/// What the worker has counted, and how many times it has written here.
+#[derive(Default)]
+struct Done {
+    counted: HashMap<String, Counted>,
+    counts: u64,
+    /// Bumped by [`Counter::reset`], so a count begun before it is dropped.
+    generation: u64,
+}
+
 /// The counts done so far, and a worker counting the ones asked for.
 pub struct Counter {
     asks: Sender<Vec<Landmark>>,
-    done: Arc<Mutex<(HashMap<String, Counted>, u64)>>,
+    done: Arc<Mutex<Done>>,
     asked: Vec<String>,
     /// The `svg` the counts are taken under, to tell when they go stale.
     pub svg: bool,
@@ -53,7 +62,7 @@ impl Counter {
     #[must_use]
     pub fn start(workdir: PathBuf, under: Under, wake: impl Fn() + Send + 'static) -> Self {
         let (asks, asked) = mpsc::channel();
-        let done = Arc::new(Mutex::new((HashMap::new(), 0)));
+        let done = Arc::new(Mutex::new(Done::default()));
         let svg = under.svg;
         let shared = Arc::clone(&done);
         let _ = std::thread::Builder::new()
@@ -65,6 +74,31 @@ impl Counter {
             asked: Vec::new(),
             svg,
         }
+    }
+
+    /// Drop every count and everything asked. A count under way is finished
+    /// and then dropped.
+    pub fn reset(&mut self) {
+        self.asked.clear();
+        let _ = self.asks.send(Vec::new());
+        let mut done = self
+            .done
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        done.counted.clear();
+        done.generation += 1;
+    }
+
+    /// Whether nothing is asked or held.
+    #[must_use]
+    pub fn is_clear(&self) -> bool {
+        self.asked.is_empty()
+            && self
+                .done
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .counted
+                .is_empty()
     }
 
     /// Count `commits` not counted yet, dropping anything asked before.
@@ -83,7 +117,7 @@ impl Counter {
             .done
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (done.0.clone(), done.1)
+        (done.counted.clone(), done.counts)
     }
 
     /// How many counts there have been.
@@ -92,7 +126,7 @@ impl Counter {
         self.done
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .1
+            .counts
     }
 }
 
@@ -100,7 +134,7 @@ fn count_asked(
     workdir: &std::path::Path,
     under: &Under,
     asked: &Receiver<Vec<Landmark>>,
-    done: &Mutex<(HashMap<String, Counted>, u64)>,
+    done: &Mutex<Done>,
     wake: &dyn Fn(),
 ) {
     let Ok(worktree) = vigia_core::Worktree::discover(workdir) else {
@@ -109,6 +143,10 @@ fn count_asked(
     let mut frame = worktree.frame();
     frame.hide(under.hide.clone());
     frame.draw_svg(under.svg);
+    let lock = || {
+        done.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
     let mut wanted: Vec<Landmark> = Vec::new();
     loop {
         if wanted.is_empty() {
@@ -125,24 +163,28 @@ fn count_asked(
                 Err(TryRecvError::Disconnected) => return,
             }
         }
-        let commit = wanted.remove(0);
-        let key = commit.id.to_string();
-        let held = done
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .0
-            .contains_key(&key);
-        if held {
+        // An empty ask means nothing is wanted.
+        if wanted.is_empty() {
             continue;
         }
+        let commit = wanted.remove(0);
+        let key = commit.id.to_string();
+        let generation = {
+            let done = lock();
+            if done.counted.contains_key(&key) {
+                continue;
+            }
+            done.generation
+        };
         let Some(counted) = count(&mut frame, &commit) else {
             continue;
         };
-        let mut done = done
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        done.0.insert(key, counted);
-        done.1 += 1;
+        let mut done = lock();
+        if done.generation != generation {
+            continue;
+        }
+        done.counted.insert(key, counted);
+        done.counts += 1;
         drop(done);
         wake();
     }
