@@ -8,9 +8,10 @@ use vigia_core::{Churn, Reading};
 
 use super::layout::{flush_right, inset_of, text_within};
 use super::list::COUNT_CELL;
+use super::notes::{NoteCount, count_cell};
 use super::scrollbar::planning_width;
 use super::text::{fitting_at, width_of, worktree_name};
-use super::{Chrome, Mode, NoteCount, OPENED, OPENS, Painter, count_cell};
+use super::{Chrome, Mode, OPENED, OPENS, Painter};
 use crate::input::{Hovered, Token};
 use crate::theme::Theme;
 use crate::view::View;
