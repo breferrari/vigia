@@ -1352,7 +1352,7 @@ mod tests {
     }
 
     /// Every source file the crate ships, for the scans below.
-    const SOURCES: [(&str, &str); 53] = [
+    const SOURCES: &[(&str, &str)] = &[
         ("lib.rs", include_str!("lib.rs")),
         ("main.rs", include_str!("main.rs")),
         ("app.rs", include_str!("app.rs")),
@@ -1466,7 +1466,7 @@ mod tests {
         // than trusted, so a module added later cannot be quietly exempt from the
         // scan.
         let mut declared = 0;
-        for (name, source) in SOURCES {
+        for &(name, source) in SOURCES {
             let folder = match name {
                 "lib.rs" | "main.rs" => String::new(),
                 _ => format!("{}/", name.strip_suffix(".rs").expect("a .rs file")),
@@ -1491,7 +1491,7 @@ mod tests {
         }
         assert!(declared > 0, "no modules found");
 
-        for (name, source) in SOURCES {
+        for &(name, source) in SOURCES {
             // Only what ships.
             let shipped = source.split("#[cfg(test)]").next().expect("split");
 
