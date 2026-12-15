@@ -2124,7 +2124,7 @@ impl Moves {
     fn reached(&self, workdir: &Path) -> Vec<String> {
         let registry = Registry::open(&state_of(self.root.path()), workdir).expect("registry");
         let mut sent = Vec::new();
-        vigia::post::post_each(&registry, String::new, |registration, _| {
+        vigia::post::post_each(&registry, None, String::new, |registration, _| {
             sent.push(registration.session.clone());
             Ok(())
         });

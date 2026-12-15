@@ -1725,7 +1725,7 @@ fn a_box_opened_on_the_last_drawn_row_is_still_whole() {
         .collect();
     assert!(
         matches!(parts.first(), Some(BoxPart::Top { .. }))
-            && matches!(parts.last(), Some(BoxPart::Bottom)),
+            && matches!(parts.last(), Some(BoxPart::Bottom { .. })),
         "the box drew {} rows and not a closed box:\n{}",
         parts.len(),
         opened.rows().join("\n")
@@ -1838,7 +1838,7 @@ fn a_box_opened_at_the_top_of_a_bottom_anchored_screen_stays_on_it() {
         .collect();
     assert!(
         matches!(parts.first(), Some(BoxPart::Top { .. }))
-            && matches!(parts.last(), Some(BoxPart::Bottom)),
+            && matches!(parts.last(), Some(BoxPart::Bottom { .. })),
         "the box the reader just opened was carried off the screen by the clamp \
          for the diff's own end:\n{}",
         opened.rows().join("\n")
@@ -7795,4 +7795,121 @@ fn note_box(glyphs: Glyphs) -> String {
     rig.type_text("should this reset on every event, or just the fir");
     let typed = rig.paint(&mut frame, PANE, Pointing::default());
     typed.rows().join("\n")
+}
+
+/// Sessions named as the worktree menu names them.
+fn sessions(labels: &[&str]) -> Vec<vigia::Recipient> {
+    labels
+        .iter()
+        .enumerate()
+        .map(|(nth, label)| vigia::Recipient {
+            id: format!("id-{nth}"),
+            label: (*label).to_owned(),
+        })
+        .collect()
+}
+
+/// The box's top and bottom edges on `pane`, opened on the fixture's line.
+fn box_edges(rig: &mut Rig, frame: &mut Frame, pane: Rect) -> (String, String) {
+    let painted = rig.paint(frame, pane, Pointing::default());
+    let y = painted.row_of("margin.checked");
+    let rows = painted.box_under(y);
+    assert!(rows.len() > 2, "{rows:?}");
+    (
+        rows[0].trim_end().to_owned(),
+        rows[rows.len() - 1].trim_end().to_owned(),
+    )
+}
+
+#[test]
+fn box_aims() {
+    let scratch = fixture("notes-box-aims");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let mut rig = Rig::open(&scratch);
+    let wide = Rect::new(0, 0, 110, 24);
+    let plain = rig.paint(&mut frame, wide, Pointing::default());
+    let y = plain.row_of("margin.checked");
+    let (left, _, _) = plain.gutter();
+    assert!(rig.press_opens(&plain, left + 1, y));
+    let today = box_edges(&mut rig, &mut frame, wide);
+
+    // One session: the box as it always was, and Tab is the editor's.
+    rig.app.box_sessions(sessions(&["mind"]));
+    assert_eq!(
+        box_edges(&mut rig, &mut frame, wide),
+        today,
+        "one session changed the box"
+    );
+    assert!(!rig.app.box_step_aim(), "Tab chose with one session");
+
+    rig.app
+        .box_sessions(sessions(&["mind", "review pass", "session 3f2a"]));
+    let (top, bottom) = box_edges(&mut rig, &mut frame, wide);
+    assert!(top.contains(" note · src/watch.rs:5 · to mind "), "{top:?}");
+    assert!(
+        bottom.contains(" Enter sends · Tab changes who · Esc cancels "),
+        "{bottom:?}"
+    );
+    for want in ["to review pass", "to session 3f2a", "to all 3", "to mind"] {
+        assert!(rig.app.box_step_aim(), "Tab did not step");
+        let (top, _) = box_edges(&mut rig, &mut frame, wide);
+        assert!(top.contains(want), "Tab did not reach {want:?}: {top:?}");
+    }
+
+    // A new listing keeps the aim on the session it was on.
+    rig.app.box_step_aim();
+    rig.app
+        .box_sessions(sessions(&["mind", "review pass", "session 3f2a", "late"]));
+    let (top, _) = box_edges(&mut rig, &mut frame, wide);
+    assert!(top.contains("to review pass"), "{top:?}");
+
+    // Narrower: the path keeps its place and the name is cut at its end.
+    let (top, bottom) = box_edges(&mut rig, &mut frame, Rect::new(0, 0, 60, 24));
+    assert!(top.contains("src/watch.rs:5 · to review pass"), "{top:?}");
+    assert!(bottom.contains("Tab"), "{bottom:?}");
+    let (top, bottom) = box_edges(&mut rig, &mut frame, NARROW);
+    assert!(
+        top.contains("src/watch.rs:5 · to r") && top.contains('…'),
+        "{top:?}"
+    );
+    assert!(bottom.contains(" Enter · Tab who · Esc "), "{bottom:?}");
+}
+
+#[test]
+fn box_aim_ended() {
+    let scratch = fixture("notes-box-ended");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let mut rig = Rig::open(&scratch);
+    let plain = rig.paint(&mut frame, PANE, Pointing::default());
+    let y = plain.row_of("margin.checked");
+    let (left, _, _) = plain.gutter();
+    assert!(rig.press_opens(&plain, left + 1, y));
+    rig.app.box_sessions(sessions(&["mind", "review pass"]));
+    let ended = |rig: &Rig, live: &dyn Fn(&str) -> bool| {
+        rig.app
+            .note_box()
+            .and_then(|open| open.ended(live))
+            .map(|session| session.label.clone())
+    };
+    assert_eq!(
+        ended(&rig, &|id| id != "id-0").as_deref(),
+        Some("mind"),
+        "an ended session was not seen"
+    );
+    assert_eq!(ended(&rig, &|_| true), None, "a live session read as ended");
+    rig.app.box_step_aim();
+    rig.app.box_step_aim();
+    assert_eq!(ended(&rig, &|_| false), None, "all read as one session");
+    assert_eq!(vigia::ended_said("mind", 110), "mind ended; note not sent");
+    assert_eq!(vigia::ended_said("mind", 30), "not sent");
+}
+
+#[test]
+fn box_tab_route() {
+    let tab = Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert_matches!(box_route(&tab, None), BoxRoute::Aim(_));
 }

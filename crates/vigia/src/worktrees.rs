@@ -173,18 +173,53 @@ pub fn menu_rows(
     let short = short_len(&ids);
     found
         .into_iter()
-        .map(|(mut row, mut listed)| {
-            listed.sort_by(|a, b| a.written.cmp(&b.written).then_with(|| a.id.cmp(&b.id)));
-            row.sessions = listed
+        .map(|(mut row, listed)| {
+            row.sessions = labelled(listed, short)
                 .into_iter()
-                .map(|session| {
-                    session.title.unwrap_or_else(|| {
-                        let id: String = session.id.chars().take(short).collect();
-                        format!("session {id}")
-                    })
-                })
+                .map(|session| session.label)
                 .collect();
             row
+        })
+        .collect()
+}
+
+/// The sessions working in the pane's own worktree, oldest first, named as
+/// the menu names them.
+pub fn own_sessions(
+    own: &Path,
+    others: &[Other],
+    mut sessions: impl FnMut(&Path) -> Vec<Agent>,
+) -> Vec<crate::notes::Recipient> {
+    let mine = sessions(own);
+    let rest: Vec<Agent> = others
+        .iter()
+        .filter(|other| other.reach == Reach::Open)
+        .flat_map(|other| sessions(other.key()))
+        .collect();
+    let ids: Vec<&str> = mine
+        .iter()
+        .chain(&rest)
+        .filter(|session| session.title.is_none())
+        .map(|session| session.id.as_str())
+        .collect();
+    let short = short_len(&ids);
+    labelled(mine, short)
+}
+
+/// `listed`, oldest first, each named by its title or its short id.
+fn labelled(mut listed: Vec<Agent>, short: usize) -> Vec<crate::notes::Recipient> {
+    listed.sort_by(|a, b| a.written.cmp(&b.written).then_with(|| a.id.cmp(&b.id)));
+    listed
+        .into_iter()
+        .map(|session| {
+            let label = session.title.unwrap_or_else(|| {
+                let id: String = session.id.chars().take(short).collect();
+                format!("session {id}")
+            });
+            crate::notes::Recipient {
+                id: session.id,
+                label,
+            }
         })
         .collect()
 }

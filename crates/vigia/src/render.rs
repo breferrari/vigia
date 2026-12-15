@@ -6935,15 +6935,27 @@ impl Painter<'_> {
         let x = glyphs.x.saturating_add(origin as u16);
         let frame = self.theme.note_frame;
         match part {
-            BoxPart::Top { label } => {
+            BoxPart::Top { label, to } => {
                 let corners = self.corners(true);
                 // The label between the corners, with a rule after it: the whole
                 // anchor, then the anchor alone, then the anchor's tail marked
-                // the way a heading's path is, down to the mark by itself.
+                // the way a heading's path is, down to the mark by itself. Who
+                // the note goes to rides after the anchor, its end cut first.
                 let inner = room - 2;
                 let named = format!(" note · {label} ");
                 let bare = format!(" {label} ");
-                let title = if width_of(&named) <= inner {
+                let aimed = to.as_deref().and_then(|to| {
+                    [named.trim_end(), bare.trim_end()]
+                        .into_iter()
+                        .find_map(|lead| {
+                            let room = inner.checked_sub(width_of(lead) + BOX_TO_GAP.len() + 1)?;
+                            (room >= BOX_TO_ROOM)
+                                .then(|| format!("{lead}{BOX_TO_GAP}{} ", cut_end(to, room)))
+                        })
+                });
+                let title = if let Some(aimed) = aimed {
+                    aimed
+                } else if width_of(&named) <= inner {
                     named
                 } else if width_of(&bare) <= inner {
                     bare
@@ -6969,10 +6981,15 @@ impl Painter<'_> {
                     }
                 }
             }
-            BoxPart::Bottom => {
+            BoxPart::Bottom { aimed } => {
                 let corners = self.corners(false);
                 let inner = room - 2;
-                let hint = widest_fitting_or_last(&BOX_HINT_RUNGS, inner);
+                let rungs = if *aimed {
+                    &BOX_AIM_RUNGS
+                } else {
+                    &BOX_HINT_RUNGS
+                };
+                let hint = widest_fitting_or_last(rungs, inner);
                 self.box_edge(x, glyphs.y, room, corners, (hint, ""), frame);
             }
         }
@@ -7015,6 +7032,37 @@ impl Painter<'_> {
 
 /// What the box's bottom edge spells, widest rung first.
 const BOX_HINT_RUNGS: [&str; 3] = [" Enter sends · Esc cancels ", " Enter · Esc ", ""];
+
+/// The same, when Tab chooses who the note goes to.
+const BOX_AIM_RUNGS: [&str; 3] = [
+    " Enter sends · Tab changes who · Esc cancels ",
+    " Enter · Tab who · Esc ",
+    "",
+];
+
+/// Between the anchor and who the note goes to.
+const BOX_TO_GAP: &str = " · ";
+
+/// The least room `to <who>` is drawn in, cut or whole.
+const BOX_TO_ROOM: usize = 6;
+
+/// `text` within `room` columns, its end marked where it was cut.
+fn cut_end(text: &str, room: usize) -> String {
+    if width_of(text) <= room {
+        return text.to_owned();
+    }
+    let mut kept = String::new();
+    for c in text.chars() {
+        let mut next = kept.clone();
+        next.push(c);
+        if width_of(&next) + 1 > room {
+            break;
+        }
+        kept = next;
+    }
+    kept.push(ELIDED);
+    kept
+}
 
 /// What a content row's gutter draws instead of, or over, its number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

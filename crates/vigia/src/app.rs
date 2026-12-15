@@ -711,6 +711,18 @@ impl App {
         self.open_mut().is_some_and(|open| open.edit(input))
     }
 
+    /// The sessions the open box can send to.
+    pub fn box_sessions(&mut self, sessions: Vec<crate::notes::Recipient>) {
+        if let Some(open) = self.open_mut() {
+            open.set_targets(sessions);
+        }
+    }
+
+    /// Tab in the open box: `false` when there is no session to choose.
+    pub fn box_step_aim(&mut self) -> bool {
+        self.open_mut().is_some_and(crate::notes::NoteBox::step_aim)
+    }
+
     /// Insert pasted text into the open box.
     pub fn box_paste(&mut self, text: &str) -> bool {
         self.open_mut().is_some_and(|open| open.paste(text))
