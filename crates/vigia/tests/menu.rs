@@ -9,6 +9,7 @@ use ratatui::crossterm::event::{
 };
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
+use vigia::setup::{Fixed, Hook, Setup};
 use vigia::{
     Action, App, Chrome, Glyphs, Hovered, MenuRoute, Pointing, PositionsRoute, RESET, Regions,
     SETTINGS, Setting, Sheet, TABS, Theme, action_for, body_layout, menu::Row, menu_cell,
@@ -1545,6 +1546,390 @@ fn cleanup_row() {
             "Space on the row did not ask for a cleanup"
         );
         assert!(!app.take_cleanup(), "one press asked for two cleanups");
+    });
+}
+
+/// A setup whose four lines read `works`, in order.
+fn setup(works: [bool; 4]) -> Setup {
+    let mut setup = Setup::default();
+    [setup.reads, setup.reaches, setup.mentions, setup.follows] = works;
+    setup
+}
+
+/// Answer a read of the setup.
+fn answer(app: &mut App, setup: Setup, fixed: Option<Fixed>) {
+    let asked = app.ask_claude();
+    app.set_claude(asked, setup, fixed);
+}
+
+/// The box's text with its frame and wrapping taken out.
+fn flat(text: &str) -> String {
+    text.replace('│', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The menu open on the Notes tab with the caret on the `Claude Code` row.
+fn on_claude(app: &mut App, frame: &mut Frame<'_>) {
+    let tab = TABS
+        .iter()
+        .position(|(name, _)| *name == "Notes")
+        .expect("a Notes tab");
+    apply(app, frame, area(), Action::ToggleMenu);
+    apply(app, frame, area(), Action::MenuTabTo(tab));
+    let at = TABS[tab].1.iter().position(|row| *row == Row::Claude);
+    let down = isize::try_from(at.expect("a Claude Code row")).expect("a row");
+    apply(app, frame, area(), Action::MenuMove(down));
+    assert_eq!(app.menu_row(), Some(Row::Claude));
+}
+
+/// The four lines, restated so a changed word is noticed.
+const CLAUDE_LINES: [&str; 4] = [
+    "The agent can read your notes",
+    "A note reaches a running session",
+    "Open notes are mentioned at each prompt",
+    "Notes follow the agent to its worktree",
+];
+
+/// The colour the last letter of the row carrying `label` is drawn in.
+fn word_ink(buf: &Buffer, label: &str) -> ratatui::style::Color {
+    let at = *buf.area();
+    let y = (at.y..at.y + at.height)
+        .find(|&y| text_of(buf, Rect::new(at.x, y, at.width, 1)).contains(label))
+        .unwrap_or_else(|| panic!("no row for {label:?}"));
+    (at.x..at.x + at.width)
+        .rev()
+        .map(|x| &buf[(x, y)])
+        .find(|cell| cell.symbol().chars().all(|c| c.is_ascii_alphanumeric()))
+        .expect("a word")
+        .fg
+}
+
+#[test]
+fn claude_states() {
+    let mut pane = Pane::open("menu-claude-states");
+    pane.with(|app, frame, highlighter, history| {
+        on_claude(app, frame);
+        let (buf, laid) = paint(app, frame, highlighter, history, area());
+        let (text, _) = drawn(&buf, &laid);
+        assert_eq!(
+            state_of(&text, "Claude Code"),
+            "Code",
+            "a value before the first read"
+        );
+        assert!(
+            !text.contains(CLAUDE_LINES[0]),
+            "lines before the first read:\n{text}"
+        );
+
+        let theme = Theme::default();
+        let (good, bad) = (theme.added.fg.unwrap(), theme.removed.fg.unwrap());
+        let mut off = setup([true, false, false, false]);
+        off.hooks_off = true;
+        for (setup, word, ink) in [
+            (setup([true; 4]), "ready", good),
+            (setup([false, true, true, true]), "1 to fix", bad),
+            (setup([false, true, false, false]), "3 to fix", bad),
+            (setup([false; 4]), "not set up", bad),
+            (off, "hooks off", bad),
+        ] {
+            answer(app, setup.clone(), None);
+            let (buf, laid) = paint(app, frame, highlighter, history, area());
+            let (text, _) = drawn(&buf, &laid);
+            let row = text
+                .lines()
+                .find(|line| line.contains("Claude Code"))
+                .expect("the row");
+            assert!(
+                row.trim_end_matches(['│', ' ']).ends_with(word),
+                "{row:?} is not {word:?}"
+            );
+            assert_eq!(word_ink(&buf, "Claude Code"), ink, "{word}");
+            let works = [setup.reads, setup.reaches, setup.mentions, setup.follows];
+            for (line, works) in CLAUDE_LINES.into_iter().zip(works) {
+                assert_eq!(
+                    state_of(&text, line),
+                    if works { "yes" } else { "no" },
+                    "{line}:\n{text}"
+                );
+                assert_eq!(
+                    word_ink(&buf, line),
+                    if works { good } else { bad },
+                    "{line}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn claude_lines_own_tab() {
+    let mut pane = Pane::open("menu-claude-tab");
+    pane.with(|app, frame, highlighter, history| {
+        apply(app, frame, area(), Action::ToggleMenu);
+        answer(app, setup([false; 4]), None);
+        let tabs = every_tab(app, frame, highlighter, history, area());
+        for (text, (name, _)) in tabs.iter().zip(TABS) {
+            for line in CLAUDE_LINES {
+                assert_eq!(text.contains(line), name == "Notes", "{name}:\n{text}");
+            }
+        }
+    });
+}
+
+#[test]
+fn claude_says() {
+    let mut pane = Pane::open("menu-claude-says");
+    pane.with(|app, frame, highlighter, history| {
+        on_claude(app, frame);
+        let fixed = |server, hooks: &[Hook], refused: &[&str]| Fixed {
+            server,
+            hooks: hooks.to_vec(),
+            refused: refused.iter().map(|why| (*why).to_owned()).collect(),
+        };
+        let mut off = setup([true, false, false, false]);
+        off.hooks_off = true;
+        let mut bare = setup([false; 4]);
+        bare.hooks_off = true;
+        let mut broken = setup([true; 4]);
+        broken.trouble = Some("settings.json does not parse".to_owned());
+        for (setup, fixed, says) in [
+            (setup([true; 4]), None, "Your notes reach the agent."),
+            (
+                setup([false; 4]),
+                None,
+                "Space fixes it. Adds what is missing to Claude Code's settings.",
+            ),
+            (
+                off.clone(),
+                None,
+                "Hooks are turned off in Claude Code's settings.",
+            ),
+            (
+                bare,
+                None,
+                "Hooks are turned off in Claude Code's settings. Space adds the server.",
+            ),
+            (
+                off,
+                Some(fixed(true, &[], &[])),
+                "Fixed. Agents you start from now on have it.",
+            ),
+            (broken, None, "settings.json does not parse"),
+            (
+                setup([true; 4]),
+                Some(fixed(false, &[Hook::Start], &[])),
+                "Fixed.",
+            ),
+            (
+                setup([true; 4]),
+                Some(fixed(true, &[], &[])),
+                "Fixed. Agents you start from now on have it.",
+            ),
+            (
+                setup([false, true, true, true]),
+                Some(fixed(false, &[Hook::Prompt], &["claude is not installed"])),
+                "claude is not installed",
+            ),
+        ] {
+            answer(app, setup, fixed);
+            let (buf, laid) = paint(app, frame, highlighter, history, area());
+            let said = flat(&drawn(&buf, &laid).0);
+            assert!(said.contains(says), "{says:?} is not in {said:?}");
+            assert_eq!(
+                said.contains("from now on"),
+                says.contains("from now on"),
+                "{said:?}"
+            );
+        }
+
+        // What a press came to goes when the menu opens again.
+        answer(app, setup([true; 4]), Some(fixed(true, &[], &[])));
+        apply(app, frame, area(), Action::ToggleMenu);
+        on_claude(app, frame);
+        let (buf, laid) = paint(app, frame, highlighter, history, area());
+        let said = flat(&drawn(&buf, &laid).0);
+        assert!(said.contains("Your notes reach the agent."), "{said:?}");
+    });
+}
+
+#[test]
+fn claude_press() {
+    let mut pane = Pane::open("menu-claude-press");
+    pane.with(|app, frame, highlighter, history| {
+        on_claude(app, frame);
+        apply(app, frame, area(), Action::MenuFlip);
+        assert!(!app.take_claude(), "a press before the first read asked");
+        answer(app, setup([true; 4]), None);
+        apply(app, frame, area(), Action::MenuFlip);
+        assert!(!app.take_claude(), "a press with nothing missing asked");
+
+        answer(app, setup([false, true, true, true]), None);
+        apply(app, frame, area(), Action::MenuChange(1));
+        assert!(!app.take_claude(), "an arrow asked");
+        apply(app, frame, area(), Action::MenuFlip);
+        assert!(app.take_claude(), "Space did not ask");
+        apply(app, frame, area(), Action::MenuFlip);
+        assert!(
+            !app.take_claude(),
+            "a second press asked while the first runs"
+        );
+
+        // A click on the row, on a line that reads `no`, and on one that works.
+        for (label, asks) in [
+            ("Claude Code", true),
+            (CLAUDE_LINES[0], true),
+            (CLAUDE_LINES[1], false),
+        ] {
+            answer(app, setup([false, true, true, true]), None);
+            apply(app, frame, area(), Action::MenuMove(-9));
+            let (buf, laid) = paint(app, frame, highlighter, history, area());
+            let (text, at) = drawn(&buf, &laid);
+            let y = text.lines().position(|line| line.contains(label));
+            let y = at.y + u16::try_from(y.expect("the line")).expect("a row");
+            let MenuRoute::Row(offset) = menu_route(&click(at.x + 8, y), laid.menu) else {
+                panic!("{label:?} is not a row to the pointer");
+            };
+            apply(app, frame, area(), Action::MenuRow(offset));
+            assert_eq!(app.take_claude(), asks, "a click on {label:?}");
+            let on_row = app.menu_row() == Some(Row::Claude);
+            assert_eq!(on_row, asks, "where a click on {label:?} left the caret");
+        }
+
+        // The caret stops on rows only.
+        apply(app, frame, area(), Action::MenuMove(9));
+        assert_eq!(app.menu_row(), Some(Row::Claude));
+    });
+}
+
+#[test]
+fn claude_stale() {
+    let mut pane = Pane::open("menu-claude-stale");
+    pane.with(|app, frame, highlighter, history| {
+        on_claude(app, frame);
+        answer(app, setup([false; 4]), None);
+        let mut says = |app: &mut App, frame: &mut Frame<'_>| {
+            let (buf, laid) = paint(app, frame, highlighter, history, area());
+            flat(&drawn(&buf, &laid).0)
+        };
+        let opened = app.ask_claude();
+        apply(app, frame, area(), Action::MenuFlip);
+        assert!(app.take_claude() && app.fixing_claude());
+        // The value says so too: a short pane draws no description.
+        let said = says(app, frame);
+        assert!(said.contains("Claude Code adding"), "{said:?}");
+        let pressed = app.ask_claude();
+        // The read from opening ends after the press.
+        app.set_claude(opened, setup([false; 4]), None);
+        assert!(app.fixing_claude(), "an older read ended the press");
+        let said = says(app, frame);
+        assert!(said.contains("Adding what is missing."), "{said:?}");
+        app.set_claude(pressed, setup([true; 4]), Some(Fixed::default()));
+        assert!(!app.fixing_claude());
+        let said = says(app, frame);
+        assert!(said.contains("Claude Code ready"), "{said:?}");
+    });
+}
+
+#[test]
+fn claude_refusal_said() {
+    // For the footer: a short pane draws no description.
+    let mut pane = Pane::open("menu-claude-refusal");
+    pane.with(|app, frame, _, _| {
+        on_claude(app, frame);
+        let mut fixed = Fixed::default();
+        fixed.refused.push("claude is not on PATH".to_owned());
+        let asked = app.ask_claude();
+        let said = app.set_claude(asked, setup([false; 4]), Some(fixed.clone()));
+        assert_eq!(said.as_deref(), Some("claude is not on PATH"));
+        let said = app.set_claude(asked + 1, setup([false; 4]), Some(fixed));
+        assert_eq!(said, None, "a read nobody waits for was said");
+        let said = app.set_claude(asked, setup([true; 4]), Some(Fixed::default()));
+        assert_eq!(said, None, "a press that worked was said to fail");
+    });
+}
+
+#[test]
+fn claude_room() {
+    // As the pane gets shorter the description goes, then the blank rows, then
+    // the four lines together, and only then do the rows scroll.
+    let mut pane = Pane::open("menu-claude-room");
+    pane.with(|app, frame, highlighter, history| {
+        on_claude(app, frame);
+        answer(app, setup([false; 4]), None);
+        let rows = TABS
+            .iter()
+            .find(|(name, _)| *name == "Notes")
+            .expect("Notes")
+            .1;
+        let mut seen = Vec::new();
+        for height in (4..=TALL).rev() {
+            let at = Rect::new(0, 0, WIDE, height);
+            let (buf, laid) = paint(app, frame, highlighter, history, at);
+            if laid.menu.is_none() {
+                continue;
+            }
+            let (text, _) = drawn(&buf, &laid);
+            let drawn = CLAUDE_LINES
+                .iter()
+                .filter(|line| text.contains(**line))
+                .count();
+            assert!(
+                drawn == 0 || drawn == 4,
+                "{drawn} of the lines at {height}:\n{text}"
+            );
+            // The strip above the rows says `Notes` too.
+            let under = text.lines().skip(2).collect::<String>();
+            let blank = |line: &str| line.trim_matches(['│', ' ']).is_empty();
+            assert!(
+                drawn == 4 || !text.lines().nth(2).is_some_and(blank),
+                "the blank rows outlived the lines at {height}:\n{text}"
+            );
+            let stage = (
+                flat(&text).contains("Space fixes it."),
+                drawn == 4,
+                rows.iter().all(|row| under.contains(row.label())),
+            );
+            if seen.last() != Some(&stage) {
+                seen.push(stage);
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                (true, true, true),
+                (false, true, true),
+                (false, false, true),
+                (false, false, false)
+            ]
+        );
+
+        // Narrower, a line is cut and keeps its word.
+        let (mut cut, mut whole) = (0, 0);
+        for width in 24..=WIDE {
+            let at = Rect::new(0, 0, width, TALL);
+            let (buf, laid) = paint(app, frame, highlighter, history, at);
+            if laid.menu.is_none() {
+                continue;
+            }
+            let (text, _) = drawn(&buf, &laid);
+            for line in CLAUDE_LINES {
+                let row = text
+                    .lines()
+                    .find(|row| row.contains(&line[..12]))
+                    .expect("the line");
+                let row = row.trim_end_matches(['│', ' ']);
+                assert!(row.ends_with(" no"), "at {width}: {row:?}");
+                if row.contains(line) {
+                    whole += 1;
+                } else {
+                    assert!(row.contains('…'), "cut without a mark at {width}: {row:?}");
+                    cut += 1;
+                }
+            }
+        }
+        assert!(cut > 0 && whole > 0, "cut {cut}, whole {whole}");
     });
 }
 
