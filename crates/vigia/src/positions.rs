@@ -55,6 +55,23 @@ pub struct Places {
     /// The branch point, and what everything since it holds. `None` on a branch
     /// with no point to measure from, where the row is not drawn.
     pub point: Option<(vigia_core::Standing, Option<Facts>)>,
+    /// Each commit's own files and changes, by full id, as counted so far.
+    pub counted: std::collections::HashMap<String, crate::commits::Counted>,
+    /// The commit, by index, whose files are drawn under it: the caret's.
+    pub open: Option<usize>,
+}
+
+/// One line of the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Line {
+    /// A row, by index.
+    Row(usize),
+    /// A blank line between rows.
+    Blank,
+    /// The open commit's file, by commit and by file.
+    File(usize, usize),
+    /// The open commit's files past those drawn.
+    More(usize),
 }
 
 impl Places {
@@ -102,31 +119,71 @@ impl Places {
         1 + self.branch() + usize::from(self.point.is_some())
     }
 
-    /// The line row `at` is drawn on. A blank line follows now, and another
-    /// goes before the branch point when commits sit between them.
+    /// The commit drawn open, and how many lines its files take under it.
+    #[must_use]
+    pub fn opened(&self) -> Option<(usize, usize)> {
+        let nth = self.open.filter(|nth| *nth < self.branch())?;
+        let counted = self.counted.get(&self.commits[nth].id.to_string())?;
+        let lines = counted.rows.len() + usize::from(counted.more > 0);
+        (lines > 0).then_some((nth, lines))
+    }
+
+    /// The line row `at` is drawn on. A blank line follows now, another goes
+    /// before the branch point when commits sit between them, and the open
+    /// commit's files push the rows under it down.
     #[must_use]
     pub fn line_of(&self, at: usize) -> usize {
         let branch = self.branch();
-        match at {
+        let line = match at {
             0 => 0,
             _ if at <= branch => at + 1,
             _ if branch > 0 => branch + 3,
             _ => 2,
+        };
+        match self.opened() {
+            Some((nth, lines)) if at > nth + 1 => line + lines,
+            _ => line,
         }
     }
 
-    /// The row drawn on `line`, or `None` on a blank one or past the end:
-    /// [`Places::line_of`] read backwards.
+    /// What `line` draws: [`Places::line_of`] read backwards.
     #[must_use]
-    pub fn row_of_line(&self, line: usize) -> Option<usize> {
+    pub fn line(&self, line: usize) -> Line {
+        let mut line = line;
+        if let Some((nth, lines)) = self.opened() {
+            let under = self.line_of(nth + 1);
+            if line > under && line <= under + lines {
+                let file = line - under - 1;
+                let shown = self.counted[&self.commits[nth].id.to_string()].rows.len();
+                return if file < shown {
+                    Line::File(nth, file)
+                } else {
+                    Line::More(nth)
+                };
+            }
+            if line > under {
+                line -= lines;
+            }
+        }
         let branch = self.branch();
         let point = self.point.is_some().then_some(branch + 1);
-        match line {
+        let row = match line {
             0 => Some(0),
             1 => None,
             _ if line <= branch + 1 => Some(line - 1),
             2 if branch == 0 => point,
             _ if branch > 0 && line == branch + 3 => point,
+            _ => None,
+        };
+        row.filter(|at| *at < self.rows())
+            .map_or(Line::Blank, Line::Row)
+    }
+
+    /// The row drawn on `line`, or `None` on any other line.
+    #[must_use]
+    pub fn row_of_line(&self, line: usize) -> Option<usize> {
+        match self.line(line) {
+            Line::Row(at) => Some(at),
             _ => None,
         }
     }
@@ -134,18 +191,30 @@ impl Places {
     /// Lines the list takes.
     #[must_use]
     pub fn lines(&self) -> usize {
-        self.line_of(self.rows() - 1) + 1
+        let last = self.rows() - 1;
+        let under = match self.opened() {
+            Some((nth, lines)) if nth + 1 == last => lines,
+            _ => 0,
+        };
+        self.line_of(last) + 1 + under
     }
 
     /// The first line a window of `fit` lines shows, so the caret's row is
     /// drawn.
     #[must_use]
     pub fn window(&self, caret: Caret, fit: usize) -> usize {
-        Caret {
-            at: self.line_of(caret.at),
+        let at = self.line_of(caret.at);
+        // The caret's commit keeps its files in view below it, where they fit.
+        let below = match self.opened() {
+            Some((nth, lines)) if nth + 1 == caret.at => lines,
+            _ => 0,
+        };
+        let top = Caret {
+            at: at + below,
             top: caret.top,
         }
-        .window(fit, self.lines())
+        .window(fit, self.lines());
+        top.min(at)
     }
 
     /// Take `page`, freshly walked from HEAD, as the front of this list, and say whether
