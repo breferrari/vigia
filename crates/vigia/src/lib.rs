@@ -2466,9 +2466,12 @@ impl Shell {
         self.extend_places(worktree, caret);
     }
 
-    /// Rows a page takes, floored at one so a pane that measured nothing still extends.
-    fn positions_page(&self) -> usize {
-        self.app.positions_rows().max(1)
+    /// Commits to a page: the pane's height. Not the box's, which is as short as
+    /// the rows it already holds, so an empty list would ask for one commit.
+    fn positions_page(&mut self) -> usize {
+        self.area()
+            .map_or(1, |area| usize::from(area.height))
+            .max(1)
     }
 
     /// Walk a page on from where the caret asks; a caret with room asks for none.
@@ -2488,8 +2491,7 @@ impl Shell {
         }
     }
 
-    /// Put the list's rows where the repository has them, while one is open. The first
-    /// page waits a frame, a page being measured in the rows the box holds. The row the
+    /// Put the list's rows where the repository has them, while one is open. The row the
     /// pane stands on takes its facts off the view the header drew, so the two cannot
     /// disagree; the other is walked, and `places_stale` keeps that off a keypress.
     fn refresh_places<'w>(
