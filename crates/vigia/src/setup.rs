@@ -42,6 +42,7 @@ impl Files {
     ) -> Option<Self> {
         let set = |name: &str| lookup(name).filter(|value| !value.is_empty());
         let moved = set(CONFIG_DIR_VAR).map(PathBuf::from);
+        // As Node finds the home, which on Windows is never `HOME`.
         let home = set(if windows { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
         let home = home.or_else(|| moved.clone())?;
         Some(Self {
@@ -444,10 +445,7 @@ fn is_server(server: &Value) -> bool {
     for arg in strings(server.get("args")) {
         said.extend(words(arg));
     }
-    said.iter()
-        .zip(said.iter().skip(1).chain([&String::new()]))
-        .enumerate()
-        .any(|(at, (program, arg))| is_vigia(program) && arg == "mcp" && said.get(at + 2).is_none())
+    matches!(said.as_slice(), [.., program, mcp] if is_vigia(program) && mcp == "mcp")
 }
 
 fn strings(list: Option<&Value>) -> impl Iterator<Item = &str> {
@@ -640,8 +638,8 @@ fn insert(text: &mut String, at: &[&str], item: &str) -> Option<()> {
                 serde_json::from_str::<String>(&text[member.start..end]).is_ok_and(|it| it == *key)
             })
         })?;
-        let colon =
-            string_end(text, member.start)? + text[string_end(text, member.start)?..].find(':')?;
+        let end = string_end(text, member.start)?;
+        let colon = end + text[end..].find(':')?;
         Some(skip_space(text, colon + 1))
     })?;
 
