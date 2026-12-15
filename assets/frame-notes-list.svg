@@ -1,56 +1,156 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 697 408" width="697" height="408" role="img"
-     aria-label="The vigia pane with the notes list open from the header. The first row sends the two notes that wait to the agent named at its right end. Under it are four notes with their file and line, two to send and two sent, then the settings to show notes in the code and to send each note as it is written.">
-  <!-- source: crates/vigia/tests/snapshots/notes_list__readme_frame_braille.snap rows=1-17, rendered at 80x17. Drawn by the xtask frames binary; package.rs::frame_svgs_match holds it to the snapshot. -->
-  <defs>
-    <clipPath id="win"><rect x="8" y="8" width="681" height="392" rx="12"/></clipPath>
-    <style>
-      .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; white-space: pre; }
-      .fg { fill: #e6edf3 } .dim { fill: #7d8590 } .faint { fill: #6e7681 }
-      .grn { fill: #3fb950 } .red { fill: #f85149 } .cyn { fill: #39c5cf }
-      .con { fill: #e3b341 }
-      .ln { fill: none; stroke-width: 1.1; stroke-linecap: square } .ln.fg { stroke: #e6edf3 } .ln.dim { stroke: #7d8590 }
-      .ln.faint { stroke: #6e7681 } .ln.grn { stroke: #3fb950 } .ln.red { stroke: #f85149 } .ln.cyn { stroke: #39c5cf } .ln.con { stroke: #e3b341 }
-    </style>
-  </defs>
-  <rect x="8" y="8" width="681" height="392" rx="12" fill="#0d1117"/>
-  <g clip-path="url(#win)">
-    <rect x="8" y="8" width="681" height="46" fill="#161b22"/>
-    <circle cx="34" cy="31" r="6" fill="#f85149"/>
-    <circle cx="54" cy="31" r="6" fill="#e3b341"/>
-    <circle cx="74" cy="31" r="6" fill="#3fb950"/>
-    <rect x="8" y="370" width="681" height="30" fill="#161b22"/>
-    <line x1="8" y1="370" x2="689" y2="370" stroke="#21262d" stroke-width="1"/>
-    <text class="m row" y="36" font-size="13.5" xml:space="preserve"><tspan x="102.0" class="fg">fixture · main · current </tspan><tspan x="312.6" class="fg"> · 3 changed</tspan> <tspan x="469.7" class="fg">2 to send </tspan><tspan x="566.9" class="fg">  +90  </tspan><tspan x="623.6" class="fg"> -90</tspan></text>
-    <polygon class="cyn" points="306.0,28.5 311.0,28.5 308.5,32.5"/>
-    <path class="faint ln" d="M469.7 31.8H469.7A4.0 4.0 0 0 0 465.6 35.9V40.1"/>
-    <polygon class="cyn" points="552.2,32.5 557.2,32.5 554.7,28.5"/>
-    <path class="faint ln" d="M558.8 31.8H558.8A4.0 4.0 0 0 1 562.9 35.9V40.1"/>
-    <text class="m row" y="76" font-size="13.5" xml:space="preserve"><tspan x="89.0" class="faint"> ───────────────────────────────────────────── </tspan><tspan x="558.8" class="faint"> ────────── </tspan></text>
-    <path class="faint ln" d="M97.1 71.8H97.1A4.0 4.0 0 0 0 93.0 75.8V80.1"/>
-    <path class="faint ln" d="M465.6 62.9V67.8A4.0 4.0 0 0 1 461.6 71.8H461.6"/>
-    <path class="faint ln" d="M562.9 62.9V67.8A4.0 4.0 0 0 0 566.9 71.8H566.9"/>
-    <path class="faint ln" d="M647.9 71.8H647.9A4.0 4.0 0 0 1 651.9 75.8V80.1"/>
-    <text class="m row" y="96" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/</tspan><tspan x="89.0" class="faint">│</tspan><tspan x="647.9" class="faint">│</tspan></text>
-    <polygon class="cyn" points="26.7,87.5 26.7,93.5 30.7,90.5"/>
-    <text class="m row" y="116" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/</tspan><tspan x="89.0" class="faint">│</tspan><tspan x="113.3" class="fg"> Send 2 notes                                   </tspan><tspan x="502.1" class="fg"> auto: agent-1 </tspan><tspan x="647.9" class="faint">│</tspan></text>
-    <polygon class="cyn" points="107.7,107.5 107.7,113.5 111.7,110.5"/>
-    <polygon class="cyn" points="625.1,108.5 630.1,108.5 627.6,112.5"/>
-    <text class="m row" y="136" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/</tspan><tspan x="89.0" class="faint">│</tspan><tspan x="113.3" class="fg"> Clear 4 notes…                                                  </tspan><tspan x="647.9" class="faint">│</tspan></text>
-    <text class="m row" y="156" font-size="13.5" xml:space="preserve"><tspan x="24.2" class="faint">────────│</tspan><tspan x="647.9" class="faint">│──</tspan></text>
-    <text class="m row" y="176" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/</tspan><tspan x="89.0" class="faint">│</tspan><tspan x="113.3" class="fg"> return an error, not a panic    </tspan><tspan x="380.6" class="fg"> auth.rs:5             </tspan><tspan x="566.9" class="fg"> to send </tspan><tspan x="647.9" class="faint">│</tspan><tspan x="664.1" class="cyn">▲</tspan></text>
-    <text class="m row" y="196" font-size="13.5" xml:space="preserve"><tspan x="24.2" class="cyn">  @@ -1,</tspan><tspan x="89.0" class="faint">│</tspan><tspan x="113.3" class="fg"> cache this query                </tspan><tspan x="380.6" class="fg"> db.rs:20              </tspan><tspan x="566.9" class="fg"> to send </tspan><tspan x="647.9" class="faint">│</tspan><tspan x="664.1" class="cyn">█</tspan></text>
-    <text class="m row" y="216" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">1</tspan><tspan x="48.5" class="red"> - ol</tspan><tspan x="89.0" class="faint">│</tspan><tspan x="113.3" class="fg"> round to whole cents            </tspan><tspan x="380.6" class="fg"> cart.rs:9                </tspan><tspan x="591.2" class="fg"> sent </tspan><tspan x="647.9" class="faint">│</tspan><tspan x="664.1" class="faint">│</tspan></text>
-    <text class="m row" y="236" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">2</tspan><tspan x="48.5" class="red"> - ol</tspan><tspan x="89.0" class="faint">│</tspan><tspan x="113.3" class="fg"> is this still needed?           </tspan><tspan x="380.6" class="fg"> cart.rs:2                </tspan><tspan x="591.2" class="fg"> sent </tspan><tspan x="647.9" class="faint">│</tspan><tspan x="664.1" class="faint">│</tspan></text>
-    <text class="m row" y="256" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">3</tspan><tspan x="48.5" class="red"> - ol</tspan><tspan x="89.0" class="faint">│</tspan><tspan x="647.9" class="faint">│</tspan><tspan x="664.1" class="faint">│</tspan></text>
-    <text class="m row" y="276" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">4</tspan><tspan x="48.5" class="red"> - ol</tspan><tspan x="89.0" class="faint">│</tspan><tspan x="113.3" class="fg"> Show notes in the code                                      </tspan><tspan x="607.4" class="fg"> on </tspan><tspan x="647.9" class="faint">│</tspan><tspan x="664.1" class="faint">│</tspan></text>
-    <text class="m row" y="296" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">5</tspan><tspan x="48.5" class="red"> - ol</tspan><tspan x="89.0" class="faint">│</tspan><tspan x="113.3" class="fg"> Send each note as I write it                                </tspan><tspan x="607.4" class="fg"> on </tspan><tspan x="647.9" class="faint">│</tspan><tspan x="664.1" class="faint">│</tspan></text>
-    <text class="m row" y="316" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">6</tspan><tspan x="48.5" class="red"> - ol</tspan><tspan x="97.1" class="fg"> ↑↓ move · Space send · Tab changes who · Esc close </tspan><tspan x="518.3" class="faint">──────────────── </tspan><tspan x="664.1" class="faint">│</tspan></text>
-    <path class="faint ln" d="M93.0 302.9V307.8A4.0 4.0 0 0 0 97.1 311.8H97.1"/>
-    <path class="faint ln" d="M651.9 302.9V307.8A4.0 4.0 0 0 1 647.9 311.8H647.9"/>
-    <text class="m row" y="336" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">7</tspan><tspan x="48.5" class="red"> - old 7                                                                   </tspan><tspan x="664.1" class="cyn">▼</tspan></text>
-    <line class="rule" x1="24.2" y1="351" x2="672.2" y2="351" stroke="#30363d" stroke-width="1"/>
-    <text class="m row" y="390" font-size="13.5" xml:space="preserve"><tspan x="24.2" class="dim">  q quit · f follow · m config · ? keys                </tspan><tspan x="469.7" class="dim"> 4 notes </tspan><tspan x="542.6" class="dim"> follow </tspan><tspan x="615.5" class="dim">  1/3</tspan></text>
-    <polygon class="cyn" points="608.9,380.0 608.9,389.0 614.9,384.5"/>
-  </g>
-  <rect x="8.5" y="8.5" width="680" height="391" rx="12" fill="none" stroke="#30363d"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 745 468" width="1000" height="628" role="img"
+     aria-label="The vigia pane with the notes list open from the header. The first row sends the two notes that wait to the agent named at its right end. Under it are four notes with their file and line, two to send, one seen and one sent, then the settings to show notes in the code and to send each note as it is written.">
+<g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13.5">
+<rect x="8" y="8" width="729.0" height="452.0" rx="12" fill="#0d1117"/>
+<path d="M8 54V20.0a12 12 0 0 1 12 -12H725.0a12 12 0 0 1 12 12V54z" fill="#161b22"/>
+<path d="M8 430.0V448.0a12 12 0 0 0 12 12H725.0a12 12 0 0 0 12 -12V430.0z" fill="#161b22"/>
+<path d="M8 430.0H737.0" stroke="#21262d"/>
+<circle cx="34" cy="31" r="6" fill="#f85149"/>
+<circle cx="54" cy="31" r="6" fill="#e3b341"/>
+<circle cx="74" cy="31" r="6" fill="#3fb950"/>
+<g opacity="0.4">
+<rect x="8.0" y="297.0" width="16.2" height="24.0" fill="#0f2c1c"/>
+<rect x="24.2" y="297.0" width="24.3" height="24.0" fill="#0a2013"/>
+<rect x="48.5" y="297.0" width="688.5" height="24.0" fill="#0f2c1c"/>
+<rect x="8" y="297.0" width="3" height="24.0" fill="#3fb950"/>
+<rect x="8.0" y="375.0" width="16.2" height="24.0" fill="#0f2c1c"/>
+<rect x="24.2" y="375.0" width="24.3" height="24.0" fill="#0a2013"/>
+<rect x="48.5" y="375.0" width="688.5" height="24.0" fill="#0f2c1c"/>
+<rect x="8" y="375.0" width="3" height="24.0" fill="#3fb950"/>
+<path d="M8.0 153.0L157.8 153.0" fill="none" stroke="#21262d"/>
+<path d="M716.8 153.0L737.0 153.0" fill="none" stroke="#21262d"/>
+<text x="105.2" y="35.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">vigia</text>
+<text x="153.8" y="35.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">·</text>
+<text x="170.0" y="35.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">main</text>
+<text x="210.5" y="35.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">·</text>
+<text x="226.7" y="35.8" textLength="56.7" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">current</text>
+<path d="M292.4 29.0h6.4l-3.2 4.6z" fill="#39c5cf"/>
+<text x="307.7" y="35.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">·</text>
+<text x="323.9" y="35.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">3</text>
+<text x="340.1" y="35.8" textLength="56.7" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">changed</text>
+<text x="656.0" y="35.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+8</text>
+<text x="704.6" y="35.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#f85149">-6</text>
+<path d="M9.4 71.5v7l5.4 -3.5z" fill="#39c5cf"/>
+<text x="24.2" y="79.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#7d8590">M</text>
+<text x="40.4" y="79.8" textLength="81.0" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">Cargo.toml</text>
+<text x="24.2" y="105.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#7d8590">M</text>
+<text x="40.4" y="105.8" textLength="97.2" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">src/frame.rs</text>
+<text x="24.2" y="131.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#7d8590">M</text>
+<text x="40.4" y="131.8" textLength="97.2" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">src/watch.rs</text>
+<text x="24.2" y="183.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#7d8590">M</text>
+<text x="40.4" y="183.8" textLength="81.0" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">Cargo.toml</text>
+<text x="32.3" y="235.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#6e7681">6</text>
+<text x="32.3" y="261.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#6e7681">7</text>
+<text x="32.3" y="287.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#6e7681">8</text>
+<text x="32.3" y="313.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#6e7681">9</text>
+<text x="48.5" y="313.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+</text>
+<text x="24.2" y="339.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#6e7681">10</text>
+<text x="24.2" y="365.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#6e7681">11</text>
+<text x="24.2" y="391.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#6e7681">12</text>
+<text x="48.5" y="391.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+</text>
+<text x="64.7" y="391.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#ffa657">insta</text>
+<text x="113.3" y="391.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">=</text>
+<text x="129.5" y="391.8" textLength="48.6" lengthAdjust="spacingAndGlyphs" fill="#a5d6ff">"1.48"</text>
+<text x="24.2" y="417.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#6e7681">13</text>
+<text x="64.7" y="417.8" textLength="64.8" lengthAdjust="spacingAndGlyphs" fill="#ffa657">tempfile</text>
+<text x="137.6" y="417.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">=</text>
+<text x="153.8" y="417.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#a5d6ff">"3"</text>
+<text x="24.2" y="449.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">q</text>
+<text x="40.4" y="449.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#8b949e">quit</text>
+<text x="80.9" y="449.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">·</text>
+<text x="97.1" y="449.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">f</text>
+<text x="113.3" y="449.8" textLength="48.6" lengthAdjust="spacingAndGlyphs" fill="#8b949e">follow</text>
+<text x="170.0" y="449.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">·</text>
+<text x="186.2" y="449.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">m</text>
+<text x="202.4" y="449.8" textLength="48.6" lengthAdjust="spacingAndGlyphs" fill="#8b949e">config</text>
+<text x="259.1" y="449.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">·</text>
+<text x="275.3" y="449.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">?</text>
+<text x="291.5" y="449.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#8b949e">keys</text>
+<text x="372.5" y="449.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">2.4ms</text>
+<text x="421.1" y="449.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#8b949e">frame</text>
+<text x="485.9" y="449.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">24MiB</text>
+<text x="542.6" y="449.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">4</text>
+<text x="558.8" y="449.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#8b949e">notes</text>
+<text x="615.5" y="449.8" textLength="48.6" lengthAdjust="spacingAndGlyphs" fill="#8b949e">follow</text>
+<path d="M673.6 441.5v7l5.4 -3.5z" fill="#3fb950"/>
+<text x="696.5" y="449.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#8b949e">1/3</text>
+<rect x="729.9" y="168.0" width="6" height="256.0" rx="3" fill="#21262d"/>
+<rect x="729.9" y="194.0" width="6" height="152.0" rx="3" fill="#8b949e"/>
+</g>
+<rect x="157.8" y="54.0" width="558.9" height="307.0" rx="4" fill="#11161d"/>
+<rect x="538.5" y="17.0" width="97.2" height="38.0" rx="4" fill="#11161d"/>
+<path d="M161.9 361.0L159.9 361.0Q157.8 361.0 157.8 357.0L157.8 58.0Q157.8 54.0 161.8 54.0L534.5 54.0Q538.5 54.0 538.5 50.0L538.5 21.0Q538.5 17.0 542.5 17.0L631.8 17.0Q635.8 17.0 635.8 21.0L635.8 50.0Q635.8 54.0 639.8 54.0L712.7 54.0Q716.7 54.0 716.7 58.0L716.7 357.0Q716.7 361.0 712.7 361.0L583.1 361.0" fill="none" stroke="#484f58"/>
+<text x="542.6" y="35.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#ffa657">2</text>
+<text x="558.8" y="35.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#ffa657">to</text>
+<text x="583.1" y="35.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#ffa657">send</text>
+<path d="M624.5 33.4h6.4l-3.2 -4.6z" fill="#ffa657"/>
+<path d="M171.4 97.5v7l5.4 -3.5z" fill="#39c5cf"/>
+<text x="186.2" y="105.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">Send</text>
+<text x="226.7" y="105.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">2</text>
+<text x="242.9" y="105.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">notes</text>
+<text x="566.9" y="105.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">auto:</text>
+<text x="615.5" y="105.8" textLength="64.8" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">session1</text>
+<path d="M689.3 99.0h6.4l-3.2 4.6z" fill="#39c5cf"/>
+<text x="186.2" y="131.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">Clear</text>
+<text x="234.8" y="131.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">4</text>
+<text x="251.0" y="131.8" textLength="48.6" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">notes…</text>
+<text x="186.2" y="183.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">is</text>
+<text x="210.5" y="183.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">40ms</text>
+<text x="251.0" y="183.8" textLength="48.6" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">enough</text>
+<text x="307.7" y="183.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">on</text>
+<text x="332.0" y="183.8" textLength="64.8" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">Windows?</text>
+<text x="453.5" y="183.8" textLength="81.0" lengthAdjust="spacingAndGlyphs" fill="#8b949e">watch.rs:8</text>
+<text x="639.8" y="183.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#ffa657">to</text>
+<text x="664.1" y="183.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#ffa657">send</text>
+<text x="186.2" y="209.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">say</text>
+<text x="218.6" y="209.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">why</text>
+<text x="251.0" y="209.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">this</text>
+<text x="291.5" y="209.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">is</text>
+<text x="315.8" y="209.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">None</text>
+<text x="453.5" y="209.8" textLength="89.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">watch.rs:43</text>
+<text x="639.8" y="209.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#ffa657">to</text>
+<text x="664.1" y="209.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#ffa657">send</text>
+<text x="186.2" y="235.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">can</text>
+<text x="218.6" y="235.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">a</text>
+<text x="234.8" y="235.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">row</text>
+<text x="267.2" y="235.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">come</text>
+<text x="307.7" y="235.8" textLength="48.6" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">twice?</text>
+<text x="453.5" y="235.8" textLength="89.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">frame.rs:14</text>
+<text x="664.1" y="235.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#8b949e">seen</text>
+<text x="186.2" y="261.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">does</text>
+<text x="226.7" y="261.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">this</text>
+<text x="267.2" y="261.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">copy</text>
+<text x="307.7" y="261.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">the</text>
+<text x="340.1" y="261.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">rows?</text>
+<text x="453.5" y="261.8" textLength="89.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">frame.rs:13</text>
+<text x="664.1" y="261.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#8b949e">sent</text>
+<text x="186.2" y="313.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">Show</text>
+<text x="226.7" y="313.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">notes</text>
+<text x="275.3" y="313.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">in</text>
+<text x="299.6" y="313.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">the</text>
+<text x="332.0" y="313.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">code</text>
+<text x="680.3" y="313.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#3fb950">on</text>
+<text x="186.2" y="339.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">Send</text>
+<text x="226.7" y="339.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">each</text>
+<text x="267.2" y="339.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">note</text>
+<text x="307.7" y="339.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">as</text>
+<text x="332.0" y="339.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">I</text>
+<text x="348.2" y="339.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">write</text>
+<text x="396.8" y="339.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#a8b1bb">it</text>
+<text x="672.2" y="339.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#f85149">off</text>
+<path d="M174.1 365.2v-8.4m-2.4 2.6l2.4 -2.6l2.4 2.6" fill="none" stroke="#8b949e" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M182.2 356.8v8.4m-2.4 -2.6l2.4 2.6l2.4 -2.6" fill="none" stroke="#8b949e" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="194.3" y="365.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#8b949e">move</text>
+<text x="234.8" y="365.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">·</text>
+<text x="251.0" y="365.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#8b949e">Space</text>
+<text x="299.6" y="365.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#8b949e">send</text>
+<text x="340.1" y="365.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">·</text>
+<text x="356.3" y="365.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#8b949e">Tab</text>
+<text x="388.7" y="365.8" textLength="56.7" lengthAdjust="spacingAndGlyphs" fill="#8b949e">changes</text>
+<text x="453.5" y="365.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#8b949e">who</text>
+<text x="485.9" y="365.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">·</text>
+<text x="502.1" y="365.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#8b949e">Esc</text>
+<text x="534.5" y="365.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#8b949e">close</text>
+<rect x="8.5" y="8.5" width="728.0" height="451.0" rx="12" fill="none" stroke="#30363d"/>
+</g>
 </svg>

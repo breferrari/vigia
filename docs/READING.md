@@ -1,6 +1,6 @@
 # Reading the pane
 
-![The vigia pane, labelled down its left side: the header naming the worktree and how many files changed; the list of changed files with their status letters, paths, sparklines and line counts, the newest marked by a pulse, and heat strips showing where in each file the changes sit; a rule; the diff of the file being read, with its heading, hunk and lines; another rule; and the status bar with key hints, frame time, memory and position.](../assets/frame-glance.svg)
+![The vigia pane, labelled down its left side: the header naming the worktree and how many files changed; the list of changed files with their status letters, paths, sparklines and line counts, the newest marked by a pulse, and heat strips showing where in each file the changes sit; the diff of the file being read, with its heading, hunk and lines; and the status bar with key hints, frame time, memory and position.](../assets/frame-glance.svg)
 
 The list is **pinned**, so the signals stay on screen while you read the diff under them. Press `r` on a pane of 139 columns or more and it moves *beside* the diff instead, as a left rail, so a path sits against its own numbers rather than across a void that grows with the pane. It costs the diff real width, which is why you ask for it rather than the pane deciding: `r` again puts it back, and below 139 the key does nothing. The pane drawn above is narrower than that, and the stacked layout is the default at every width.
 
@@ -10,7 +10,7 @@ Press `a` and the pane adds **what is staged**, as a second run beside the first
 
 ![The vigia pane with staged changes shown: an unstaged run and a staged run, each under its own labelled rule, one file appearing in both.](../assets/frame-staged.svg)
 
-`src/render.rs` is in both runs: once for what is staged, once for the edit made after.
+`src/watch.rs` is in both runs: once for what is staged, once for the edit made after.
 
 Every file gets the same row in both regions:
 
@@ -32,9 +32,9 @@ A renamed file names both paths, new first, as long as the row has room for both
 
 ![The vigia pane listing a renamed and edited file as its new path, an arrow and its old path, above its diff.](../assets/frame-rename.svg)
 
-A file with no line diff says why instead of drawing nothing. Here a binary file, a merge conflict and a rename with no edit:
+A file with no line diff says why. Here a binary file and a merge conflict say so under their names, and a rename with no edit shows only its two paths:
 
-![The vigia pane listing three files with no line diff, each saying why: a binary file, an unresolved conflict, and a rename with no edit.](../assets/frame-no-diff.svg)
+![The vigia pane with three files that have no line diff: a binary file and an unresolved conflict, each saying so under its name, and a rename with no edit, which names both paths.](../assets/frame-no-diff.svg)
 
 <details>
 <summary><b>📝 The note mark is <i>whose turn it is</i></b></summary>

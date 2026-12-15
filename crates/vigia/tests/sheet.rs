@@ -4087,16 +4087,10 @@ fn ctrl_l_on_sheet_row() {
 /// The sheet's first page on a tall pane, for `docs/KEYS.md`.
 #[test]
 fn sheet_frame() {
-    insta::assert_snapshot!(sheet(Glyphs::default()));
+    insta::assert_snapshot!(sheet());
 }
 
-/// [`sheet_frame`] on the braille rung, which the docs picture draws.
-#[test]
-fn sheet_frame_braille() {
-    insta::assert_snapshot!(sheet(Glyphs::Braille));
-}
-
-fn sheet(glyphs: Glyphs) -> String {
+fn sheet() -> String {
     let scratch = Scratch::large_diff("sheet-frame", FILES, 40);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
@@ -4114,7 +4108,7 @@ fn sheet(glyphs: Glyphs) -> String {
         &history,
         at,
         &theme,
-        glyphs,
+        Glyphs::default(),
     );
     text_of(&buf, at)
 }

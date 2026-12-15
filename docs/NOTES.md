@@ -47,7 +47,7 @@ When a session other than the one `auto` picks has the note, its name comes firs
 
 **Your notes in one list.** The header counts them, `3 notes ▾`, or `2 to send ▾` while some have not gone out yet. Press `N` or click the count to open the list.
 
-![The vigia pane with the notes list open from the header. The first row sends the two notes that wait to the agent named at its right end. Under it are four notes with their file and line, two to send and two sent, then the settings to show notes in the code and to send each note as it is written.](../assets/frame-notes-list.svg)
+![The vigia pane with the notes list open from the header. The first row sends the two notes that wait to the agent named at its right end. Under it are four notes with their file and line, two to send, one seen and one sent, then the settings to show notes in the code and to send each note as it is written.](../assets/frame-notes-list.svg)
 
 | | |
 |---|---|

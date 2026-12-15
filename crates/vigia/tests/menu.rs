@@ -1213,20 +1213,14 @@ fn refresh_over_overlays() {
 /// The menu as a reader first sees it, for `docs/CONFIG.md`.
 #[test]
 fn menu_frame() {
-    insta::assert_snapshot!(menu(Glyphs::default()));
+    insta::assert_snapshot!(menu());
 }
 
-/// [`menu_frame`] on the braille rung, which the docs picture draws.
-#[test]
-fn menu_frame_braille() {
-    insta::assert_snapshot!(menu(Glyphs::Braille));
-}
-
-fn menu(glyphs: Glyphs) -> String {
+fn menu() -> String {
     let mut pane = Pane::open("menu-frame");
     pane.with(|app, frame, highlighter, history| {
         apply(app, frame, area(), Action::ToggleMenu);
-        let (buf, _) = paint_on(app, frame, highlighter, history, area(), glyphs);
+        let (buf, _) = paint_on(app, frame, highlighter, history, area(), Glyphs::default());
         text_of(&buf, area())
     })
 }
@@ -1611,21 +1605,15 @@ fn word_ink(buf: &Buffer, label: &str) -> ratatui::style::Color {
 /// The `Claude Code` row with nothing missing.
 #[test]
 fn claude_frame() {
-    insta::assert_snapshot!(claude_ready(Glyphs::default()));
+    insta::assert_snapshot!(claude_ready());
 }
 
-/// [`claude_frame`] on the braille rung, which the README picture draws.
-#[test]
-fn claude_frame_braille() {
-    insta::assert_snapshot!(claude_ready(Glyphs::Braille));
-}
-
-fn claude_ready(glyphs: Glyphs) -> String {
+fn claude_ready() -> String {
     let mut pane = Pane::open("menu-claude-frame");
     pane.with(|app, frame, highlighter, history| {
         on_claude(app, frame);
         answer(app, setup([true; 4]), None);
-        let (buf, _) = paint_on(app, frame, highlighter, history, area(), glyphs);
+        let (buf, _) = paint_on(app, frame, highlighter, history, area(), Glyphs::default());
         text_of(&buf, area())
     })
 }
