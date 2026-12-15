@@ -912,6 +912,7 @@ impl App {
                 caret,
                 places: self.places.clone(),
                 reading: self.list_reading(),
+                before: self.places.before(caret.at),
             }),
             menu: self.menu.map(|caret| Menu {
                 caret,
@@ -1685,7 +1686,7 @@ impl App {
                 let commit = self.places.commits.get(nth)?;
                 let (at, named) = (commit.id, commit.named.clone());
                 Some(Asked::At(match reading {
-                    Reading::Since => vigia_core::Standing::Since { at, named },
+                    Reading::Since => vigia_core::Standing::From { at, named },
                     Reading::Only => vigia_core::Standing::Only { at, named },
                 }))
             }

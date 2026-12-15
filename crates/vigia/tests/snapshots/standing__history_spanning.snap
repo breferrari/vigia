@@ -10,7 +10,7 @@ expression: "history_named(60, LONG_NAMES, true)"
 │   ┃ now             not committed yet                    │
 │   ┃                                                      │
 │   ┃ 0s     000000   clean                                │
-│ ▸ ╎ 0s     000001   step 3                               │
+│ ▸ ┃ 0s     000001   step 3                               │
 │   ╎ 0s     000002   step 2                               │
 │   ╎ 0s     000003   step 1                               │
 │   ╎ 0s     000004   step 0                               │

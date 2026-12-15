@@ -120,6 +120,35 @@ impl Places {
         }
     }
 
+    /// The rows of the commits that the one on row `at` was made on: its first
+    /// parent and everything that reaches. A merge's other parents are not
+    /// among them.
+    #[must_use]
+    pub fn before(&self, at: usize) -> std::collections::HashSet<usize> {
+        let drawn = &self.commits[..self.branch()];
+        let chosen = at.checked_sub(1).and_then(|nth| drawn.get(nth));
+        let row_of: std::collections::HashMap<_, _> = drawn
+            .iter()
+            .enumerate()
+            .map(|(nth, commit)| (commit.id, nth + 1))
+            .collect();
+        let mut rows = std::collections::HashSet::new();
+        // Followed and not read down the list, which goes by time: a parent made
+        // in the same second can be listed first.
+        let mut next: Vec<_> = chosen
+            .and_then(|it| it.parents.first())
+            .into_iter()
+            .collect();
+        while let Some(id) = next.pop() {
+            if let Some(&row) = row_of.get(id)
+                && rows.insert(row)
+            {
+                next.extend(&drawn[row - 1].parents);
+            }
+        }
+        rows
+    }
+
     /// How many rows there are.
     #[must_use]
     pub fn rows(&self) -> usize {
@@ -395,18 +424,21 @@ pub struct Positions {
     pub places: Places,
     /// The reading the `show` line has chosen for a commit row.
     pub reading: Reading,
+    /// The rows the caret's commit was made on, from [`Places::before`].
+    pub before: std::collections::HashSet<usize>,
 }
 
 impl Positions {
-    /// Whether the diff the caret's row would show holds row `at`: the commits
-    /// after the caret's under `since`, that one alone under `only`.
+    /// Whether the diff the caret's row would show holds row `at`: every
+    /// commit the caret's was not made on under `since`, that one alone under
+    /// `only`.
     #[must_use]
     pub fn lit(&self, at: usize) -> bool {
         match self.places.row_at(self.caret.at) {
             Some(Row::Current) => at == 0,
             Some(Row::Point) => at < self.caret.at,
             Some(Row::Commit(_)) => match self.reading {
-                Reading::Since => at < self.caret.at,
+                Reading::Since => at <= self.places.branch() && !self.before.contains(&at),
                 Reading::Only => at == self.caret.at,
             },
             None => false,

@@ -2037,6 +2037,7 @@ impl Worktree {
             page.visited += 1;
             page.commits.push(Landmark {
                 id: walked.id,
+                parents: walked.parents,
                 named: walked.id.to_hex_with_len(SHORT_ID).to_string(),
                 subject: walked.subject,
                 when: walked.time,
@@ -2086,7 +2087,18 @@ impl Worktree {
     ) -> Result<Changes<'h>> {
         let collected = match standing {
             Standing::Current => return self.walk_of(Origin::Unstaged, options),
-            Standing::Since { at, .. } => self.since(*at, options)?,
+            Standing::Since { at, .. } => {
+                let tree = git::tree(&self.repo(), *at).map_err(Error::Standing)?.id;
+                self.since(tree, options)?
+            }
+            Standing::From { at, .. } => {
+                let tree = {
+                    let repo = self.repo();
+                    let (_, before) = Self::commit_tree(&repo, *at)?;
+                    before.map_or_else(|| git::empty_tree(&repo), |tree| tree.id)
+                };
+                self.since(tree, options)?
+            }
             Standing::Only { at, .. } => self.only(*at, options)?,
         };
         Ok(Changes::over(
@@ -2112,17 +2124,8 @@ impl Worktree {
     ///
     /// The commit, either tree, or the diff between them cannot be read.
     fn only(&self, at: gix::ObjectId, options: ChangeOptions<'_>) -> Result<Vec<FileChange>> {
-        // Where the line between the two errors falls, and it decides both whether a
-        // failure moves the reader and what the footer tells them. [`Error::Standing`]
-        // is what the shell answers by bringing the pane home, so it covers this
-        // position's own object and nothing else: a commit that cannot be read is a
-        // place nobody can stand. The parent and the diff between them are the
-        // comparison, which leaves the reader where they are.
         let repo = self.repo();
-        let (tree, parent) = git::commit_tree(&repo, at).map_err(Error::Standing)?;
-        let before = parent
-            .map(|parent| git::tree(&repo, parent).map_err(Error::Comparison))
-            .transpose()?;
+        let (tree, before) = Self::commit_tree(&repo, at)?;
 
         let rewrites = options.track_renames.then(git::exact_rewrites);
         let changes: Vec<FileChange> = git::tree_changes(&repo, before.as_ref(), &tree, rewrites)
@@ -2137,12 +2140,33 @@ impl Worktree {
         })
     }
 
-    /// Everything since `base`: that commit's tree against the working tree.
+    /// The tree of commit `at` and its first parent, which a root commit and a
+    /// shallow clone's oldest commits do not have, as in `git show`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Standing`] where the commit cannot be read, so nobody can stand
+    /// there, and [`Error::Comparison`] for the rest, which leaves the reader
+    /// where they are.
+    fn commit_tree<'r>(
+        repo: &'r gix::Repository,
+        at: gix::ObjectId,
+    ) -> Result<(gix::Tree<'r>, Option<gix::Tree<'r>>)> {
+        let (tree, parent) = git::commit_tree(repo, at).map_err(Error::Standing)?;
+        let cut = git::is_cut(repo, at).map_err(Error::Comparison)?;
+        let before = parent
+            .filter(|_| !cut)
+            .map(|parent| git::tree(repo, parent).map_err(Error::Comparison))
+            .transpose()?;
+        Ok((tree, before))
+    }
+
+    /// Everything since `tree`, against the working tree.
     ///
     /// Two walks, because `gix` offers tree-against-index and
     /// index-against-worktree and the working tree is not a tree. The path set is
     /// their union, and **each path's before side is the base tree's**, which is
-    /// what makes this one diff against `base` rather than two diffs printed
+    /// what makes this one diff against `tree` rather than two diffs printed
     /// together: a file changed on both sides of the index would otherwise show
     /// its index blob as the thing it changed from, which is a state the reader
     /// never asked about.
@@ -2156,10 +2180,7 @@ impl Worktree {
     /// # Errors
     ///
     /// Either walk fails, which is a failure of the whole comparison.
-    fn since(&self, base: gix::ObjectId, options: ChangeOptions<'_>) -> Result<Vec<FileChange>> {
-        // A position measures from a commit and the walk below diffs a tree, so
-        // the peel is the whole of the difference between the two.
-        let tree = git::tree(&self.repo(), base).map_err(Error::Standing)?.id;
+    fn since(&self, tree: gix::ObjectId, options: ChangeOptions<'_>) -> Result<Vec<FileChange>> {
         // Neither half filters: `changes_at` wraps the union in one [`Changes`],
         // and a filter inside a half drops its own hidden count on the floor,
         // which is a number the header owes the reader.
@@ -2918,6 +2939,8 @@ pub const SHORT_ID: usize = 6;
 pub struct Landmark {
     /// The commit itself, which is what a position measures from.
     pub id: gix::ObjectId,
+    /// Its parents, the first one first. None past a shallow clone's end.
+    pub parents: Vec<gix::ObjectId>,
     /// The abbreviation a row draws, [`SHORT_ID`] digits of the id.
     pub named: String,
     /// The commit message's first line.
@@ -4114,20 +4137,18 @@ mod reading {
     #[test]
     fn only_maps_every_failure_past_the_commit_to_the_comparison() {
         let source = include_str!("worktree.rs");
-        let body = source
-            .split("fn only(&self, at: gix::ObjectId")
-            .nth(1)
-            .expect("`Worktree::only` is gone");
-        let body = &body[..body
-            .find(
-                "
-    }
-",
-            )
-            .expect("`only` never closes")];
-        let (position, comparison) = body
-            .split_once("let before =")
-            .expect("`only` no longer reads the parent's tree after the commit it names");
+        let body = |opening: &str| {
+            let body = source.split(opening).nth(1).expect("a reading is gone");
+            let close = body.find("\n    }\n").expect("it never closes");
+            &body[..close]
+        };
+        let (position, parent) = body("fn commit_tree<'r>(")
+            .split_once("let cut =")
+            .expect("the parent is no longer read after the commit");
+        let (_, diff) = body("fn only(&self, at: gix::ObjectId")
+            .split_once("Self::commit_tree(")
+            .expect("`only` no longer reads its commit first");
+        let comparison = format!("{parent}{diff}");
 
         // Which kinds each half names, never how many times: how many reads a
         // helper makes changes nothing about where a failure sends the reader.

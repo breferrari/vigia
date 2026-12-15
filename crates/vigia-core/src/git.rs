@@ -505,6 +505,20 @@ pub(crate) fn commit_tree(
     Ok((commit.tree()?, parent))
 }
 
+/// Whether `id` is one of a shallow clone's oldest commits, whose parents it
+/// does not hold.
+///
+/// Depends on: `shallow_commits` naming those commits.
+pub(crate) fn is_cut(repo: &gix::Repository, id: gix::ObjectId) -> Gix<bool> {
+    let shallow = repo.shallow_commits()?;
+    Ok(shallow.is_some_and(|commits| commits.iter().any(|oldest| *oldest == id)))
+}
+
+/// The tree that holds nothing.
+pub(crate) fn empty_tree(repo: &gix::Repository) -> gix::ObjectId {
+    repo.empty_tree().id().detach()
+}
+
 /// The tree `id` names, a commit or tag peeled to it.
 ///
 /// Depends on: `peel_to_tree` following a commit to its tree.
@@ -617,7 +631,7 @@ pub(crate) fn head(repo: &gix::Repository) -> Gix<gix::ObjectId> {
 pub(crate) fn head_tree(repo: &gix::Repository) -> gix::ObjectId {
     match repo.head_tree_id() {
         Ok(id) => id.detach(),
-        Err(_) => repo.empty_tree().id().detach(),
+        Err(_) => empty_tree(repo),
     }
 }
 
@@ -887,6 +901,7 @@ struct Queued {
 /// One commit [`History`] handed out.
 pub(crate) struct Listed {
     pub(crate) id: gix::ObjectId,
+    pub(crate) parents: Vec<gix::ObjectId>,
     pub(crate) subject: String,
     pub(crate) time: i64,
 }
@@ -976,12 +991,19 @@ impl History {
     ) -> std::result::Result<Listed, Failure> {
         let commit = repo.find_commit(id)?;
         let subject = commit.message()?.summary().to_string();
+        let mut parents = Vec::new();
         if !self.shallow.contains(&id) {
-            for parent in commit.parent_ids() {
-                self.push(repo, parent.detach())?;
-            }
+            parents.extend(commit.parent_ids().map(gix::Id::detach));
         }
-        Ok(Listed { id, subject, time })
+        for parent in &parents {
+            self.push(repo, *parent)?;
+        }
+        Ok(Listed {
+            id,
+            parents,
+            subject,
+            time,
+        })
     }
 }
 
