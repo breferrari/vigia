@@ -16,10 +16,11 @@ use std::time::{Duration, UNIX_EPOCH};
 use serde_json::{Value, json};
 use vigia::mcp::{
     Hooked, PROJECT_VAR, PROTOCOL_VERSIONS, Pending, RESOURCE_URI, SESSION_VAR, SOCKET_VAR, Server,
-    TOKEN_VAR, hook_payload, hooked, pending_line, pending_of, pending_with, register_with, sweep,
+    TOKEN_VAR, hook_payload, hooked, pending_line, pending_of, pending_with, register_with, shown,
+    sweep,
 };
 use vigia::{VERSION, state_root};
-use vigia_core::{Listing, Note, Registry, Side, Status, Store};
+use vigia_core::{Listing, Note, Registry, SentFrom, Servers, Side, Status, Store, Whereabouts};
 
 use support::{
     Scratch, TempDir, budget, files_in, fresh_registration, large_text, noise, note,
@@ -986,13 +987,40 @@ impl Client {
         cwd: Option<&Path>,
         session: Option<&str>,
     ) -> Self {
+        Self::spawn_socket(binary, project, root, cwd, session, None)
+    }
+
+    /// The same server for `session`, started in the main checkout with the
+    /// session's socket.
+    fn spawn_on(moves: &Moves, session: &str, socket: &str) -> Self {
+        Self::spawn_socket(
+            Path::new(env!("CARGO_BIN_EXE_vigia")),
+            Some(moves.main.root()),
+            moves.root.path(),
+            None,
+            Some(session),
+            Some(socket),
+        )
+    }
+
+    fn spawn_socket(
+        binary: &Path,
+        project: Option<&Path>,
+        root: &Path,
+        cwd: Option<&Path>,
+        session: Option<&str>,
+        socket: Option<&str>,
+    ) -> Self {
         let mut command = Command::new(binary);
         match session {
             Some(session) => command.env(SESSION_VAR, session),
             None => command.env_remove(SESSION_VAR),
         };
         // A suite run inside an agent session has that session's own.
-        command.env_remove(SOCKET_VAR);
+        match socket {
+            Some(socket) => command.env(SOCKET_VAR, socket),
+            None => command.env_remove(SOCKET_VAR),
+        };
         command
             .arg("mcp")
             .stdin(Stdio::piped())
@@ -3428,4 +3456,344 @@ fn prompt_time_follows() {
         registry.get("s9").is_some(),
         "a time was left for a session that is not registered"
     );
+}
+
+/// `s1` working in the main checkout, and a note for it in another repository,
+/// sent as the pane there sends one.
+fn away_rig(name: &str) -> (Moves, Store, Server) {
+    let (moves, _, server) = held_rig(name);
+    moves.other.write("a.txt", "a\nb\n");
+    let there = Store::open(&state_of(moves.root.path()), moves.other.root()).expect("store");
+    send_away(&there, "far", "s1");
+    (moves, there, server)
+}
+
+fn send_away(there: &Store, id: &str, session: &str) {
+    let mut far = note(id, 2, "b", "look there");
+    far.path = "a.txt".to_owned();
+    there.hold(&far).expect("hold");
+    let agent = vigia_core::Holder {
+        session: session.to_owned(),
+        name: format!("agent {session}"),
+    };
+    there.send(id, Some(&agent)).expect("send");
+}
+
+#[test]
+fn away_note_answered() {
+    let (moves, there, mut server) = away_rig("away-answered");
+    for (id, holder) in [("theirs", "s2"), ("far2", "s1")] {
+        send_away(&there, id, holder);
+    }
+    // In a worktree that is not the agent's, a note for anybody is not its own.
+    moves.pin(moves.other.root(), "anyone");
+
+    let document = document(&mut server, false);
+    assert_eq!(document["notes"], json!([]), "{document}");
+    let found = &document["elsewhere"]["worktrees"];
+    assert_eq!(found.as_array().map(Vec::len), Some(1), "{document}");
+    let real = fs::canonicalize(moves.other.root()).expect("canonical");
+    assert!(Path::new(found[0]["worktree"].as_str().expect("a path")).is_absolute());
+    assert_eq!(
+        fs::canonicalize(found[0]["worktree"].as_str().expect("a path")).expect("there"),
+        real
+    );
+    let far = note_named(&found[0], "far");
+    assert_eq!(
+        (&far["placement"], &far["status"]),
+        (&json!("at"), &json!("seen"))
+    );
+    let said = document.to_string();
+    assert!(
+        !said.contains("theirs") && !said.contains("anyone"),
+        "{said}"
+    );
+    assert_eq!(
+        there.get("theirs").expect("get").expect("a note").status,
+        Status::Open
+    );
+
+    let said = call(
+        &mut server,
+        "reply",
+        json!({ "id": "far", "text": "cannot edit there" }),
+    );
+    assert_eq!(said["structuredContent"]["found"], true, "{said}");
+    let kept = there.get("far").expect("get").expect("a note");
+    assert_eq!(kept.reply.as_deref(), Some("cannot edit there"));
+    assert_eq!(kept.status, Status::Seen, "a reply closed the note");
+    let said = call(
+        &mut server,
+        "resolve",
+        json!({ "id": "far2", "note": "done" }),
+    );
+    assert_eq!(said["structuredContent"]["status"], "resolved", "{said}");
+    for id in ["theirs", "anyone"] {
+        let said = call(&mut server, "resolve", json!({ "id": id, "note": "done" }));
+        assert_eq!(said["structuredContent"]["found"], false, "{id}: {said}");
+        let kept = there.get(id).expect("get").expect("a note");
+        assert_eq!(kept.status, Status::Open, "{id}");
+    }
+}
+
+#[test]
+fn away_note_moved_on() {
+    let (_moves, there, mut server) = away_rig("away-moved-on");
+    send_away(&there, "far", "s2");
+    assert!(document(&mut server, false)["elsewhere"].is_null());
+    let said = call(
+        &mut server,
+        "resolve",
+        json!({ "id": "far", "note": "done" }),
+    );
+    assert!(text_of(&said).contains("is with agent s2 now"), "{said}");
+}
+
+#[test]
+fn away_worktree_gone() {
+    let (moves, there, mut server) = away_rig("away-gone");
+    fs::remove_dir_all(moves.other.root()).expect("remove the worktree");
+    let document = document(&mut server, false);
+    let found = &document["elsewhere"]["worktrees"][0];
+    let far = note_named(found, "far");
+    assert_eq!(
+        (&far["text"], &far["body"]),
+        (&json!("b"), &json!("look there"))
+    );
+    assert!(found["warnings"][0].is_string(), "{found}");
+    let said = call(
+        &mut server,
+        "reply",
+        json!({ "id": "far", "text": "it is gone" }),
+    );
+    assert_eq!(said["structuredContent"]["found"], true, "{said}");
+    assert!(
+        there
+            .get("far")
+            .expect("get")
+            .expect("a note")
+            .reply
+            .is_some()
+    );
+}
+
+#[test]
+fn away_note_at_prompt() {
+    let (moves, there, _server) = away_rig("away-prompt");
+    let line = moves.prompt("s1", moves.main.root()).expect("a line");
+    let path = fs::canonicalize(moves.other.root()).expect("canonical");
+    assert!(line.contains("1 open note in vigia"), "{line}");
+    assert!(line.contains(&shown(&path)), "{line}");
+    assert_eq!(
+        moves.prompt("s2", moves.main.root()),
+        None,
+        "another agent's"
+    );
+    there.remove("far").expect("remove");
+    assert_eq!(moves.prompt("s1", moves.main.root()), None);
+}
+
+#[test]
+fn away_note_announced() {
+    let moves = Moves::new("away-announced");
+    moves.register("SessionStart", "s1", moves.main.root());
+    let mut client = Client::spawn_for(
+        Path::new(env!("CARGO_BIN_EXE_vigia")),
+        Some(moves.main.root()),
+        moves.root.path(),
+        None,
+        Some("s1"),
+    );
+    client.request(1, "initialize", init_params("2025-06-18"));
+    assert_eq!(client.request(2, "ping", json!({}))["result"], json!({}));
+    let there = Store::open(&state_of(moves.root.path()), moves.other.root()).expect("store");
+    send_away(&there, "far", "s1");
+    assert_eq!(
+        client.notification()["method"],
+        "notifications/resources/list_changed"
+    );
+    let read = client.request(3, "resources/read", json!({ "uri": RESOURCE_URI }));
+    assert!(read.to_string().contains("look there"), "{read}");
+    let (status, stderr, _) = client.finish();
+    assert!(status.success(), "{status}: {stderr}");
+}
+
+#[test]
+fn server_offers_itself() {
+    let moves = Moves::new("server-offers");
+    let servers = Servers::open(&state_of(moves.root.path()));
+    let env = moves.env();
+    let named = |session: Option<&'static str>| {
+        Server::open(Some(moves.main.root()), |key: &str| match key {
+            SESSION_VAR => session.map(str::to_owned),
+            _ => env(key),
+        })
+    };
+    assert!(named(None).offer().is_none(), "a client with no session");
+    let offered = named(Some("s1")).offer();
+    assert!(servers.answers("inbox.sock"));
+    drop(offered);
+    assert!(!servers.answers("inbox.sock"), "a server that has ended");
+}
+
+/// A note sent to an agent that then moves to another worktree is still its
+/// own, whether its server kept running or was started again.
+#[test]
+fn own_note_follows_move() {
+    for restarted in [false, true] {
+        let (moves, store, mut server) = held_rig("own-follows");
+        for id in ["read", "done", "taken", "given"] {
+            give(&store, id, "s1");
+        }
+        let line = moves.prompt("s1", moves.main.root()).expect("a line");
+        assert_eq!(
+            line.matches("4 open notes").count(),
+            1,
+            "told twice: {line}"
+        );
+        let line = moves.prompt("s1", &moves.linked).expect("a line");
+        let main = fs::canonicalize(moves.main.root()).expect("canonical");
+        assert!(line.contains("4 open notes in vigia"), "{line}");
+        assert!(line.contains(&shown(&main)), "{line}");
+        if restarted {
+            server = moves.server(Some("s1"));
+        }
+        let away = |server: &mut Server| -> Vec<String> {
+            let found = document(server, false)["elsewhere"]["worktrees"].clone();
+            let notes = found[0]["notes"].as_array().cloned().unwrap_or_default();
+            let id = |note: &Value| note["id"].as_str().expect("an id").to_owned();
+            notes.iter().map(id).collect()
+        };
+        assert_eq!(away(&mut server), ["done", "given", "read", "taken"]);
+        let said = call(
+            &mut server,
+            "reply",
+            json!({ "id": "read", "text": "looking" }),
+        );
+        assert_eq!(said["structuredContent"]["found"], true, "{said}");
+        let said = call(
+            &mut server,
+            "resolve",
+            json!({ "id": "done", "note": "did it" }),
+        );
+        assert_eq!(said["structuredContent"]["status"], "resolved", "{said}");
+        store.remove("taken").expect("withdraw");
+        give(&store, "given", "s2");
+        assert_eq!(away(&mut server), ["read"], "restarted: {restarted}");
+        let kept = store.get("read").expect("get").expect("a note");
+        assert_eq!(kept.reply.as_deref(), Some("looking"));
+    }
+}
+
+/// A session that ends leaves no record behind, but for a note that still waits
+/// for it: it can be resumed under the same id.
+#[test]
+fn ended_session_forgotten() {
+    let (moves, there, _server) = away_rig("ended-forgotten");
+    let sent = SentFrom::open(&state_of(moves.root.path()), "s1").expect("an id");
+    moves.register("SessionEnd", "s1", moves.main.root());
+    assert_eq!(sent.stores().expect("read").len(), 1, "a note still waits");
+    there.remove("far").expect("remove");
+    moves.register("SessionStart", "s1", moves.main.root());
+    moves.register("SessionEnd", "s1", moves.main.root());
+    assert!(!sent.dir().exists(), "a record outlived its session");
+}
+
+/// With no worktree of its own to serve, an agent still has the notes sent to it
+/// from others.
+#[test]
+fn away_with_no_site() {
+    let (moves, there, _server) = away_rig("away-no-site");
+    let nowhere = TempDir::new("away-no-site-cwd");
+    Whereabouts::open(&state_of(moves.root.path()))
+        .clear("s1")
+        .expect("clear");
+    let env = moves.env();
+    let mut server = Server::open(Some(nowhere.path()), |key: &str| match key {
+        SESSION_VAR => Some("s1".to_owned()),
+        SOCKET_VAR => None,
+        _ => env(key),
+    });
+    assert!(server.refusal().is_some());
+    let document = document(&mut server, false);
+    let found = &document["elsewhere"]["worktrees"][0];
+    assert_eq!(note_named(found, "far")["body"], "look there");
+    assert!(document["warnings"][0].is_string(), "{document}");
+    let said = call(
+        &mut server,
+        "resolve",
+        json!({ "id": "far", "note": "done" }),
+    );
+    assert_eq!(said["structuredContent"]["status"], "resolved", "{said}");
+    there.remove("far").expect("remove");
+    assert_eq!(call(&mut server, "notes", json!({}))["isError"], true);
+}
+
+/// The first server on a machine starts before any session is placed, and still
+/// hears of a note from elsewhere.
+#[test]
+fn bell_armed_late() {
+    let moves = Moves::new("bell-late");
+    let mut client = Client::spawn_for(
+        Path::new(env!("CARGO_BIN_EXE_vigia")),
+        Some(moves.main.root()),
+        moves.root.path(),
+        None,
+        Some("s1"),
+    );
+    client.request(1, "initialize", init_params("2025-06-18"));
+    assert_eq!(client.request(2, "ping", json!({}))["result"], json!({}));
+    moves.register("SessionStart", "s1", moves.main.root());
+    assert_eq!(client.request(3, "ping", json!({}))["result"], json!({}));
+    assert_eq!(client.request(4, "ping", json!({}))["result"], json!({}));
+    // What the registering itself announced.
+    thread::sleep(Duration::from_millis(500));
+    while client.lines.try_recv().is_ok() {}
+    client.notifications.clear();
+
+    let there = Store::open(&state_of(moves.root.path()), moves.other.root()).expect("store");
+    send_away(&there, "far", "s1");
+    assert_eq!(
+        client.notification()["method"],
+        "notifications/resources/list_changed"
+    );
+    let (status, stderr, _) = client.finish();
+    assert!(status.success(), "{status}: {stderr}");
+}
+
+/// With its own diff unreadable, an agent still has the notes sent to it from
+/// elsewhere, which the call marks seen.
+#[test]
+fn away_with_broken_site() {
+    let (moves, there, mut server) = away_rig("away-broken");
+    fs::write(moves.main.root().join(".git/index"), "not an index").expect("break it");
+    let document = document(&mut server, false);
+    let found = &document["elsewhere"]["worktrees"][0];
+    assert_eq!(note_named(found, "far")["body"], "look there");
+    assert!(document["warnings"][0].is_string(), "{document}");
+    assert_eq!(
+        there.get("far").expect("get").expect("a note").status,
+        Status::Seen
+    );
+}
+
+/// A server whose record was swept while it ran records itself again.
+#[test]
+fn swept_server_returns() {
+    let moves = Moves::new("server-returns");
+    moves.register("SessionStart", "s1", moves.main.root());
+    let root = state_of(moves.root.path());
+    let servers = Servers::open(&root);
+    let mut client = Client::spawn_on(&moves, "s1", "inbox.sock");
+    client.request(1, "initialize", init_params("2025-06-18"));
+    assert!(servers.answers("inbox.sock"));
+    let registry = Registry::open(&root, moves.main.root()).expect("registry");
+    let gone = registry.get("s1").expect("registered");
+    registry.prune(&gone).expect("prune");
+    assert!(!servers.answers("inbox.sock"), "a swept session's");
+    client.request(2, "ping", json!({}));
+    assert!(servers.answers("inbox.sock"));
+    let (status, stderr, _) = client.finish();
+    assert!(status.success(), "{status}: {stderr}");
+    assert!(!servers.answers("inbox.sock"), "it ended");
 }

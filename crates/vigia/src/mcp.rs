@@ -17,8 +17,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use vigia_core::{
     CONTEXT, Changed, Directories, FileDiff, Frame, Hunk, LineKind, Listing, Note, Placement,
-    Registration, Registry, Side, Status, Store, StoreWatch, Whereabouts, Worktree, first_of,
-    names_a_record, resolve, run_of,
+    Registration, Registry, SentFrom, Servers, Side, Status, Store, StoreWatch, Whereabouts,
+    Worktree, first_of, names_a_record, resolve, run_of,
 };
 
 use crate::config::{self, Config};
@@ -56,6 +56,11 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const INTERNAL_ERROR: i64 = -32603;
 const RESOURCE_NOT_FOUND: i64 = -32002;
+
+/// What an agent is told beside the notes sent to it from other worktrees.
+const AWAY: &str = "The reader sent you these from worktrees other than the one you work in. Use \
+                    absolute paths there. If you cannot read or edit there, reply with the reason \
+                    and leave the note open.";
 
 /// The server over one worktree's store, or the one sentence that says why
 /// there is none. Never fails to open: a client that spawned it deserves an
@@ -108,6 +113,29 @@ struct Follows {
     /// The worktree the server started on, canonical: served again when the
     /// session has no place, as after its end.
     home: Option<PathBuf>,
+}
+
+/// A server recorded as one that answers from any worktree. Dropped, it is not.
+#[derive(Debug)]
+pub struct Offered {
+    servers: Servers,
+    socket: String,
+}
+
+impl Offered {
+    /// Write the record again if it was swept: a busy session can look gone.
+    fn keep(&self) {
+        let process = std::process::id();
+        if !self.servers.has(&self.socket, process) {
+            let _ = self.servers.add(&self.socket, process);
+        }
+    }
+}
+
+impl Drop for Offered {
+    fn drop(&mut self) {
+        let _ = self.servers.remove(&self.socket, std::process::id());
+    }
 }
 
 /// A JSON-RPC failure: the code and its message.
@@ -410,8 +438,7 @@ impl Server {
         // A tool this server does not have is a protocol error whatever the
         // site; a tool it has answers the site's sentence when there is none.
         Ok(match (name, &self.site) {
-            ("notes" | "resolve" | "reply", Err(why)) => failed(why),
-            ("notes", Ok(site)) => {
+            ("notes", _) => {
                 // Refused rather than coerced: the two answers differ by
                 // whether the resolved notes are read or passed over, and a
                 // client that meant one and was given the other has no way to
@@ -426,13 +453,23 @@ impl Server {
                         )));
                     }
                 };
-                match site.listing(all, &self.session) {
+                match self.document(all) {
                     Ok(document) => answer(pretty(&document), document),
                     Err(why) => failed(&why),
                 }
             }
-            ("resolve", Ok(site)) => site.resolve(&args, &self.session),
-            ("reply", Ok(site)) => site.reply(&args, &self.session),
+            ("resolve" | "reply", site) => {
+                let away = self.away().into_iter().map(|(_, store)| store);
+                let stores = Stores {
+                    own: site.iter().flat_map(Site::stores).collect(),
+                    away: away.collect(),
+                };
+                match site {
+                    Err(why) if stores.away.is_empty() => failed(why),
+                    _ if name == "resolve" => resolve_note(&stores, &args, &self.session),
+                    _ => reply_note(&stores, &args, &self.session),
+                }
+            }
             (other, _) => {
                 return Err((
                     INVALID_PARAMS,
@@ -444,18 +481,69 @@ impl Server {
         })
     }
 
+    /// What `notes` and the resource answer: the notes of the worktree served,
+    /// then those sent to the session from any other. With no worktree to serve
+    /// there can still be those.
+    fn document(&self, all: bool) -> Result<Value, String> {
+        let mut elsewhere = Vec::new();
+        for (workdir, store) in self.away() {
+            match listing_away(&workdir, &store, &self.config, all, &self.session) {
+                Ok(Some(found)) => elsewhere.push(found),
+                Ok(None) => {}
+                Err(why) => elsewhere.push(json!({
+                    "worktree": shown(&workdir),
+                    "warnings": [why],
+                })),
+            }
+        }
+        let document = match &self.site {
+            Ok(site) => site.listing(all, &self.session),
+            Err(why) => Err(why.clone()),
+        };
+        let mut document = match document {
+            Ok(document) => document,
+            Err(why) if elsewhere.is_empty() => return Err(why),
+            // Those are marked seen by now, so they are answered.
+            Err(why) => json!({ "notes": [], "skipped": [], "warnings": [why] }),
+        };
+        if !elsewhere.is_empty() {
+            document["elsewhere"] = json!({ "how": AWAY, "worktrees": elsewhere });
+        }
+        Ok(document)
+    }
+
+    /// The other worktrees the session was sent notes from, and their stores.
+    fn away(&self) -> Vec<(PathBuf, Store)> {
+        let root = self.follows.as_ref().map(|follows| &follows.root);
+        root.map_or_else(Vec::new, |root| away(root, &self.session, self.store()))
+    }
+
+    /// Tell the panes that the session can be sent a note from any worktree,
+    /// until the value returned is dropped. `None` where the client names no
+    /// session or socket, and no pane offers it one.
+    #[must_use]
+    pub fn offer(&self) -> Option<Offered> {
+        let follows = self.follows.as_ref()?;
+        let socket = follows.socket.clone()?;
+        let servers = Servers::open(&follows.root);
+        servers.add(&socket, std::process::id()).ok()?;
+        Some(Offered { servers, socket })
+    }
+
+    /// The file written when a note sent to the session changes, for the loop
+    /// to watch.
+    #[must_use]
+    pub fn bell(&self) -> Option<PathBuf> {
+        let follows = self.follows.as_ref()?;
+        Some(SentFrom::open(&follows.root, &follows.now()?).ok()?.bell())
+    }
+
     fn read(&self, params: &Value) -> Result<Value, Refused> {
         let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
         if uri != RESOURCE_URI {
             return Err((RESOURCE_NOT_FOUND, format!("resource not found: {uri}")));
         }
-        let site = self
-            .site
-            .as_ref()
-            .map_err(|why| (INTERNAL_ERROR, why.clone()))?;
-        let document = site
-            .listing(false, &self.session)
-            .map_err(|why| (INTERNAL_ERROR, why))?;
+        let document = self.document(false).map_err(|why| (INTERNAL_ERROR, why))?;
         Ok(json!({
             "contents": [{
                 "uri": RESOURCE_URI,
@@ -560,7 +648,11 @@ impl Site {
     /// departure it draws, which is the only place that knowledge exists.
     fn listing(&self, all: bool, session: &str) -> Result<Value, String> {
         let listing = self.store.list().map_err(|e| e.to_string())?;
-        let mut listing = listing.of_session(session);
+        self.described(listing.of_session(session), all, session)
+    }
+
+    /// [`Site::listing`] for the notes in `listing`.
+    fn described(&self, mut listing: Listing, all: bool, session: &str) -> Result<Value, String> {
         let mut frame = self.worktree.frame();
         // Only the run the file's toggle asks for. The `hide` pattern is not
         // armed here and that is a ruling rather than an omission: it says what
@@ -609,7 +701,7 @@ impl Site {
             .map(|(path, why)| json!({ "file": path.display().to_string(), "why": why }))
             .collect();
         Ok(json!({
-            "worktree": self.worktree.workdir().display().to_string(),
+            "worktree": shown(self.worktree.workdir()),
             "notes": notes,
             "skipped": skipped,
             "warnings": warnings,
@@ -619,47 +711,7 @@ impl Site {
     /// One note as the agent reads it: the anchor as stored, where the line
     /// is now, and the lines around it.
     fn describe(&self, frame: &mut Frame, note: &Note) -> Value {
-        let placed = self.place(frame, note);
-        let (placement, line_changed) = match placed.placement {
-            Some(Placement::At(_)) => ("at", false),
-            Some(Placement::Moved(_)) => ("moved", false),
-            Some(Placement::Changed) => ("changed", true),
-            Some(Placement::Gone) => ("gone", false),
-            None => ("adrift", false),
-        };
-        let written = note
-            .written
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let context: Vec<Value> = placed
-            .context
-            .iter()
-            .map(|(line, text)| json!({ "line": line, "text": text }))
-            .collect();
-        json!({
-            "id": note.id,
-            "path": note.path,
-            "side": note.side.name(),
-            "line": note.line,
-            "text": note.text,
-            "first_line": note.first.as_ref().map(|first| first.line),
-            "first_text": note.first.as_ref().map(|first| &first.text),
-            "body": note.body,
-            "status": note.status.name(),
-            "reply": note.reply,
-            "written": written,
-            "placement": placement,
-            "resolves": placed.current_line.is_some(),
-            "line_changed": line_changed || placed.first_changed,
-            "adrift": placed.placement.is_none(),
-            "current_line": placed.current_line,
-            "current_text": placed.current_text,
-            "current_path": placed.current_path,
-            "context": context,
-            "current_first_line": placed.first_line,
-            "lines": placed.lines,
-        })
+        described_at(note, &self.place(frame, note))
     }
 
     /// Where the note's line is in the diff `frame` holds, by the pane's own
@@ -735,73 +787,103 @@ impl Site {
         }
     }
 
+    /// The store served, then those served before it.
+    fn stores(&self) -> impl Iterator<Item = &Store> {
+        std::iter::once(&self.store).chain(&self.left)
+    }
+
     /// The working-tree lines around `centre`, which the pane's own rung reads
     /// the same way.
     fn around(&self, path: &str, centre: u32) -> Vec<(u32, String)> {
         notes::around(self.worktree.workdir(), path, centre)
     }
+}
 
-    fn resolve(&self, args: &Value, session: &str) -> Value {
-        let Some(id) = string_arg(args, "id") else {
-            return failed("resolve needs the note's id, which notes lists");
-        };
-        let Some(line) = string_arg(args, "note") else {
-            return failed(
-                "resolve needs a note: one line saying what you did, which the reader watches \
-                 arrive under theirs",
-            );
-        };
-        self.rewrite(&id, session, |note| {
-            note.status = Status::Resolved;
-            note.reply = Some(line);
-            format!("resolved {} on {}:{}", note.id, note.path, note.line)
-        })
-    }
+/// Where a note an agent answers may be.
+struct Stores<'a> {
+    /// The worktree it works in, then those it worked in before.
+    own: Vec<&'a Store>,
+    /// The other worktrees it was sent notes from, where a note for anybody is
+    /// not this agent's.
+    away: Vec<Store>,
+}
 
-    fn reply(&self, args: &Value, session: &str) -> Value {
-        let Some(id) = string_arg(args, "id") else {
-            return failed("reply needs the note's id, which notes lists");
-        };
-        let Some(text) = string_arg(args, "text") else {
-            return failed("reply needs the text to draw under the note");
-        };
-        self.rewrite(&id, session, |note| {
-            if note.status == Status::Open {
-                note.status = Status::Seen;
-            }
-            note.reply = Some(text);
-            format!("replied on {} at {}:{}", note.id, note.path, note.line)
-        })
-    }
+fn resolve_note(stores: &Stores<'_>, args: &Value, session: &str) -> Value {
+    let Some(id) = string_arg(args, "id") else {
+        return failed("resolve needs the note's id, which notes lists");
+    };
+    let Some(line) = string_arg(args, "note") else {
+        return failed(
+            "resolve needs a note: one line saying what you did, which the reader watches \
+             arrive under theirs",
+        );
+    };
+    rewrite(stores, &id, session, |note| {
+        note.status = Status::Resolved;
+        note.reply = Some(line);
+        format!("resolved {} on {}:{}", note.id, note.path, note.line)
+    })
+}
 
-    /// Change the note `id` and write it back, or say that there is no such
-    /// note, which is not an error: the reader may have withdrawn it, or a
-    /// listing pruned it. Nor is a note the reader sent to another agent, which
-    /// is told apart so this one stops work on it.
-    fn rewrite(&self, id: &str, session: &str, change: impl FnOnce(&mut Note) -> String) -> Value {
-        let store = std::iter::once(&self.store)
-            .chain(&self.left)
-            .find(|store| matches!(store.get(id), Ok(Some(_))))
-            .unwrap_or(&self.store);
-        let mut said = String::new();
-        match store.change_as(id, session, |note| said = change(note)) {
-            Ok(Changed::Done(note)) => answer(
-                said,
-                json!({ "id": id, "found": true, "status": note.status.name() }),
-            ),
-            Ok(Changed::Elsewhere(holder)) => answer(
-                format!(
-                    "{id} is with {} now: the reader sent it there, so stop any work on it",
-                    holder.name
-                ),
-                json!({ "id": id, "found": false, "with": holder.name }),
-            ),
-            Ok(Changed::Gone) => answer(
-                format!("no such note: {id}"),
-                json!({ "id": id, "found": false }),
-            ),
-            Err(e) => failed(&format!("the store refused the write: {e}")),
+fn reply_note(stores: &Stores<'_>, args: &Value, session: &str) -> Value {
+    let Some(id) = string_arg(args, "id") else {
+        return failed("reply needs the note's id, which notes lists");
+    };
+    let Some(text) = string_arg(args, "text") else {
+        return failed("reply needs the text to draw under the note");
+    };
+    rewrite(stores, &id, session, |note| {
+        if note.status == Status::Open {
+            note.status = Status::Seen;
         }
+        note.reply = Some(text);
+        format!("replied on {} at {}:{}", note.id, note.path, note.line)
+    })
+}
+
+/// Change the note `id` and write it back, or say that there is no such
+/// note, which is not an error: the reader may have withdrawn it, or a
+/// listing pruned it. Nor is a note the reader sent to another agent, which
+/// is told apart so this one stops work on it.
+fn rewrite(
+    stores: &Stores<'_>,
+    id: &str,
+    session: &str,
+    change: impl FnOnce(&mut Note) -> String,
+) -> Value {
+    let holds = |store: &&Store| matches!(store.get(id), Ok(Some(_)));
+    let sent = |store: &&Store| !matches!(store.holder(id), Ok(None));
+    let store = stores
+        .own
+        .iter()
+        .copied()
+        .find(holds)
+        .or_else(|| stores.away.iter().find(|store| holds(store) && sent(store)))
+        .or_else(|| stores.own.first().copied());
+    let gone = || {
+        answer(
+            format!("no such note: {id}"),
+            json!({ "id": id, "found": false }),
+        )
+    };
+    let Some(store) = store else {
+        return gone();
+    };
+    let mut said = String::new();
+    match store.change_as(id, session, |note| said = change(note)) {
+        Ok(Changed::Done(note)) => answer(
+            said,
+            json!({ "id": id, "found": true, "status": note.status.name() }),
+        ),
+        Ok(Changed::Elsewhere(holder)) => answer(
+            format!(
+                "{id} is with {} now: the reader sent it there, so stop any work on it",
+                holder.name
+            ),
+            json!({ "id": id, "found": false, "with": holder.name }),
+        ),
+        Ok(Changed::Gone) => gone(),
+        Err(e) => failed(&format!("the store refused the write: {e}")),
     }
 }
 
@@ -821,6 +903,122 @@ fn range_lines(diff: &FileDiff, first: (Side, u32), last: (Side, u32)) -> Vec<St
     diff.range(first, last)
         .map(|lines| lines.iter().map(|(_, _, line)| line.text.clone()).collect())
         .unwrap_or_default()
+}
+
+/// `note` as the agent reads it, found at `placed`.
+fn described_at(note: &Note, placed: &Placed) -> Value {
+    let (placement, line_changed) = match placed.placement {
+        Some(Placement::At(_)) => ("at", false),
+        Some(Placement::Moved(_)) => ("moved", false),
+        Some(Placement::Changed) => ("changed", true),
+        Some(Placement::Gone) => ("gone", false),
+        None => ("adrift", false),
+    };
+    let written = note
+        .written
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let context: Vec<Value> = placed
+        .context
+        .iter()
+        .map(|(line, text)| json!({ "line": line, "text": text }))
+        .collect();
+    json!({
+        "id": note.id,
+        "path": note.path,
+        "side": note.side.name(),
+        "line": note.line,
+        "text": note.text,
+        "first_line": note.first.as_ref().map(|first| first.line),
+        "first_text": note.first.as_ref().map(|first| &first.text),
+        "body": note.body,
+        "status": note.status.name(),
+        "reply": note.reply,
+        "written": written,
+        "placement": placement,
+        "resolves": placed.current_line.is_some(),
+        "line_changed": line_changed || placed.first_changed,
+        "adrift": placed.placement.is_none(),
+        "current_line": placed.current_line,
+        "current_text": placed.current_text,
+        "current_path": placed.current_path,
+        "context": context,
+        "current_first_line": placed.first_line,
+        "lines": placed.lines,
+    })
+}
+
+/// `path` as an agent can use it. Windows resolves a folder to a `\\?\` path,
+/// which git and most tools refuse.
+#[must_use]
+pub fn shown(path: &Path) -> String {
+    let path = path.display().to_string();
+    match path.strip_prefix(r"\\?\") {
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None => rest.to_owned(),
+        },
+        None => path,
+    }
+}
+
+/// The worktrees `session` was sent notes from, without the one whose store is
+/// `own`. What cannot be read is none: the agent's own notes are still answered.
+fn away(root: &Path, session: &str, own: Option<&Store>) -> Vec<(PathBuf, Store)> {
+    let mut stores = SentFrom::open(root, session)
+        .and_then(|sent| sent.stores())
+        .unwrap_or_default();
+    stores.retain(|(_, store)| own.is_none_or(|own| own.dir() != store.dir()));
+    stores
+}
+
+/// [`Site::listing`] for another worktree than the one served: only the notes
+/// sent to `session`, or `None` when it has none there. Where the worktree or
+/// its diff cannot be read, each note is listed as it was written, with why.
+fn listing_away(
+    workdir: &Path,
+    store: &Store,
+    config: &Config,
+    all: bool,
+    session: &str,
+) -> Result<Option<Value>, String> {
+    let wanted = || -> Result<Listing, String> {
+        let listing = store.list().map_err(|e| e.to_string())?;
+        let mut listing = listing.sent_to(session);
+        // Not this agent's to know of.
+        listing.skipped.clear();
+        if !all {
+            listing.notes.retain(|note| note.status != Status::Resolved);
+        }
+        Ok(listing)
+    };
+    let listing = wanted()?;
+    if listing.notes.is_empty() {
+        return Ok(None);
+    }
+    let site = Site::open(workdir, store.dir().parent(), config)
+        .and_then(|site| {
+            let same = site.store.dir() == store.dir();
+            same.then_some(site)
+                .ok_or_else(|| format!("{} is not that worktree any more", workdir.display()))
+        })
+        .and_then(|site| site.described(listing, all, session));
+    let why = match site {
+        Ok(document) => return Ok(Some(document)),
+        Err(why) => why,
+    };
+    let notes: Vec<Value> = wanted()?
+        .notes
+        .iter()
+        .map(|note| described_at(note, &Placed::adrift(Vec::new())))
+        .collect();
+    Ok(Some(json!({
+        "worktree": shown(workdir),
+        "notes": notes,
+        "skipped": [],
+        "warnings": [format!("only what each note was written on is known: {why}")],
+    })))
 }
 
 /// Where a note is now, as the agent is told; no placement is adrift.
@@ -989,6 +1187,8 @@ fn error_line(id: Value, code: i64, message: &str, data: Option<Value>) -> Strin
     }
     json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string()
 }
+
+type Watch = Option<vigia_core::FileWatch>;
 
 /// Whether the store's changes are being announced, and if not, why not.
 enum Armed {
@@ -1259,7 +1459,8 @@ fn forget(
     {
         Registry::open(root, &workdir)?.remove(session)?;
     }
-    Whereabouts::open(root).clear(session)
+    Whereabouts::open(root).clear(session)?;
+    SentFrom::open(root, session)?.prune()
 }
 
 /// Move a placed session to the worktree its prompt now comes from, bring its
@@ -1405,6 +1606,7 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
                 sweep(&registry, &registration.session, post::probe, || {
                     std::thread::sleep(SWEEP_WAIT);
                 });
+                Servers::open(&root).sweep(SWEEP_AFTER, post::is_bound);
             }
             placed
         }
@@ -1547,15 +1749,23 @@ pub fn pending_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Opti
         let project = project_dir(&env).unwrap_or_else(|| PathBuf::from("."));
         Some(Worktree::discover(project).ok()?.workdir().to_path_buf())
     });
-    let pending = workdir
-        .and_then(|workdir| match state::store_for(&workdir, &env) {
-            Some(Ok(store)) => store.list().ok(),
-            _ => None,
-        })
+    let own = workdir.and_then(|workdir| state::store_for(&workdir, &env)?.ok());
+    let pending = own
+        .as_ref()
+        .and_then(|store| store.list().ok())
         .map_or_else(Pending::default, |listing| {
             pending_of(&listing.of_session(session.unwrap_or_default()))
         });
-    pending_line(pending)
+    let mut said: Vec<String> = pending_line(pending).into_iter().collect();
+    if let (Some(root), Some(session)) = (state::state_root(cfg!(windows), &env), session) {
+        for (workdir, store) in away(&root, session, own.as_ref()) {
+            let Ok(listing) = store.list() else { continue };
+            if let Some(line) = pending_line(pending_of(&listing.sent_to(session))) {
+                said.push(format!("In {}: {line}", shown(&workdir)));
+            }
+        }
+    }
+    (!said.is_empty()).then(|| said.join(" "))
 }
 
 /// The loop: read stdin a line at a time until it closes, answer on stdout,
@@ -1571,11 +1781,13 @@ pub fn serve() -> ExitCode {
     if let Some(why) = server.refusal() {
         eprintln!("vigia mcp: {why}");
     }
+    let offered = server.offer();
     let out = Arc::new(Mutex::new(io::stdout()));
     let mut armed = Armed::NotYet;
-    // A move is announced when the session's place changes, so a client that
-    // reads the resource then is served the new store.
-    let mut place: Option<(Option<PathBuf>, Option<vigia_core::FileWatch>)> = None;
+    // The watch on the session's place, so a move is announced and a client that
+    // reads the resource then is served the new store, and the one that tells of
+    // a note in another worktree.
+    let mut place: Option<(Option<PathBuf>, Watch, Watch)> = None;
     let stdin = io::stdin();
     for line in stdin.lock().lines() {
         let line = match line {
@@ -1595,6 +1807,9 @@ pub fn serve() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
+        if let Some(offered) = &offered {
+            offered.keep();
+        }
         if let Some(reply) = server.handle(&line)
             && emit(&out, &reply).is_err()
         {
@@ -1617,14 +1832,30 @@ pub fn serve() -> ExitCode {
         }
         // Armed again when the session's id changed, as after a `/clear`.
         let file = server.place_file();
-        if server.initialised() && place.as_ref().is_none_or(|(armed, _)| *armed != file) {
+        let stale = place.as_ref().is_none_or(|(armed, watch, bell)| {
+            *armed != file || (file.is_some() && (unarmed(watch) || unarmed(bell)))
+        });
+        if server.initialised() && stale {
             let watch = file
                 .as_deref()
                 .and_then(|file| vigia_core::watch_file(file, announcer(&out)).ok().flatten());
-            place = Some((file, watch));
+            let bell = server.bell().and_then(|bell| {
+                vigia_core::watch_file(&bell, announcer(&out))
+                    .ok()
+                    .flatten()
+            });
+            place = Some((file, watch, bell));
         }
     }
     ExitCode::SUCCESS
+}
+
+/// Whether `watch` is not on its file's own folder, as before the first session
+/// of all made that folder.
+fn unarmed(watch: &Watch) -> bool {
+    watch
+        .as_ref()
+        .is_none_or(|watch| watch.waiting() || watch.lost())
 }
 
 fn arm(server: &Server, out: &Arc<Mutex<io::Stdout>>) -> Armed {
@@ -1668,4 +1899,20 @@ fn emit(out: &Mutex<io::Stdout>, line: &str) -> io::Result<()> {
     out.write_all(line.as_bytes())?;
     out.write_all(b"\n")?;
     out.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shown_path() {
+        for (path, said) in [
+            (r"\\?\C:\api", r"C:\api"),
+            (r"\\?\UNC\host\share\api", r"\\host\share\api"),
+            ("/home/me/api", "/home/me/api"),
+        ] {
+            assert_eq!(shown(Path::new(path)), said);
+        }
+    }
 }

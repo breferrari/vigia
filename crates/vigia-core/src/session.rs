@@ -23,7 +23,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{Error, Result};
 use crate::git::same_dir;
-use crate::notes::{Cursor, is_id, key, rename_into_place, temp_name};
+use crate::notes::{Cursor, Store, is_id, key, rename_into_place, temp_name};
 use crate::worktree::Worktree;
 
 /// The first line of every registration file. A file whose first line differs
@@ -59,6 +59,24 @@ const WHERE_DIR: &str = "where";
 
 /// The first line of every file under [`WHERE_DIR`].
 const WHERE_LINE: &str = "vigia where 1";
+
+/// The directory under [`SESSIONS_DIR`] naming the running servers that answer
+/// notes from other worktrees, by their session's socket.
+const SERVERS_DIR: &str = "servers";
+
+/// The first line of every file under [`SERVERS_DIR`].
+const SERVER_LINE: &str = "vigia server 1";
+
+/// The extension of the file beside a session's place that is written when a
+/// note sent to it changes.
+const BELL_EXT: &str = "sent";
+
+/// The directory under [`SESSIONS_DIR`] holding, for each session, the worktrees
+/// it was sent notes from. Not a worktree key either.
+const SENT_DIR: &str = "sent";
+
+/// The first line of every file under [`SENT_DIR`].
+const SENT_LINE: &str = "vigia sent 1";
 
 /// The extension of the file beside a session's place holding its process's
 /// directory. A session id has no dot, so it is never read as a place. Not a
@@ -247,7 +265,8 @@ impl Registry {
     }
 
     /// Forget `gone` and its title, unless the session has registered again
-    /// since. The session's place stays: its notes server follows it.
+    /// since. The session's place stays: its notes server follows it. So does
+    /// each worktree still holding a note for it, which it finds when resumed.
     ///
     /// # Errors
     ///
@@ -255,6 +274,8 @@ impl Registry {
     pub fn prune(&self, gone: &Registration) -> Result<()> {
         if self.get(&gone.session).as_ref() == Some(gone) {
             self.remove(&gone.session)?;
+            Servers::open(&self.root).forget(&gone.socket);
+            SentFrom::open(&self.root, &gone.session)?.prune()?;
         }
         Ok(())
     }
@@ -627,7 +648,7 @@ impl Whereabouts {
         }
         let key = cursor.line().ok()?.strip_prefix("key: ")?.to_owned();
         // Joined into a path the registry removes from.
-        if key.len() != 40 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !is_key(&key) {
             return None;
         }
         let workdir = PathBuf::from(cursor.block("workdir").ok()?);
@@ -662,9 +683,256 @@ impl Whereabouts {
             return Ok(());
         }
         remove_if_present(&self.dir.join(session))?;
+        remove_if_present(&self.dir.join(format!("{session}.{BELL_EXT}")))?;
         self.process_file(session)
             .map_or(Ok(()), |file| remove_if_present(&file))
     }
+}
+
+/// The worktrees a session was sent notes from, so it finds the notes that are
+/// not in the one it works in, sent from there or left behind when it moved. One
+/// file per worktree, named by the worktree's key. It only says where to look:
+/// the store there decides what the session may see.
+///
+/// A live session's file is never removed for pointing at nothing: the pane
+/// writes it before its note is visible, so removing it could lose that note.
+#[derive(Debug, Clone)]
+pub struct SentFrom {
+    root: PathBuf,
+    session: String,
+    dir: PathBuf,
+}
+
+impl SentFrom {
+    /// The worktrees `session` was sent notes from, under the state `root`.
+    /// Creates nothing.
+    ///
+    /// # Errors
+    ///
+    /// The session cannot name a directory.
+    pub fn open(root: &Path, session: &str) -> Result<Self> {
+        let sent = root.join(SESSIONS_DIR).join(SENT_DIR);
+        checked_id(&sent, session)?;
+        Ok(Self {
+            root: root.to_path_buf(),
+            session: session.to_owned(),
+            dir: sent.join(session),
+        })
+    }
+
+    /// Where the files are, whether or not it exists yet.
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Record that the session is being sent a note from `workdir`.
+    /// [`Store::send`] calls it before the note is visible, so no note is sent
+    /// that its agent could not find.
+    ///
+    /// # Errors
+    ///
+    /// `workdir` cannot be canonicalised or is not UTF-8, or the file cannot be
+    /// written and moved into place.
+    pub fn add(&self, workdir: &Path) -> Result<()> {
+        let place = Place::new(workdir, "")?;
+        let mut text = String::new();
+        let _ = writeln!(text, "{SENT_LINE}");
+        block(&mut text, "workdir", &place.workdir.to_string_lossy());
+        write_into(&self.dir, &self.dir.join(&place.key), &text)
+    }
+
+    /// Every worktree recorded, by path, and its store. One that has been
+    /// removed is listed too: its notes are still there. A file this version did
+    /// not write is skipped.
+    ///
+    /// # Errors
+    ///
+    /// The directory exists and cannot be read.
+    pub fn stores(&self) -> Result<Vec<(PathBuf, Store)>> {
+        let mut found: Vec<(PathBuf, Store)> = self
+            .keys()?
+            .into_iter()
+            .filter_map(|key| {
+                let bytes = fs::read(self.dir.join(&key)).ok()?;
+                let mut cursor = Cursor::over(&bytes);
+                if cursor.line().ok()? != SENT_LINE {
+                    return None;
+                }
+                let workdir = PathBuf::from(cursor.block("workdir").ok()?);
+                (cursor.at_end() && workdir.is_absolute())
+                    .then(|| (workdir, Store::keyed(&self.root, &key)))
+            })
+            .collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(found)
+    }
+
+    /// Tell the session's server that a note sent to it changed. Called once the
+    /// change is in the store, which the server reads when told. One that has
+    /// ended has no place and is told nothing.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be written and moved into place.
+    pub fn ring(&self) -> Result<()> {
+        if Whereabouts::open(&self.root).get(&self.session).is_none() {
+            return Ok(());
+        }
+        let bell = self.bell();
+        let dir = bell.parent().unwrap_or(&self.root);
+        write_into(dir, &bell, SENT_LINE)
+    }
+
+    /// The file [`SentFrom::ring`] writes, for the server to watch. Beside the
+    /// session's place, whose folder is there before any note is sent.
+    #[must_use]
+    pub fn bell(&self) -> PathBuf {
+        let places = Whereabouts::open(&self.root);
+        places.dir.join(format!("{}.{BELL_EXT}", self.session))
+    }
+
+    /// Forget the worktrees holding no note for the session. Only for one that
+    /// has ended: a live one may be about to be sent the next.
+    ///
+    /// # Errors
+    ///
+    /// The directory exists and cannot be read, or a file cannot be removed.
+    pub fn prune(&self) -> Result<()> {
+        for key in self.keys()? {
+            let record = self.dir.join(&key);
+            Store::keyed(&self.root, &key)
+                .when_none_with(&self.session, || remove_if_present(&record))?;
+        }
+        // Refused while anything is left in it.
+        let _ = fs::remove_dir(&self.dir);
+        Ok(())
+    }
+
+    /// The worktree keys recorded.
+    fn keys(&self) -> Result<Vec<String>> {
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(source) => return Err(Error::session(&self.dir, source)),
+        };
+        // A write in flight has a dot in its name, and a key has none.
+        Ok(entries
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| is_key(name))
+            .collect())
+    }
+}
+
+/// The running notes servers that answer a note sent from another worktree. One
+/// from before that could not be told of such a note, so the pane asks here
+/// before it offers a session.
+///
+/// Named by the socket a server shares with its session, which outlives a
+/// `/clear` where the session's id does not.
+#[derive(Debug, Clone)]
+pub struct Servers {
+    dir: PathBuf,
+}
+
+impl Servers {
+    /// The servers under the state `root`. Creates nothing.
+    #[must_use]
+    pub fn open(root: &Path) -> Self {
+        Self {
+            dir: root.join(SESSIONS_DIR).join(SERVERS_DIR),
+        }
+    }
+
+    /// Record that the server `process` of the session on `socket` is running. A
+    /// session can have two, and one that ends leaves the other's record.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be written and moved into place.
+    pub fn add(&self, socket: &str, process: u32) -> Result<()> {
+        let mut text = String::new();
+        let _ = writeln!(text, "{SERVER_LINE}");
+        block(&mut text, "socket", socket);
+        write_into(&self.dir, &self.file(socket, process)?, &text)
+    }
+
+    /// Whether the session on `socket` has such a server.
+    #[must_use]
+    pub fn answers(&self, socket: &str) -> bool {
+        self.listed().iter().any(|(_, held)| held == socket)
+    }
+
+    /// Forget the server `process` of the session on `socket`. One never recorded
+    /// is not an error.
+    ///
+    /// # Errors
+    ///
+    /// The file exists and cannot be removed.
+    pub fn remove(&self, socket: &str, process: u32) -> Result<()> {
+        remove_if_present(&self.file(socket, process)?)
+    }
+
+    /// Whether the server `process` of the session on `socket` is recorded.
+    #[must_use]
+    pub fn has(&self, socket: &str, process: u32) -> bool {
+        self.file(socket, process).is_ok_and(|file| file.is_file())
+    }
+
+    /// Forget the servers recorded longer than `aged` ago whose socket is not
+    /// `there`: one that was killed does not remove its own record, and one just
+    /// started can be recorded before its session has bound the socket.
+    pub fn sweep(&self, aged: Duration, mut there: impl FnMut(&str) -> bool) {
+        let old = |file: &Path| {
+            let written = fs::metadata(file).and_then(|meta| meta.modified());
+            written.is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= aged))
+        };
+        for (file, socket) in self.listed() {
+            if old(&file) && !there(&socket) {
+                let _ = remove_if_present(&file);
+            }
+        }
+    }
+
+    /// Forget every server on `socket`, whose session is taken for gone. One that
+    /// still runs records itself again.
+    fn forget(&self, socket: &str) {
+        for (file, held) in self.listed() {
+            if held == socket {
+                let _ = remove_if_present(&file);
+            }
+        }
+    }
+
+    /// Each record and the socket it names. One that cannot be read is no server.
+    fn listed(&self) -> Vec<(PathBuf, String)> {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                let bytes = fs::read(&path).ok()?;
+                let mut cursor = Cursor::over(&bytes);
+                if cursor.line().ok()? != SERVER_LINE {
+                    return None;
+                }
+                let socket = cursor.block("socket").ok()?.to_owned();
+                cursor.at_end().then_some((path, socket))
+            })
+            .collect()
+    }
+
+    fn file(&self, socket: &str, process: u32) -> Result<PathBuf> {
+        let name = crate::git::sha1_hex(socket.as_bytes())
+            .map_err(|why| Error::session(&self.dir, io::Error::other(why)))?;
+        Ok(self.dir.join(format!("{name}-{process}")))
+    }
+}
+
+/// Whether `name` is a worktree key: forty hex digits.
+fn is_key(name: &str) -> bool {
+    name.len() == 40 && name.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// An error unless `session` is an id the registry can name a file after.
