@@ -1,0 +1,25 @@
+---
+source: crates/vigia/tests/standing.rs
+assertion_line: 2912
+expression: picture
+---
+  fixture-app-doc · docs/readme ·┌current ▴┐· 1 changed               +1    -0
+                                 │         └──────────────────────────────────┐
+▸ A src/written.rs               │    when commit what it did         changes │
+─────────────────────────────────│                                            │─
+  A src/written.rs               │  ┃ now         not committed yet  +1    -0 │
+  @@ -0,0 +1 @@                  │  ┃                                         │
+  1 + four                       │  ┃ 0s   000000 step 3                      │
+                                 │▸ ╎ 0s   000001 step 2                      │
+                                 │  ╎ 0s   000002 step 1                      │
+                                 │  ╎ 0s   000003 step 0                      │
+                                 │  ╎                                         │
+                                 │  ┴ main where this branch began            │
+                                 ├────────────────────────────────────────────┤
+                                 │ show  since 000001   only 000001           │
+                                 └ ↑↓ · tab · space · esc ────────────────────┘
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+  q quit · f follow · m config · ? keys                          follow ▶  1/1

@@ -1,17 +1,19 @@
 ---
 source: crates/vigia/tests/standing.rs
-expression: history_picture(60)
+assertion_line: 2903
+expression: "history_named(60, LONG_NAMES, true)"
 ---
- fixture · work ·┌current ▴┐· 1 changed           +1    -0
-┌────────────────┘         └───────────────────────────────┐
+ fixture-app-doc · docs/readme ·┌current ▴┐        watching
+┌───────────────────────────────┘         └────────────────┐
 │     when   commit   what it did         files    changes │
 │                                                          │
-│   ┃ now             not committed yet       1   +1    -0 │
+│   ┃ now             not committed yet                    │
 │   ┃                                                      │
-│   ┃ 0s     000000   step 3                               │
-│ ▸ ╎ 0s     000001   step 2                               │
-│   ╎ 0s     000002   step 1                               │
-│   ╎ 0s     000003   step 0                               │
+│   ┃ 0s     000000   clean                                │
+│ ▸ ╎ 0s     000001   step 3                               │
+│   ╎ 0s     000002   step 2                               │
+│   ╎ 0s     000003   step 1                               │
+│   ╎ 0s     000004   step 0                               │
 │   ╎                                                      │
 │   ┴ main   where this branch began                       │
 ├──────────────────────────────────────────────────────────┤
@@ -19,6 +21,5 @@ expression: history_picture(60)
 └ ↑↓ move · tab since / only · space show · esc close ─────┘
 
 
-
 ────────────────────────────────────────────────────────────
- q quit · f follow · m config · ? keys        follow ▶  1/1
+ q quit · f follow · m config · ? keys             follow ▶
