@@ -522,7 +522,7 @@ Milestone: [Phase 15](https://github.com/breferrari/vigia/milestone/16). Ships i
 | ✅ | Send to the agent prompted last | [#1008](https://github.com/breferrari/vigia/issues/1008) |
 | ✅ | Add a setting to hold notes | [#1009](https://github.com/breferrari/vigia/issues/1009) |
 | ✅ | List notes in the header | [#1010](https://github.com/breferrari/vigia/issues/1010) |
-| ⬜ | Choose one agent in the note box | [#1011](https://github.com/breferrari/vigia/issues/1011) |
+| ✅ | Choose one agent in the note box | [#1011](https://github.com/breferrari/vigia/issues/1011) |
 | ⬜ | Send notes to agents elsewhere | [#1012](https://github.com/breferrari/vigia/issues/1012) |
 | ⬜ | Keep a sent note with its agent. **Blocks 1.5.0. Found by review on #1015** | [#1016](https://github.com/breferrari/vigia/issues/1016) |
 | ⬜ | Hold notes and send them together. **Asked by the reader; the seven above are its parts** | [#999](https://github.com/breferrari/vigia/issues/999) |
