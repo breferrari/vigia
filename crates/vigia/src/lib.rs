@@ -4871,6 +4871,29 @@ mod tests {
              warns and parks the pane on a base that is gone"
         );
 
+        let body = |name: &str| {
+            shipped
+                .split(name)
+                .nth(1)
+                .and_then(|rest| rest.split("\n    }\n").next())
+                .unwrap_or_else(|| panic!("`{name}` is gone"))
+        };
+        let landed = body("fn point_landed(");
+        assert!(
+            landed.contains("if busy && self.branch_point.as_ref() != Some(&stood) {")
+                && landed.contains("self.app.box_open()")
+                && landed.contains("self.selected.is_some()"),
+            "the diff changes under a note or a selection once `b`'s answer lands"
+        );
+        assert!(
+            body("fn enter_worktree<'w>(").contains("pager.hold_point(now);"),
+            "a worktree left at its branch point flashes the current diff first"
+        );
+        assert!(
+            body("fn leave_worktree(").contains("self.returning.take()"),
+            "leaving again before the branch point is found loses the place kept"
+        );
+
         // And it is asked after every action rather than for a named one: a list
         // of the gestures that move the pane is a list that goes stale.
         let apply = shipped
