@@ -141,6 +141,7 @@ fn each_key_sets_the_state_the_pane_starts_in() {
             icons: false,
             // Untouched by the file, so the hand-written defaults hold: on.
             notes: true,
+            auto_send: true,
             links: true,
             hide: None,
         }
@@ -170,6 +171,7 @@ fn the_key_still_toggles_from_the_configured_state() {
         staged: false,
         wrap: false,
         notes: false,
+        auto_send: false,
         icons: false,
         links: false,
         hide: None,
@@ -409,6 +411,7 @@ fn comments_and_blank_lines_and_a_byte_order_mark_are_all_survivable() {
             icons: false,
             // Untouched by the file, so the hand-written defaults hold: on.
             notes: true,
+            auto_send: true,
             links: true,
             hide: None,
         }
@@ -565,6 +568,7 @@ fn the_configured_pane_is_the_pane_the_keys_would_have_made() {
         links: false,
         wrap: false,
         notes: false,
+        auto_send: false,
         icons: false,
         hide: None,
     });
@@ -640,6 +644,7 @@ fn every_key_is_a_field_and_every_field_is_a_key() {
             links: true,
             wrap: true,
             notes: true,
+            auto_send: true,
             icons: true,
             hide: None,
         },
@@ -793,7 +798,7 @@ fn every_view_toggle_has_a_key_or_a_reason() {
 fn every_key_the_file_accepts_is_a_gesture_or_is_config_only() {
     // The two `SPEC.md` §11.2 B6 names as reaching no key at all, which is why
     // they cannot come out of the sweep.
-    const CONFIG_ONLY: [&str; 2] = ["icons", "links"];
+    const CONFIG_ONLY: [&str; 3] = ["auto-send", "icons", "links"];
 
     let mut reachable: Vec<&str> = actions_keys_reach()
         .iter()

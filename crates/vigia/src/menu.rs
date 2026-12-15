@@ -29,6 +29,8 @@ pub enum Setting {
     Wrap,
     /// `c`.
     Notes,
+    /// No key; the notes list has it too.
+    AutoSend,
     /// No key; the config file alone.
     Icons,
     /// No key either.
@@ -40,7 +42,7 @@ pub enum Setting {
 /// The order is the reader's drawing: what the body is made of first, then what
 /// a listed path carries. `b` is absent because where the pane stands is a
 /// state rather than a setting, which is `SPEC.md` §11.2 B22's rule.
-pub const SETTINGS: [Setting; 9] = [
+pub const SETTINGS: [Setting; 10] = [
     Setting::Follow,
     Setting::Rail,
     Setting::Single,
@@ -48,9 +50,16 @@ pub const SETTINGS: [Setting; 9] = [
     Setting::Staged,
     Setting::Wrap,
     Setting::Notes,
+    Setting::AutoSend,
     Setting::Icons,
     Setting::Links,
 ];
+
+/// The row that sends each note as it is written, here and in the notes list.
+pub const SENDS_EACH: &str = "Send each note as I write it";
+
+/// The same where that does not fit.
+pub const SENDS_SHORT: &str = "Send as I write";
 
 /// What the state cell spells when a setting is on.
 pub const ON: &str = "on";
@@ -70,6 +79,7 @@ impl Setting {
             Self::Staged => "Staged changes",
             Self::Wrap => "Wrap lines",
             Self::Notes => "Notes",
+            Self::AutoSend => SENDS_EACH,
             Self::Icons => "File icons",
             Self::Links => "Path links",
         }
@@ -86,6 +96,7 @@ impl Setting {
             Self::Staged => Action::ToggleStaged,
             Self::Wrap => Action::ToggleWrap,
             Self::Notes => Action::ToggleNotes,
+            Self::AutoSend => Action::ToggleAutoSend,
             Self::Icons => Action::ToggleIcons,
             Self::Links => Action::ToggleLinks,
         }
@@ -102,6 +113,7 @@ impl Setting {
             Self::Staged => settings.staged,
             Self::Wrap => settings.wrap,
             Self::Notes => settings.notes,
+            Self::AutoSend => settings.auto_send,
             Self::Icons => settings.icons,
             Self::Links => settings.links,
         }
@@ -128,6 +140,8 @@ pub struct Settings {
     pub wrap: bool,
     /// Whether the reader's notes draw their rows.
     pub notes: bool,
+    /// Whether a note goes as it is written.
+    pub auto_send: bool,
     /// Whether a listed path carries a file-type icon.
     pub icons: bool,
     /// Whether a listed path is an OSC 8 hyperlink.
@@ -221,7 +235,14 @@ pub const TABS: [(&str, &[Row]); 5] = [
         ],
     ),
     ("Pictures", &[Row::Protocol]),
-    ("Notes", &[Row::Toggle(Setting::Notes), Row::Claude]),
+    (
+        "Notes",
+        &[
+            Row::Toggle(Setting::Notes),
+            Row::Toggle(Setting::AutoSend),
+            Row::Claude,
+        ],
+    ),
     ("App", &[Row::Updates, Row::Cleanup, Row::Reset]),
 ];
 
@@ -278,6 +299,15 @@ impl Row {
         }
     }
 
+    /// What it spells where the whole label does not fit.
+    #[must_use]
+    pub const fn short(self) -> &'static str {
+        match self {
+            Self::Toggle(Setting::AutoSend) => SENDS_SHORT,
+            _ => self.label(),
+        }
+    }
+
     /// The one line the description slot draws for it.
     #[must_use]
     pub const fn describe(self, settings: Settings) -> &'static str {
@@ -315,6 +345,7 @@ impl Row {
             Self::Toggle(Setting::Icons) => "Show an icon for each file's type.",
             Self::Toggle(Setting::Links) => "Make paths clickable links.",
             Self::Toggle(Setting::Notes) => "Show the notes pinned to lines.",
+            Self::Toggle(Setting::AutoSend) => "Off keeps your notes until you press S.",
             Self::Protocol => "Which image protocol draws pictures.",
             Self::Updates => "Look for a new release now and at launch.",
             // Menu::describe says it from the setup.

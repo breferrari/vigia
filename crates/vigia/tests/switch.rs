@@ -475,3 +475,89 @@ fn switch_drops_send() {
     wait_for("the next press never sent", || main.messages().len() == 1);
     quit(&mut child, &mut keys);
 }
+
+/// The rows on screen: what the pane wrote, put where it moved the cursor. An
+/// effect writes a line a few cells at a time, so the line is never one string.
+fn screen(seen: &Arc<Mutex<Vec<u8>>>) -> Vec<String> {
+    let text = String::from_utf8_lossy(&seen.lock().expect("seen")).into_owned();
+    let mut rows = vec![vec![' '; 100]; 30];
+    let (mut y, mut x) = (0, 0);
+    let mut rest = text.chars();
+    while let Some(c) = rest.next() {
+        if c != '\x1b' {
+            if let Some(cell) = rows.get_mut(y).and_then(|row| row.get_mut(x)) {
+                *cell = c;
+            }
+            x += 1;
+            continue;
+        }
+        match rest.next() {
+            Some('[') => {
+                let mut held = String::new();
+                let end = rest.by_ref().find(|c| {
+                    held.push(*c);
+                    c.is_ascii_alphabetic()
+                });
+                if end == Some('H') {
+                    let mut at = held.trim_end_matches('H').split(';');
+                    let mut next = || at.next().and_then(|n| n.parse().ok()).unwrap_or(1usize);
+                    (y, x) = (next() - 1, next() - 1);
+                }
+            }
+            // A link, which ends in `\x1b\`.
+            Some(']') => {
+                rest.by_ref().find(|c| *c == '\\');
+            }
+            _ => {}
+        }
+    }
+    rows.into_iter()
+        .map(|row| row.into_iter().collect())
+        .collect()
+}
+
+/// Wait until a row of the screen holds `needle`, and say which, from one.
+fn on_screen(seen: &Arc<Mutex<Vec<u8>>>, needle: &str) -> usize {
+    let at = || screen(seen).iter().position(|row| row.contains(needle));
+    wait_for(needle, || at().is_some());
+    at().expect("gone again") + 1
+}
+
+#[test]
+fn kept_until_sent() {
+    // With `auto-send` off Enter sends nothing to either agent, and Send then
+    // sends the note once.
+    let scratch = fixture("hold-setting");
+    let home = TempDir::new("hold-setting-home");
+    let config = home.path().join(".config/vigia");
+    std::fs::create_dir_all(&config).expect("config folder");
+    std::fs::write(config.join("config"), "auto-send = off\n").expect("config");
+    let state = home.path().join("state/vigia");
+    let store = Store::open(&state, scratch.root()).expect("store");
+    let agents = ["ha", "hb"].map(|id| Agent::new(&state, scratch.root(), id));
+    let sent = || -> usize { agents.iter().map(|agent| agent.messages().len()).sum() };
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    let row = on_screen(&seen, "alpha_edit");
+    let click = format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m");
+    keys.write_all(click.as_bytes()).expect("click");
+    on_screen(&seen, "Enter keeps it to send");
+    keys.write_all(b"alpha_note_body\r").expect("write");
+    wait_for("the note was never kept", || {
+        store.list().expect("list").held.len() == 1
+    });
+    on_screen(&seen, "1 to send");
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(sent(), 0, "a kept note went out");
+    assert!(store.list().expect("list").notes.is_empty());
+
+    keys.write_all(b"N").expect("list");
+    on_screen(&seen, "auto: ");
+    keys.write_all(b"\r").expect("send");
+    wait_for("Send sent nothing", || sent() > 0);
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(sent(), 1, "sent more than once");
+    let listing = store.list().expect("list");
+    assert!(listing.held.is_empty(), "still held");
+    assert_eq!(listing.holders.len(), 1, "not with one agent");
+    quit(&mut child, &mut keys);
+}

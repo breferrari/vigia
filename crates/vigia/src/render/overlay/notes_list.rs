@@ -7,6 +7,7 @@ use super::menu::overlay_counter;
 use super::{MENU_EDGE_RULE, overlay_target, row_ink};
 use crate::glyphs::Glyphs;
 use crate::input::{Hovered, NotesCells, Sheet, Token};
+use crate::menu::{OFF, ON, SENDS_EACH, SENDS_SHORT};
 use crate::notes_list::{Layout, Line, NotesMenu, PickLine, can_go, chosen, counted, pick_lines};
 use crate::outbox::{Outbox, Post};
 use crate::render::footer::Footer;
@@ -213,7 +214,7 @@ pub(in crate::render) fn list_plan(
     let shown = count.min(half).min(spare);
     let top = match menu.list.line(&menu.outbox) {
         Line::Note(at) => menu.list.top.clamp((at + 1).saturating_sub(shown), at),
-        Line::Shown => menu.list.top,
+        Line::Shown | Line::AutoSend => menu.list.top,
         Line::Send | Line::Clear => 0,
     }
     .min(count - shown);
@@ -306,17 +307,27 @@ pub fn notes_list_cell(area: Rect, chrome: &Chrome, view: &View) -> Option<Rect>
             let who = plan.who();
             Some(Rect::new(who.left, who.row, who.width.saturating_sub(2), 1))
         }
-        Line::Shown => {
-            let width = u16::try_from(shown_word(menu.shown).len()).unwrap_or(0);
+        line @ (Line::Shown | Line::AutoSend) => {
+            let (on, up) = if line == Line::Shown {
+                (menu.shown, 2)
+            } else {
+                (menu.auto_send, 1)
+            };
+            let width = u16::try_from(word_of(on).len()).unwrap_or(0);
             let left = plan.span().1.saturating_sub(width);
-            Some(Rect::new(left, plan.row(plan.layout.lines() - 1), width, 1))
+            Some(Rect::new(
+                left,
+                plan.row(plan.layout.lines() - up),
+                width,
+                1,
+            ))
         }
         Line::Clear | Line::Note(_) => None,
     }
 }
 
-const fn shown_word(shown: bool) -> &'static str {
-    if shown { "on" } else { "off" }
+const fn word_of(on: bool) -> &'static str {
+    if on { ON } else { OFF }
 }
 
 /// The word on a note's line: what became of it, or the agent it is with when
@@ -433,14 +444,21 @@ impl Painter<'_> {
                 let said = format!("Clear {}…", counted(outbox.entries().len()));
                 self.put(x, y, &said, room, ink);
             }
-            Line::Shown => {
-                let word = shown_word(menu.shown);
-                let state = if menu.shown {
+            Line::Shown | Line::AutoSend => {
+                let (said, set) = if line == Line::Shown {
+                    ("Show notes in the code", menu.shown)
+                } else {
+                    let whole = width_of(SENDS_EACH) + GAP + OFF.len() <= room;
+                    let said = if whole { SENDS_EACH } else { SENDS_SHORT };
+                    (said, menu.auto_send)
+                };
+                let word = word_of(set);
+                let state = if set {
                     self.theme.added
                 } else {
                     self.theme.removed
                 };
-                self.put(x, y, "Show notes in the code", room - 4, ink);
+                self.put_marked(x, y, said, room - 4, ink);
                 let width = u16::try_from(word.len()).unwrap_or(0);
                 self.put(end - width, y, word, word.len(), state);
             }
@@ -621,7 +639,7 @@ fn hints_of(menu: &NotesMenu) -> [&'static str; 3] {
             " ↑↓ · Space · x · Esc ",
             "",
         ],
-        Line::Shown => [
+        Line::Shown | Line::AutoSend => [
             " ↑↓ move · Space change · Esc close ",
             " ↑↓ · Space · Esc ",
             "",

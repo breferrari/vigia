@@ -64,6 +64,13 @@ const BOX_AIM_RUNGS: [&str; 3] = [
     "",
 ];
 
+/// The same, when Enter keeps the note.
+const BOX_KEEP_RUNGS: [&str; 3] = [
+    " Enter keeps it to send · Esc cancels ",
+    " Enter keeps · Esc ",
+    "",
+];
+
 /// Between the anchor and who the note goes to.
 const BOX_TO: &str = " · to ";
 
@@ -393,10 +400,12 @@ impl Painter<'_> {
                     }
                 }
             }
-            BoxPart::Bottom { aimed } => {
+            BoxPart::Bottom { aimed, keeps } => {
                 let corners = self.corners(false);
                 let inner = room - 2;
-                let rungs = if *aimed {
+                let rungs = if *keeps {
+                    &BOX_KEEP_RUNGS
+                } else if *aimed {
                     &BOX_AIM_RUNGS
                 } else {
                     &BOX_HINT_RUNGS

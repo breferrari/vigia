@@ -8054,3 +8054,81 @@ fn edit_goes_to_holder() {
         "an edit went to an agent that does not have the note"
     );
 }
+
+/// With the setting off Enter keeps a new note, and the box says so while open.
+#[test]
+fn box_keeps_note() {
+    let scratch = fixture("notes-box-keeps");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let mut rig = Rig::open(&scratch);
+    rig.app
+        .apply(Action::ToggleAutoSend, &mut frame, 0)
+        .expect("flip");
+    let plain = rig.paint(&mut frame, PANE, Pointing::default());
+    let y = plain.row_of("margin.checked");
+    let (left, _, _) = plain.gutter();
+    assert!(rig.press_opens(&plain, left + 1, y));
+    rig.app.set_box_sessions(sessions(&["mind", "review pass"]));
+    let (top, bottom) = box_edges(&mut rig, &mut frame, PANE);
+    assert!(
+        !top.contains(" to "),
+        "a note not sent names an agent: {top:?}"
+    );
+    assert!(
+        bottom.contains(" Enter keeps it to send · Esc cancels "),
+        "{bottom:?}"
+    );
+    let (_, bottom) = box_edges(&mut rig, &mut frame, Rect::new(0, 0, 30, 24));
+    assert!(bottom.contains(" Enter keeps · Esc "), "{bottom:?}");
+    assert!(!rig.app.box_step_aim(), "Tab chose who gets a kept note");
+
+    // Flipped under the open box, Enter still does what the box says.
+    rig.app
+        .apply(Action::ToggleAutoSend, &mut frame, 0)
+        .expect("flip");
+    rig.type_text("later");
+    assert_matches!(rig.enter(), Committed::Written(_));
+    let listing = rig.store.list().expect("list");
+    assert!(listing.notes.is_empty(), "the kept note went out");
+    assert_eq!(listing.held.len(), 1);
+}
+
+/// With the setting off an edit of a sent note is still sent, and with it on one
+/// of a held note is still held.
+#[test]
+fn box_edit_ignores_setting() {
+    let scratch = fixture("notes-box-edits");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    for held in [false, true] {
+        let mut rig = Rig::open(&scratch);
+        let one = note("n1", 5, EDITED, BODY);
+        let post = if held {
+            vigia::outbox::Post::Held
+        } else {
+            rig.app
+                .apply(Action::ToggleAutoSend, &mut frame, 0)
+                .expect("flip");
+            vigia::outbox::Post::Open
+        };
+        rig.app.set_notes(vec![one.clone()]);
+        rig.app.outbox_mut().set_entries(vec![vigia::outbox::Entry {
+            note: one.clone(),
+            post,
+        }]);
+        let anchor = vigia::Anchor {
+            path: one.path.clone(),
+            side: one.side,
+            line: one.line,
+            text: one.text.clone(),
+            first: None,
+            origin: vigia_core::Origin::Unstaged,
+        };
+        rig.app.open_box(anchor, Some(&one));
+        let (_, bottom) = box_edges(&mut rig, &mut frame, PANE);
+        assert_eq!(bottom.contains("keeps"), held, "{bottom:?}");
+    }
+}

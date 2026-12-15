@@ -26,14 +26,15 @@ const MENU_GAP: usize = 2;
 /// The gap the roomy rung wants, which is what buys the wider inset.
 const MENU_AIR: usize = 6;
 
-/// The widest label any row draws. Every label is ASCII, so bytes are columns.
+/// The widest label the narrowest box draws. Every label is ASCII, so bytes are
+/// columns.
 const MENU_LABEL: usize = {
     let (mut tab, mut most) = (0, 0);
     while tab < TABS.len() {
         let mut row = 0;
         while row < TABS[tab].1.len() {
-            if TABS[tab].1[row].label().len() > most {
-                most = TABS[tab].1[row].label().len();
+            if TABS[tab].1[row].short().len() > most {
+                most = TABS[tab].1[row].short().len();
             }
             row += 1;
         }
@@ -288,6 +289,21 @@ impl MenuPlan {
         sheet
     }
 
+    /// Columns a row has left of its value cell.
+    fn room(&self) -> usize {
+        usize::from(self.area.width).saturating_sub(self.inset * 2 + VALUE_WIDTH)
+    }
+
+    /// The label `row` draws at this width.
+    fn label_of(&self, row: menu::Row) -> &'static str {
+        let room = self.room();
+        if width_of(row.label()) <= room {
+            row.label()
+        } else {
+            row.short()
+        }
+    }
+
     /// The word a value row draws and the cells it takes. A wider value grows
     /// left over the gap after its own label, and takes its short form where
     /// the row has no room for it.
@@ -298,8 +314,8 @@ impl MenuPlan {
         word: &'a str,
         short: Option<&'static str>,
     ) -> (&'a str, Rect) {
-        let room = usize::from(self.area.width).saturating_sub(self.inset * 2 + VALUE_WIDTH);
-        let spare = room.saturating_sub(width_of(row.label()) + MENU_GAP);
+        let room = self.room();
+        let spare = room.saturating_sub(width_of(self.label_of(row)) + MENU_GAP);
         let word = match short {
             Some(short) if width_of(word) > VALUE_WIDTH + spare => short,
             _ => word,
@@ -511,8 +527,8 @@ impl Painter<'_> {
         if carets {
             self.put(area.x + inset - 2, y, CARET, 1, name);
         }
-        let room = usize::from(area.width).saturating_sub(plan.inset * 2 + VALUE_WIDTH);
-        self.put(area.x + inset, y, row.label(), room, name);
+        let room = plan.room();
+        self.put(area.x + inset, y, plan.label_of(row), room, name);
 
         let Some(menu::Value {
             word,

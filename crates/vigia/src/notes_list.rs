@@ -27,10 +27,15 @@ pub enum Line {
     Note(usize),
     /// The setting that draws the notes in the code.
     Shown,
+    /// The setting that sends each note as it is written.
+    AutoSend,
 }
 
 /// Lines before the first note.
 const ACTS: usize = 2;
+
+/// Lines after the last one.
+const SETS: usize = 2;
 
 /// The notes and agents a frame drew, by id and in its order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -80,6 +85,8 @@ pub enum Wish {
     Open(String),
     /// Flip the setting that draws the notes in the code.
     Shown,
+    /// Flip the setting that sends each note as it is written.
+    AutoSend,
     /// The agent changed, so its word is drawn arriving.
     Chose,
     /// Close the list.
@@ -106,6 +113,8 @@ pub struct NotesMenu {
     pub outbox: Outbox,
     /// Whether the diff draws the notes.
     pub shown: bool,
+    /// Whether each note goes as it is written.
+    pub auto_send: bool,
 }
 
 /// What the header's token counts.
@@ -155,7 +164,7 @@ impl Layout {
     /// Lines it takes, blanks between them included.
     #[must_use]
     pub const fn lines(self) -> usize {
-        ACTS + self.shown + 1 + if self.air { 2 } else { 0 }
+        ACTS + self.shown + SETS + if self.air { 2 } else { 0 }
     }
 
     /// The offset the first note is drawn at.
@@ -173,7 +182,8 @@ impl Layout {
             1 => Some(Line::Clear),
             _ if offset < first => None,
             _ if offset < first + self.shown => Some(Line::Note(self.top + offset - first)),
-            _ if offset + 1 == self.lines() => Some(Line::Shown),
+            _ if offset + 2 == self.lines() => Some(Line::Shown),
+            _ if offset + 1 == self.lines() => Some(Line::AutoSend),
             _ => None,
         }
     }
@@ -181,7 +191,7 @@ impl Layout {
 
 /// How many caret stops there are.
 fn stops(outbox: &Outbox) -> usize {
-    ACTS + outbox.entries().len() + 1
+    ACTS + outbox.entries().len() + SETS
 }
 
 /// The line stop `at` is.
@@ -190,7 +200,8 @@ fn line_at(at: usize, notes: usize) -> Line {
         0 => Line::Send,
         1 => Line::Clear,
         _ if at - ACTS < notes => Line::Note(at - ACTS),
-        _ => Line::Shown,
+        _ if at - ACTS == notes => Line::Shown,
+        _ => Line::AutoSend,
     }
 }
 
@@ -359,6 +370,7 @@ impl NotesList {
                 ACTS + entries.iter().position(|it| &it.note.id == id)?
             }
             Line::Shown => ACTS + entries.len(),
+            Line::AutoSend => ACTS + entries.len() + 1,
         })
     }
 
@@ -404,6 +416,7 @@ impl NotesList {
                 None => return Routed::Taken,
             },
             Line::Shown => Wish::Shown,
+            Line::AutoSend => Wish::AutoSend,
         })
     }
 
@@ -484,8 +497,10 @@ impl NotesList {
                 self.clicked = None;
                 Routed::Taken
             }
-            KeyCode::Left | KeyCode::Right if self.line(outbox) == Line::Shown => {
-                Routed::Wish(Wish::Shown)
+            KeyCode::Left | KeyCode::Right
+                if matches!(self.line(outbox), Line::Shown | Line::AutoSend) =>
+            {
+                self.act(outbox)
             }
             KeyCode::Char(' ') | KeyCode::Enter => self.act(outbox),
             KeyCode::Char('s') => self.one(outbox),

@@ -202,6 +202,8 @@ pub struct NoteBox {
     targets: Vec<Recipient>,
     /// The one the note goes to; one past the last is all of them.
     aimed: usize,
+    /// Whether Enter keeps the note to send later.
+    keeps: bool,
 }
 
 /// A session a note can be sent to.
@@ -238,6 +240,8 @@ pub struct Standing<'b> {
     pub cursor: (usize, usize),
     /// Who the note goes to, when there is a choice.
     pub to: Option<String>,
+    /// Whether Enter keeps it.
+    pub keeps: bool,
 }
 
 impl NoteBox {
@@ -258,7 +262,16 @@ impl NoteBox {
             leaving: None,
             targets: Vec::new(),
             aimed: 0,
+            keeps: false,
         }
+    }
+
+    /// The box with whether Enter keeps its note. It holds while the box is open,
+    /// so what its edge says is what Enter does.
+    #[must_use]
+    pub fn keeping(mut self, keeps: bool) -> Self {
+        self.keeps = keeps;
+        self
     }
 
     /// The sessions it can be sent to. The aim stays on the session it was on,
@@ -287,7 +300,7 @@ impl NoteBox {
     /// it goes where it always did.
     #[must_use]
     pub fn aim(&self) -> Option<Aim<'_>> {
-        if self.targets.len() < 2 {
+        if self.keeps || self.targets.len() < 2 {
             return None;
         }
         Some(
@@ -300,7 +313,7 @@ impl NoteBox {
     /// Tab: the next session, then all of them, then the first again. `false`
     /// when there is no choice to make.
     pub fn step_aim(&mut self) -> bool {
-        if self.targets.len() < 2 {
+        if self.keeps || self.targets.len() < 2 {
             return false;
         }
         self.aimed = (self.aimed + 1) % (self.targets.len() + 1);
@@ -423,6 +436,7 @@ impl NoteBox {
             lines: self.editor.lines(),
             cursor: self.cursor(),
             to: self.aim_name(),
+            keeps: self.keeps,
         }
     }
 }
@@ -616,7 +630,11 @@ pub fn commit(store: &Store, open: &NoteBox) -> Result<Committed> {
                 reply: None,
                 written: SystemTime::now(),
             };
-            store.put(&note)?;
+            if open.keeps {
+                store.hold(&note)?;
+            } else {
+                store.put(&note)?;
+            }
             Ok(Committed::Written(note.id))
         }
     }

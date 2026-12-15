@@ -10,7 +10,7 @@ Three independent settings decide how the pane is **drawn**, and most confusion 
 | 🔦 **Depth** | `VIGIA_COLOR` → `NO_COLOR` → `TERM=dumb` → `COLORTERM` → `TERM_PROGRAM` → `TERM` → 16 |
 | ✏️ **Glyphs** | `VIGIA_GLYPHS` → `glyphs` in `~/.config/vigia/config` → `TERM=dumb`/`linux` → **an engine that draws octants and names its version** → `TERM_PROGRAM` → `WT_SESSION` → `TERM` → braille, or blocks on a bare Windows console |
 | 🖼️ **Pictures** | `VIGIA_PICTURES` → `pictures` in `~/.config/vigia/config` → **your terminal's answer** (Kitty graphics, then Sixel) → `TERM_PROGRAM`/`TERM`/`WT_SESSION`, when the cell size is known → half-blocks, at 24-bit colour only |
-| 🪟 **View** | `~/.config/vigia/config` → everything off, except `follow`, `links` and `notes`, and nothing hidden |
+| 🪟 **View** | `~/.config/vigia/config` → everything off, except `follow`, `links`, `notes` and `auto-send`, and nothing hidden |
 | 🔔 **Updates** | one look at crates.io when the pane opens, and a footer line only if there is a newer release. `VIGIA_UPDATE=off` or `update = off` declines it |
 
 ```sh
@@ -168,6 +168,7 @@ overview = on     # the file list alone, with no diff under it
 staged   = on     # what is staged, beside what is not
 wrap     = on     # a long line continues on the row below
 notes    = off    # the note rows under their lines; this is the off switch
+auto-send = off   # keep each note until you press S; this is the off switch
 icons    = on     # a file-type glyph before every listed path (needs a Nerd Font)
 links    = off    # paths are clickable file:// links; this is the off switch
 pictures = auto   # how pictures are drawn: auto, kitty, sixel, iterm2 or halfblocks
@@ -180,7 +181,7 @@ Same shape as the theme file: one key per line and `#` for a comment. A key this
 
 **`hide` takes a regular expression rather than `on` or `off`.** The pattern is *searched* rather than anchored, so `^target/|\.lock$` reads the way it looks and a bare `target` hides every path with that word anywhere in it. A matching file is gone from the list, the diff and the counts. The header says `12 hidden` beside the changed count, so you always know something is being kept from you. If your pattern covers everything that changed, the empty pane says `12 hidden` and does not pretend the tree is clean. The notes server does not take the pattern: it is about what the pane draws, and your agent has no pane. A pattern that does not compile is an error with its line on it, before the screen is taken, or in the footer if you saved it while the pane is open. `#` still opens a comment, so a pattern that needs a literal one writes `[#]`. There is no key for it, deliberately: a gesture is for what changes while you are watching, and a file is for what holds about the repository whenever you watch it.
 
-**`links` and `notes` are the two keys that start on**, so both are written above as the off switches they are. Every listed path is an OSC 8 hyperlink to its file, so a Ctrl+click (or however your terminal opens links) lands in your editor. A terminal that does not speak OSC 8 shows the same text and swallows the link, which is why nothing has to be detected. And a note you left for the agent draws its own rows under the line it is on, which `notes = off` turns down to the mark alone, the way `c` does for a session.
+**`links`, `notes` and `auto-send` start on**, so all three are written above as the off switches they are. Every listed path is an OSC 8 hyperlink to its file, so a Ctrl+click (or however your terminal opens links) lands in your editor. A terminal that does not speak OSC 8 shows the same text and swallows the link, which is why nothing has to be detected. And a note you left for the agent draws its own rows under the line it is on, which `notes = off` turns down to the mark alone, the way `c` does for a session. `auto-send = off` keeps each note you write until you press `S`.
 
 **`follow = off` starts the pane without following.** Following the newest change is what makes the pane correct without being touched, so it is on unless the file says otherwise, and `f` turns it on or off for a session.
 
