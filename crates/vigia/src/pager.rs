@@ -1,9 +1,10 @@
-//! The history list's reads, taken off the loop thread.
+//! The history list's reads and `b`'s branch point, taken off the loop thread.
 //!
 //! Pages come from one thread and the branch point and the named rows' facts
 //! from another, so a branch point that takes a second holds no commit back.
 //! Neither thread is ever joined, so quitting waits for neither.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -72,6 +73,8 @@ enum RunAsk {
         current: bool,
         under: Under,
     },
+    /// The branch point alone, for `b`.
+    Point,
     /// Close the repository, and the frame kept on it.
     Drop,
 }
@@ -80,10 +83,10 @@ enum RunAsk {
 enum Read {
     Head(Result<HeadPage, String>),
     More(Result<Page, String>),
-    /// The branch point this ask resolved, or none.
-    Point(Option<Standing>),
+    /// The branch point this ask resolved, or why there is none.
+    Point(Result<Standing, String>),
     Facts(Standing, Option<Facts>),
-    /// The last answer to a [`RunAsk::Count`].
+    /// The last answer to a [`RunAsk`].
     Done,
 }
 
@@ -93,6 +96,15 @@ struct Hold {
     until: Instant,
     paged: bool,
     pointed: bool,
+}
+
+/// Where `b`'s wait for the branch point is.
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Wait {
+    #[default]
+    Idle,
+    Asked,
+    Refused(String),
 }
 
 /// The reads the open history list has asked for, and what came back.
@@ -106,6 +118,11 @@ pub struct Pager {
     /// One ask of each kind is out at a time, so rows and walk cannot cross.
     page_out: bool,
     run_out: bool,
+    /// Whether the run ask that is out answers with the branch point.
+    point_out: bool,
+    wait: Wait,
+    /// Answers taken off the channel ahead of the list's next sync.
+    arrived: VecDeque<(Stamp, Read)>,
     head_owed: bool,
     more_owed: bool,
     run_owed: bool,
@@ -163,6 +180,9 @@ impl Pager {
             open: false,
             page_out: false,
             run_out: false,
+            point_out: false,
+            wait: Wait::Idle,
+            arrived: VecDeque::new(),
             head_owed: false,
             more_owed: false,
             run_owed: false,
@@ -204,6 +224,70 @@ impl Pager {
         self.hold.is_some()
     }
 
+    /// Hold the next draw for the branch point, for a pane that returns to it.
+    pub fn hold_point(&mut self, now: Instant) {
+        self.hold = Some(Hold {
+            until: now + HOLD,
+            paged: true,
+            pointed: false,
+        });
+    }
+
+    /// The branch point for `b`: `held`, or `None` while it is being found, asking
+    /// for it once however often this is called.
+    ///
+    /// # Errors
+    ///
+    /// Why there is none, once for each time it was asked for.
+    pub fn point(&mut self, held: &mut Option<Standing>) -> Result<Option<Standing>, String> {
+        self.arrive(held);
+        let was = std::mem::take(&mut self.wait);
+        if held.is_some() {
+            return Ok(held.clone());
+        }
+        if let Wait::Refused(e) = was {
+            return Err(e);
+        }
+        self.wait = Wait::Asked;
+        if !self.run_out {
+            self.run_out = self.runs.send((self.now, RunAsk::Point)).is_ok();
+            self.point_out = self.run_out;
+            if !self.open {
+                let _ = self.runs.send((self.now, RunAsk::Drop));
+            }
+        }
+        Ok(None)
+    }
+
+    /// `b` no longer waits, so a refusal still on its way says nothing.
+    pub fn forget_point(&mut self) {
+        self.wait = Wait::Idle;
+    }
+
+    /// Take what came back off the channel, and the branch point out of it.
+    fn arrive(&mut self, point: &mut Option<Standing>) {
+        while let Ok((stamp, read)) = self.answers.try_recv() {
+            let Read::Point(found) = read else {
+                self.arrived.push_back((stamp, read));
+                continue;
+            };
+            self.point_out = false;
+            if let Some(hold) = self.hold.as_mut() {
+                hold.pointed = true;
+            }
+            match found {
+                Ok(found) => {
+                    point.get_or_insert(found);
+                }
+                Err(e) if self.wait == Wait::Asked => self.wait = Wait::Refused(e),
+                Err(_) => {}
+            }
+            // An earlier opening's counts too: the next ask carries the point, so
+            // nothing answers with it again.
+            self.fill_owed = true;
+        }
+    }
+
     /// Whether a closed list is owed nothing, so a frame can skip it.
     #[must_use]
     pub const fn rests(&self) -> bool {
@@ -236,8 +320,13 @@ impl Pager {
             let _ = self.runs.send((self.now, RunAsk::Drop));
         }
         self.open = open;
-        while let Ok((stamp, read)) = self.answers.try_recv() {
-            self.take(stamp, read, app, here, point);
+        self.arrive(point);
+        // Before the answers, or facts land on a row that is not there yet.
+        if open && std::mem::take(&mut self.fill_owed) {
+            fill(app, here, point.as_ref());
+        }
+        while let Some((stamp, read)) = self.arrived.pop_front() {
+            self.take(stamp, read, app, here);
         }
         if !open {
             if app.places().frees(&here.standing) {
@@ -246,9 +335,6 @@ impl Pager {
                 app.edit_places(|places| places.restart(Page::default()));
             }
             return;
-        }
-        if std::mem::take(&mut self.fill_owed) {
-            fill(app, here, point.as_ref());
         }
         self.run_owed |= self.under.as_ref() != Some(&here.under);
         self.ask(app, here, point.as_ref());
@@ -278,17 +364,11 @@ impl Pager {
                 under: here.under.clone(),
             };
             self.run_out = self.runs.send((self.now, ask)).is_ok();
+            self.point_out = self.run_out && point.is_none();
         }
     }
 
-    fn take(
-        &mut self,
-        stamp: Stamp,
-        read: Read,
-        app: &mut App,
-        here: &Here,
-        point: &mut Option<Standing>,
-    ) {
+    fn take(&mut self, stamp: Stamp, read: Read, app: &mut App, here: &Here) {
         let this_opening = self.open && stamp.opening == self.now.opening;
         match read {
             Read::Head(head) => {
@@ -317,23 +397,6 @@ impl Pager {
                     Err(e) => self.say(e, app),
                 }
             }
-            Read::Point(found) => {
-                if point.is_none() {
-                    *point = found;
-                }
-                // An earlier opening's counts too: the next ask carries the point,
-                // so nothing answers with it again.
-                if !self.open {
-                    return;
-                }
-                if let Some(hold) = self.hold.as_mut() {
-                    hold.pointed = true;
-                }
-                if point.is_none() {
-                    app.edit_places(|places| places.point = None);
-                }
-                fill(app, here, point.as_ref());
-            }
             Read::Facts(of, facts) => {
                 if !this_opening || self.under.as_ref() != Some(&here.under) {
                     return;
@@ -351,6 +414,8 @@ impl Pager {
                     }
                 });
             }
+            // Taken by `arrive`, which is the only way in here.
+            Read::Point(_) => {}
             Read::Done => self.run_out = false,
         }
     }
@@ -394,10 +459,8 @@ struct Ends {
 /// Name the branch point, and give the row the pane stands on the header's facts.
 fn fill(app: &mut App, here: &Here, point: Option<&Standing>) {
     app.edit_places(|places| {
-        if let Some(point) = point
-            && places.point.as_ref().is_none_or(|(held, _)| held != point)
-        {
-            places.point = Some((point.clone(), None));
+        if places.point.as_ref().map(|(held, _)| held) != point {
+            places.point = point.map(|point| (point.clone(), None));
         }
         if here.is_current() {
             places.current = Some(here.drawn);
@@ -447,8 +510,7 @@ fn read_pages(
     }
 }
 
-/// Answer every run ask, on one open of `workdir` for each opening of the list.
-/// A failed open answers with no branch point: the page thread says why.
+/// Answer every run ask, on one open of `workdir` kept until it is dropped.
 fn read_runs(
     workdir: &Path,
     asks: &Receiver<(Stamp, RunAsk)>,
@@ -458,31 +520,43 @@ fn read_runs(
         if matches!(first.1, RunAsk::Drop) {
             continue;
         }
-        let Ok(worktree) = Worktree::discover(workdir) else {
-            if !answer((first.0, Read::Point(None))) || !answer((first.0, Read::Done)) {
-                return;
+        let worktree = match Worktree::discover(workdir) {
+            Ok(worktree) => worktree,
+            Err(e) => {
+                if !answer((first.0, Read::Point(Err(e.to_string()))))
+                    || !answer((first.0, Read::Done))
+                {
+                    return;
+                }
+                continue;
             }
-            continue;
+        };
+        let resolve = || {
+            let found = worktree.branch_point().map_err(|e| e.to_string());
+            found.map(|(at, named)| Standing::Since { at, named })
         };
         let mut aside: Option<(Standing, Frame<'_>)> = None;
         let mut next = Some(first);
         while let Some((stamp, ask)) = next.take().or_else(|| asks.recv().ok()) {
-            let RunAsk::Count {
-                point,
-                current,
-                under,
-            } = ask
-            else {
-                break;
+            let (point, current, under) = match ask {
+                RunAsk::Count {
+                    point,
+                    current,
+                    under,
+                } => (point, current, under),
+                RunAsk::Point => {
+                    if !answer((stamp, Read::Point(resolve()))) || !answer((stamp, Read::Done)) {
+                        return;
+                    }
+                    continue;
+                }
+                RunAsk::Drop => break,
             };
             // First, because the list's first draw waits for it.
             let point = point.or_else(|| {
-                let found = worktree
-                    .branch_point()
-                    .ok()
-                    .map(|(at, named)| Standing::Since { at, named });
+                let found = resolve();
                 answer((stamp, Read::Point(found.clone())));
-                found
+                found.ok()
             });
             // Only one frame is kept, so the run the pane is not drawing: the
             // branch point's, or at a commit the current state's.
@@ -656,7 +730,7 @@ mod tests {
             let (stamp, ask) = self.ends.runs.try_recv().expect("no point was asked for");
             assert!(matches!(ask, RunAsk::Count { .. }), "{ask:?}");
             let (at, named) = self.tree.branch_point().expect("a branch point");
-            self.land((stamp, Read::Point(Some(Standing::Since { at, named }))));
+            self.land((stamp, Read::Point(Ok(Standing::Since { at, named }))));
             self.land((stamp, Read::Done));
         }
 
@@ -1144,6 +1218,124 @@ mod tests {
     }
 
     #[test]
+    fn point_asked_once() {
+        let scratch = branched("pager-b");
+        let tree = scratch.worktree();
+        let mut pane = Pane::new(&tree);
+        for _ in 0..3 {
+            assert_eq!(pane.pager.point(&mut pane.point), Ok(None));
+        }
+        let asks: Vec<_> = pane.ends.runs.try_iter().map(|(_, ask)| ask).collect();
+        assert!(
+            matches!(asks[..], [RunAsk::Point, RunAsk::Drop]),
+            "each key asks again, or the repository stays open: {asks:?}"
+        );
+        assert!(!pane.pager.rests(), "the answer would never be taken in");
+
+        let (at, named) = tree.branch_point().expect("a branch point");
+        let found = Standing::Since { at, named };
+        pane.land((pane.pager.now, Read::Point(Ok(found.clone()))));
+        pane.land((pane.pager.now, Read::Done));
+        assert_eq!(pane.pager.point(&mut pane.point), Ok(Some(found)));
+        assert!(
+            pane.ends.runs.try_recv().is_err(),
+            "a branch point already found was asked for again"
+        );
+        assert!(pane.pager.rests(), "a closed list is left waiting");
+    }
+
+    #[test]
+    fn refusal_said_once() {
+        let scratch = Scratch::new("pager-refused");
+        commit(&scratch, "only");
+        let tree = scratch.worktree();
+        let mut pane = Pane::new(&tree);
+        let refuse = |pane: &mut Pane<'_>| {
+            pane.land((pane.pager.now, Read::Point(Err("none".to_owned()))));
+            pane.land((pane.pager.now, Read::Done));
+        };
+        assert_eq!(pane.pager.point(&mut pane.point), Ok(None));
+        refuse(&mut pane);
+        assert_eq!(
+            pane.pager.point(&mut pane.point),
+            Err("none".to_owned()),
+            "the key was refused and nothing says why"
+        );
+        assert_eq!(
+            pane.pager.point(&mut pane.point),
+            Ok(None),
+            "the next press repeats an old refusal in place of looking again"
+        );
+        pane.pager.forget_point();
+        refuse(&mut pane);
+        assert_eq!(
+            pane.pager.point(&mut pane.point),
+            Ok(None),
+            "a press taken back is refused later"
+        );
+    }
+
+    #[test]
+    fn list_count_answers_b() {
+        let scratch = branched("pager-shared");
+        let tree = scratch.worktree();
+        let mut pane = Pane::new(&tree);
+        pane.toggle();
+        assert_eq!(pane.pager.point(&mut pane.point), Ok(None));
+        pane.find_point();
+        assert!(matches!(
+            pane.pager.point(&mut pane.point),
+            Ok(Some(Standing::Since { .. }))
+        ));
+        assert!(
+            !pane
+                .ends
+                .runs
+                .try_iter()
+                .any(|(_, ask)| matches!(ask, RunAsk::Point)),
+            "the branch point was looked for twice"
+        );
+    }
+
+    #[test]
+    fn return_held_for_point() {
+        let scratch = branched("pager-return");
+        let tree = scratch.worktree();
+        let mut pane = Pane::new(&tree);
+        assert_eq!(pane.pager.point(&mut pane.point), Ok(None));
+        pane.pager.hold_point(pane.now);
+        assert!(pane.pager.holds(pane.now), "the current diff flashes first");
+        assert!(
+            !pane.pager.holds(pane.now + HOLD),
+            "a slow branch point keeps the pane blank"
+        );
+        pane.pager.hold_point(pane.now);
+        let (at, named) = tree.branch_point().expect("a branch point");
+        pane.land((
+            pane.pager.now,
+            Read::Point(Ok(Standing::Since { at, named })),
+        ));
+        assert!(!pane.pager.holds(pane.now), "a known place is still held");
+    }
+
+    #[test]
+    fn threads_find_point() {
+        let scratch = branched("pager-live");
+        let tree = scratch.worktree();
+        let (tell, told) = mpsc::channel();
+        let mut pager = Pager::start(scratch.0.clone(), move || {
+            let _ = tell.send(());
+        });
+        let mut held = None;
+        while pager.point(&mut held) == Ok(None) {
+            told.recv_timeout(Duration::from_secs(10))
+                .expect("no answer woke the pane");
+        }
+        let (at, named) = tree.branch_point().expect("a branch point");
+        assert_eq!(held, Some(Standing::Since { at, named }));
+    }
+
+    #[test]
     fn reopened_point_lands() {
         let scratch = branched("pager-reopen");
         let tree = scratch.worktree();
@@ -1154,7 +1346,7 @@ mod tests {
         pane.toggle();
         pane.toggle();
         let (at, named) = tree.branch_point().expect("a branch point");
-        pane.land((stamp, Read::Point(Some(Standing::Since { at, named }))));
+        pane.land((stamp, Read::Point(Ok(Standing::Since { at, named }))));
         pane.page(8);
         assert_eq!(
             pane.app.places().point_name(),
@@ -1236,7 +1428,7 @@ mod tests {
                 [
                     Read::Facts(Standing::Current, Some(_)),
                     Read::Done,
-                    Read::Point(None),
+                    Read::Point(Err(_)),
                     Read::Done,
                 ]
             ),

@@ -83,6 +83,15 @@ impl Kept {
         }
         self
     }
+
+    /// This, read from the top.
+    #[must_use]
+    pub fn at_top(&self) -> Self {
+        Self {
+            position: Position::default(),
+            ..self.clone()
+        }
+    }
 }
 
 /// A track fraction resolved against a count, saturating at the last index.

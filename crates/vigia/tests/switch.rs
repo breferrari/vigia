@@ -1459,3 +1459,67 @@ fn own_marks_match_header() {
     off_screen(&seen, "side ⇡");
     quit(&mut child, &mut keys);
 }
+
+#[test]
+fn b_stands_at_branch_point() {
+    let scratch = branched("point-found", 3);
+    let home = TempDir::new("point-found-home");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    shown_after(&seen, 0, "edited_line");
+    let from = written(&seen);
+    keys.write_all(b"b").expect("stand at the branch point");
+    shown_after(&seen, from, " main ▾");
+    let from = written(&seen);
+    keys.write_all(b"b").expect("come back");
+    shown_after(&seen, from, "nt ▾");
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn b_refused_says_why() {
+    let scratch = Scratch::new("point-refused");
+    scratch.write("a.txt", "first\n");
+    scratch.commit_all("first");
+    scratch.write("a.txt", "edited_line\n");
+    let scratch = scratch.settled();
+    let home = TempDir::new("point-refused-home");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    shown_after(&seen, 0, "edited_line");
+    let from = written(&seen);
+    keys.write_all(b"b").expect("stand at the branch point");
+    shown_after(&seen, from, "no other branch to measure from");
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn return_keeps_place() {
+    let scratch = Scratch::new("point-return");
+    scratch.write(".gitignore", "b/\n");
+    scratch.write("a.txt", "first\n");
+    scratch.commit_all("first");
+    scratch.git(&["branch", "-M", "main"]);
+    scratch.git(&["checkout", "-q", "-b", "work"]);
+    scratch.git(&["worktree", "add", "-q", "-b", "b", "b"]);
+    let long: String = (0..200).map(|nth| format!("row_{nth:03}\n")).collect();
+    scratch.write("long.txt", long);
+    scratch.commit_all("long");
+    scratch.write("a.txt", "alpha_edit\n");
+    scratch.write("b/a.txt", "beta_edit\n");
+    let scratch = scratch.settled();
+    let home = TempDir::new("point-return-home");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    shown_after(&seen, 0, "alpha_edit");
+    let from = written(&seen);
+    keys.write_all(b"b").expect("stand at the branch point");
+    shown_after(&seen, from, " main ▾");
+    // Past the rows the top of the diff can show.
+    keys.write_all(&b"\x1b[6~".repeat(6)).expect("page down");
+
+    let from = written(&seen);
+    open_other(&mut keys, &seen);
+    shown_after(&seen, from, "beta_edit");
+    let from = written(&seen);
+    open_other(&mut keys, &seen);
+    shown_after(&seen, from, "row_1");
+    quit(&mut child, &mut keys);
+}
