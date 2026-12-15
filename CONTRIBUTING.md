@@ -68,7 +68,7 @@ Two kinds of document live here, and they are written differently.
 - **Public files** are `README.md`, `CHANGELOG.md`, this file, the issue template and the pull request template. Release notes are copied from `CHANGELOG.md`. Write them in ordinary English: the fact first, short sentences, common words. Name what a user sees change, not the rule behind it.
 - **Contract files** are `SPEC.md`, `RULINGS.md`, `REVOCATIONS.md`, `ROADMAP.md` and `CLAUDE.md`. They keep their own style: present tense, and each ruling names who made it and when.
 
-Phrases from the contract style are not allowed in public files. `.github/public-dialect.txt` lists them, and a test checks it. CI also checks your PR title and commit subjects against that list, and fails unless a commit body carries a `Release-note:` line. CI does not rerun when you only edit the PR title, so push a commit after renaming.
+Phrases from the contract style are not allowed in public files. `.github/public-dialect.txt` lists them, and a test checks it. CI also checks your PR title and commit subjects against that list, and fails unless a commit body carries a `Release-note:` line. It also fails when a `Release-note:` line starts with `-`, `*` or `+` and a space, because the changelog would draw it as an empty list. CI does not rerun when you only edit the PR title, so push a commit after renaming.
 
 ## Running things
 

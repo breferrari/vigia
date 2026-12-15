@@ -1,14 +1,16 @@
 #!/bin/sh
-# Keeps contract phrasing out of release notes.
+# Keeps contract phrasing and stray list markers out of release notes.
 #
 # Usage: title-check.sh <base>   fails when $TITLE or a commit subject in
 #                                <base>..HEAD uses a phrase from
 #                                .github/public-dialect.txt without a
-#                                `Release-note:` line (see below)
+#                                `Release-note:` line (see below), or when a
+#                                `Release-note:` in a commit body or in $BODY,
+#                                the pull request's, starts with a list marker
 #        title-check.sh --match  prints each stdin line that uses a phrase
 #
-# Only commit bodies count. Pull requests are squash-merged with their commit
-# messages, so a `Release-note:` line in the PR body never reaches the release.
+# The release takes its note from the commit message, and from the PR body only
+# when the message has none. Only a commit's note excuses its phrasing here.
 set -eu
 
 list="${DIALECT_LIST:-$(dirname "$0")/../public-dialect.txt}"
@@ -41,12 +43,28 @@ fi
 [ "$#" -eq 1 ] || { echo "::error::usage: title-check.sh <base> | --match"; exit 1; }
 base="$1"
 
+# Prints each stdin line whose note starts with a list marker. The changelog
+# puts `- ` before a note, so a marker there draws an empty nested list.
+marked() {
+    tr -d '\r' | grep -E '^Release-note:[[:space:]]*[-*+]([[:space:]]|$)'
+}
+
+marker=0
+refuse_marked() {
+    [ -n "$2" ] || return 0
+    # Not echo: dash expands a `\n` in the note into a line of its own.
+    printf '::error::%s starts a release note with a list marker. Write it as a sentence, such as "The `-` key opens the last worktree": %s\n' "$1" "$2"
+    marker=1
+}
+
 # Each commit stands alone: a trailer on one commit never excuses another's
 # subject. The PR title is the note only when no commit carries a trailer.
 failed=0
 noted=0
 for sha in $(git log --no-merges --format=%H "${base}..HEAD"); do
-    if git log -1 --format=%b "$sha" | grep -q '^Release-note:'; then
+    body=$(git log -1 --format=%b "$sha")
+    refuse_marked "commit ${sha}" "$(printf '%s\n' "$body" | marked)"
+    if printf '%s\n' "$body" | grep -q '^Release-note:'; then
         noted=1
         continue
     fi
@@ -57,6 +75,8 @@ for sha in $(git log --no-merges --format=%H "${base}..HEAD"); do
     fi
 done
 
+refuse_marked "the PR body" "$(printf '%s\n' "${BODY:-}" | marked)"
+
 if [ "$noted" -eq 0 ]; then
     hit=$(printf '%s\n' "${TITLE:-}" | matches)
     if [ -n "$hit" ]; then
@@ -66,6 +86,7 @@ if [ "$noted" -eq 0 ]; then
 fi
 
 if [ "$failed" -ne 0 ]; then
-    echo "::error::Reword it, or add 'Release-note: <one plain sentence>' to that commit's message body and push. The PR body does not count: it is lost on squash."
+    echo "::error::Reword it, or add 'Release-note: <one plain sentence>' to that commit's message body and push. A note in the PR body does not excuse the phrasing."
     exit 1
 fi
+exit "$marker"

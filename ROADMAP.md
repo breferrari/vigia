@@ -460,6 +460,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ⬜ | Fall back from the file-list symbol in terminals whose fonts lack it | [#772](https://github.com/breferrari/vigia/issues/772) |
 | ⬜ | Set the picture protocol and the update check in the config file, and regroup the config menu **Moved out of 1.2.1 by the reader, 2026-10-21; draft #773 parked** | [#768](https://github.com/breferrari/vigia/issues/768) |
 | ⬜ | Pair moved files by git's rule wherever gix would have guessed | [#750](https://github.com/breferrari/vigia/pull/750) |
+| ⬜ | Move SVG drawing to resvg 0.51. **Waits for the reader to see the drawing changes** | [#977](https://github.com/breferrari/vigia/issues/977) |
 
 ## Phase 13 — testable by construction
 
@@ -496,6 +497,7 @@ Milestone: [Phase 14](https://github.com/breferrari/vigia/milestone/15). Interna
 | ⬜ | Bring the Windows test job's time near the other platforms | [#769](https://github.com/breferrari/vigia/issues/769) |
 | ⬜ | Return to the upstream crates when they release the forks' patches | [#758](https://github.com/breferrari/vigia/issues/758) |
 | ✅ | Require the latest stable Rust, 1.100 | [#789](https://github.com/breferrari/vigia/issues/789) |
+| ✅ | Refuse a release note that starts with a list marker. **Found in the 1.4.0 notes** | [#975](https://github.com/breferrari/vigia/issues/975) |
 
 ## Shelf (retired 2026-10-19)
 

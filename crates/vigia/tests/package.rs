@@ -2086,7 +2086,7 @@ fn run_in_scratch(
     files: &[(&str, &str)],
     commits: &[(&str, &str)],
     script: &str,
-    env: (&str, &str),
+    env: &[(&str, &str)],
 ) -> (bool, String) {
     let dir = std::env::temp_dir().join(format!("vigia-{script}-{}-{case}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -2130,7 +2130,7 @@ fn run_in_scratch(
     let out = Command::new("sh")
         .arg(repo_root().join(".github/scripts").join(script))
         .arg("base")
-        .env(env.0, env.1)
+        .envs(env.iter().copied())
         .current_dir(&dir)
         .output()
         .unwrap_or_else(|e| panic!("{script} runs: {e}"));
@@ -2145,7 +2145,7 @@ fn run_in_scratch(
 /// `commits` as `(subject, body)`. Returns whether it passed and what it said.
 #[cfg(unix)]
 fn title_check(case: &str, title: &str, commits: &[(&str, &str)]) -> (bool, String) {
-    run_in_scratch(case, &[], commits, "title-check.sh", ("TITLE", title))
+    run_in_scratch(case, &[], commits, "title-check.sh", &[("TITLE", title)])
 }
 
 /// CI rejects contract phrasing in a title or subject unless a commit body
@@ -2196,6 +2196,72 @@ fn title_check_rejects() {
 
     let (passed, said) = title_check("code", "Rename `is what does` helper", &[("Rename it", "")]);
     assert!(passed, "a phrase inside backticks failed:\n{said}");
+}
+
+/// A `Release-note:` that starts with a list marker is refused, in a commit or
+/// in the pull request body: the changelog would draw it as an empty nested
+/// list and lose the marker.
+#[cfg(unix)]
+#[test]
+fn note_marker_rejected() {
+    assert!(
+        repo_file(".github/workflows/ci.yml")
+            .contains("BODY: ${{ github.event.pull_request.body }}"),
+        "ci.yml no longer hands the title check the pull request's body"
+    );
+    const PLAIN: &str = "Release-note: The `-` key opens the last worktree";
+    let check = |case: &str, commit: &str, body: &str| {
+        run_in_scratch(
+            case,
+            &[],
+            &[("Open the last worktree", commit)],
+            "title-check.sh",
+            &[("TITLE", "Open the last worktree"), ("BODY", body)],
+        )
+    };
+
+    for (case, note) in [
+        ("dash", "Release-note: - opens the last worktree"),
+        ("star", "Release-note: * opens the last worktree"),
+        ("plus", "Release-note:\t+ opens the last worktree"),
+        ("bare", "Release-note: -"),
+    ] {
+        for (place, commit, body) in [("commit", note, ""), ("body", "", note)] {
+            let (passed, said) = check(&format!("{case}-{place}"), commit, body);
+            assert!(
+                !passed && said.contains("list marker"),
+                "{note:?} in the {place} passed:\n{said}"
+            );
+        }
+    }
+
+    let second = format!("{PLAIN}\nRelease-note: - opens it again");
+    let (passed, said) = check("second", &second, "");
+    assert!(!passed, "a marker on the second note passed:\n{said}");
+
+    let crlf = "What changed.\r\n\r\nRelease-note: -\r\n";
+    let (passed, said) = check("crlf", "", crlf);
+    assert!(
+        !passed && !said.contains('\r'),
+        "a marker in a CRLF body passed, or its carriage return was printed:\n{said:?}"
+    );
+
+    let (passed, said) = check("both", PLAIN, "Release-note: - opens it");
+    assert!(
+        !passed,
+        "a commit's plain note excused the body's marker:\n{said}"
+    );
+
+    for (case, note) in [
+        ("code", PLAIN),
+        ("negative", "Release-note: -1 no longer shows as a count"),
+        ("flag", "Release-note: --version prints the commit"),
+        ("bold", "Release-note: **Worktrees** open from the menu"),
+        ("none", "Release-note: none"),
+    ] {
+        let (passed, said) = check(case, note, &format!("- a list\r\n\r\n{note}\r\n"));
+        assert!(passed, "{note:?} was refused:\n{said}");
+    }
 }
 
 /// The two documents every session reads first, and the most each may weigh

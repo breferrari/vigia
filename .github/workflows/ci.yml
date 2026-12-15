@@ -188,12 +188,14 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       # A title becomes a release note unless a commit body carries
-      # `Release-note:`. The title arrives through env, never into the script.
+      # `Release-note:`. The title and the body arrive through env, never into
+      # the script.
       - name: title
         if: github.event_name == 'pull_request'
         run: sh .github/scripts/title-check.sh "origin/${BASE}"
         env:
           TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
           BASE: ${{ github.base_ref }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
