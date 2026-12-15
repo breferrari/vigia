@@ -70,6 +70,18 @@ pub struct Kept {
     seen: Option<vigia_core::Landmark>,
 }
 
+impl Kept {
+    /// This, keeping `old`'s last-held commit where this has none: a switch
+    /// that failed leaves the list empty, which is not the reader's.
+    #[must_use]
+    pub fn over(mut self, old: Option<&Self>) -> Self {
+        if self.seen.is_none() {
+            self.seen = old.and_then(|old| old.seen.clone());
+        }
+        self
+    }
+}
+
 /// A track fraction resolved against a count, saturating at the last index.
 fn scaled(at: u32, count: usize) -> usize {
     if count == 0 {
@@ -1080,10 +1092,18 @@ impl App {
         self.places.seen.clone_from(&kept.seen);
     }
 
-    /// Hold the newest commit the open list has, once it has one.
+    /// Hold the newest commit the open list has, once it has one. A last-held
+    /// commit not on that page marks nothing for this open, rather than
+    /// marking rows as later pages bring it in.
     pub fn hold_newest(&mut self) {
-        if self.places.newest.is_none() {
+        if self.places.newest.is_none() && !self.places.commits.is_empty() {
             self.places.newest = self.places.commits.first().cloned();
+            let places = &self.places;
+            if let Some(seen) = &places.seen
+                && !places.commits.iter().any(|commit| commit.id == seen.id)
+            {
+                self.places.seen = None;
+            }
         }
     }
 

@@ -1869,9 +1869,14 @@ impl Shell {
         if counter.counts() != *seen {
             let (counted, counts) = counter.counted();
             *seen = counts;
-            self.app.set_ahead(counter.ahead());
             self.app.set_counted(counted);
         }
+        // Asked again when the point moves, so a count is never drawn beside
+        // another ref's name.
+        if let Some((point, _)) = self.app.places().point.as_ref() {
+            counter.ask_ahead(point);
+        }
+        self.app.set_ahead(counter.ahead());
         counter.ask(&self.app.uncounted());
     }
 
@@ -3068,7 +3073,8 @@ impl Shell {
         if std::mem::take(&mut self.positions_shown) {
             self.app.mark_seen();
         }
-        self.kept.insert(here.to_path_buf(), self.app.kept());
+        let kept = self.app.kept().over(self.kept.get(here));
+        self.kept.insert(here.to_path_buf(), kept);
         self.visit += 1;
         if let Some(stop) = self.watch_stop.take() {
             stop.stop();

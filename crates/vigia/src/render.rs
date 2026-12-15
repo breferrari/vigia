@@ -3913,7 +3913,7 @@ fn history_wanted(list: &Positions, shown: std::ops::Range<usize>) -> usize {
     let [_, _, first] = HISTORY_INSETS[0];
     let gap = HISTORY_GAP[0];
     let longest = longest_subject(list).min(HISTORY_SUBJECT[0]);
-    usize::from(first)
+    let rows = usize::from(first)
         + HISTORY_WHEN
         + gap
         + POSITIONS_ID
@@ -3923,7 +3923,21 @@ fn history_wanted(list: &Positions, shown: std::ops::Range<usize>) -> usize {
         + HISTORY_FILES
         + gap
         + changes_width(list, shown)
-        + 2
+        + 2;
+    // The branch point row, its ahead clause whole.
+    let point = list.places.point_name().map_or(0, |named| {
+        let clause = list
+            .places
+            .ahead
+            .and_then(|ahead| ahead_clause(named, ahead))
+            .map_or(0, |clause| width_of(&clause));
+        usize::from(first)
+            + (HISTORY_WHEN + gap).max(width_of(named) + gap)
+            + width_of(HISTORY_POINT)
+            + clause
+            + 2
+    });
+    rows.max(point)
 }
 
 /// The plan, or `None` on a pane that cannot hold the menu. Takes the pane and

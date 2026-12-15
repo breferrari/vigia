@@ -3427,41 +3427,131 @@ fn point_ahead() {
     );
 }
 
-#[test]
-fn ahead_per_open() {
-    // The worker counts how far main moved on each open, after a reset.
-    let scratch = deep("standing-ahead-open", 2);
-    scratch.git(&["checkout", "-q", "main"]);
-    scratch.git(&["commit", "--allow-empty", "-m", "on main"]);
-    scratch.git(&["checkout", "-q", "work"]);
-    let worktree = scratch.worktree();
-    let walk = worktree.commits_from(None, 20).expect("a page");
-    let mut counter = vigia::commits::Counter::start(
+/// Wait for `counter`'s ahead count to read `want`.
+fn ahead_reaches(counter: &vigia::commits::Counter, want: u32) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while counter.ahead() != Some(want) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "ahead read {:?}, not {want}",
+            counter.ahead()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// A counter over `worktree` with nothing hidden.
+fn counter_of(worktree: &Worktree) -> vigia::commits::Counter {
+    vigia::commits::Counter::start(
         worktree.workdir().to_path_buf(),
         vigia::commits::Under {
             hide: None,
             svg: false,
         },
         || {},
-    );
-    let ahead_reaches = |counter: &vigia::commits::Counter, want: u32| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while counter.ahead() != Some(want) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "ahead read {:?}, not {want}",
-                counter.ahead()
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-    };
-    counter.ask(&walk.commits);
+    )
+}
+
+/// Commit `count` times on main, then come back to `work`.
+fn main_moves(scratch: &Scratch, count: usize) {
+    scratch.git(&["checkout", "-q", "main"]);
+    for nth in 0..count {
+        scratch.git(&["commit", "--allow-empty", "-m", &format!("on main {nth}")]);
+    }
+    scratch.git(&["checkout", "-q", "work"]);
+}
+
+#[test]
+fn ahead_per_open() {
+    // How far main moved is counted on each open, after a reset.
+    let scratch = deep("standing-ahead-open", 2);
+    main_moves(&scratch, 1);
+    let worktree = scratch.worktree();
+    let (at, named) = worktree.branch_point().expect("a point");
+    let point = Standing::Since { at, named };
+    let mut counter = counter_of(&worktree);
+    counter.ask_ahead(&point);
     ahead_reaches(&counter, 1);
     counter.reset();
     assert_eq!(counter.ahead(), None, "a reset kept the last open's count");
-    scratch.git(&["checkout", "-q", "main"]);
-    scratch.git(&["commit", "--allow-empty", "-m", "on main again"]);
-    scratch.git(&["checkout", "-q", "work"]);
-    counter.ask(&walk.commits);
+    main_moves(&scratch, 1);
+    counter.ask_ahead(&point);
     ahead_reaches(&counter, 2);
+}
+
+#[test]
+fn ahead_no_commits() {
+    // A branch with no commits of its own still says how far main moved.
+    let scratch = deep("standing-ahead-bare", 0);
+    main_moves(&scratch, 2);
+    let worktree = scratch.worktree();
+    let (at, named) = worktree.branch_point().expect("a point");
+    let mut counter = counter_of(&worktree);
+    counter.ask(&[]);
+    counter.ask_ahead(&Standing::Since { at, named });
+    ahead_reaches(&counter, 2);
+}
+
+#[test]
+fn ahead_point_moved() {
+    // A new branch point is counted again, and the old count is not shown
+    // beside it.
+    let scratch = deep("standing-ahead-moved", 1);
+    main_moves(&scratch, 2);
+    let worktree = scratch.worktree();
+    let (at, named) = worktree.branch_point().expect("a point");
+    let mut counter = counter_of(&worktree);
+    counter.ask_ahead(&Standing::Since { at, named });
+    ahead_reaches(&counter, 2);
+    scratch.git(&["rebase", "-q", "main"]);
+    let (at, named) = worktree.branch_point().expect("a point");
+    counter.ask_ahead(&Standing::Since { at, named });
+    assert_eq!(counter.ahead(), None, "the old point's count was kept");
+    ahead_reaches(&counter, 0);
+}
+
+#[test]
+fn new_kept_failed() {
+    // A switch that failed leaves the worktree's mark as it was.
+    let scratch = deep("standing-new-failed", 2);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    opened(&worktree, &mut frame, &mut app, 8);
+    app.hold_newest();
+    app.mark_seen();
+    let kept = app.kept();
+    app.leave_worktree();
+    let again = app.kept().over(Some(&kept));
+    app.restore_place(&again);
+    scratch.git(&["commit", "--allow-empty", "-m", "landed away"]);
+    opened(&worktree, &mut frame, &mut app, 8);
+    app.hold_newest();
+    assert!(app.places().is_new(0), "a failed switch lost the mark");
+}
+
+#[test]
+fn new_paged_out() {
+    // More commits than a page landed: nothing is marked, now or as pages load.
+    let scratch = deep("standing-new-paged", 2);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    opened(&worktree, &mut frame, &mut app, 4);
+    app.hold_newest();
+    for nth in 0..6 {
+        scratch.git(&["commit", "--allow-empty", "-m", &format!("landed {nth}")]);
+    }
+    app.mark_seen();
+    app.apply(Action::TogglePositions, &mut frame, 20)
+        .expect("close");
+    opened(&worktree, &mut frame, &mut app, 4);
+    app.hold_newest();
+    let mut places = app.places().clone();
+    places.commits = worktree.commits_from(None, 20).expect("a page").commits;
+    app.set_places(places);
+    assert!(
+        !(0..9).any(|nth| app.places().is_new(nth)),
+        "a commit was marked once a later page brought the last-held one in"
+    );
 }
