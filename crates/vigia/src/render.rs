@@ -3667,6 +3667,9 @@ const HISTORY_LABELS: [&str; 5] = ["when", "commit", "what it did", "files", "ch
 /// What the now row says in the subject column.
 const HISTORY_NOW: [&str; 2] = ["now", "not committed yet"];
 
+/// The `show` line's label.
+const HISTORY_SHOW: &str = "show";
+
 /// What the branch point row says after the branch's name.
 const HISTORY_POINT: &str = "where this branch began";
 
@@ -3681,14 +3684,14 @@ const POSITIONS_ID: usize = vigia_core::SHORT_ID;
 /// produces, fixed so the subjects beside it do not shuffle as the rows age.
 const HISTORY_WHEN: usize = 4;
 
-/// Columns between cells, wide and at 40 columns.
+/// Columns between cells, wide and in the tight form.
 const HISTORY_GAP: [usize; 2] = [3, 1];
 
 /// Where the caret, the rail and a row's first cell sit from the box's left
-/// edge, wide and at 40 columns.
+/// edge, wide and in the tight form.
 const HISTORY_INSETS: [[u16; 3]; 2] = [[2, 4, 6], [1, 3, 5]];
 
-/// Below this the menu takes its 40-column form.
+/// A box narrower than this takes the tight form.
 const HISTORY_TIGHT: u16 = 50;
 
 /// The subject width the box grows to before it cuts one, and the least a
@@ -3704,12 +3707,12 @@ const HISTORY_FILES: usize = 5;
 /// Where the history menu's columns start, from the box's left edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct HistoryColumns {
-    /// The 40-column form.
+    /// The tight form.
     tight: bool,
     when: u16,
     commit: u16,
     subject: u16,
-    /// Where the files column ends, when it is drawn.
+    /// Where the files column starts, when it is drawn.
     files: Option<u16>,
     /// Where the changes column starts, when it is drawn; it ends at the edge.
     changes: Option<u16>,
@@ -3730,6 +3733,8 @@ struct PositionsPlan {
     columns: HistoryColumns,
     /// The `show` line's two readings, `since` then `only`, on a commit row.
     readings: Option<[(u16, u16); 2]>,
+    /// Where each of the `show` line's words is drawn.
+    words: Vec<(u16, u16)>,
 }
 
 impl PositionsPlan {
@@ -3775,6 +3780,24 @@ fn show_words(list: &Positions, tight: bool) -> Vec<String> {
     }
 }
 
+/// Where each `show` line word goes: after `show` and a gap, a gap apart, cut
+/// at the last column.
+fn show_spans(area: Rect, columns: HistoryColumns, words: &[String]) -> Vec<(u16, u16)> {
+    let gap = u16::try_from(HISTORY_GAP[0]).unwrap_or(0);
+    let lead = gap - u16::from(columns.tight);
+    let end = area.x + columns.end;
+    let mut x = area.x + 2 + u16::try_from(width_of(HISTORY_SHOW)).unwrap_or(0) + lead;
+    words
+        .iter()
+        .map(|word| {
+            let to = x.saturating_add(u16::try_from(width_of(word)).unwrap_or(u16::MAX));
+            let span = (x.min(end), to.min(end));
+            x = to.saturating_add(gap);
+            span
+        })
+        .collect()
+}
+
 /// The facts of what the caret's row would show, where a run has measured
 /// them.
 fn show_facts(list: &Positions) -> Option<positions::Facts> {
@@ -3803,7 +3826,7 @@ fn history_columns(list: &Positions, width: u16) -> HistoryColumns {
     let changes = with_changes.then(|| end - at(changes_width));
     let files = changes
         .filter(|_| with_files)
-        .map(|changes| changes - at(gap));
+        .map(|changes| changes - at(gap + HISTORY_FILES));
     HistoryColumns {
         tight,
         when: first,
@@ -3892,19 +3915,8 @@ fn positions_plan(
         width,
         height,
     };
-    let readings = list.on_commit().then(|| {
-        let words = show_words(list, columns.tight);
-        let form = usize::from(columns.tight);
-        let mut x =
-            area.x + 2 + u16::try_from(width_of("show") + HISTORY_GAP[0] - form).unwrap_or(0);
-        let mut spans = [(0, 0); 2];
-        for (span, word) in spans.iter_mut().zip(&words) {
-            let end = x + u16::try_from(width_of(word)).unwrap_or(0);
-            *span = (x, end.min(area.x + columns.end));
-            x = end + u16::try_from(HISTORY_GAP[0]).unwrap_or(0);
-        }
-        spans
-    });
+    let words = show_spans(area, columns, &show_words(list, columns.tight));
+    let readings = (list.on_commit() && words.len() == 2).then(|| [words[0], words[1]]);
     Some(PositionsPlan {
         area,
         notch,
@@ -3912,6 +3924,7 @@ fn positions_plan(
         rows,
         columns,
         readings,
+        words,
     })
 }
 
@@ -4643,7 +4656,8 @@ impl Painter<'_> {
                 self.theme.path_hover,
             );
         }
-        if self.hovered == Some(Hovered::Position)
+        if chrome.positions.is_none()
+            && self.hovered == Some(Hovered::Position)
             && let Some(token) = token_in(area, chrome, view, (self.inset, self.trailing), &rungs)
         {
             self.put(
@@ -5175,7 +5189,7 @@ impl Painter<'_> {
             (Some(columns.when), HISTORY_LABELS[0]),
             (Some(columns.commit), HISTORY_LABELS[1]),
             (Some(columns.subject), HISTORY_LABELS[2]),
-            (columns.files.map(|files| files - 5), HISTORY_LABELS[3]),
+            (columns.files, HISTORY_LABELS[3]),
             (
                 columns
                     .changes
@@ -5318,7 +5332,6 @@ impl Painter<'_> {
         // A subject stops before the first counts column drawn.
         let stop = columns
             .files
-            .map(|files| files - 5)
             .or(columns.changes)
             .map_or(end, |from| x + from)
             .saturating_sub(u16::try_from(HISTORY_GAP[usize::from(columns.tight)]).unwrap_or(0));
@@ -5369,7 +5382,8 @@ impl Painter<'_> {
     fn history_facts(&mut self, columns: HistoryColumns, x: u16, y: u16, facts: positions::Facts) {
         if let Some(files) = columns.files {
             let count = facts.files.to_string();
-            let from = (x + files).saturating_sub(u16::try_from(width_of(&count)).unwrap_or(0));
+            let end = x + files + u16::try_from(HISTORY_FILES).unwrap_or(0);
+            let from = end.saturating_sub(u16::try_from(width_of(&count)).unwrap_or(0));
             self.put(from, y, &count, width_of(&count), self.theme.chrome_dim);
         }
         if columns.changes.is_some() {
@@ -5388,25 +5402,20 @@ impl Painter<'_> {
     fn history_show(&mut self, plan: &PositionsPlan, list: &Positions) {
         let area = plan.area;
         let y = plan.show_row();
-        let columns = plan.columns;
-        let end = area.x + columns.end;
         let dim = self.theme.chrome_dim;
-        self.put(area.x + 2, y, "show", 4, dim);
-        let words = show_words(list, columns.tight);
-        let gap = HISTORY_GAP[0] - usize::from(columns.tight);
-        let mut x = area.x + 2 + u16::try_from(4 + gap).unwrap_or(0);
+        self.put(area.x + 2, y, HISTORY_SHOW, width_of(HISTORY_SHOW), dim);
+        let words = show_words(list, plan.columns.tight);
         let chosen = usize::from(list.on_commit() && list.reading == Reading::Only);
-        for (nth, word) in words.iter().enumerate() {
+        for (nth, (word, (from, to))) in words.iter().zip(&plan.words).enumerate() {
             let style = if nth == chosen {
                 self.theme.path_current
             } else {
                 dim
             };
-            x = self.put(x, y, word, usize::from(end.saturating_sub(x)), style);
-            x = x.saturating_add(u16::try_from(HISTORY_GAP[0]).unwrap_or(0));
+            self.put(*from, y, word, usize::from(to - from), style);
         }
         if let Some(facts) = show_facts(list) {
-            self.history_facts(columns, area.x, y, facts);
+            self.history_facts(plan.columns, area.x, y, facts);
         }
     }
 

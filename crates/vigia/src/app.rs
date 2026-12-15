@@ -265,8 +265,8 @@ pub struct App {
     positions: Option<positions::Caret>,
     /// Rows that list's window has on this pane, from [`Body::positions_rows`].
     positions_rows: usize,
-    /// The reading the open list's `show` line has chosen for a commit row.
-    positions_reading: Reading,
+    /// The reading `Tab` chose in the open list, over the pane's own.
+    positions_reading: Option<Reading>,
     /// Where the reader is inside the worktree menu, or `None` while it is away.
     worktrees: Option<positions::Caret>,
     /// Whether there is another worktree for the menu to list. Without one `W`
@@ -384,7 +384,7 @@ impl Default for App {
             switch: None,
             caret_unplaced: false,
             positions_rows: 0,
-            positions_reading: Reading::Since,
+            positions_reading: None,
             places: Places::default(),
             caret_owed: false,
             anchored: false,
@@ -609,9 +609,16 @@ impl App {
         &self.asked
     }
 
+    /// The reading the open list's `show` line chooses: `Tab`'s, or the pane's.
+    #[must_use]
+    pub fn list_reading(&self) -> Reading {
+        self.positions_reading.unwrap_or_else(|| self.reading())
+    }
+
     /// Which of the two readings of a position is on. Derived from the request and
     /// never kept beside it: a second copy is how a token saying one word and a list
     /// titled with the other come about.
+    #[must_use]
     pub fn reading(&self) -> Reading {
         match &self.asked {
             Asked::Current | Asked::BranchPoint => Reading::Since,
@@ -794,7 +801,7 @@ impl App {
             positions: self.positions.map(|caret| Positions {
                 caret,
                 places: self.places.clone(),
-                reading: self.positions_reading,
+                reading: self.list_reading(),
             }),
             menu: self.menu.map(|caret| Menu {
                 caret,
@@ -1263,7 +1270,7 @@ impl App {
     /// What standing the row at `at` asks for, under the reading the list is titled
     /// with, so a second commit does not put the reader quietly back in the other.
     fn asked_at(&self, at: usize) -> Option<Asked> {
-        let reading = self.positions_reading;
+        let reading = self.list_reading();
         match self.places.row_at(at)? {
             positions::Row::Current => Some(Asked::Current),
             positions::Row::Point => Some(Asked::BranchPoint),
@@ -1408,7 +1415,7 @@ impl App {
                     Some(asked) => self.stands(asked),
                     None => self.warn(NOTHING_TO_READ.to_owned()),
                 }
-                self.positions_reading = self.reading();
+                self.positions_reading = None;
             }
             // The one toggle that changes what the frame *walks*.
             Action::ToggleStaged => {
@@ -1512,22 +1519,24 @@ impl App {
                 // list on a pane whose branch point row has not been walked yet, so the
                 // row the pane stands on does not exist to land on.
                 self.caret_owed = self.positions.is_some();
-                self.positions_reading = self.reading();
+                self.positions_reading = None;
                 self.settle_positions();
             }
             Action::ClosePositions => self.positions = None,
             // Only a commit has two readings.
             Action::PositionsReading(reading) => {
-                if self.positions.is_some_and(|caret| {
+                let on_commit = self.positions.is_some_and(|caret| {
                     matches!(
                         self.places.row_at(caret.at),
                         Some(positions::Row::Commit(_))
                     )
-                }) {
-                    self.positions_reading = reading.unwrap_or(match self.positions_reading {
+                });
+                if on_commit {
+                    let flipped = match self.list_reading() {
                         Reading::Since => Reading::Only,
                         Reading::Only => Reading::Since,
-                    });
+                    };
+                    self.positions_reading = Some(reading.unwrap_or(flipped));
                 }
             }
             Action::ToggleWorktrees if self.listable => {

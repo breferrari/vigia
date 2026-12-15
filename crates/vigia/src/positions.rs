@@ -115,10 +115,20 @@ impl Places {
         }
     }
 
-    /// The row drawn on `line`, or `None` on a blank one or past the end.
+    /// The row drawn on `line`, or `None` on a blank one or past the end:
+    /// [`Places::line_of`] read backwards.
     #[must_use]
     pub fn row_of_line(&self, line: usize) -> Option<usize> {
-        (0..self.rows()).find(|at| self.line_of(*at) == line)
+        let branch = self.branch();
+        let point = self.point.is_some().then_some(branch + 1);
+        match line {
+            0 => Some(0),
+            1 => None,
+            _ if line <= branch + 1 => Some(line - 1),
+            2 if branch == 0 => point,
+            _ if branch > 0 && line == branch + 3 => point,
+            _ => None,
+        }
     }
 
     /// Lines the list takes.
@@ -131,19 +141,11 @@ impl Places {
     /// drawn.
     #[must_use]
     pub fn window(&self, caret: Caret, fit: usize) -> usize {
-        let of = self.lines();
-        if fit == 0 || fit >= of {
-            return 0;
+        Caret {
+            at: self.line_of(caret.at),
+            top: caret.top,
         }
-        let line = self.line_of(caret.at);
-        let top = caret.top.min(of - fit);
-        if line < top {
-            line
-        } else if line >= top + fit {
-            line + 1 - fit
-        } else {
-            top
-        }
+        .window(fit, self.lines())
     }
 
     /// Take `page`, freshly walked from HEAD, as the front of this list, and say whether

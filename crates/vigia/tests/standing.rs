@@ -871,7 +871,7 @@ fn the_token_carries_the_hover_mark() {
 /// The `show` line says what Space shows: `current` on now, both readings on a
 /// commit with the chosen one first, and `since` the branch on its row.
 #[test]
-fn the_show_line_names_the_reading() {
+fn show_line_words() {
     let scratch = deep("standing-title", 3);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
@@ -911,7 +911,7 @@ fn the_show_line_names_the_reading() {
 /// Now leads the list and the branch point ends it, named by the branch
 /// rather than by a hash.
 #[test]
-fn now_leads_and_the_branch_point_ends() {
+fn timeline_ends() {
     let scratch = deep("standing-named", 3);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
@@ -941,7 +941,7 @@ fn now_leads_and_the_branch_point_ends() {
 /// Now carries the live run's files and changes, and a commit row its age,
 /// abbreviation and subject.
 #[test]
-fn a_named_row_carries_the_facts_of_the_run_it_names() {
+fn now_row_facts() {
     let scratch = deep("standing-facts-rows", 3);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
@@ -1907,7 +1907,7 @@ fn the_key_refuses_where_no_commit_is_named() {
 /// Under `only` the list keeps now and the branch point, which go back to
 /// `since` when chosen.
 #[test]
-fn the_list_under_only_keeps_its_ends() {
+fn only_keeps_ends() {
     let scratch = history("only-list");
     let worktree = scratch.worktree();
     let commit = tip(&worktree);
@@ -2611,7 +2611,7 @@ fn closed_list_kept() {
 /// `Tab` flips the reading the `show` line chooses, and `Space` stands there in
 /// it.
 #[test]
-fn tab_chooses_the_reading() {
+fn tab_flips_reading() {
     let scratch = deep("standing-tab", 3);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
@@ -2649,7 +2649,7 @@ fn tab_chooses_the_reading() {
 
 /// A click on a reading in the `show` line chooses it.
 #[test]
-fn a_click_chooses_a_reading() {
+fn click_reading() {
     let scratch = deep("standing-click-reading", 3);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
@@ -2693,7 +2693,7 @@ fn a_click_chooses_a_reading() {
 /// The rail is lit over what the caret's row would show: the commits after it
 /// under `since`, that commit alone under `only`.
 #[test]
-fn the_rail_lights_what_the_diff_holds() {
+fn rail_lit_rows() {
     let scratch = deep("standing-rail", 4);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
@@ -2727,7 +2727,7 @@ fn the_rail_lights_what_the_diff_holds() {
 
 /// A click maps through the blank line under now to the row drawn there.
 #[test]
-fn a_click_skips_the_blank_line() {
+fn click_past_blank() {
     let scratch = deep("standing-click-row", 3);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
@@ -2760,7 +2760,7 @@ fn a_click_skips_the_blank_line() {
 
 /// The token's own box opens into the menu's top edge.
 #[test]
-fn the_menu_drops_from_the_token() {
+fn token_notch() {
     let scratch = deep("standing-notch", 3);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
