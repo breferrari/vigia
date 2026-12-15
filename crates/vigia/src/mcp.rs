@@ -1604,6 +1604,7 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
             // so a payload without one on any other keeps what the session has.
             let starting =
                 hook.get("hook_event_name").and_then(Value::as_str) == Some("SessionStart");
+            let turn = Lineage::open(&root).turn(true);
             let opened = if starting {
                 opens(&root, registration, &hook)
             } else {
@@ -1624,6 +1625,7 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
                 &workdir,
                 &cwd,
             );
+            drop(turn);
             // Written first, so a failed sweep costs nothing but a later one.
             if placed.is_ok()
                 && starting
@@ -1633,11 +1635,14 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
                     std::thread::sleep(SWEEP_WAIT);
                 });
                 Servers::open(&root).sweep(SWEEP_AFTER, post::is_bound);
-                Lineage::open(&root).sweep(CLEARED_FOR);
+                let lineage = Lineage::open(&root);
+                let _turn = lineage.turn(true);
+                lineage.sweep(CLEARED_FOR);
             }
             placed.and(opened).and(continued)
         }
         Hooked::Clear(session) => {
+            let _turn = Lineage::open(&root).turn(true);
             let here = env(SOCKET_VAR).filter(|socket| !socket.is_empty());
             let registered = registered(&root, session).map(|it| it.socket);
             if let (Some(here), Some(there)) = (&here, &registered)
@@ -1867,9 +1872,11 @@ pub fn pending_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Opti
     if let Some(Hooked::Put(here)) = hooked(&payload, &env)
         && let Some(root) = state::state_root(cfg!(windows), &env)
     {
+        let lineage = Lineage::open(&root);
+        let _turn = lineage.turn(false);
         let _ = carry_on(&root, &here.socket, &here.session);
         // It runs, so it is itself: one resumed whose start was not reported.
-        let _ = Lineage::open(&root).forget(&here.session);
+        let _ = lineage.forget(&here.session);
     }
     let followed = follow(&payload, &env);
     let prompt = payload.get("prompt").and_then(Value::as_str);

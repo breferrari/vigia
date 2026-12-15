@@ -20,11 +20,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::error::{Error, Result};
 use crate::git::same_dir;
-use crate::notes::{Cursor, Store, is_id, key, rename_into_place, temp_name};
+use crate::notes::{Cursor, Store, is_id, key, temp_name};
 use crate::worktree::Worktree;
 
 /// The first line of every registration file. A file whose first line differs
@@ -73,6 +73,17 @@ const LINEAGE_DIR: &str = "lineage";
 
 /// The first line of every [`Lineage`] file.
 const LINEAGE_LINE: &str = "vigia lineage 1";
+
+/// The file a [`Lineage::turn`] locks. Its name is no session's.
+const TURN_FILE: &str = "turn.lock";
+
+/// How long a hook waits for its turn. Longer than the one a holder sleeps before
+/// it asks a refusing socket again.
+const TURN_WAIT: Duration = Duration::from_secs(2);
+
+/// How often a file operation that fails is tried again, and how far apart.
+const STEADY_TRIES: u32 = 5;
+const STEADY_WAIT: Duration = Duration::from_millis(2);
 
 /// What a [`Lineage`] file about a socket ends in.
 const CLEARED_EXT: &str = "cleared";
@@ -267,7 +278,7 @@ impl Registry {
     /// The registration `session` has here, if it has one this version reads.
     #[must_use]
     pub fn get(&self, session: &str) -> Option<Registration> {
-        let bytes = fs::read(self.path_of(session, SESSION_EXT).ok()?).ok()?;
+        let bytes = read_whole(&self.path_of(session, SESSION_EXT).ok()?)?;
         decode(&bytes).filter(|it| it.session == session)
     }
 
@@ -331,7 +342,7 @@ impl Registry {
     /// The name `session` has here, if it has one this version reads.
     #[must_use]
     pub fn title(&self, session: &str) -> Option<String> {
-        let bytes = fs::read(self.path_of(session, TITLE_EXT).ok()?).ok()?;
+        let bytes = read_whole(&self.path_of(session, TITLE_EXT).ok()?)?;
         let mut cursor = Cursor::over(&bytes);
         if cursor.line().ok()? != TITLE_LINE {
             return None;
@@ -361,7 +372,7 @@ impl Registry {
     /// When the reader last prompted `session`, if that is recorded here.
     #[must_use]
     pub fn prompted(&self, session: &str) -> Option<SystemTime> {
-        let bytes = fs::read(self.path_of(session, PROMPT_EXT).ok()?).ok()?;
+        let bytes = read_whole(&self.path_of(session, PROMPT_EXT).ok()?)?;
         let mut cursor = Cursor::over(&bytes);
         if cursor.line().ok()? != PROMPT_LINE {
             return None;
@@ -619,7 +630,7 @@ impl Whereabouts {
     /// could be read.
     #[must_use]
     pub fn process(&self, session: &str) -> Option<PathBuf> {
-        let bytes = fs::read(self.process_file(session)?).ok()?;
+        let bytes = read_whole(&self.process_file(session)?)?;
         let mut cursor = Cursor::over(&bytes);
         if cursor.line().ok()? != PROCESS_LINE {
             return None;
@@ -661,7 +672,7 @@ impl Whereabouts {
         if !is_id(session) {
             return None;
         }
-        let bytes = fs::read(self.dir.join(session)).ok()?;
+        let bytes = read_whole(&self.dir.join(session))?;
         let mut cursor = Cursor::over(&bytes);
         if cursor.line().ok()? != WHERE_LINE {
             return None;
@@ -995,6 +1006,37 @@ impl Lineage {
         }
     }
 
+    /// This process's turn at the lineage, until the value is dropped. A hook takes
+    /// one over all it does, since both hooks of a `/clear` can run at once and
+    /// each reads what the other writes. Taking a second while holding one waits
+    /// for itself. `None` goes ahead without: another kept its turn past the wait,
+    /// the file system has no locks, or nothing was recorded yet and this does not
+    /// `create`.
+    #[must_use]
+    pub fn turn(&self, create: bool) -> Option<fs::File> {
+        if create {
+            fs::create_dir_all(&self.dir).ok()?;
+        } else if !self.dir.is_dir() {
+            return None;
+        }
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.dir.join(TURN_FILE))
+            .ok()?;
+        let until = Instant::now() + TURN_WAIT;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Some(file),
+                Err(fs::TryLockError::WouldBlock) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
     /// Record that `old` goes on as `new`.
     ///
     /// # Errors
@@ -1109,7 +1151,7 @@ impl Lineage {
     }
 
     fn read(&self, file: &Path) -> Option<String> {
-        let bytes = fs::read(file).ok()?;
+        let bytes = read_whole(file)?;
         let mut cursor = Cursor::over(&bytes);
         let known = cursor.line().ok()? == LINEAGE_LINE;
         let session = cursor.block("session").ok()?;
@@ -1175,12 +1217,32 @@ fn write_into(dir: &Path, done: &Path, text: &str) -> Result<()> {
     let stem = done.file_name().unwrap_or_default().to_string_lossy();
     let tmp = dir.join(temp_name(&stem));
     write_private(&tmp, text).map_err(|source| Error::session(&tmp, source))?;
-    rename_into_place(&tmp, done).map_err(|source| Error::session(done, source))
+    steadily(|| fs::rename(&tmp, done)).map_err(|source| {
+        let _ = fs::remove_file(&tmp);
+        Error::session(done, source)
+    })
+}
+
+/// What `path` holds, or `None` when it is not there or stays unreadable.
+fn read_whole(path: &Path) -> Option<Vec<u8>> {
+    steadily(|| fs::read(path)).ok()
+}
+
+/// `work`, tried again for a moment when it fails for any reason but a missing
+/// file: Windows refuses a file that another process is replacing.
+fn steadily<T>(mut work: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for _ in 0..STEADY_TRIES {
+        match work() {
+            Err(why) if why.kind() != io::ErrorKind::NotFound => std::thread::sleep(STEADY_WAIT),
+            done => return done,
+        }
+    }
+    work()
 }
 
 /// Remove the file at `path`. One already gone is not an error.
 fn remove_if_present(path: &Path) -> Result<()> {
-    match fs::remove_file(path) {
+    match steadily(|| fs::remove_file(path)) {
         Ok(()) => Ok(()),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(source) => Err(Error::session(path, source)),

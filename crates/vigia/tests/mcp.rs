@@ -20,7 +20,9 @@ use vigia::mcp::{
     sweep,
 };
 use vigia::{VERSION, state_root};
-use vigia_core::{Listing, Note, Registry, SentFrom, Servers, Side, Status, Store, Whereabouts};
+use vigia_core::{
+    Lineage, Listing, Note, Registry, SentFrom, Servers, Side, Status, Store, Whereabouts,
+};
 
 use support::{
     Scratch, TempDir, budget, files_in, fresh_registration, large_text, noise, note,
@@ -4012,12 +4014,26 @@ fn clear_hooks_reversed() {
 
 #[test]
 fn clear_hooks_at_once() {
-    // Both hooks in two processes' place, many times over.
-    let (moves, store, _) = held_rig("clear-at-once");
+    clears_at_once("clear-at-once", false);
+}
+
+#[test]
+fn old_mark_does_not_hide_clear() {
+    // An end that finished last left the mark of a clear that is already known.
+    clears_at_once("clear-old-mark", true);
+}
+
+/// Both hooks in two processes' place, many times over.
+fn clears_at_once(name: &str, old_mark: bool) {
+    let (moves, store, _) = held_rig(name);
     give(&store, "n1", "s1");
     let mut from = "s1".to_owned();
     for round in 0..40 {
         let to = format!("c{round}");
+        if old_mark {
+            let lineage = Lineage::open(&state_of(moves.root.path()));
+            lineage.put_cleared("inbox.sock", "s0").expect("mark");
+        }
         thread::scope(|scope| {
             scope.spawn(|| {
                 moves.hook(
@@ -4039,6 +4055,52 @@ fn clear_hooks_at_once() {
         assert_eq!(with(&store, "n1"), to, "round {round}");
         from = to;
     }
+}
+
+#[test]
+fn hooks_take_turns() {
+    // One hook is at work, so the other leaves every file alone until it is done.
+    let (moves, store, _) = held_rig("clear-turns");
+    give(&store, "n1", "s1");
+    let root = state_of(moves.root.path());
+    let lineage = Lineage::open(&root);
+    let turn = lineage.turn(true).expect("a turn");
+    thread::scope(|scope| {
+        let hooks = scope.spawn(|| moves.clear("s1", "s3"));
+        thread::sleep(Duration::from_millis(300));
+        assert!(!hooks.is_finished(), "it did not wait");
+        assert_eq!(lineage.cleared("inbox.sock"), None);
+        assert!(Registry::of_session(&root, "s1").is_some(), "unregistered");
+        drop(turn);
+    });
+    assert_eq!(with(&store, "n1"), "s3");
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_for_a_moment() {
+    // As Windows refuses a file while another process replaces it.
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (moves, store, _) = held_rig("clear-unreadable");
+    give(&store, "n1", "s1");
+    let root = state_of(moves.root.path());
+    let lineage = Lineage::open(&root);
+    lineage.put_cleared("inbox.sock", "s1").expect("mark");
+    let mark = fs::read_dir(root.join("sessions/lineage")).expect("lineage");
+    let mut files = mark.map(|entry| entry.expect("entry").path());
+    let mark = files
+        .find(|file| file.extension().is_some_and(|ext| ext == "cleared"))
+        .expect("the mark");
+    let mode = |mode| fs::set_permissions(&mark, fs::Permissions::from_mode(mode));
+    mode(0o000).expect("refuse");
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            thread::sleep(Duration::from_millis(3));
+            mode(0o600).expect("allow");
+        });
+        assert_eq!(lineage.cleared("inbox.sock").as_deref(), Some("s1"));
+    });
 }
 
 #[test]
