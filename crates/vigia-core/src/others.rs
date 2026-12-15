@@ -897,7 +897,7 @@ impl Counting {
         wake: &(dyn Fn() + Send + Sync),
     ) {
         let touched = std::mem::take(&mut *lock(&self.touched.names));
-        let (trees, recounts, hide, focus) = {
+        let (trees, recounts, hide, focus, opening) = {
             let mut held = lock(shared);
             if !held.showing {
                 held.stale.clear();
@@ -916,7 +916,19 @@ impl Counting {
                     git_dir: other.git_dir.clone(),
                 })
                 .collect();
-            (trees, held.recounts, held.hide.clone(), held.focus.clone())
+            let opening = armed || held.recounts != self.recounts;
+            if opening {
+                // Cleared here and not after the count: what comes due while it
+                // runs was not in it.
+                held.stale.clear();
+            }
+            (
+                trees,
+                held.recounts,
+                held.hide.clone(),
+                held.focus.clone(),
+                opening,
+            )
         };
         // The pane's own is watched for its `HEAD` only: the header counts its
         // changes.
@@ -927,7 +939,7 @@ impl Counting {
         };
         let now = Instant::now();
         let head = self.own.as_ref().and_then(|repo| git::head(repo).ok());
-        if armed || recounts != self.recounts {
+        if opening {
             self.recounts = recounts;
             self.own_head = head;
             // Opened afresh: a worktree removed and added again at the same
@@ -939,9 +951,10 @@ impl Counting {
             }
             let (counted, files) = self.count_all(&trees, hide.as_ref(), focus.as_deref());
             let mut shared = lock(shared);
-            shared.stale.clear();
+            if shared.focus == focus {
+                shared.files = files;
+            }
             shared.tallies = counted.into_iter().collect();
-            shared.files = files;
             shared.tally_reads += 1;
             drop(shared);
             wake();
