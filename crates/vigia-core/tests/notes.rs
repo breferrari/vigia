@@ -10,8 +10,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use support::{Scratch, TempDir, budget, files_in, linked_file, note, numbered_lines};
 use vigia_core::{
-    Error, FileDiff, Holder, Hunk, Line, LineKind, NEAR, Note, Placement, Side, Status, Store,
-    Worktree, key, resolve,
+    Changed, Error, FileDiff, Holder, Hunk, Line, LineKind, NEAR, Note, Placement, Side, Status,
+    Store, Worktree, key, resolve,
 };
 
 /// A store on a fresh state root for a fresh repository.
@@ -1128,7 +1128,7 @@ fn cut_send_stays_held() {
 }
 
 #[test]
-fn torn_holder_is_anyone() {
+fn torn_holder_hides_note() {
     let (_scratch, _root, store) = store("notes-torn-holder");
     store.put(&named("a")).expect("put");
     for torn in [
@@ -1137,11 +1137,19 @@ fn torn_holder_is_anyone() {
         "vigia holder 1\nsession 99\ntwo\n",
     ] {
         fs::write(store.dir().join("a.with"), torn).expect("write");
-        assert_eq!(
-            store.list().expect("list").of_session("one").notes.len(),
-            1,
-            "a note nobody can see: {torn:?}"
+        let listing = store.list().expect("list");
+        assert_eq!(listing.notes.len(), 1, "the reader lost it: {torn:?}");
+        assert_eq!(listing.skipped.len(), 1, "nothing says why: {torn:?}");
+        assert!(
+            listing.of_session("one").notes.is_empty(),
+            "shown to an agent it may not be for: {torn:?}"
         );
+        store
+            .change_as("a", "one", |_| {})
+            .expect_err("changed by an agent it may not be for");
+        store.send("a", Some(&agent("one"))).expect("send again");
+        let listing = store.list().expect("list").of_session("one");
+        assert_eq!(listing.notes.len(), 1, "sending did not repair it");
     }
 }
 
@@ -1221,6 +1229,71 @@ fn held_rewrite_needs_held() {
         "an edit took a sent note back"
     );
     assert!(store.get("n1").expect("get").is_some());
+}
+
+#[test]
+fn held_note_wakes_no_agent() {
+    let (_scratch, _root, store) = store("notes-quiet");
+    store.put(&named("first")).expect("make the directory");
+    let (tx, rx) = mpsc::channel();
+    let watch = store
+        .watch_sent(move || {
+            let _ = tx.send(());
+        })
+        .expect("arm")
+        .expect("the directory exists");
+    // What the platform still owes for the write above.
+    while rx.recv_timeout(Duration::from_millis(300)).is_ok() {}
+    store.hold(&named("kept")).expect("hold");
+    assert!(
+        rx.recv_timeout(Duration::from_millis(500)).is_err(),
+        "an agent's client is told of a note it may not see"
+    );
+    store.send("kept", None).expect("send");
+    rx.recv_timeout(support::ceiling(budget(Duration::from_secs(5))))
+        .expect("a sent note was reported");
+    drop(watch);
+}
+
+#[test]
+fn answer_needs_holder() {
+    let (_scratch, _root, store) = store("notes-answer");
+    let answer = |session: &str| {
+        store
+            .change_as("n1", session, |note| note.reply = Some("mine".to_owned()))
+            .expect("change")
+    };
+    assert_eq!(answer("one"), Changed::Gone);
+    store.hold(&named("n1")).expect("hold");
+    assert_eq!(answer("one"), Changed::Gone, "an agent changed a held note");
+    store.send("n1", Some(&agent("one"))).expect("send");
+    assert!(matches!(answer("one"), Changed::Done(_)));
+    store.send("n1", Some(&agent("two"))).expect("move");
+    assert_eq!(
+        answer("one"),
+        Changed::Elsewhere(agent("two")),
+        "the first agent's answer landed on the second's note"
+    );
+    assert_eq!(store.get("n1").expect("get").expect("a note").reply, None);
+    store.send("n1", None).expect("to anyone");
+    assert!(matches!(answer("one"), Changed::Done(_)));
+}
+
+#[test]
+fn change_keeps_edit() {
+    let (_scratch, _root, store) = store("notes-change-edit");
+    store.put(&named("n1")).expect("put");
+    let _listed = store.list().expect("list");
+    let edited = Note {
+        body: "new words".to_owned(),
+        ..named("n1")
+    };
+    assert!(store.rewrite(&edited).expect("edit"));
+    store
+        .change_as("n1", "one", |note| note.status = Status::Seen)
+        .expect("change");
+    let kept = store.get("n1").expect("get").expect("a note");
+    assert_eq!(kept.body, "new words", "marking it seen undid an edit");
 }
 
 #[test]

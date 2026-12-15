@@ -3255,3 +3255,112 @@ fn swept_session_passed_over() {
     moves.pin(moves.main.root(), "m1");
     assert_eq!(ids(&mut server), ["m1"]);
 }
+
+/// A server for `s1` in the main checkout, and that checkout's store.
+fn held_rig(name: &str) -> (Moves, Store, Server) {
+    let moves = Moves::new(name);
+    moves.register("SessionStart", "s1", moves.main.root());
+    moves.register("SessionStart", "s2", moves.main.root());
+    let store = Store::open(&state_of(moves.root.path()), moves.main.root()).expect("store");
+    let server = moves.server(Some("s1"));
+    (moves, store, server)
+}
+
+fn give(store: &Store, id: &str, session: &str) {
+    store.hold(&note(id, 1, "one", "look here")).expect("hold");
+    let agent = vigia_core::Holder {
+        session: session.to_owned(),
+        name: format!("agent {session}"),
+    };
+    store.send(id, Some(&agent)).expect("send");
+}
+
+#[test]
+fn notes_lists_own() {
+    let (moves, store, mut server) = held_rig("server-own");
+    store
+        .hold(&note("held", 1, "one", "not yet"))
+        .expect("hold");
+    moves.pin(moves.main.root(), "anyone");
+    give(&store, "mine", "s1");
+    give(&store, "theirs", "s2");
+
+    assert_eq!(ids(&mut server), ["anyone", "mine"]);
+    let theirs = store.get("theirs").expect("get").expect("a note");
+    assert_eq!(
+        theirs.status,
+        Status::Open,
+        "one agent's listing marked another's note seen"
+    );
+    let all = document(&mut server, true).to_string();
+    assert!(!all.contains("theirs") && !all.contains("held"), "{all}");
+    let read = result(
+        &mut server,
+        "resources/read",
+        json!({ "uri": RESOURCE_URI }),
+    )
+    .to_string();
+    assert!(!read.contains("theirs") && !read.contains("held"), "{read}");
+
+    let mut unnamed = moves.server(None);
+    assert_eq!(ids(&mut unnamed), ["anyone"], "a client with no session");
+}
+
+#[test]
+fn moved_note_refused() {
+    let (_moves, store, mut server) = held_rig("server-moved");
+    give(&store, "n1", "s1");
+    assert_eq!(ids(&mut server), ["n1"]);
+    give(&store, "n1", "s2");
+    for (tool, args) in [
+        ("reply", json!({ "id": "n1", "text": "done" })),
+        ("resolve", json!({ "id": "n1", "note": "done" })),
+    ] {
+        let said = call(&mut server, tool, args);
+        assert!(
+            text_of(&said).contains("is with agent s2 now"),
+            "{tool}: {said}"
+        );
+        assert_eq!(said["isError"], false, "{tool}: {said}");
+    }
+    let kept = store.get("n1").expect("get").expect("a note");
+    assert_eq!((kept.status, kept.reply), (Status::Open, None));
+
+    give(&store, "n1", "s1");
+    let said = call(
+        &mut server,
+        "resolve",
+        json!({ "id": "n1", "note": "done" }),
+    );
+    assert!(text_of(&said).contains("resolved n1"), "{said}");
+}
+
+#[test]
+fn taken_back_not_found() {
+    let (_moves, store, mut server) = held_rig("server-back");
+    give(&store, "n1", "s1");
+    store.hold(&note("n1", 1, "one", "wait")).expect("hold");
+    let said = call(
+        &mut server,
+        "resolve",
+        json!({ "id": "n1", "note": "done" }),
+    );
+    assert!(text_of(&said).contains("no such note"), "{said}");
+    assert!(store.held("n1").expect("held").is_some());
+}
+
+#[test]
+fn prompt_counts_own() {
+    let (moves, store, _server) = held_rig("pending-own");
+    store
+        .hold(&note("held", 1, "one", "not yet"))
+        .expect("hold");
+    give(&store, "theirs", "s2");
+    assert_eq!(
+        moves.prompt("s1", moves.main.root()),
+        None,
+        "a prompt tells an agent of a note that is not its own"
+    );
+    let said = moves.prompt("s2", moves.main.root());
+    assert!(said.is_some_and(|said| said.starts_with("1 open note")));
+}
