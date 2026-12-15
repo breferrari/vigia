@@ -158,7 +158,9 @@ impl Server {
         let Some(follows) = &mut self.follows else {
             return;
         };
-        let place = Registry::place_now(&follows.root, &follows.now(), &follows.directories);
+        let place = follows
+            .now()
+            .and_then(|session| Registry::place_now(&follows.root, &session, &follows.directories));
         let Some(wanted) = place
             .map(|place| place.workdir)
             .or_else(|| follows.home.clone())
@@ -183,10 +185,14 @@ impl Server {
         }
     }
 
-    /// Serve `site` from here on, keeping the stores served before it.
+    /// Serve `site` from here on, keeping the stores served before it in
+    /// the same repository.
     fn serve_site(&mut self, mut site: Site) {
         let before = std::mem::replace(&mut self.site, Err(String::new()));
-        if let Ok(before) = before {
+        // A session can leave a repository when it was launched in none.
+        if let Ok(before) = before
+            && before.worktree.same_repository(&site.worktree)
+        {
             site.left = before.left;
             site.left.push(before.store);
             site.left.retain(|store| store.dir() != site.store.dir());
@@ -200,7 +206,7 @@ impl Server {
     #[must_use]
     pub fn place_file(&self) -> Option<PathBuf> {
         let follows = self.follows.as_ref()?;
-        Whereabouts::open(&follows.root).file(&follows.now())
+        Whereabouts::open(&follows.root).file(&follows.now()?)
     }
 
     /// Whether the site moved since the last ask, so the loop re-arms its
@@ -349,14 +355,23 @@ impl Server {
             ));
         }
         let workdir = named.workdir().to_path_buf();
-        let reached = match &self.follows {
-            Some(follows) => match follows.declare(&workdir) {
+        let session = self
+            .follows
+            .as_ref()
+            .and_then(|follows| Some((follows, follows.now()?)));
+        let reached = match session {
+            Some((follows, session)) => match follows.declare(&session, &workdir) {
                 Ok(reached) => reached,
                 Err(e) => return failed(&format!("could not record the worktree: {e}")),
             },
             None => {
                 match Site::open(&workdir, self.root.as_deref(), &self.config) {
-                    Ok(site) => self.serve_site(site),
+                    Ok(site) => {
+                        if let Some(follows) = &mut self.follows {
+                            follows.home = Some(site.canonical.clone());
+                        }
+                        self.serve_site(site);
+                    }
                     Err(why) => return failed(&why),
                 }
                 false
@@ -445,31 +460,29 @@ impl Server {
 }
 
 impl Follows {
-    /// The session now: the one named at the start while it has a place and no
-    /// other socket, else the one registered with this server's socket, as after
-    /// a `/clear`.
-    fn now(&self) -> String {
+    /// The session now: the one named at the start while it is registered with
+    /// this server's socket, else the one that is, as after a `/clear`. `None`
+    /// where the named one is another terminal's now.
+    fn now(&self) -> Option<String> {
+        let named = || Some(self.session.clone());
         let Some(socket) = self.socket.as_deref() else {
-            return self.session.clone();
+            return named();
         };
-        let named = Registry::of_session(&self.root, &self.session).is_some_and(|registry| {
-            registry
-                .get(&self.session)
-                .is_none_or(|registration| registration.socket == socket)
-        });
-        if named {
-            return self.session.clone();
+        let registered = Registry::of_session(&self.root, &self.session)
+            .and_then(|registry| registry.get(&self.session));
+        match registered {
+            Some(registration) if registration.socket == socket => named(),
+            Some(_) => Registry::session_on(&self.root, socket),
+            None => Registry::session_on(&self.root, socket).or_else(named),
         }
-        Registry::session_on(&self.root, socket).unwrap_or_else(|| self.session.clone())
     }
 
     /// Place the session in `workdir`, and say whether a note can be posted to
     /// it there. Its reported directory is kept, so only a move out of that one
     /// ends this.
-    fn declare(&self, workdir: &Path) -> vigia_core::Result<bool> {
-        let session = self.now();
+    fn declare(&self, session: &str, workdir: &Path) -> vigia_core::Result<bool> {
         let places = Whereabouts::open(&self.root);
-        let before = places.get(&session);
+        let before = places.get(session);
         let registry = match (&before, &self.home) {
             (Some(place), _) => Some(Registry::of_place(&self.root, place)),
             // Registered with no place: it is where it started.
@@ -478,18 +491,18 @@ impl Follows {
         };
         // Where it is now: recording the directory it left would make its next
         // prompt look like a move.
-        let now = Registry::place_now(&self.root, &session, &self.directories);
+        let now = Registry::place_now(&self.root, session, &self.directories);
         let cwd = now.map(|place| place.cwd).or_else(|| {
             let home = self.home.as_deref()?;
             Some(home.to_string_lossy().into_owned())
         });
         let cwd = cwd.unwrap_or_default();
-        let registration = registry.as_ref().and_then(|it| it.get(&session));
+        let registration = registry.as_ref().and_then(|it| it.get(session));
         let (Some(registry), Some(registration)) = (registry, registration) else {
-            places.set(&session, workdir, &cwd)?;
+            places.set(session, workdir, &cwd)?;
             return Ok(false);
         };
-        let title = registry.title(&session);
+        let title = registry.title(session);
         place(
             &self.root,
             Some(registry),
@@ -1107,9 +1120,11 @@ fn hook_place(
         // Outside the repository, which is a move only for a session launched
         // in none. Where it is not, the directory is kept too, so coming back
         // is not a move either.
-        return Some(match hook_worktree(hook, env, root)? {
-            workdir if workdir == placed.workdir => (workdir, placed.cwd),
-            workdir => (workdir, cwd),
+        let launched_outside = project_dir(env)
+            .is_some_and(|project| project.is_dir() && Worktree::discover(&project).is_err());
+        return Some(match Worktree::discover(&cwd) {
+            Ok(here) if launched_outside => (here.workdir().to_path_buf(), cwd),
+            _ => (placed.workdir, placed.cwd),
         });
     }
     Some((hook_worktree(hook, env, root)?, cwd))
@@ -1134,8 +1149,13 @@ fn place(
     registry.put(registration)?;
     registry.put_title(&registration.session, title)?;
     let places = Whereabouts::open(root);
-    if let Some(process) = process::directory_of(&registration.socket) {
-        places.set_process(&registration.session, &process)?;
+    let process = process::directory_of(&registration.socket);
+    let moved = before
+        .as_ref()
+        .is_none_or(|old| old.dir() != registry.dir());
+    // One failed read keeps the directory recorded for this same worktree.
+    if moved || process.is_some() {
+        places.set_process(&registration.session, process.as_deref())?;
     }
     places.set(&registration.session, workdir, cwd)?;
     match before {
@@ -1242,7 +1262,7 @@ fn follow(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf
             && let Some(registration) = registry.get(session)
             && let Some(process) = process::directory_of(&registration.socket)
         {
-            let _ = places.set_process(session, &process);
+            let _ = places.set_process(session, Some(&process));
         }
         return Some(placed.workdir);
     }

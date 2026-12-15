@@ -410,9 +410,7 @@ impl Trees {
         registry.put(&registration("s1", "s1.sock")).expect("put");
         registry.put_title("s1", Some("checkout")).expect("title");
         let places = Whereabouts::open(self.root.path());
-        if let Some(process) = process {
-            places.set_process("s1", process).expect("process");
-        }
+        places.set_process("s1", process).expect("process");
         places
             .set("s1", workdir, cwd.to_str().expect("UTF-8"))
             .expect("place");

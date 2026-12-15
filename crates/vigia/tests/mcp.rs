@@ -991,6 +991,8 @@ impl Client {
             Some(session) => command.env(SESSION_VAR, session),
             None => command.env_remove(SESSION_VAR),
         };
+        // A suite run inside an agent session has that session's own.
+        command.env_remove(SOCKET_VAR);
         command
             .arg("mcp")
             .stdin(Stdio::piped())
@@ -3070,19 +3072,6 @@ fn moved_note_resolved() {
     );
 }
 
-/// A named worktree holds when the folder the session was in is deleted.
-#[test]
-fn deleted_folder_stays() {
-    let moves = Moves::new("deleted-folder");
-    let build = moves.main.root().join("build");
-    fs::create_dir(&build).expect("folder");
-    moves.register("SessionStart", "s1", &build);
-    let _ = moves.declare("s1", &moves.linked);
-    fs::remove_dir(&build).expect("delete it");
-    let _ = moves.prompt("s1", moves.main.root());
-    assert_eq!(moves.reached(&moves.linked), ["s1"]);
-}
-
 /// A session that never registered leaves the worktree its agent named when it
 /// goes to another.
 #[test]
@@ -3120,4 +3109,87 @@ fn resumed_elsewhere_untouched() {
         ["s1"],
         "it moved another terminal's"
     );
+}
+
+/// A session launched in no repository takes no note store with it into
+/// another repository.
+#[test]
+fn other_repository_note_kept() {
+    let moves = Moves::new("other-repository-note");
+    let launch = TempDir::new("other-repository-launch");
+    let env = moves.env_from(launch.path());
+    let hook = |event: &str, cwd: &Path| {
+        let _ = register_with(&Moves::payload(event, "s1", cwd, None), &env);
+    };
+    moves.pin(moves.main.root(), "m1");
+    hook("SessionStart", moves.main.root());
+    let mut server = Server::open(Some(launch.path()), |key: &str| match key {
+        SESSION_VAR => Some("s1".to_owned()),
+        _ => env(key),
+    });
+    assert_eq!(ids(&mut server), ["m1"]);
+    hook("CwdChanged", moves.other.root());
+    let said = call(
+        &mut server,
+        "resolve",
+        json!({ "id": "m1", "note": "done" }),
+    );
+    assert_eq!(said["structuredContent"]["found"], false, "{said}");
+}
+
+/// A session whose launch worktree was removed stays in its repository.
+#[test]
+fn removed_launch_stays() {
+    let moves = Moves::new("removed-launch");
+    let second = moves.second();
+    let env = moves.env_from(&second);
+    let hook = |event: &str, cwd: &Path| {
+        let _ = register_with(&Moves::payload(event, "s1", cwd, None), &env);
+    };
+    hook("SessionStart", &second);
+    hook("CwdChanged", moves.main.root());
+    fs::remove_dir_all(&second).expect("remove it");
+    hook("CwdChanged", moves.other.root());
+    assert_eq!(moves.reached(moves.main.root()), ["s1"]);
+    assert!(moves.reached(moves.other.root()).is_empty());
+}
+
+/// A session resumed in another terminal is not moved by the server it left,
+/// which serves what its own agent names.
+#[test]
+fn taken_session_untouched() {
+    let moves = Moves::new("taken-session");
+    let second = moves.second();
+    moves.pin(&moves.linked, "l1");
+    moves.register("SessionStart", "s1", moves.main.root());
+    let mut server = moves.server(Some("s1"));
+    let theirs = |key: &str| match key {
+        SOCKET_VAR => Some("theirs.sock".to_owned()),
+        _ => moves.env()(key),
+    };
+    let _ = register_with(&Moves::payload("SessionStart", "s1", &second, None), theirs);
+    let said = call(&mut server, "worktree", json!({ "path": moves.linked }));
+    assert_eq!(said["structuredContent"]["posted"], false, "{said}");
+    assert_eq!(
+        moves.reached(&second),
+        ["s1"],
+        "it moved another terminal's"
+    );
+    assert_eq!(ids(&mut server), ["l1"]);
+}
+
+/// An old id swept from the registry does not take the server back from the
+/// session a `/clear` started.
+#[test]
+fn swept_session_passed_over() {
+    let moves = Moves::new("swept-session");
+    moves.register("SessionStart", "s1", &moves.linked);
+    Registry::open(&state_of(moves.root.path()), &moves.linked)
+        .expect("registry")
+        .remove("s1")
+        .expect("sweep");
+    let mut server = moves.server(Some("s1"));
+    moves.register("SessionStart", "s2", moves.main.root());
+    moves.pin(moves.main.root(), "m1");
+    assert_eq!(ids(&mut server), ["m1"]);
 }

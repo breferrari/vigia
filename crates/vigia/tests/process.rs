@@ -289,4 +289,10 @@ fn missing_directory_recorded() {
     holder.child.wait().expect("wait");
     let _ = register_with(&hook("CwdChanged"), env);
     assert!(recorded.exists(), "a failed read lost it");
+    let away = json!({"session_id": "s1", "hook_event_name": "CwdChanged", "cwd": main.root()});
+    let _ = register_with(&away.to_string(), env);
+    assert!(
+        !recorded.exists(),
+        "it kept a directory from before the move"
+    );
 }

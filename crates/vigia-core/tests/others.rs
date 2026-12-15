@@ -823,7 +823,7 @@ fn moved_process_read() {
         .put_title(SESSION, Some("checkout"))
         .expect("title");
     let places = vigia_core::Whereabouts::open(&state);
-    places.set_process(SESSION, &one).expect("process");
+    places.set_process(SESSION, Some(&one)).expect("process");
     places
         .set(SESSION, &one, one.to_str().expect("UTF-8"))
         .expect("place");
@@ -864,6 +864,11 @@ fn moved_process_read() {
 
     // Left open: the timed read of the rows sees the next move, and wakes the
     // pane for nothing else.
+    // The opening count wakes it too, so that comes first.
+    until(&others, "the rows were never counted", || {
+        others.tally_reads() > 0
+    });
+    std::thread::sleep(Duration::from_millis(300));
     let reads = others.agent_reads();
     let before = woken.load(Ordering::SeqCst);
     until(&others, "the open menu never read again", || {

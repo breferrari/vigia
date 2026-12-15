@@ -475,6 +475,7 @@ impl Others {
                             &directories,
                             &shared,
                             &requests,
+                            agents || armed,
                             &*wake,
                         );
                     }
@@ -1364,13 +1365,15 @@ fn arm(
 /// session registry, the pane's own first, and the places, and read every
 /// worktree's sessions; otherwise drop the watch. A registry folder not made yet is seen through the shared
 /// folder above it, so a change there is filtered to this repository's keys.
-/// Past the units the last arm left, a registry is read but not watched.
+/// Past the units the last arm left, a registry is read but not watched. A
+/// timed read, which nobody `asked` for, wakes the pane only for a change.
 fn read_agents(
     workdir: &Path,
     state: Option<&Path>,
     directories: &Directories,
     shared: &Mutex<Shared>,
     requests: &Sender<Asked>,
+    asked: bool,
     wake: &(dyn Fn() + Send + Sync),
 ) {
     let (reading, left, trees) = {
@@ -1430,7 +1433,8 @@ fn read_agents(
         .map(|(key, registry)| (key.clone(), agents_of(registry, &placed)))
         .collect();
     let mut shared = lock(shared);
-    let changed = shared.agents != agents;
+    // A box waits for the read it asked for, changed or not.
+    let changed = asked || shared.agents != agents;
     shared.agents = agents;
     shared.agent_reads += 1;
     drop(shared);
