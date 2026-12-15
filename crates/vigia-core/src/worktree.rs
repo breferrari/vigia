@@ -333,8 +333,7 @@ impl Worktree {
     /// Whether `other` is a worktree of the same repository.
     #[must_use]
     pub fn same_repository(&self, other: &Self) -> bool {
-        let common = |worktree: &Self| std::fs::canonicalize(&worktree.common_dir).ok();
-        common(self).is_some_and(|dir| Some(dir) == common(other))
+        crate::git::same_dir(&self.common_dir, &other.common_dir)
     }
 
     fn repo(&self) -> Ref<'_, gix::Repository> {

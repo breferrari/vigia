@@ -150,7 +150,7 @@ impl Server {
     }
 
     /// Serve the worktree the session was last placed in, when that is not
-    /// the one served. Costs one small read when nothing moved.
+    /// the one served. Costs three small reads and a connect when nothing moved.
     fn follow_session(&mut self) {
         let Some(follows) = &mut self.follows else {
             return;
@@ -453,7 +453,7 @@ impl Follows {
         let before = places.get(&session);
         let registry = match (&before, &self.home) {
             (Some(place), _) => Some(Registry::of_place(&self.root, place)),
-            // A hook older than places registered it where it started.
+            // Registered with no place: it is where it started.
             (None, Some(home)) => Some(Registry::open(&self.root, home)?),
             (None, None) => None,
         };
@@ -471,11 +471,14 @@ impl Follows {
             return Ok(false);
         };
         let title = registry.title(&session);
-        place(&self.root, &registration, title.as_deref(), workdir, &cwd)?;
-        // Where it had no place, nothing above removed the old file.
-        if Registry::open(&self.root, workdir)?.dir() != registry.dir() {
-            registry.remove(&session)?;
-        }
+        place(
+            &self.root,
+            Some(registry),
+            &registration,
+            title.as_deref(),
+            workdir,
+            &cwd,
+        )?;
         Ok(true)
     }
 }
@@ -1072,35 +1075,14 @@ fn hook_place(
         .and_then(|session| Whereabouts::open(root).get(session))
         .filter(vigia_core::Place::stands);
     if let Some(placed) = placed {
-        if placed.cwd == cwd {
-            return Some((placed.workdir, cwd));
-        }
-        let kin = Worktree::discover(&placed.workdir).ok();
-        let here = Worktree::discover(&cwd)
-            .ok()
-            .filter(|here| kin.as_ref().is_some_and(|kin| kin.same_repository(here)));
-        let Some(here) = here else {
-            // Outside the repository: not a move, and coming back is not one.
-            return Some((placed.workdir, placed.cwd));
-        };
-        if Worktree::discover(&placed.cwd)
-            .is_ok_and(|before| same_tree(before.workdir(), here.workdir()))
-        {
-            return Some((placed.workdir, cwd));
-        }
-        return Some((here.workdir().to_path_buf(), cwd));
+        let now = placed.after(Path::new(&placed.cwd), Path::new(&cwd));
+        return Some((now.workdir, now.cwd));
     }
     Some((hook_worktree(hook, env, root)?, cwd))
 }
 
-/// Whether two worktree roots are one folder, however each is spelled.
-fn same_tree(a: &Path, b: &Path) -> bool {
-    let real = |path: &Path| fs::canonicalize(path).ok();
-    real(a).is_some_and(|a| Some(a) == real(b))
-}
-
 /// Register `registration` in the worktree at `workdir`, and move the session
-/// there from wherever it was.
+/// there from `before`, the registry that held it.
 ///
 /// The order is what keeps a session in one worktree. The new registration is
 /// written first and lists nowhere, because the session's place still names the
@@ -1108,12 +1090,12 @@ fn same_tree(a: &Path, b: &Path) -> bool {
 /// old file goes last, and a crash before that leaves it unlisted.
 fn place(
     root: &Path,
+    before: Option<Registry>,
     registration: &Registration,
     title: Option<&str>,
     workdir: &Path,
     cwd: &str,
 ) -> vigia_core::Result<()> {
-    let before = Registry::of_session(root, &registration.session);
     let registry = Registry::open(root, workdir)?;
     registry.put(registration)?;
     registry.put_title(&registration.session, title)?;
@@ -1227,7 +1209,7 @@ fn follow(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf
     if let Some(registration) = registry.get(session)
         && let Some((workdir, cwd)) = hook_place(hook, env, &root)
         // A failed move retries on the next prompt.
-        && place(&root, &registration, title, &workdir, &cwd).is_ok()
+        && place(&root, Some(registry.clone()), &registration, title, &workdir, &cwd).is_ok()
     {
         return Some(workdir);
     }
@@ -1298,11 +1280,14 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
             // so a payload without one on any other keeps what the session has.
             let starting =
                 hook.get("hook_event_name").and_then(Value::as_str) == Some("SessionStart");
-            let kept = Registry::of_session(&root, &registration.session)
+            let before = Registry::of_session(&root, &registration.session);
+            let kept = before
+                .as_ref()
                 .filter(|_| !starting)
                 .and_then(|registry| registry.title(&registration.session));
             let placed = place(
                 &root,
+                before,
                 registration,
                 hook_title(&hook).or(kept.as_deref()),
                 &workdir,
