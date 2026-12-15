@@ -2204,6 +2204,11 @@ fn title_check_rejects() {
 #[cfg(unix)]
 #[test]
 fn note_marker_rejected() {
+    assert!(
+        repo_file(".github/workflows/ci.yml")
+            .contains("BODY: ${{ github.event.pull_request.body }}"),
+        "ci.yml no longer hands the title check the pull request's body"
+    );
     const PLAIN: &str = "Release-note: The `-` key opens the last worktree";
     let check = |case: &str, commit: &str, body: &str| {
         run_in_scratch(
@@ -2221,16 +2226,13 @@ fn note_marker_rejected() {
         ("plus", "Release-note:\t+ opens the last worktree"),
         ("bare", "Release-note: -"),
     ] {
-        let (passed, said) = check(case, note, "");
-        assert!(
-            !passed && said.contains("list marker"),
-            "a commit's {note:?} passed:\n{said}"
-        );
-        let (passed, said) = check(&format!("{case}-body"), "", note);
-        assert!(
-            !passed && said.contains("list marker"),
-            "a pull request body's {note:?} passed:\n{said}"
-        );
+        for (place, commit, body) in [("commit", note, ""), ("body", "", note)] {
+            let (passed, said) = check(&format!("{case}-{place}"), commit, body);
+            assert!(
+                !passed && said.contains("list marker"),
+                "{note:?} in the {place} passed:\n{said}"
+            );
+        }
     }
 
     let second = format!("{PLAIN}\nRelease-note: - opens it again");
@@ -2239,7 +2241,10 @@ fn note_marker_rejected() {
 
     let crlf = "What changed.\r\n\r\nRelease-note: -\r\n";
     let (passed, said) = check("crlf", "", crlf);
-    assert!(!passed, "a marker in a CRLF body passed:\n{said}");
+    assert!(
+        !passed && !said.contains('\r'),
+        "a marker in a CRLF body passed, or its carriage return was printed:\n{said:?}"
+    );
 
     let (passed, said) = check("both", PLAIN, "Release-note: - opens it");
     assert!(

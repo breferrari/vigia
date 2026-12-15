@@ -46,14 +46,14 @@ base="$1"
 # Prints each stdin line whose note starts with a list marker. The changelog
 # puts `- ` before a note, so a marker there draws an empty nested list.
 marked() {
-    tr -d '\r' | grep -E '^Release-note:[[:space:]]*[-*+]([[:space:]]|$)' || true
+    tr -d '\r' | grep -E '^Release-note:[[:space:]]*[-*+]([[:space:]]|$)'
 }
 
 marker=0
 refuse_marked() {
     [ -n "$2" ] || return 0
     # Not echo: dash expands a `\n` in the note into a line of its own.
-    printf '::error::%s starts a release note with a list marker: %s\n' "$1" "$2"
+    printf '::error::%s starts a release note with a list marker. Write it as a sentence, such as "The `-` key opens the last worktree": %s\n' "$1" "$2"
     marker=1
 }
 
@@ -62,8 +62,9 @@ refuse_marked() {
 failed=0
 noted=0
 for sha in $(git log --no-merges --format=%H "${base}..HEAD"); do
-    refuse_marked "commit ${sha}" "$(git log -1 --format=%b "$sha" | marked)"
-    if git log -1 --format=%b "$sha" | grep -q '^Release-note:'; then
+    body=$(git log -1 --format=%b "$sha")
+    refuse_marked "commit ${sha}" "$(printf '%s\n' "$body" | marked)"
+    if printf '%s\n' "$body" | grep -q '^Release-note:'; then
         noted=1
         continue
     fi
@@ -86,8 +87,6 @@ fi
 
 if [ "$failed" -ne 0 ]; then
     echo "::error::Reword it, or add 'Release-note: <one plain sentence>' to that commit's message body and push. A note in the PR body does not excuse the phrasing."
+    exit 1
 fi
-if [ "$marker" -ne 0 ]; then
-    echo "::error::Write the note as a sentence, such as 'Release-note: The \`-\` key opens the last worktree'."
-fi
-[ "$failed" -eq 0 ] && [ "$marker" -eq 0 ]
+exit "$marker"
