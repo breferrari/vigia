@@ -68,6 +68,10 @@ pub struct Outbox {
     agents: Vec<Agent>,
     to: To,
     open: bool,
+    /// The agents were read since the pane entered the worktree.
+    read: bool,
+    /// The name of the agent chosen, kept for when it is gone.
+    chosen: String,
 }
 
 impl Entry {
@@ -96,7 +100,13 @@ impl Entry {
 impl Outbox {
     /// Take what the store and the register hold now. `agents` is this worktree's
     /// first, the one active last leading, then the others.
-    pub fn fill(&mut self, mut entries: Vec<Entry>, agents: Vec<Agent>) {
+    pub fn fill(&mut self, entries: Vec<Entry>, agents: Vec<Agent>) {
+        self.set_entries(entries);
+        self.set_agents(agents);
+    }
+
+    /// Take the notes alone.
+    pub fn set_entries(&mut self, mut entries: Vec<Entry>) {
         entries.retain(|entry| entry.note.status != Status::Resolved);
         entries.sort_by(|a, b| {
             let held = |entry: &Entry| entry.post == Post::Held;
@@ -112,12 +122,6 @@ impl Outbox {
             })
         });
         self.entries = entries;
-        self.agents = agents;
-        if let To::Named(id) = &self.to
-            && !self.agents.iter().any(|agent| &agent.id == id)
-        {
-            self.to = To::Auto;
-        }
     }
 
     /// Whether the list is open, which is when its agents are kept up to date.
@@ -133,10 +137,11 @@ impl Outbox {
         self.to = To::Auto;
     }
 
-    /// Take the agents alone, as [`Outbox::fill`] takes them.
+    /// Take the agents alone. A chosen one that is gone stays chosen, so a send
+    /// says so rather than go to another.
     pub fn set_agents(&mut self, agents: Vec<Agent>) {
-        let entries = std::mem::take(&mut self.entries);
-        self.fill(entries, agents);
+        self.agents = agents;
+        self.read = true;
     }
 
     /// The notes as the list orders them: the held by file and line, then the
@@ -178,6 +183,31 @@ impl Outbox {
     /// Choose who the next send goes to, until that send or the list's close.
     pub fn choose(&mut self, to: To) {
         self.to = to;
+        self.chosen = self
+            .target()
+            .map(|agent| agent.name.clone())
+            .unwrap_or_default();
+    }
+
+    /// Who a send made now gives its notes to, `None` for any agent in the
+    /// worktree.
+    ///
+    /// # Errors
+    ///
+    /// What the footer says when nothing may be sent: the chosen agent has ended,
+    /// or the agents are not read yet.
+    pub fn recipient(&self) -> Result<Option<Holder>, String> {
+        if !self.read {
+            return Err("still looking for agents; not sent".to_owned());
+        }
+        match (self.target(), &self.to) {
+            (Some(agent), _) => Ok(Some(Holder {
+                session: agent.id.clone(),
+                name: agent.name.clone(),
+            })),
+            (None, To::Auto) => Ok(None),
+            (None, To::Named(_)) => Err(format!("{} ended; not sent", self.chosen)),
+        }
     }
 
     /// The agent the next send goes to, or `None` with nobody to take it.
@@ -323,11 +353,28 @@ mod tests {
     }
 
     #[test]
-    fn ended_choice_is_auto() {
+    fn ended_choice_refused() {
         let mut outbox = filled();
         outbox.choose(To::Named("two".to_owned()));
-        outbox.fill(Vec::new(), vec![agent("one", None)]);
-        assert_eq!(*outbox.to(), To::Auto);
+        outbox.set_agents(vec![agent("one", None)]);
+        assert_eq!(outbox.recipient(), Err("two ended; not sent".to_owned()));
+        outbox.choose(To::Auto);
+        assert_eq!(
+            outbox.recipient().map(|to| to.map(|agent| agent.session)),
+            Ok(Some("one".to_owned()))
+        );
+    }
+
+    #[test]
+    fn unread_agents_refused() {
+        let mut outbox = Outbox::default();
+        outbox.set_entries(Vec::new());
+        assert!(
+            outbox.recipient().is_err(),
+            "a note went to anyone before the agents were read"
+        );
+        outbox.set_agents(Vec::new());
+        assert_eq!(outbox.recipient(), Ok(None));
     }
 
     #[test]

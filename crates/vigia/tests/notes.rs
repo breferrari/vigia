@@ -8029,3 +8029,24 @@ fn held_note_edited_stays_held() {
         "a held note cannot be taken back"
     );
 }
+
+#[test]
+fn edit_goes_to_holder() {
+    let scratch = fixture("notes-edit-holder");
+    let rig = Rig::open(&scratch);
+    let store = &rig.store;
+    let aim = || Some("one".to_owned());
+    store.put(&note("n1", 5, EDITED, BODY)).expect("put");
+    let reader = |aim| vigia::reader_of(store, "n1", aim).expect("read");
+    assert_eq!(reader(aim()), aim());
+    let two = vigia_core::Holder {
+        session: "two".to_owned(),
+        name: "second".to_owned(),
+    };
+    store.send("n1", Some(&two)).expect("send");
+    assert_eq!(
+        reader(aim()).as_deref(),
+        Some("two"),
+        "an edit went to an agent that does not have the note"
+    );
+}

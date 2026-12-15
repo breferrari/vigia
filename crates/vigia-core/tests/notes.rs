@@ -1044,7 +1044,7 @@ fn send_gives_one_agent() {
     assert_eq!(sent.as_ref().map(|note| note.id.as_str()), Some("a"));
 
     let seen_by = |session: &str| store.list().expect("list").of_session(session).notes.len();
-    assert_eq!(store.holder("a"), Some(agent("one")));
+    assert_eq!(store.holder("a").expect("holder"), Some(agent("one")));
     assert_eq!((seen_by("one"), seen_by("two")), (1, 0));
     assert!(store.list().expect("list").held.is_empty());
     assert_eq!(
@@ -1075,7 +1075,11 @@ fn hold_takes_back() {
     store.send("a", Some(&agent("one"))).expect("send");
     store.hold(&named("a")).expect("hold again");
     assert_eq!(store.get("a").expect("get"), None);
-    assert_eq!(store.holder("a"), None, "a note taken back kept its agent");
+    assert_eq!(
+        store.holder("a").expect("holder"),
+        None,
+        "a note taken back kept its agent"
+    );
     store.send("a", Some(&agent("one"))).expect("send");
     store.remove("a").expect("remove");
     assert!(
@@ -1100,7 +1104,7 @@ fn nothing_to_send() {
         None,
         "a resolved note was sent again"
     );
-    assert_eq!(store.holder("done"), None);
+    assert_eq!(store.holder("done").expect("holder"), None);
 }
 
 #[test]
@@ -1135,4 +1139,78 @@ fn torn_holder_is_anyone() {
             "a note nobody can see: {torn:?}"
         );
     }
+}
+
+#[test]
+fn cut_move_is_held() {
+    let (_scratch, _root, store) = store("notes-cut-move");
+    store.hold(&named("n1")).expect("hold");
+    store.send("n1", Some(&agent("one"))).expect("send");
+    let mut read = store.get("n1").expect("get").expect("a note");
+    read.status = Status::Seen;
+    read.reply = Some("mine".to_owned());
+    assert!(store.rewrite(&read).expect("rewrite"));
+
+    // The agent's file cannot be replaced, so the move fails there.
+    let with = store.dir().join("n1.with");
+    fs::remove_file(&with).expect("remove");
+    fs::create_dir(&with).expect("block");
+    store
+        .send("n1", Some(&agent("two")))
+        .expect_err("a move over a directory");
+    let listing = store.list().expect("list");
+    assert!(listing.notes.is_empty(), "an agent has half a move");
+    assert_eq!(listing.held.len(), 1, "the note was lost");
+    assert_eq!(
+        (listing.held[0].status, listing.held[0].reply.as_deref()),
+        (Status::Open, None)
+    );
+}
+
+#[test]
+fn unread_holder_hides_note() {
+    let (_scratch, _root, store) = store("notes-unread-holder");
+    store.put(&named("n1")).expect("put");
+    fs::create_dir(store.dir().join("n1.with")).expect("block");
+    let listing = store.list().expect("list").of_session("two");
+    assert!(
+        listing.notes.is_empty(),
+        "a note that may be another agent's was shown"
+    );
+    assert_eq!(listing.skipped.len(), 1, "and nothing says why");
+}
+
+#[test]
+fn held_beside_sent_wins() {
+    let (_scratch, _root, store) = store("notes-both");
+    store.hold(&named("n1")).expect("hold");
+    // What an agent's write landing just after the hold leaves.
+    fs::copy(store.dir().join("n1.held"), store.dir().join("n1.note")).expect("copy");
+    assert_eq!(store.get("n1").expect("get"), None, "an agent reads it");
+    assert!(
+        !store.rewrite(&named("n1")).expect("rewrite"),
+        "an agent answers it"
+    );
+}
+
+#[test]
+fn torn_held_untold() {
+    let (_scratch, _root, store) = store("notes-torn-held");
+    store.put(&named("n1")).expect("put");
+    fs::write(store.dir().join("n2.held"), "torn").expect("write");
+    let listing = store.list().expect("list");
+    assert_eq!(listing.skipped.len(), 1, "the pane is not told");
+    assert!(listing.of_session("one").skipped.is_empty());
+}
+
+#[test]
+fn held_rewrite_needs_held() {
+    let (_scratch, _root, store) = store("notes-rehold");
+    store.hold(&named("n1")).expect("hold");
+    store.send("n1", Some(&agent("one"))).expect("send");
+    assert!(
+        !store.rewrite_held(&named("n1")).expect("rewrite"),
+        "an edit took a sent note back"
+    );
+    assert!(store.get("n1").expect("get").is_some());
 }

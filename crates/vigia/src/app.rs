@@ -1114,6 +1114,7 @@ impl App {
         self.clear_notice();
         self.note_box = None;
         self.notes.clear();
+        self.outbox = crate::outbox::Outbox::default();
         self.places = Places::default();
         self.worktree_rows.0 = std::sync::Arc::new([]);
         self.worktree_folded.clear();

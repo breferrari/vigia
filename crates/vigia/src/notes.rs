@@ -538,6 +538,16 @@ pub fn withdraw(store: &Store, id: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// The session an edited note's text goes to: the agent the note is with, and
+/// where it is with none, the one the box is aimed at.
+///
+/// # Errors
+///
+/// As [`Store::holder`].
+pub fn reader_of(store: &Store, id: &str, aim: Option<String>) -> Result<Option<String>> {
+    Ok(store.holder(id)?.map(|holder| holder.session).or(aim))
+}
+
 /// Write what the box holds: a new note under its anchor, the reopened note
 /// rewritten with the new text and its status back to open so the agent reads
 /// it again, or that note withdrawn when the box was emptied. Empty text over
@@ -564,8 +574,7 @@ pub fn commit(store: &Store, open: &NoteBox) -> Result<Committed> {
                 ..note
             };
             // One not sent yet stays so, whoever else is in the worktree.
-            if store.held(&rewritten.id)?.is_some() {
-                store.hold(&rewritten)?;
+            if store.rewrite_held(&rewritten)? {
                 return Ok(Committed::Rewritten(rewritten.id));
             }
             if store.rewrite(&rewritten)? {

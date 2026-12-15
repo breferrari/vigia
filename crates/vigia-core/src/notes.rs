@@ -413,8 +413,8 @@ pub struct StoreWatch {
 
 /// Whether an event at `path` is about the store at `dir`: the directory
 /// itself appearing, or a note file inside it. A temporary in flight is not,
-/// so one write is one event rather than two, and neither is an agent's file,
-/// which is never written without its note.
+/// so one write is one event rather than two, and an agent's file is
+/// neither: the note it names is written or moved right after it.
 fn concerns(dir: &Path, path: &Path) -> bool {
     path == dir
         || (path.starts_with(dir)
@@ -511,18 +511,15 @@ impl Store {
 
     fn write(&self, note: &Note, only_present: bool) -> Result<bool> {
         let done = self.path_of(&note.id)?;
-        if only_present && !done.is_file() {
-            return Ok(false);
-        }
-        fs::create_dir_all(&self.dir).map_err(|source| Error::store(&self.dir, source))?;
-        let tmp = self.dir.join(temp_name(&note.id));
-        fs::write(&tmp, encode(note)).map_err(|source| Error::store(&tmp, source))?;
-        if only_present && !done.is_file() {
-            let _ = fs::remove_file(&tmp);
-            return Ok(false);
-        }
-        rename_into_place(&tmp, &done).map_err(|source| Error::store(&done, source))?;
-        Ok(true)
+        self.replace(&note.id, &done, &encode(note), || {
+            !only_present || self.is_sent(&done)
+        })
+    }
+
+    /// Whether the note file `done` is a sent note: one held beside it is the
+    /// reader's again, whatever a cut-off write left here.
+    fn is_sent(&self, done: &Path) -> bool {
+        done.is_file() && !done.with_extension(HELD_EXT).is_file()
     }
 
     /// Delete the note `id`. A note already gone is not an error: two panes on
@@ -554,10 +551,31 @@ impl Store {
     ///
     /// As [`Store::put`].
     pub fn hold(&self, note: &Note) -> Result<()> {
-        let path = self.path_of(&note.id)?.with_extension(HELD_EXT);
-        self.replace(&note.id, &path, &encode(note))?;
+        self.write_held(note, false)?;
         self.delete(&note.id, NOTE_EXT)?;
         self.delete(&note.id, HOLDER_EXT)
+    }
+
+    /// Write `note` over the held one of its id, or say `false` when that one was
+    /// sent or withdrawn meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::put`].
+    pub fn rewrite_held(&self, note: &Note) -> Result<bool> {
+        self.write_held(note, true)
+    }
+
+    fn write_held(&self, note: &Note, only_present: bool) -> Result<bool> {
+        let held = self.path_of(&note.id)?.with_extension(HELD_EXT);
+        let note = Note {
+            status: Status::Open,
+            reply: None,
+            ..note.clone()
+        };
+        self.replace(&note.id, &held, &encode(&note), || {
+            !only_present || held.is_file()
+        })
     }
 
     /// Send the note `id` to `holder`, or with `None` to any agent in the
@@ -568,31 +586,46 @@ impl Store {
     /// # Errors
     ///
     /// The note cannot be read, or a file cannot be written or moved into place.
+    /// The note is then held.
     pub fn send(&self, id: &str, holder: Option<&Holder>) -> Result<Option<Note>> {
         let done = self.path_of(id)?;
-        let found = match self.held(id)? {
-            Some(note) => Some(note),
-            None => self.get(id)?,
-        };
-        let Some(found) = found.filter(|note| note.status != Status::Resolved) else {
+        let held = done.with_extension(HELD_EXT);
+        if !held.is_file() {
+            let found = self.get(id)?;
+            if found.is_none_or(|note| note.status == Status::Resolved) {
+                return Ok(None);
+            }
+            // Taken back first: cut off from here on, it is the reader's again
+            // and no agent has half of it.
+            if !moved(&done, &held)? {
+                return Ok(None);
+            }
+        }
+        let Some(note) = self.held(id)? else {
             return Ok(None);
         };
-        let note = Note {
-            status: Status::Open,
-            reply: None,
-            ..found
-        };
-        // Named first, so no other agent sees the note in between.
+        if note.status == Status::Resolved {
+            // Resolved between the two reads, and that stands.
+            moved(&held, &done)?;
+            return Ok(None);
+        }
+        if (note.status != Status::Open || note.reply.is_some()) && !self.rewrite_held(&note)? {
+            return Ok(None);
+        }
+        // Named before it is visible, so no other agent sees it in between.
         match holder {
             Some(holder) => {
                 let path = done.with_extension(HOLDER_EXT);
-                self.replace(id, &path, &encode_holder(holder))?;
+                self.replace(id, &path, &encode_holder(holder), || true)?;
             }
             None => self.delete(id, HOLDER_EXT)?,
         }
-        self.put(&note)?;
-        self.delete(id, HELD_EXT)?;
-        Ok(Some(note))
+        // Moved, not copied, so an edit made meanwhile is what is sent.
+        if !moved(&held, &done)? && !done.is_file() {
+            self.delete(id, HOLDER_EXT)?;
+            return Ok(None);
+        }
+        self.get(id)
     }
 
     /// The note `id` while it is held, or `None` when it is not.
@@ -607,18 +640,45 @@ impl Store {
         }
     }
 
-    /// The agent the note `id` is with, or `None` when any agent may have it.
-    #[must_use]
-    pub fn holder(&self, id: &str) -> Option<Holder> {
-        let path = self.path_of(id).ok()?.with_extension(HOLDER_EXT);
-        decode_holder(&fs::read(path).ok()?)
+    /// The agent the note `id` is with, or `None` when any agent may have it: no
+    /// agent was named, or the file naming it does not parse.
+    ///
+    /// # Errors
+    ///
+    /// The file exists and cannot be read, so the note may be another agent's.
+    pub fn holder(&self, id: &str) -> Result<Option<Holder>> {
+        let Ok(path) = self.path_of(id) else {
+            return Ok(None);
+        };
+        let path = path.with_extension(HOLDER_EXT);
+        match fs::read(&path) {
+            Ok(bytes) => Ok(decode_holder(&bytes)),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(source) => Err(Error::store(&path, source)),
+        }
     }
 
-    fn replace(&self, id: &str, done: &Path, text: &str) -> Result<()> {
+    /// Write `text` to `done` through a temporary, or say `false` when `wanted`
+    /// no longer holds.
+    fn replace(
+        &self,
+        id: &str,
+        done: &Path,
+        text: &str,
+        wanted: impl Fn() -> bool,
+    ) -> Result<bool> {
+        if !wanted() {
+            return Ok(false);
+        }
         fs::create_dir_all(&self.dir).map_err(|source| Error::store(&self.dir, source))?;
         let tmp = self.dir.join(temp_name(id));
         fs::write(&tmp, text).map_err(|source| Error::store(&tmp, source))?;
-        rename_into_place(&tmp, done).map_err(|source| Error::store(done, source))
+        if !wanted() {
+            let _ = fs::remove_file(&tmp);
+            return Ok(false);
+        }
+        rename_into_place(&tmp, done).map_err(|source| Error::store(done, source))?;
+        Ok(true)
     }
 
     /// The note `id`, or `None` when the store holds none: the file is not
@@ -630,8 +690,8 @@ impl Store {
     /// note of this version.
     pub fn get(&self, id: &str) -> Result<Option<Note>> {
         match self.path_of(id) {
-            Ok(path) => read_note(&path, id),
-            Err(_) => Ok(None),
+            Ok(path) if !path.with_extension(HELD_EXT).is_file() => read_note(&path, id),
+            _ => Ok(None),
         }
     }
 
@@ -653,14 +713,6 @@ impl Store {
             let file = Path::new(&name);
             let ext = file.extension().and_then(|ext| ext.to_str());
             let held = ext == Some(HELD_EXT);
-            if ext == Some(HOLDER_EXT) {
-                if let Some(id) = file.file_stem().and_then(|stem| stem.to_str())
-                    && let Some(holder) = self.holder(id)
-                {
-                    listing.holders.insert(id.to_owned(), holder);
-                }
-                continue;
-            }
             if !held && ext != Some(NOTE_EXT) {
                 continue;
             }
@@ -706,13 +758,29 @@ impl Store {
             notes,
             held,
             holders,
-            ..
+            skipped,
         } = &mut listing;
-        notes.retain(|note| !held.iter().any(|other| other.id == note.id));
+        notes.retain(|note| {
+            if held.iter().any(|other| other.id == note.id) {
+                return false;
+            }
+            let path = self.dir.join(format!("{}.{NOTE_EXT}", note.id));
+            match self.holder(&note.id) {
+                Ok(Some(holder)) => {
+                    holders.insert(note.id.clone(), holder);
+                    true
+                }
+                // Taken back since it was read, its agent's name with it.
+                Ok(None) => self.is_sent(&path),
+                Err(e) => {
+                    skipped.push((path, e.to_string()));
+                    false
+                }
+            }
+        });
         for list in [&mut *notes, held] {
             list.sort_by(|a, b| a.written.cmp(&b.written).then_with(|| a.id.cmp(&b.id)));
         }
-        holders.retain(|id, _| notes.iter().any(|note| note.id == *id));
         Ok(listing)
     }
 
@@ -777,12 +845,23 @@ impl Listing {
     #[must_use]
     pub fn of_session(mut self, session: &str) -> Self {
         self.held.clear();
+        self.skipped
+            .retain(|(path, _)| path.extension().is_none_or(|ext| ext != HELD_EXT));
         self.notes.retain(|note| {
             self.holders
                 .get(&note.id)
                 .is_none_or(|holder| holder.session == session)
         });
         self
+    }
+}
+
+/// Move one of the store's files, or say `false` when it is gone.
+fn moved(from: &Path, to: &Path) -> Result<bool> {
+    match fs::rename(from, to) {
+        Ok(()) => Ok(true),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(Error::store(from, source)),
     }
 }
 
