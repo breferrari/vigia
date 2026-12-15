@@ -1,16 +1,18 @@
 //! What the panels drawn over the pane share: their frame, their head and where a click closes them.
 
+pub(super) mod history;
 pub(super) mod menu;
 pub(super) mod worktrees;
 
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
+use self::history::spelled_age;
+use super::Painter;
 use super::list::COUNT_CELL;
 use super::notes::DISMISS;
 use super::scrollbar::RULE;
 use super::text::width_of;
-use super::{Painter, spelled_age};
 use crate::glyphs::Glyphs;
 use crate::input::{Hovered, OVERLAY_FRAME, Sheet, Token};
 use crate::theme::Theme;
