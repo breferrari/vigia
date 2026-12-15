@@ -2777,8 +2777,46 @@ fn token_notch() {
     let open = rows[0].chars().position(|c| c == '┌').expect("corner");
     assert_eq!(
         rows[1].chars().nth(open),
-        Some('│'),
-        "the menu's top edge is not open under the token: {:?}",
+        Some('┘'),
+        "the menu's top edge does not turn up into the token's box: {:?}",
         rows[1]
+    );
+}
+
+/// The caret on the branch point stays there when commits land in front of it.
+#[test]
+fn point_caret_stays() {
+    let scratch = deep("standing-point-stays", 4);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    let _ = drawn(&mut frame, Standing::Current);
+    opened(&worktree, &mut frame, &mut app, 8);
+    let last = app.places().rows() - 1;
+    app.apply(
+        Action::PositionsMove(isize::try_from(last).expect("rows")),
+        &mut frame,
+        20,
+    )
+    .expect("move");
+    assert_eq!(
+        app.places().row_at(last),
+        Some(vigia::positions::Row::Point),
+        "the caret is not on the branch point, so the gate is unasserted"
+    );
+
+    // A commit lands in front of the rows held.
+    scratch.write("src/later.rs", "later\n");
+    scratch.git(&["add", "-A"]);
+    scratch.git(&["commit", "-m", "later"]);
+    let page = worktree.commits_from(None, 8).expect("a page");
+    let mut places = app.places().clone();
+    let _ = places.re_anchor(page);
+    app.set_places(places);
+    let at = app.positions_caret().expect("caret").at;
+    assert_eq!(
+        app.places().row_at(at),
+        Some(vigia::positions::Row::Point),
+        "a commit landing moved the caret off the branch point"
     );
 }

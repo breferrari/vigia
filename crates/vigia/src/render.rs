@@ -5288,7 +5288,14 @@ impl Painter<'_> {
                 .collect();
             self.put(area.x, area.y, &rule, usize::from(open - area.x), frame);
         }
-        self.put(open, area.y, "│", 1, frame);
+        // A rule from the left turns up into the token's box; a box that starts
+        // under the token goes straight down.
+        let turn = if open > area.x {
+            bottom.1.to_string()
+        } else {
+            "│".to_owned()
+        };
+        self.put(open, area.y, &turn, 1, frame);
         self.put(close, area.y, &bottom.0.to_string(), 1, frame);
         let rule: String = std::iter::repeat_n(RULE, usize::from(right.saturating_sub(close + 1)))
             .chain(std::iter::once(top_right))

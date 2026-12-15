@@ -1080,7 +1080,14 @@ impl App {
     /// The caret is settled with them, because a page that grew or a branch point
     /// that stopped resolving changes how many rows there are.
     pub fn set_places(&mut self, places: Places) {
+        // The branch point row is last, so new rows above it move its index.
+        let on_point = self
+            .positions
+            .is_some_and(|caret| self.places.row_at(caret.at) == Some(positions::Row::Point));
         self.places = places;
+        if on_point && let Some(caret) = self.positions.as_mut() {
+            caret.at = self.places.rows() - 1;
+        }
         // Only where the list holds the row: a checkout takes the pane's commit off
         // the branch the list walks without taking the pane off it, and a caret sent
         // to row 0 there marks a commit the reader is not at as the one they are.

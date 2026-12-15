@@ -2325,13 +2325,6 @@ impl Shell {
             Err(e) => self.app.warn(e.to_string()),
         }
 
-        // Neither named row is drawn under `only`, so I4's aside frame is not built.
-        if !frame.is_live() {
-            *aside = None;
-            self.app.set_places(places);
-            return;
-        }
-
         // The name alone, from the resolution the shell holds: a place a reader can go
         // is worth naming before it is worth counting.
         let point = match branch_point_of(&mut self.branch_point, worktree) {
@@ -2355,7 +2348,8 @@ impl Shell {
             self.facts_at(worktree, aside, &vigia_core::Standing::Current)
         };
         places.point = point.map(|(at, named)| {
-            let facts = if here == Some(at) {
+            // Under `only` the drawn run is that commit alone, never the point's.
+            let facts = if here == Some(at) && frame.is_live() {
                 drawn
             } else if here.is_none() {
                 self.facts_at(
