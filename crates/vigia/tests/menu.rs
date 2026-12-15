@@ -10,9 +10,9 @@ use ratatui::crossterm::event::{
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use vigia::{
-    Action, App, Chrome, Glyphs, Hovered, MenuRoute, Pointing, RESET, Regions, SETTINGS, Setting,
-    Sheet, TABS, Theme, action_for, body_layout, menu::Row, menu_cell, menu_route, regions, render,
-    scroll_mark,
+    Action, App, Chrome, Glyphs, Hovered, MenuRoute, Pointing, PositionsRoute, RESET, Regions,
+    SETTINGS, Setting, Sheet, TABS, Theme, action_for, body_layout, menu::Row, menu_cell,
+    menu_route, positions_route, regions, render, scroll_mark,
 };
 use vigia_core::{Frame, Highlighter, History, Standing};
 
@@ -58,6 +58,15 @@ fn press(code: KeyCode) -> Event {
 fn click(column: u16, row: u16) -> Event {
     Event::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
+fn wheel(kind: MouseEventKind, column: u16, row: u16) -> Event {
+    Event::Mouse(MouseEvent {
+        kind,
         column,
         row,
         modifiers: KeyModifiers::NONE,
@@ -679,6 +688,42 @@ fn short_pane_scrolls() {
             text.contains(CARET),
             "the caret is off the drawn window:\n{text}"
         );
+    });
+}
+
+#[test]
+fn wheel_moves_caret() {
+    let mut pane = Pane::open("menu-wheel");
+    pane.with(|app, frame, highlighter, history| {
+        apply(app, frame, area(), Action::ToggleMenu);
+        let (_, laid) = paint(app, frame, highlighter, history, area());
+        let over = laid.menu.expect("the menu is drawn");
+        assert!(!over.overflow, "the rows do not fit, so this tests nothing");
+        let last = TABS[0].1.len() - 1;
+        let mut turn = |kind, steps: usize| {
+            for _ in 0..steps {
+                match menu_route(&wheel(kind, over.left + 2, over.top + 2), Some(over)) {
+                    MenuRoute::Move(by) => apply(app, frame, area(), Action::MenuMove(by)),
+                    other => panic!("{kind:?} over the box is {other:?}"),
+                }
+            }
+            chrome(app).menu.expect("the menu is open").caret.at
+        };
+        assert_eq!(turn(MouseEventKind::ScrollDown, 1), 1, "one step down");
+        assert_eq!(turn(MouseEventKind::ScrollUp, 1), 0, "one step up");
+        assert_eq!(turn(MouseEventKind::ScrollUp, 1), 0, "past the first row");
+        assert_eq!(
+            turn(MouseEventKind::ScrollDown, last + 2),
+            last,
+            "past the last row"
+        );
+        for kind in [MouseEventKind::ScrollDown, MouseEventKind::ScrollUp] {
+            assert_eq!(
+                menu_route(&wheel(kind, 0, 0), Some(over)),
+                MenuRoute::Through,
+                "{kind:?} outside the box did not reach the diff"
+            );
+        }
     });
 }
 
@@ -1767,6 +1812,56 @@ fn worktrees_fold() {
             Some(std::path::Path::new("c")),
             "the row under the caret folded"
         );
+    });
+}
+
+#[test]
+fn wheel_moves_worktrees() {
+    // The wheel takes the arrows' stops, the folded line among them.
+    use std::path::PathBuf;
+    let row = |name: &str, added: u32| vigia::worktrees::MenuRow {
+        key: PathBuf::from(name),
+        name: name.to_owned(),
+        reason: None,
+        sessions: Vec::new(),
+        activity: None,
+        tally: Some(vigia_core::Tally {
+            added,
+            removed: 0,
+            ahead: 0,
+            files: u32::from(added > 0),
+        }),
+        own: name == "main",
+    };
+    let mut pane = Pane::open("menu-wheel-worktrees");
+    pane.with(|app, frame, highlighter, history| {
+        app.set_listable(true);
+        app.set_worktree_rows(
+            vec![row("main", 0), row("a", 1), row("b", 0)],
+            std::time::Instant::now(),
+        );
+        apply(app, frame, area(), Action::ToggleWorktrees);
+        let (_, laid) = paint(app, frame, highlighter, history, area());
+        let over = laid.worktrees.expect("the menu is drawn");
+        let mut turn = |kind| {
+            match positions_route(&wheel(kind, over.left + 2, over.top + 2), Some(over)) {
+                PositionsRoute::Move(by) => apply(app, frame, area(), Action::WorktreesMove(by)),
+                other => panic!("{kind:?} over the box is {other:?}"),
+            }
+            chrome(app).worktrees.expect("the menu is open").caret.at
+        };
+        assert_eq!(turn(MouseEventKind::ScrollUp), 0, "past the first row");
+        assert_eq!(turn(MouseEventKind::ScrollDown), 1, "onto `a`");
+        assert_eq!(turn(MouseEventKind::ScrollDown), 2, "onto the folded line");
+        assert_eq!(turn(MouseEventKind::ScrollDown), 2, "past the folded line");
+        assert_eq!(turn(MouseEventKind::ScrollUp), 1, "back onto `a`");
+        for kind in [MouseEventKind::ScrollDown, MouseEventKind::ScrollUp] {
+            assert_eq!(
+                positions_route(&wheel(kind, 0, area().height - 1), Some(over)),
+                PositionsRoute::Through,
+                "{kind:?} outside the box did not reach the diff"
+            );
+        }
     });
 }
 

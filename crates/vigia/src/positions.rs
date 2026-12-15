@@ -518,9 +518,9 @@ fn mouse_route(mouse: &MouseEvent, over: Option<Sheet>) -> PositionsRoute {
                 .map_or(PositionsRoute::Inert, PositionsRoute::Row)
         }
         MouseEventKind::Down(_) if !inside => PositionsRoute::Close,
-        // The wheel passes through, so the diff still scrolls behind the list,
-        // which is what the note box and the menu already do and what stops the
-        // overlay feeling modal in a way it is not.
+        MouseEventKind::ScrollDown if inside => PositionsRoute::Move(1),
+        MouseEventKind::ScrollUp if inside => PositionsRoute::Move(-1),
+        // Outside the box the wheel scrolls the diff behind.
         _ => PositionsRoute::Through,
     }
 }
