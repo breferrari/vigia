@@ -7765,6 +7765,27 @@ fn note_states(glyphs: Glyphs) -> String {
     );
     put("n4", 11, "line 11", "check the end", Status::Open, None);
     rig.reload();
+    // The words come from the list's notes, as in the pane.
+    let listing = rig.store.list().expect("list");
+    let agent = vigia_core::Holder {
+        session: "id-1".to_owned(),
+        name: "one".to_owned(),
+    };
+    let entry = |note| vigia::outbox::Entry {
+        note,
+        post: vigia::outbox::Post::With {
+            agent: agent.clone(),
+            ended: false,
+        },
+    };
+    let agents = vec![vigia::outbox::Agent {
+        id: agent.session.clone(),
+        name: agent.name.clone(),
+        elsewhere: None,
+        outdated: false,
+    }];
+    let entries = listing.notes.into_iter().map(entry).collect();
+    rig.app.outbox_mut().fill(entries, agents);
     rig.glyphs = glyphs;
     let painted = rig.paint(&mut frame, TALL, Pointing::default());
     painted.rows().join("\n")

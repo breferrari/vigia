@@ -2,7 +2,7 @@
 source: crates/vigia/tests/notes.rs
 expression: "note_states(Glyphs::Braille)"
 ---
-  fixture · current ▾ · 1 changed                                     +1    -1  
+  fixture · current ▾ · 1 changed                         4 notes ▾   +1    -1  
                                                                                 
 ▸ M src/watch.rs                           ↳   ■■■■■■■■■■■■ ⣀⣀⣀⣀⣀⣀    +1    -1  
 ────────────────────────────────────────────────────────────────────────────────
@@ -15,7 +15,7 @@ expression: "note_states(Glyphs::Braille)"
   3   line 3                                                                    
       ╭──────────────────────────────────────────────────────────────────────╮  
       │ why keep this line?                                                  │  
-      ╰───────────────────────────────────────────────────────────── seen ───╯  
+      ╰───────────────────────────────────────────────────────── answered ───╯  
       ↳ it seeds the margin; kept                                               
   4   line 4                                                                    
   5 - line 5                                                                    

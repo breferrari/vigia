@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 681 628" width="681" height="628" role="img"
-     aria-label="The vigia pane with one changed file carrying four notes: one whose line has left the diff, drawn under the file's heading and marked gone; one the agent has read and answered, marked seen with its reply under it; one on the changed line, marked sent; and one whose line was edited under it, marked changed.">
+     aria-label="The vigia pane with one changed file carrying four notes: one whose line has left the diff, drawn under the file's heading and marked gone; one the agent has answered, marked answered with its reply under it; one on the changed line, marked sent; and one whose line was edited under it, marked changed.">
   <!-- source: crates/vigia/tests/snapshots/notes__note_states_frame_braille.snap rows=1-27,40, rendered at 80x40. Drawn by the xtask frames binary; package.rs::frame_svgs_match holds it to the snapshot. -->
   <defs>
     <clipPath id="win"><rect x="8" y="8" width="665" height="612" rx="12"/></clipPath>
@@ -20,8 +20,9 @@
     <circle cx="74" cy="31" r="6" fill="#3fb950"/>
     <rect x="8" y="590" width="665" height="30" fill="#161b22"/>
     <line x1="8" y1="590" x2="673" y2="590" stroke="#21262d" stroke-width="1"/>
-    <text class="m row" y="36" font-size="13.5" xml:space="preserve"><tspan x="102.0" class="fg">fixture · current </tspan><tspan x="255.9" class="fg"> · 1 changed</tspan> <tspan x="591.2" class="fg">+1   </tspan><tspan x="631.7" class="fg"> -1</tspan></text>
+    <text class="m row" y="36" font-size="13.5" xml:space="preserve"><tspan x="102.0" class="fg">fixture · current </tspan><tspan x="255.9" class="fg"> · 1 changed</tspan> <tspan x="494.0" class="fg">4 notes </tspan><tspan x="583.1" class="fg"> +1   </tspan><tspan x="631.7" class="fg"> -1</tspan></text>
     <polygon class="cyn" points="249.3,28.5 254.3,28.5 251.8,32.5"/>
+    <polygon class="cyn" points="560.3,28.5 565.3,28.5 562.8,32.5"/>
     <text class="m row" y="76" font-size="13.5" xml:space="preserve"></text>
     <text class="m row" y="96" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/watch.rs                           </tspan><tspan x="404.9" class="dim">■■■■■■■■■■■■</tspan><tspan x="591.2" class="grn">+1</tspan><tspan x="639.8" class="red">-1</tspan></text>
     <polygon class="cyn" points="26.7,87.5 26.7,93.5 30.7,90.5"/>
@@ -67,7 +68,7 @@
     <path class="faint ln" d="M80.9 271.8H80.9A4.0 4.0 0 0 0 76.8 275.9V280.1"/>
     <path class="faint ln" d="M647.9 271.8H647.9A4.0 4.0 0 0 1 651.9 275.9V280.1"/>
     <text class="m row" y="296" font-size="13.5" xml:space="preserve"><tspan x="72.8" class="faint">│</tspan><tspan x="80.9" class="fg"> why keep this line?                                                 </tspan><tspan x="647.9" class="faint">│</tspan></text>
-    <text class="m row" y="316" font-size="13.5" xml:space="preserve"><tspan x="72.8" class="faint"> ─────────────────────────────────────────────────────────────</tspan><tspan x="583.1" class="con">seen</tspan><tspan x="623.6" class="faint">─── </tspan></text>
+    <text class="m row" y="316" font-size="13.5" xml:space="preserve"><tspan x="72.8" class="faint"> ─────────────────────────────────────────────────────────</tspan><tspan x="550.7" class="con">answered</tspan><tspan x="623.6" class="faint">─── </tspan></text>
     <path class="faint ln" d="M76.8 302.9V307.8A4.0 4.0 0 0 0 80.9 311.8H80.9"/>
     <path class="faint ln" d="M651.9 302.9V307.8A4.0 4.0 0 0 1 647.9 311.8H647.9"/>
     <text class="m row" y="336" font-size="13.5" xml:space="preserve"><tspan x="80.9" class="fg"> it seeds the margin; kept</tspan></text>
