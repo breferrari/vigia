@@ -698,7 +698,10 @@ fn opened(worktree: &Worktree, frame: &mut Frame, app: &mut App, page: usize) {
         .expect("the key asked the shell to quit");
     let walk = worktree.commits_from(None, page).expect("a page");
     let (at, named) = worktree.branch_point().expect("a branch point");
+    // As the shell's walk does, which reloads into the places the app holds.
+    let seen = app.places().seen.clone();
     app.set_places(vigia::Places {
+        seen,
         commits: walk.commits,
         more: walk.more,
         current: Some(vigia::Facts {
@@ -3269,5 +3272,296 @@ fn reset_drops_late() {
     assert!(
         counter.counted().0.is_empty(),
         "a count begun before the reset was kept"
+    );
+}
+
+/// The list, closed and opened again over `worktree`'s walk as the shell does.
+fn reopened(worktree: &Worktree, frame: &mut Frame, app: &mut App) {
+    app.mark_seen();
+    app.apply(Action::TogglePositions, frame, 20)
+        .expect("close");
+    opened(worktree, frame, app, 8);
+    app.hold_newest();
+}
+
+#[test]
+fn new_commits() {
+    let scratch = deep("standing-new-commits", 2);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    opened(&worktree, &mut frame, &mut app, 8);
+    app.hold_newest();
+    assert!(
+        !(0..3).any(|nth| app.places().is_new(nth)),
+        "the first open marked a commit new"
+    );
+
+    scratch.git(&["commit", "--allow-empty", "-m", "landed closed"]);
+    reopened(&worktree, &mut frame, &mut app);
+    let places = app.places();
+    assert_eq!(places.commits[0].subject, "landed closed");
+    assert!(places.is_new(0), "a commit made while closed is not new");
+    assert!(!places.is_new(1), "a commit the list held before is new");
+
+    // A commit made while the list is open is new on no open.
+    scratch.git(&["commit", "--allow-empty", "-m", "landed open"]);
+    let mut places = app.places().clone();
+    places.commits = worktree.commits_from(None, 8).expect("a page").commits;
+    app.set_places(places);
+    app.hold_newest();
+    let places = app.places();
+    assert_eq!(places.commits[0].subject, "landed open");
+    assert!(
+        !places.is_new(0),
+        "a commit made while the list was open is new"
+    );
+    assert!(
+        places.is_new(1),
+        "the commit made while closed lost its mark"
+    );
+    reopened(&worktree, &mut frame, &mut app);
+    assert!(
+        !(0..4).any(|nth| app.places().is_new(nth)),
+        "a commit stayed new past a close"
+    );
+}
+
+#[test]
+fn new_drawn() {
+    let scratch = deep("standing-new-drawn", 2);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    let view = drawn(&mut frame, Standing::Current);
+    opened(&worktree, &mut frame, &mut app, 8);
+    app.hold_newest();
+    scratch.git(&["commit", "--allow-empty", "-m", "landed closed"]);
+    reopened(&worktree, &mut frame, &mut app);
+    let rows = list_rows(&screen(&view, &app, 110, 30));
+    let marked: Vec<&String> = rows.iter().filter(|row| row.contains(" new ")).collect();
+    assert_eq!(marked.len(), 1, "not one row marked new: {rows:#?}");
+    assert!(
+        marked[0].contains("landed closed"),
+        "the wrong row is new: {rows:#?}"
+    );
+    let rows = list_rows(&screen(&view, &app, 40, 30));
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("landed closed") && row.contains(" new ")),
+        "`new` or the subject lost at 40 columns: {rows:#?}"
+    );
+}
+
+#[test]
+fn new_kept() {
+    // The mark is kept per worktree across a switch.
+    let scratch = deep("standing-new-kept", 2);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    opened(&worktree, &mut frame, &mut app, 8);
+    app.hold_newest();
+    app.mark_seen();
+    let kept = app.kept();
+    app.leave_worktree();
+    app.restore_place(&kept);
+    scratch.git(&["commit", "--allow-empty", "-m", "landed away"]);
+    opened(&worktree, &mut frame, &mut app, 8);
+    app.hold_newest();
+    assert!(
+        app.places().is_new(0),
+        "a switch forgot the commit the list last held"
+    );
+}
+
+#[test]
+fn ahead_words() {
+    let scratch = deep("standing-ahead-words", 2);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    let view = drawn(&mut frame, Standing::Current);
+    opened(&worktree, &mut frame, &mut app, 8);
+    let point = |app: &App, width: u16| {
+        list_rows(&screen(&view, app, width, 30))
+            .into_iter()
+            .find(|row| row.contains("where this branch began"))
+            .expect("the branch point row")
+    };
+    // A box spanning from the left widens to hold the clause.
+    app.set_ahead(Some(2));
+    let row = point(&app, 66);
+    assert!(
+        row.contains("main is 2 commits ahead"),
+        "the box did not widen for the clause: {row:?}"
+    );
+    for (ahead, said) in [
+        (1, "where this branch began · main is 1 commit ahead"),
+        (2, "where this branch began · main is 2 commits ahead"),
+        (100, "where this branch began · main is 99+ commits ahead"),
+    ] {
+        app.set_ahead(Some(ahead));
+        let row = point(&app, 110);
+        assert!(row.contains(said), "{ahead} ahead drew {row:?}");
+    }
+    for (ahead, width, why) in [
+        (Some(0), 110, "at zero"),
+        (None, 110, "uncounted"),
+        (Some(2), 40, "with no room for it whole"),
+    ] {
+        app.set_ahead(ahead);
+        let row = point(&app, width);
+        assert!(!row.contains("ahead"), "the clause drew {why}: {row:?}");
+        assert!(!row.contains('·'), "a cut clause drew {why}: {row:?}");
+    }
+}
+
+#[test]
+fn point_ahead() {
+    let scratch = deep("standing-point-ahead", 2);
+    let worktree = scratch.worktree();
+    assert_eq!(worktree.point_ahead().ok(), Some(0), "main has not moved");
+    scratch.git(&["checkout", "-q", "main"]);
+    for nth in 0..3 {
+        scratch.git(&["commit", "--allow-empty", "-m", &format!("on main {nth}")]);
+    }
+    scratch.git(&["checkout", "-q", "work"]);
+    assert_eq!(
+        worktree.point_ahead().ok(),
+        Some(3),
+        "main's own commits past the branch point"
+    );
+}
+
+/// Wait for `counter`'s ahead count to read `want`.
+fn ahead_reaches(counter: &vigia::commits::Counter, want: u32) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while counter.ahead() != Some(want) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "ahead read {:?}, not {want}",
+            counter.ahead()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// A counter over `worktree` with nothing hidden.
+fn counter_of(worktree: &Worktree) -> vigia::commits::Counter {
+    vigia::commits::Counter::start(
+        worktree.workdir().to_path_buf(),
+        vigia::commits::Under {
+            hide: None,
+            svg: false,
+        },
+        || {},
+    )
+}
+
+/// Commit `count` times on main, then come back to `work`.
+fn main_moves(scratch: &Scratch, count: usize) {
+    scratch.git(&["checkout", "-q", "main"]);
+    for nth in 0..count {
+        scratch.git(&["commit", "--allow-empty", "-m", &format!("on main {nth}")]);
+    }
+    scratch.git(&["checkout", "-q", "work"]);
+}
+
+#[test]
+fn ahead_per_open() {
+    // How far main moved is counted on each open, after a reset.
+    let scratch = deep("standing-ahead-open", 2);
+    main_moves(&scratch, 1);
+    let worktree = scratch.worktree();
+    let (at, named) = worktree.branch_point().expect("a point");
+    let point = Standing::Since { at, named };
+    let mut counter = counter_of(&worktree);
+    // Asked with commits, it is counted once they are.
+    let walk = worktree.commits_from(None, 20).expect("a page");
+    counter.ask(&walk.commits);
+    counter.ask_ahead(&point);
+    ahead_reaches(&counter, 1);
+    counter.reset();
+    assert_eq!(counter.ahead(), None, "a reset kept the last open's count");
+    main_moves(&scratch, 1);
+    counter.ask_ahead(&point);
+    ahead_reaches(&counter, 2);
+}
+
+#[test]
+fn ahead_no_commits() {
+    // A branch with no commits of its own still says how far main moved.
+    let scratch = deep("standing-ahead-bare", 0);
+    main_moves(&scratch, 2);
+    let worktree = scratch.worktree();
+    let (at, named) = worktree.branch_point().expect("a point");
+    let mut counter = counter_of(&worktree);
+    counter.ask(&[]);
+    counter.ask_ahead(&Standing::Since { at, named });
+    ahead_reaches(&counter, 2);
+}
+
+#[test]
+fn ahead_point_moved() {
+    // A new branch point is counted again, and the old count is not shown
+    // beside it.
+    let scratch = deep("standing-ahead-moved", 1);
+    main_moves(&scratch, 2);
+    let worktree = scratch.worktree();
+    let (at, named) = worktree.branch_point().expect("a point");
+    let mut counter = counter_of(&worktree);
+    counter.ask_ahead(&Standing::Since { at, named });
+    ahead_reaches(&counter, 2);
+    scratch.git(&["rebase", "-q", "main"]);
+    let (at, named) = worktree.branch_point().expect("a point");
+    counter.ask_ahead(&Standing::Since { at, named });
+    assert_eq!(counter.ahead(), None, "the old point's count was kept");
+    ahead_reaches(&counter, 0);
+}
+
+#[test]
+fn new_kept_failed() {
+    // A switch that failed leaves the worktree's mark as it was.
+    let scratch = deep("standing-new-failed", 2);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    opened(&worktree, &mut frame, &mut app, 8);
+    app.hold_newest();
+    app.mark_seen();
+    let kept = app.kept();
+    app.leave_worktree();
+    let again = app.kept().over(Some(&kept));
+    app.restore_place(&again);
+    scratch.git(&["commit", "--allow-empty", "-m", "landed away"]);
+    opened(&worktree, &mut frame, &mut app, 8);
+    app.hold_newest();
+    assert!(app.places().is_new(0), "a failed switch lost the mark");
+}
+
+#[test]
+fn new_paged_out() {
+    // More commits than a page landed: nothing is marked, now or as pages load.
+    let scratch = deep("standing-new-paged", 2);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    opened(&worktree, &mut frame, &mut app, 4);
+    app.hold_newest();
+    for nth in 0..6 {
+        scratch.git(&["commit", "--allow-empty", "-m", &format!("landed {nth}")]);
+    }
+    app.mark_seen();
+    app.apply(Action::TogglePositions, &mut frame, 20)
+        .expect("close");
+    opened(&worktree, &mut frame, &mut app, 4);
+    app.hold_newest();
+    let mut places = app.places().clone();
+    places.commits = worktree.commits_from(None, 20).expect("a page").commits;
+    app.set_places(places);
+    assert!(
+        !(0..9).any(|nth| app.places().is_new(nth)),
+        "a commit was marked once a later page brought the last-held one in"
     );
 }
