@@ -587,7 +587,13 @@ fn bound_socket() {
     assert!(vigia::post::is_live(&socket));
     drop(listener);
     assert!(is_bound(&socket), "a killed session leaves its socket");
-    assert!(!vigia::post::is_live(&socket), "nothing listens on it");
+    // A process another test is starting holds a copy of the listener until it
+    // runs.
+    let until = std::time::Instant::now() + support::ceiling(ANSWERED);
+    while vigia::post::is_live(&socket) {
+        assert!(std::time::Instant::now() < until, "nothing listens on it");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
