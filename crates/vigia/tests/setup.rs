@@ -495,6 +495,36 @@ mod unix {
     }
 
     #[test]
+    fn no_permission() {
+        let place = Place::new("setup-permission");
+        place.served();
+        place.put("claude/settings.json", "{}");
+        let folder = place.path("claude");
+        let mode = |path: &std::path::Path, bits| {
+            fs::set_permissions(path, fs::Permissions::from_mode(bits)).expect("mode");
+        };
+        for (path, shut, open) in [
+            (&place.files.settings, 0o000, 0o644),
+            (&folder, 0o555, 0o755),
+        ] {
+            mode(path, shut);
+            let fixed = place.fix(UNIX);
+            mode(path, open);
+            assert!(fixed.hooks.is_empty(), "{fixed:?}");
+            assert_eq!(fixed.refused.len(), 1, "{fixed:?}");
+            assert!(
+                fixed.refused[0].starts_with("settings.json: ")
+                    && fixed.refused[0]
+                        .to_lowercase()
+                        .contains("permission denied"),
+                "{fixed:?}"
+            );
+            assert_eq!(place.settings(), "{}");
+            assert_eq!(fs::read_dir(&folder).expect("list").count(), 2);
+        }
+    }
+
+    #[test]
     fn command_answers() {
         let run = |script: &str, patience| {
             let mut command = Command::new("sh");
