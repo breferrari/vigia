@@ -3508,6 +3508,28 @@ fn send_away(there: &Store, id: &str, session: &str) {
     there.send(id, Some(&agent)).expect("send");
 }
 
+/// The session goes on from a worktree the agent never called the server in.
+#[test]
+fn unserved_note_resolved() {
+    let moves = Moves::new("unserved-note");
+    let second = moves.second();
+    moves.register("SessionStart", "s1", moves.main.root());
+    let mut server = moves.server(Some("s1"));
+    moves.register("CwdChanged", "s1", &moves.linked);
+    let there = Store::open(&state_of(moves.root.path()), &moves.linked).expect("store");
+    for id in ["n1", "n2"] {
+        send_away(&there, id, "s1");
+    }
+    moves.register("CwdChanged", "s1", &second);
+    for (tool, args) in [
+        ("resolve", json!({ "id": "n1", "note": "done" })),
+        ("reply", json!({ "id": "n2", "text": "soon" })),
+    ] {
+        let said = call(&mut server, tool, args);
+        assert_eq!(said["structuredContent"]["found"], true, "{tool}: {said}");
+    }
+}
+
 #[test]
 fn away_note_answered() {
     let (moves, there, mut server) = away_rig("away-answered");
