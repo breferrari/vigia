@@ -398,15 +398,15 @@ pub struct Positions {
 }
 
 impl Positions {
-    /// Whether the diff the caret's row would show holds row `at`: the commits
-    /// after the caret's under `since`, that one alone under `only`.
+    /// Whether the diff the caret's row would show holds row `at`: the caret's
+    /// commit and those after it under `since`, that one alone under `only`.
     #[must_use]
     pub fn lit(&self, at: usize) -> bool {
         match self.places.row_at(self.caret.at) {
             Some(Row::Current) => at == 0,
             Some(Row::Point) => at < self.caret.at,
             Some(Row::Commit(_)) => match self.reading {
-                Reading::Since => at < self.caret.at,
+                Reading::Since => at <= self.caret.at,
                 Reading::Only => at == self.caret.at,
             },
             None => false,

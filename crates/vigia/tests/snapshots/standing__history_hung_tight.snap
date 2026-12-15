@@ -10,7 +10,7 @@ expression: picture
   A src/written.rs               │  ┃ now         not committed yet  +1    -0 │
   @@ -0,0 +1 @@                  │  ┃                                         │
   1 + four                       │  ┃ 0s   000000 step 3                      │
-                                 │▸ ╎ 0s   000001 step 2                      │
+                                 │▸ ┃ 0s   000001 step 2                      │
                                  │  ╎ 0s   000002 step 1                      │
                                  │  ╎ 0s   000003 step 0                      │
                                  │  ╎                                         │

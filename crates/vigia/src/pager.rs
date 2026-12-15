@@ -402,9 +402,9 @@ fn fill(app: &mut App, here: &Here, point: Option<&Standing>) {
         if here.is_current() {
             places.current = Some(here.drawn);
         } else if let Some((point, facts)) = places.point.as_mut() {
-            // Under `only` the drawn run is that commit alone, never the point's.
+            // At the point's own commit the drawn run holds that commit too.
             let drawn =
-                here.standing.at() == point.at() && !matches!(here.standing, Standing::Only { .. });
+                here.standing.at() == point.at() && matches!(here.standing, Standing::Since { .. });
             *facts = drawn.then_some(here.drawn);
         }
     });
@@ -941,7 +941,7 @@ mod tests {
         pane.app.mark_seen();
         // Standing at a commit keeps the rows, so the list reopens on old ones.
         let tip = pane.app.places().commits[0].clone();
-        pane.frame.stand(Standing::Since {
+        pane.frame.stand(Standing::From {
             at: tip.id,
             named: tip.named,
         });
@@ -970,7 +970,7 @@ mod tests {
         pane.sync();
         pane.page(2);
         let deep = pane.app.places().commits[3].clone();
-        let standing = Standing::Since {
+        let standing = Standing::From {
             at: deep.id,
             named: deep.named,
         };
@@ -1109,7 +1109,7 @@ mod tests {
     }
 
     #[test]
-    fn only_omits_facts() {
+    fn point_counts_stay() {
         let scratch = branched("pager-only");
         let tree = scratch.worktree();
         let mut pane = Pane::new(&tree);
@@ -1126,13 +1126,21 @@ mod tests {
             Some((point.clone(), Some(Facts::default()))),
             "the row the pane stands on does not carry the header's facts"
         );
-        pane.frame.stand(Standing::Only { at, named });
-        pane.stale();
-        assert_eq!(
-            pane.app.places().point,
-            Some((point, None)),
-            "one commit's facts were drawn as the whole branch's"
-        );
+        let from = Standing::From {
+            at,
+            named: named.clone(),
+        };
+        for other in [Standing::Only { at, named }, from] {
+            pane.frame.stand(point.clone());
+            pane.stale();
+            pane.frame.stand(other.clone());
+            pane.stale();
+            assert_eq!(
+                pane.app.places().point,
+                Some((point.clone(), None)),
+                "the counts of {other:?} were drawn on the branch point's row"
+            );
+        }
     }
 
     #[test]

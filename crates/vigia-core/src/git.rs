@@ -493,16 +493,21 @@ pub(crate) fn blob_bytes(repo: &gix::Repository, id: gix::ObjectId) -> Option<Ve
 }
 
 /// The tree of the commit `id` names, a tag peeled to it, and its first parent.
+/// A shallow clone's oldest commits have none, as in `git show`.
 ///
-/// Depends on: `peel_to_commit` following a tag to the commit it names, and the
-/// first of `parent_ids` being git's first parent.
+/// Depends on: `peel_to_commit` following a tag to the commit it names, the
+/// first of `parent_ids` being git's first parent, and `shallow_commits` naming
+/// the commits whose parents a shallow clone lacks.
 pub(crate) fn commit_tree(
     repo: &gix::Repository,
     id: gix::ObjectId,
 ) -> Gix<(gix::Tree<'_>, Option<gix::ObjectId>)> {
     let commit = repo.find_object(id)?.peel_to_commit()?;
+    let cut = repo
+        .shallow_commits()?
+        .is_some_and(|commits| commits.iter().any(|boundary| *boundary == commit.id));
     let parent = commit.parent_ids().next().map(gix::Id::detach);
-    Ok((commit.tree()?, parent))
+    Ok((commit.tree()?, parent.filter(|_| !cut)))
 }
 
 /// The tree `id` names, a commit or tag peeled to it.

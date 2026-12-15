@@ -25,6 +25,14 @@ pub enum Standing {
         /// the reader is thinking `main` rather than a hash.
         named: String,
     },
+    /// Everything from a commit on, its own changes included: its first parent's
+    /// tree against the working tree.
+    From {
+        /// The first commit the diff holds.
+        at: ObjectId,
+        /// What the reader calls it, always an abbreviation.
+        named: String,
+    },
     /// One commit alone: its first parent's tree against its own.
     ///
     /// The working tree is at neither end, which is what makes this the reading
@@ -90,7 +98,7 @@ impl Standing {
     #[must_use]
     pub const fn reading(&self) -> Reading {
         match self {
-            Self::Current | Self::Since { .. } => Reading::Since,
+            Self::Current | Self::Since { .. } | Self::From { .. } => Reading::Since,
             Self::Only { .. } => Reading::Only,
         }
     }
@@ -100,7 +108,7 @@ impl Standing {
     pub fn label(&self) -> String {
         match self {
             Self::Current => Self::CURRENT.to_owned(),
-            Self::Since { named, .. } | Self::Only { named, .. } => {
+            Self::Since { named, .. } | Self::From { named, .. } | Self::Only { named, .. } => {
                 format!("{} {named}", self.reading().word())
             }
         }
@@ -115,7 +123,7 @@ impl Standing {
     pub fn at(&self) -> Option<ObjectId> {
         match self {
             Self::Current => None,
-            Self::Since { at, .. } | Self::Only { at, .. } => Some(*at),
+            Self::Since { at, .. } | Self::From { at, .. } | Self::Only { at, .. } => Some(*at),
         }
     }
 
@@ -128,12 +136,12 @@ impl Standing {
     #[must_use]
     pub fn flipped(&self) -> Option<Self> {
         match self {
-            Self::Current => None,
-            Self::Since { at, named } => Some(Self::Only {
+            Self::Current | Self::Since { .. } => None,
+            Self::From { at, named } => Some(Self::Only {
                 at: *at,
                 named: named.clone(),
             }),
-            Self::Only { at, named } => Some(Self::Since {
+            Self::Only { at, named } => Some(Self::From {
                 at: *at,
                 named: named.clone(),
             }),

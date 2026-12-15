@@ -2086,7 +2086,11 @@ impl Worktree {
     ) -> Result<Changes<'h>> {
         let collected = match standing {
             Standing::Current => return self.walk_of(Origin::Unstaged, options),
-            Standing::Since { at, .. } => self.since(*at, options)?,
+            Standing::Since { at, .. } => {
+                let tree = git::tree(&self.repo(), *at).map_err(Error::Standing)?.id;
+                self.since(tree, options)?
+            }
+            Standing::From { at, .. } => self.since(self.tree_before(*at)?, options)?,
             Standing::Only { at, .. } => self.only(*at, options)?,
         };
         Ok(Changes::over(
@@ -2137,12 +2141,27 @@ impl Worktree {
         })
     }
 
-    /// Everything since `base`: that commit's tree against the working tree.
+    /// The tree `at` was made on: its first parent's, or the empty tree.
+    ///
+    /// # Errors
+    ///
+    /// The commit or its parent cannot be read, told apart as [`Worktree::only`]
+    /// tells them.
+    fn tree_before(&self, at: gix::ObjectId) -> Result<gix::ObjectId> {
+        let repo = self.repo();
+        let (_, parent) = git::commit_tree(&repo, at).map_err(Error::Standing)?;
+        parent.map_or_else(
+            || Ok(gix::ObjectId::empty_tree(repo.object_hash())),
+            |parent| Ok(git::tree(&repo, parent).map_err(Error::Comparison)?.id),
+        )
+    }
+
+    /// Everything since `tree`, against the working tree.
     ///
     /// Two walks, because `gix` offers tree-against-index and
     /// index-against-worktree and the working tree is not a tree. The path set is
     /// their union, and **each path's before side is the base tree's**, which is
-    /// what makes this one diff against `base` rather than two diffs printed
+    /// what makes this one diff against `tree` rather than two diffs printed
     /// together: a file changed on both sides of the index would otherwise show
     /// its index blob as the thing it changed from, which is a state the reader
     /// never asked about.
@@ -2156,10 +2175,7 @@ impl Worktree {
     /// # Errors
     ///
     /// Either walk fails, which is a failure of the whole comparison.
-    fn since(&self, base: gix::ObjectId, options: ChangeOptions<'_>) -> Result<Vec<FileChange>> {
-        // A position measures from a commit and the walk below diffs a tree, so
-        // the peel is the whole of the difference between the two.
-        let tree = git::tree(&self.repo(), base).map_err(Error::Standing)?.id;
+    fn since(&self, tree: gix::ObjectId, options: ChangeOptions<'_>) -> Result<Vec<FileChange>> {
         // Neither half filters: `changes_at` wraps the union in one [`Changes`],
         // and a filter inside a half drops its own hidden count on the floor,
         // which is a number the header owes the reader.

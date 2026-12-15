@@ -1212,3 +1212,111 @@ fn conflict_without_ours() {
         "git lists {OTHER} once, as unmerged"
     );
 }
+
+/// Commit `path` alone, and the commit's id.
+fn committed(scratch: &Scratch, path: &str) -> gix::ObjectId {
+    scratch.write(path, "new\n");
+    scratch.git(&["add", "-A"]);
+    scratch.git(&["commit", "-m", path]);
+    head(scratch)
+}
+
+fn head(scratch: &Scratch) -> gix::ObjectId {
+    let id = scratch.git(&["rev-parse", "HEAD"]);
+    id.trim().parse().expect("an id")
+}
+
+/// The paths `worktree` holds when the pane stands at `standing`.
+fn held(worktree: &Worktree, standing: Standing) -> Vec<String> {
+    let mut frame = worktree.frame();
+    frame.stand(standing);
+    frame.advance().expect("advance");
+    paths(&frame)
+}
+
+fn from(at: gix::ObjectId) -> Standing {
+    let named = "chosen".to_owned();
+    Standing::From { at, named }
+}
+
+#[test]
+fn from_commit_itself() {
+    let scratch = branched("from-itself");
+    committed(&scratch, "before.rs");
+    let chosen = committed(&scratch, "chosen.rs");
+    committed(&scratch, "later.rs");
+    scratch.write(OTHER, "alpha\nunsaved\n");
+    let worktree = Worktree::discover(scratch.root()).expect("discover");
+    assert_eq!(
+        held(&worktree, from(chosen)),
+        ["chosen.rs", "later.rs", OTHER],
+        "the chosen commit, what came after it and what is not committed"
+    );
+    assert_eq!(from(chosen).label(), "since chosen");
+}
+
+#[test]
+fn from_first_commit() {
+    let scratch = branched("from-first");
+    let first = head(&scratch);
+    committed(&scratch, "later.rs");
+    let worktree = Worktree::discover(scratch.root()).expect("discover");
+    assert_eq!(held(&worktree, from(first)), ["later.rs", KEPT, OTHER]);
+}
+
+#[test]
+fn from_merge() {
+    let scratch = branched("from-merge");
+    scratch.git(&["checkout", "-q", "-b", "side"]);
+    committed(&scratch, "side.rs");
+    scratch.git(&["checkout", "-q", "work"]);
+    committed(&scratch, "mine.rs");
+    scratch.git(&["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
+    let worktree = Worktree::discover(scratch.root()).expect("discover");
+    assert_eq!(
+        held(&worktree, from(head(&scratch))),
+        ["side.rs"],
+        "a merge is not measured from its first parent"
+    );
+}
+
+/// The clone lacks its oldest commit's parent, so `git show` draws it whole.
+#[test]
+fn from_shallow() {
+    let scratch = branched("from-shallow");
+    let oldest = committed(&scratch, "oldest.rs");
+    committed(&scratch, "later.rs");
+    let root = scratch.root().display().to_string().replace('\\', "/");
+    let slash = if root.starts_with('/') { "" } else { "/" };
+    let clone = scratch.root().join("shallow");
+    let into = clone.to_str().expect("a UTF-8 path");
+    // A file URL, since git ignores `--depth` on a plain local path.
+    let source = format!("file://{slash}{root}");
+    scratch.git(&["clone", "-q", "--depth", "2", &source, into]);
+    let worktree = Worktree::discover(&clone).expect("discover");
+    assert_eq!(
+        held(&worktree, from(oldest)),
+        ["later.rs", "oldest.rs", KEPT, OTHER]
+    );
+    let named = "oldest".to_owned();
+    assert_eq!(
+        held(&worktree, Standing::Only { at: oldest, named }),
+        ["oldest.rs", KEPT, OTHER]
+    );
+}
+
+#[test]
+fn since_point_excludes() {
+    let scratch = branched("since-excludes");
+    let point = committed(&scratch, "point.rs");
+    committed(&scratch, "later.rs");
+    let worktree = Worktree::discover(scratch.root()).expect("discover");
+    let named = "main".to_owned();
+    let since = Standing::Since { at: point, named };
+    assert_eq!(held(&worktree, since.clone()), ["later.rs"]);
+    assert_eq!(since.flipped(), None, "a branch point read as one commit");
+    assert_eq!(
+        from(point).flipped().and_then(|only| only.flipped()),
+        Some(from(point))
+    );
+}

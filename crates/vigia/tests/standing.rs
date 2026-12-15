@@ -1007,7 +1007,7 @@ fn the_caret_opens_on_the_row_the_pane_stands_on() {
     let third = walked.commits[1].clone();
     app.apply(Action::TogglePositions, &mut frame, 20)
         .expect("close");
-    app.stands(Asked::At(Standing::Since {
+    app.stands(Asked::At(Standing::From {
         at: third.id,
         named: third.named.clone(),
     }));
@@ -1041,7 +1041,7 @@ fn choosing_a_row_moves_the_position() {
     let newest = worktree.commits_from(None, 1).expect("a page").commits[0].clone();
     assert_eq!(
         *app.asked(),
-        Asked::At(Standing::Since {
+        Asked::At(Standing::From {
             at: newest.id,
             named: newest.named.clone(),
         }),
@@ -1068,7 +1068,7 @@ fn the_headers_facts_follow_the_row_that_was_chosen() {
     // commits changed as well as the unstaged write and the two counts differ.
     let walked = worktree.commits_from(None, 3).expect("a page");
     let newest = walked.commits.last().expect("three commits").clone();
-    let chosen = Standing::Since {
+    let chosen = Standing::From {
         at: newest.id,
         named: newest.named.clone(),
     };
@@ -1637,7 +1637,7 @@ fn a_standing_commit_the_list_does_not_hold_opens_on_the_first_row() {
         point: None,
         ..Default::default()
     });
-    app.stands(Asked::At(Standing::Since {
+    app.stands(Asked::At(Standing::From {
         at: held.id,
         named: held.named.clone(),
     }));
@@ -1660,7 +1660,7 @@ fn a_standing_commit_the_list_does_not_hold_opens_on_the_first_row() {
         "the fixture's page holds the branch point, so this gate is not standing on a \
          commit the list is missing"
     );
-    app.stands(Asked::At(Standing::Since { at, named }));
+    app.stands(Asked::At(Standing::From { at, named }));
     app.apply(Action::TogglePositions, &mut frame, 20)
         .expect("B");
     assert_eq!(
@@ -1694,7 +1694,7 @@ fn tip(worktree: &Worktree) -> vigia_core::Landmark {
 fn stand_at(app: &mut App, frame: &mut Frame, commit: &vigia_core::Landmark, reading: Reading) {
     let (at, named) = (commit.id, commit.named.clone());
     app.stands(Asked::At(match reading {
-        Reading::Since => Standing::Since { at, named },
+        Reading::Since => Standing::From { at, named },
         Reading::Only => Standing::Only { at, named },
     }));
     frame.stand(match app.asked() {
@@ -2444,7 +2444,7 @@ fn a_parked_tick_reaches_no_frame() {
     let at = tip(&history("only-tick").worktree()).id;
     let named = "a1b2c3".to_owned();
     assert!(
-        Standing::Since {
+        Standing::From {
             at,
             named: named.clone()
         }
@@ -2615,6 +2615,10 @@ fn only_a_position_that_will_not_resolve_brings_the_pane_home() {
             at,
             named: "main".to_owned(),
         },
+        Standing::From {
+            at,
+            named: "a1b2c3".to_owned(),
+        },
         Standing::Only {
             at,
             named: "a1b2c3".to_owned(),
@@ -2773,8 +2777,8 @@ fn click_reading() {
     );
 }
 
-/// The rail is lit over what the caret's row would show: the commits after it
-/// under `since`, that commit alone under `only`.
+/// The rail is lit over what the caret's row would show: that commit and those
+/// after it under `since`, that commit alone under `only`.
 #[test]
 fn rail_lit_rows() {
     let scratch = deep("standing-rail", 4);
@@ -2795,8 +2799,8 @@ fn rail_lit_rows() {
     let since = lit(&app);
     assert_eq!(
         &since[..4],
-        &[true, true, false, false],
-        "under `since` the rail is not lit over now and the newer commit alone"
+        &[true, true, true, false],
+        "under `since` the rail is not lit from now down to the chosen commit"
     );
     app.apply(Action::PositionsReading(None), &mut frame, 20)
         .expect("tab");
@@ -2833,7 +2837,7 @@ fn click_past_blank() {
     let newest = worktree.commits_from(None, 1).expect("a page").commits[0].clone();
     assert_eq!(
         *app.asked(),
-        Asked::At(Standing::Since {
+        Asked::At(Standing::From {
             at: newest.id,
             named: newest.named.clone(),
         }),
