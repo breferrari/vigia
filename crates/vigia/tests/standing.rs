@@ -3426,3 +3426,42 @@ fn point_ahead() {
         "main's own commits past the branch point"
     );
 }
+
+#[test]
+fn ahead_per_open() {
+    // The worker counts how far main moved on each open, after a reset.
+    let scratch = deep("standing-ahead-open", 2);
+    scratch.git(&["checkout", "-q", "main"]);
+    scratch.git(&["commit", "--allow-empty", "-m", "on main"]);
+    scratch.git(&["checkout", "-q", "work"]);
+    let worktree = scratch.worktree();
+    let walk = worktree.commits_from(None, 20).expect("a page");
+    let mut counter = vigia::commits::Counter::start(
+        worktree.workdir().to_path_buf(),
+        vigia::commits::Under {
+            hide: None,
+            svg: false,
+        },
+        || {},
+    );
+    let ahead_reaches = |counter: &vigia::commits::Counter, want: u32| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while counter.ahead() != Some(want) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "ahead read {:?}, not {want}",
+                counter.ahead()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    counter.ask(&walk.commits);
+    ahead_reaches(&counter, 1);
+    counter.reset();
+    assert_eq!(counter.ahead(), None, "a reset kept the last open's count");
+    scratch.git(&["checkout", "-q", "main"]);
+    scratch.git(&["commit", "--allow-empty", "-m", "on main again"]);
+    scratch.git(&["checkout", "-q", "work"]);
+    counter.ask(&walk.commits);
+    ahead_reaches(&counter, 2);
+}
