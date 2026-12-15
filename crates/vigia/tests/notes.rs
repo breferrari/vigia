@@ -23,7 +23,7 @@ use vigia::{
     Pointing, RESOLVE_ARRIVING, RESOLVE_BEAT, RESOLVED_DEPARTURE, Region, Regions, Row, Theme,
     Timed, View, Viewport, WORD_INSET, body_layout, box_cells, box_entrance, box_exit, box_route,
     commit, count_cell, drag_after, edge_at, effect_interval, has_room, hover_after, note_cells,
-    opening, press_at, regions, render, repainted, selection_after, withdraw,
+    opening, press_at, regions, render, repainted, selection_after, take_back, withdraw,
 };
 use vigia_core::{
     ChangeKind, Frame, Highlighter, History, LineRef, Side, Standing, Status, Store, key,
@@ -412,7 +412,8 @@ impl Rig {
     /// longer held one for the reader to take back.
     fn edge_press(&mut self, painted: &Painted, column: u16, row: u16) -> Option<bool> {
         let id = edge_at(&painted.view, painted.laid, &press(column, row))?;
-        let went = withdraw(&self.store, &id).expect("the store refused the removal");
+        let went = take_back(&self.store, &mut self.ledger, &id, self.clock)
+            .expect("the store refused the removal");
         if went {
             self.reload();
         }
@@ -6735,6 +6736,40 @@ fn the_left_side_takes_back_a_note_the_agent_replied_to_and_the_reply_goes_with_
         "the agent's line is still drawn under a note that is gone:\n{}",
         clear.rows().join("\n")
     );
+}
+
+/// The `✕` on a resolved note's answer takes the note and the answer away.
+#[test]
+fn resolved_side_press() {
+    let scratch = fixture("notes-side-resolved");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let mut rig = Rig::open(&scratch);
+    let bare = rig.paint(&mut frame, PANE, Pointing::default()).rows();
+    rig.store
+        .put(&left_as("n1", "short", Status::Resolved, Some(REPLY)))
+        .expect("put");
+    rig.reload();
+    rig.advance(RESOLVE_ARRIVING);
+    let resolved = rig.paint(&mut frame, PANE, Pointing::default());
+    let (_, _, origin) = resolved.gutter();
+    let answer = resolved.reply_row(resolved.row_of(EDITED));
+    let hovering = Pointing {
+        hovered: Some(Hovered::NoteEdge(answer)),
+        ..Pointing::default()
+    };
+    let marked = rig.paint(&mut frame, PANE, hovering);
+    assert_eq!(marked.cell(origin, answer).symbol(), "✕");
+    assert_eq!(rig.edge_press(&marked, origin, answer), Some(true));
+    assert!(files_in(rig.store.dir()).is_empty(), "the file stayed");
+    // Swept like any note taken back, and a second press starts nothing over.
+    rig.advance(Duration::ZERO);
+    rig.advance(LEAVING / 2);
+    assert_eq!(rig.edge_press(&marked, origin, answer), Some(false));
+    rig.advance(LEAVING / 2);
+    let after = rig.paint(&mut frame, PANE, Pointing::default()).rows();
+    assert_eq!(after, bare, "something of the note is still drawn");
 }
 
 #[test]

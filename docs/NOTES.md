@@ -64,7 +64,7 @@ A note is with one session at a time. Send it to another and it moves there, and
 
 **To write several and send them together**, turn off `Send each note as I write it`, on the last row of that list or on the Notes tab of the config menu. `Enter` then keeps each note as `to send`, and `S` sends them all. Turning it on again sends nothing by itself.
 
-**To take one back**, point at the note's left side. The cell under your pointer becomes `✕`, and clicking it withdraws the note whether or not the agent has answered. Emptying the box and pressing `Enter` does the same. A note the agent resolved in the meantime is left alone, because its answer is already on its way to you.
+**To take one back**, point at the note's left side. The cell under your pointer becomes `✕`, and clicking it withdraws the note whether or not the agent has answered. Emptying the box and pressing `Enter` does the same. On a note the agent resolved, the same click removes its answer too, before its minute is up. If the agent resolves the note just before you click, the click leaves it alone, so you see the answer.
 
 **Where they live.** One directory per worktree under your own state directory: `$XDG_STATE_HOME/vigia/`, or `~/.local/state/vigia/`, and `%LOCALAPPDATA%\vigia\state\` on Windows. Never inside the worktree and never inside `.git`, because a monitor that wrote where it watches would wake itself.
 

@@ -604,6 +604,22 @@ pub fn withdraw(store: &Store, id: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// What a press on a note's `✕` and `x` on its row in the list both do:
+/// [`withdraw`] it, or end a resolved one's stay with its answer. `false` as
+/// there, which a resolve the pane has not read yet also gets.
+///
+/// # Errors
+///
+/// The store could not remove the file.
+pub fn take_back(store: &Store, ledger: &mut Ledger, id: &str, now: Instant) -> Result<bool> {
+    if !ledger.is_answer(id) {
+        return withdraw(store, id);
+    }
+    store.remove(id)?;
+    ledger.dismiss(&[id.to_owned()], now);
+    Ok(true)
+}
+
 /// Put `note`, which is not in the store, with the agent the box is aimed at, or
 /// keep it. One that cannot be sent is not left behind, so Enter can try again.
 fn place(store: &Store, note: &Note, open: &NoteBox) -> Result<()> {
@@ -982,6 +998,13 @@ impl Ledger {
             .chain(self.departing.iter().map(|gone| &gone.note))
             .cloned()
             .collect()
+    }
+
+    /// Whether the note `id` is resolved and its answer is still being held.
+    fn is_answer(&self, id: &str) -> bool {
+        let resolved = |gone: &Departing| gone.note.status == Status::Resolved;
+        let mut held = self.departing.iter().filter(|gone| gone.holds.is_some());
+        held.any(|gone| gone.note.id == id && resolved(gone))
     }
 
     /// Whether the note `id` is drawn while it leaves.

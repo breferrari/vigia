@@ -88,7 +88,7 @@ pub use notes::{
     Alerts, BoxRoute, Change, Committed, ENDED_NARROW, Enter, Ledger, NoteBox, NoteDrag,
     NoteEffects, Recipient, SWEEP, Settled, TRANSITION, box_entrance, box_exit, box_route, commit,
     drag_after, edge_at, ended_narrow, ended_said, has_room, leaving, opening, press_at,
-    resolve_arrival, withdraw, word_arrival,
+    resolve_arrival, take_back, withdraw, word_arrival,
 };
 pub use positions::{Facts, Places, Positions, PositionsRoute, positions_route, resume_from};
 pub use post::Posted;
@@ -2782,7 +2782,7 @@ impl Shell {
                 self.app.close_notes_list();
             }
             Wish::SendOne(id) => self.send_notes(&[id], true, tx, now),
-            Wish::Remove(id) => self.remove_listed(&id, now),
+            Wish::Remove(id) => self.withdraw_note(&id, now),
             Wish::Clear => {
                 let notes = self.app.outbox().entries().len();
                 self.clear_notes(now);
@@ -3062,7 +3062,8 @@ impl Shell {
     }
 
     /// Take a note back: remove its file and read the store back, so the next
-    /// frame draws it leaving. A note the agent resolved between the frame this
+    /// frame draws it leaving. A resolved one goes with its answer, and the list's
+    /// `x` comes here too. A note the agent resolved between the frame this
     /// press landed on and the press itself is left alone and nothing is said,
     /// since the reader is being answered rather than refused. A removal the
     /// store refuses is one footer alert, as every other write of B21's is.
@@ -3070,7 +3071,7 @@ impl Shell {
         let Some(store) = &self.store else {
             return;
         };
-        match notes::withdraw(store, id) {
+        match notes::take_back(store, &mut self.ledger, id, now) {
             Ok(true) => self.reload_notes(now),
             Ok(false) => {}
             Err(e) => self.say(
@@ -3174,16 +3175,6 @@ impl Shell {
         if !sent.is_empty() {
             self.post_notes(tx, sent, holder.map(|it| it.session));
         }
-    }
-
-    /// Remove the note on the list's row. A resolved one has nothing more to
-    /// answer, so its file can go now.
-    fn remove_listed(&mut self, id: &str, now: Instant) {
-        let mut entries = self.app.outbox().entries().iter();
-        if !entries.any(|it| it.note.id == id && outbox::is_resolved(&it.note)) {
-            return self.withdraw_note(id, now);
-        }
-        self.remove_notes(&[id.to_owned()], now);
     }
 
     /// Remove every note the list shows, sent or not.
@@ -4953,7 +4944,7 @@ mod tests {
             })
             .expect("`withdraw_note` is gone");
         assert!(
-            withdraw.contains("notes::withdraw(store, id)"),
+            withdraw.contains("notes::take_back(store, &mut self.ledger, id, now)"),
             "`withdraw_note` no longer goes through the store's own read-back, so a              resolve that landed since the frame is deleted with the note"
         );
         assert!(
