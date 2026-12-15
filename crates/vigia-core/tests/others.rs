@@ -385,13 +385,27 @@ fn branch(name: &str) -> Head {
     Head::Branch(name.to_owned())
 }
 
-/// Wait until `done` holds, or fail with `what`.
-fn until(what: &str, mut done: impl FnMut() -> bool) {
+/// Wait until `done` holds, or fail with `what` and what `others` heard.
+fn until(others: &Others, what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + support::ceiling(SETTLE);
     while !done() {
-        assert!(Instant::now() < deadline, "{what}");
+        assert!(Instant::now() < deadline, "{what}\n{}", state(others));
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// What `others` heard, how often it armed and refreshed, and what it lists.
+fn state(others: &Others) -> String {
+    let listed: Vec<String> = others.list().iter().map(name).collect();
+    format!(
+        "arms {}, refreshes {}, passes {}, tally reads {}\nlisted {listed:?}\nfiles {:?}\nheard:\n{}",
+        others.arms(),
+        others.refreshes(),
+        others.passes(),
+        others.tally_reads(),
+        others.files().map(|files| files.key),
+        others.heard().join("\n")
+    )
 }
 
 /// A linked worktree lists its branch, or detached when it has none.
@@ -418,7 +432,7 @@ fn head_follows_checkout() {
     let arms = others.arms();
     let before = woken.load(Ordering::SeqCst);
     scratch.git(&["-C", "one", "checkout", "-q", "-b", "renamed"]);
-    until("the new branch was never listed", || {
+    until(&others, "the new branch was never listed", || {
         heads(&others)[0].1 == branch("renamed")
     });
     assert_eq!(others.arms(), arms, "a checkout armed every watch again");
@@ -440,14 +454,14 @@ fn shown_rows_wake() {
     scratch.git(&["-C", "one", "checkout", "-q", "-b", "shown"]);
     assert!(woke(&woken, before), "a new head did not wake a shown menu");
     std::fs::write(scratch.path_of("two/a.txt"), "y\n").expect("write two");
-    until("a shown row never asked for its next step", || {
+    until(&others, "a shown row never asked for its next step", || {
         others.due(Instant::now()).is_some()
     });
     others.show(false);
     std::thread::sleep(IDLE);
     let after = woken.load(Ordering::SeqCst);
     scratch.git(&["-C", "one", "checkout", "-q", "-b", "hidden"]);
-    until("the hidden head was never listed", || {
+    until(&others, "the hidden head was never listed", || {
         heads(&others)[0].1 == branch("hidden")
     });
     assert_eq!(
@@ -464,7 +478,7 @@ fn lock_refresh() {
     let (others, _) = started(&scratch);
     let arms = others.arms();
     scratch.git(&["worktree", "lock", "--reason", "on a drive", "one"]);
-    until("the lock was never listed", || {
+    until(&others, "the lock was never listed", || {
         heads(&others)[0].3.as_deref() == Some("on a drive")
     });
     assert_eq!(others.arms(), arms, "a lock armed every watch again");
@@ -483,7 +497,9 @@ fn main_head_followed() {
         |_| false,
         || {},
     );
-    until("the linked worktree never armed", || others.arms() > 0);
+    until(&others, "the linked worktree never armed", || {
+        others.arms() > 0
+    });
     std::thread::sleep(IDLE);
     let main = || {
         others
@@ -494,9 +510,11 @@ fn main_head_followed() {
     };
     assert_eq!(main(), Some(branch("main")));
     scratch.git(&["checkout", "-q", "-b", "moved"]);
-    until("the main worktree's new branch was never listed", || {
-        main() == Some(branch("moved"))
-    });
+    until(
+        &others,
+        "the main worktree's new branch was never listed",
+        || main() == Some(branch("moved")),
+    );
 }
 
 /// A worktree whose folder is gone and one locked are listed rather than
@@ -551,11 +569,11 @@ fn folder_moved() {
     let (others, _) = started(&scratch);
     let away = scratch.path_of("one-away");
     std::fs::rename(scratch.path_of("one"), &away).expect("move away");
-    until("a moved-away folder still lists as open", || {
+    until(&others, "a moved-away folder still lists as open", || {
         reaches(&others)[0] == ("one".to_owned(), Reach::Missing, Coverage::Unwatched)
     });
     std::fs::rename(&away, scratch.path_of("one")).expect("move back");
-    until("a folder moved back never listed as open", || {
+    until(&others, "a folder moved back never listed as open", || {
         reaches(&others)[0] == ("one".to_owned(), Reach::Open, Coverage::Files)
     });
 }
@@ -568,12 +586,15 @@ fn moved_after_relist() {
     let (others, _) = started(&scratch);
     let refreshes = others.refreshes();
     std::fs::create_dir(scratch.path_of(".git/worktrees/empty")).expect("mkdir");
-    until("an empty folder in worktrees read nothing again", || {
-        others.refreshes() > refreshes
-    });
+    until(
+        &others,
+        "an empty folder in worktrees read nothing again",
+        || others.refreshes() > refreshes,
+    );
     let away = scratch.path_of("one-away");
     std::fs::rename(scratch.path_of("one"), &away).expect("move away");
     until(
+        &others,
         "a folder moved away after a relist still lists as open",
         || reaches(&others)[0] == ("one".to_owned(), Reach::Missing, Coverage::Unwatched),
     );
@@ -669,7 +690,9 @@ fn own_unreadable() {
         |_| false,
         || {},
     );
-    until("the linked worktree never armed", || others.arms() > 0);
+    until(&others, "the linked worktree never armed", || {
+        others.arms() > 0
+    });
     let names: Vec<String> = others.list().iter().map(name).collect();
     set_mode(&gitdir, 0o644);
     assert_eq!(names.len(), 2, "the pane listed itself: {names:?}");
@@ -691,7 +714,7 @@ fn row_activity() {
     std::fs::write(scratch.path_of("one/a.txt"), "y\n").expect("write one");
     std::fs::write(scratch.path_of("two/a.txt"), "y\n").expect("write two");
     assert!(woke(&woken, before), "the writes did not wake the pane");
-    until("the second worktree's row never rose", || {
+    until(&others, "the second worktree's row never rose", || {
         let now = Instant::now();
         listed.iter().all(|other| {
             let activity = others.activity(other, now);
@@ -735,7 +758,7 @@ fn shown_agents_read() {
     let (others, woken) = started_with(&scratch, Some(state.clone()));
     let reads = others.agent_reads();
     others.show(true);
-    until("the sessions were never read", || {
+    until(&others, "the sessions were never read", || {
         others.agent_reads() > reads
     });
     assert!(
@@ -749,11 +772,11 @@ fn shown_agents_read() {
         "a new session did not wake a shown menu"
     );
     let key = key_of(&others, "one");
-    until("the new session was never read", || {
+    until(&others, "the new session was never read", || {
         others.agents(&key).iter().any(|agent| agent.id == SESSION)
     });
     others.show(false);
-    until("the registry watch was never dropped", || {
+    until(&others, "the registry watch was never dropped", || {
         others.registry_units() == 0
     });
     assert!(
@@ -779,13 +802,15 @@ fn moved_agent_read() {
     others.show(true);
     let (one, two) = (key_of(&others, "one"), key_of(&others, "two"));
     let has = |key: &PathBuf| others.agents(key).iter().any(|agent| agent.id == SESSION);
-    until("the session was never read in one", || {
+    until(&others, "the session was never read in one", || {
         has(&one) && !has(&two)
     });
     places
         .set(SESSION, &scratch.path_of("two"), "two")
         .expect("place two");
-    until("the session never moved to two", || has(&two) && !has(&one));
+    until(&others, "the session never moved to two", || {
+        has(&two) && !has(&one)
+    });
 }
 
 /// With the rows hidden no registry is watched, and a session registering
@@ -796,11 +821,11 @@ fn hidden_agents_quiet() {
     let state = scratch.path_of("state");
     let (others, woken) = started_with(&scratch, Some(state.clone()));
     others.show(true);
-    until("the registry was never watched", || {
+    until(&others, "the registry was never watched", || {
         others.registry_units() > 0
     });
     others.show(false);
-    until("the registry watch was never dropped", || {
+    until(&others, "the registry watch was never dropped", || {
         others.registry_units() == 0
     });
     std::thread::sleep(IDLE);
@@ -836,7 +861,7 @@ fn foreign_registry_quiet() {
     let (others, woken) = started_with(&scratch, Some(state.clone()));
     let reads = others.agent_reads();
     others.show(true);
-    until("the sessions were never read", || {
+    until(&others, "the sessions were never read", || {
         others.agent_reads() > reads
     });
     std::thread::sleep(IDLE);
@@ -865,22 +890,24 @@ fn tally_counted() {
     let (others, woken) = started(&scratch);
     let key = key_of(&others, "one");
     others.show(true);
-    until("the worktrees were never counted", || {
+    until(&others, "the worktrees were never counted", || {
         others.tally(&key).is_some()
     });
     let quiet = others.tally(&key).expect("counted");
     assert_eq!((quiet.added, quiet.removed, quiet.ahead), (0, 0, 0));
     let before = woken.load(Ordering::SeqCst);
     std::fs::write(scratch.path_of("one/a.txt"), "x\ny\nz\n").expect("write");
-    until("a written worktree was never counted again", || {
-        others.tally(&key).is_some_and(|tally| tally.added == 2)
-    });
+    until(
+        &others,
+        "a written worktree was never counted again",
+        || others.tally(&key).is_some_and(|tally| tally.added == 2),
+    );
     assert!(
         woken.load(Ordering::SeqCst) > before,
         "a new count woke nothing"
     );
     scratch.git(&["-C", "one", "commit", "-qam", "more"]);
-    until("a commit was never counted", || {
+    until(&others, "a commit was never counted", || {
         others
             .tally(&key)
             .is_some_and(|tally| tally.ahead == 1 && tally.added == 0)
@@ -901,13 +928,15 @@ fn own_head_recounts() {
     let (others, _) = started(&scratch);
     let key = key_of(&others, "one");
     others.show(true);
-    until("the commit was never counted", || {
+    until(&others, "the commit was never counted", || {
         others.tally(&key).is_some_and(|tally| tally.ahead == 1)
     });
     scratch.git(&["merge", "-q", "--ff-only", "one"]);
-    until("the pane's own HEAD moving did not count again", || {
-        others.tally(&key).is_some_and(|tally| tally.ahead == 0)
-    });
+    until(
+        &others,
+        "the pane's own HEAD moving did not count again",
+        || others.tally(&key).is_some_and(|tally| tally.ahead == 0),
+    );
 }
 
 /// An index rewritten with nothing in it changed, as `git status` does after a
@@ -918,7 +947,7 @@ fn restat_quiet() {
     let (others, woken) = started(&scratch);
     let key = key_of(&others, "one");
     others.show(true);
-    until("the worktrees were never counted", || {
+    until(&others, "the worktrees were never counted", || {
         others.tally(&key).is_some()
     });
     // A touched file is a tree write, counted; the index rewrite after it is not.
@@ -975,7 +1004,7 @@ fn own_head_late() {
     let (others, _) = started(&scratch);
     let key = key_of(&others, "one");
     others.show(true);
-    until("the commit was never counted", || {
+    until(&others, "the commit was never counted", || {
         others.tally(&key).is_some_and(|tally| tally.ahead == 1)
     });
     scratch.write("c.txt", "c\n");
@@ -983,6 +1012,7 @@ fn own_head_late() {
     std::thread::sleep(Duration::from_millis(300));
     scratch.git(&["update-ref", "refs/heads/main", "one"]);
     until(
+        &others,
         "the pane's own HEAD moving late did not count again",
         || others.tally(&key).is_some_and(|tally| tally.ahead == 0),
     );
@@ -1019,7 +1049,9 @@ fn worktrees_folder_staged() {
     git(&["worktree", "add", "-q", "-b", "one", "../one"]);
     let pane = vigia_core::Worktree::discover(scratch.path_of("one")).expect("discover");
     let others = Others::start(pane.workdir(), pane.common_dir(), None, |_| false, || {});
-    until("the other worktrees never armed", || others.arms() > 0);
+    until(&others, "the other worktrees never armed", || {
+        others.arms() > 0
+    });
     others.show(true);
     let key = others
         .list()
@@ -1029,15 +1061,19 @@ fn worktrees_folder_staged() {
         .key()
         .to_path_buf();
     std::fs::write(main.join("a.txt"), "x\ny\n").expect("write");
-    until("a write in the main worktree was never counted", || {
-        others.tally(&key).is_some_and(|tally| tally.added == 1)
-    });
+    until(
+        &others,
+        "a write in the main worktree was never counted",
+        || others.tally(&key).is_some_and(|tally| tally.added == 1),
+    );
     // A late event for the write would count it again by itself.
     std::thread::sleep(IDLE * 2);
     git(&["add", "a.txt"]);
-    until("staging in the main worktree was never counted", || {
-        others.tally(&key).is_some_and(|tally| tally.added == 0)
-    });
+    until(
+        &others,
+        "staging in the main worktree was never counted",
+        || others.tally(&key).is_some_and(|tally| tally.added == 0),
+    );
 }
 
 /// What the pane hides is kept out of the counts.
@@ -1050,7 +1086,7 @@ fn hidden_uncounted() {
     others.show(true);
     std::fs::write(scratch.path_of("one/a.txt"), "x\ny\n").expect("write");
     std::fs::write(scratch.path_of("one/Cargo.lock"), "1\n2\n3\n").expect("write");
-    until("the write was never counted", || {
+    until(&others, "the write was never counted", || {
         others.tally(&key).is_some_and(|tally| tally.added > 0)
     });
     std::thread::sleep(IDLE);
@@ -1068,7 +1104,7 @@ fn reopen_recounts() {
     let (others, _) = started(&scratch);
     let key = key_of(&others, "one");
     others.show(true);
-    until("the worktrees were never counted", || {
+    until(&others, "the worktrees were never counted", || {
         others.tally(&key).is_some()
     });
     others.show(false);
@@ -1076,9 +1112,11 @@ fn reopen_recounts() {
     std::fs::write(scratch.path_of("one/a.txt"), "x\ny\n").expect("write");
     std::thread::sleep(IDLE * 2);
     others.show(true);
-    until("a write made while closed was never counted", || {
-        others.tally(&key).is_some_and(|tally| tally.added == 1)
-    });
+    until(
+        &others,
+        "a write made while closed was never counted",
+        || others.tally(&key).is_some_and(|tally| tally.added == 1),
+    );
 }
 
 /// A menu closed inside a write's step leaves the arming thread asleep.
@@ -1088,7 +1126,7 @@ fn closed_menu_idle() {
     let (others, _) = started(&scratch);
     let key = key_of(&others, "one");
     others.show(true);
-    until("the worktrees were never counted", || {
+    until(&others, "the worktrees were never counted", || {
         others.tally(&key).is_some()
     });
     std::fs::write(scratch.path_of("one/a.txt"), "x\ny\n").expect("write");
@@ -1131,7 +1169,7 @@ fn files_listed() {
     let key = key_of(&others, "one");
     others.show(true);
     others.focus(Some(&key));
-    until("the files were never listed", || {
+    until(&others, "the files were never listed", || {
         others.files().is_some_and(|files| files.key == key)
     });
     let files = others.files().expect("listed");
@@ -1153,17 +1191,17 @@ fn files_follow_focus() {
     let (one, two) = (key_of(&others, "one"), key_of(&others, "two"));
     others.show(true);
     others.focus(Some(&one));
-    until("the first worktree was never listed", || {
+    until(&others, "the first worktree was never listed", || {
         others.files().is_some_and(|files| files.key == one)
     });
     others.focus(Some(&two));
-    until("the second worktree was never listed", || {
+    until(&others, "the second worktree was never listed", || {
         others
             .files()
             .is_some_and(|files| files.key == two && files.rows.len() == 1)
     });
     others.focus(Some(others.own_key()));
-    until("the pane's own worktree listed files", || {
+    until(&others, "the pane's own worktree listed files", || {
         others.files().is_none()
     });
 }
@@ -1176,11 +1214,11 @@ fn files_refreshed() {
     let key = key_of(&others, "one");
     others.show(true);
     others.focus(Some(&key));
-    until("the files were never listed", || {
+    until(&others, "the files were never listed", || {
         others.files().is_some_and(|files| files.key == key)
     });
     std::fs::write(scratch.path_of("one/new.txt"), "n\n").expect("write");
-    until("a new file was never listed", || {
+    until(&others, "a new file was never listed", || {
         others
             .files()
             .is_some_and(|files| files.rows.iter().any(|row| row.path == "new.txt"))
@@ -1212,7 +1250,7 @@ fn files_tied() {
     let key = key_of(&others, "one");
     others.show(true);
     others.focus(Some(&key));
-    until("the files were never listed", || {
+    until(&others, "the files were never listed", || {
         others.files().is_some_and(|files| files.key == key)
     });
     let files = others.files().expect("listed");
