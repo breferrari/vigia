@@ -513,6 +513,17 @@ impl Menu {
 }
 
 impl Caret {
+    /// On `row`, on the tab that holds it.
+    #[must_use]
+    pub fn on(row: Row) -> Self {
+        let place = TABS.iter().enumerate().find_map(|(tab, (_, rows))| {
+            let at = rows.iter().position(|held| *held == row)?;
+            Some((tab, at))
+        });
+        let (tab, at) = place.unwrap_or_default();
+        Self { tab, at, top: 0 }
+    }
+
     /// The window's first row, clamped so the caret is always drawn.
     #[must_use]
     pub fn window(self, rows: usize) -> usize {

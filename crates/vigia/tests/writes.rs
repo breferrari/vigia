@@ -526,7 +526,7 @@ fn a_registered_session_is_read_and_never_written() {
     // The whole of Enter's second half, over a transport that takes everything.
     store.put(&note).expect("the store took it");
     let posted = post_each(&registry, None, || content(&note, &[]), |_, _| Ok(()));
-    assert_eq!(posted, vigia::Posted::Sent);
+    assert!(matches!(posted, vigia::Posted::Sent(_)), "{posted:?}");
 
     let moved = difference(&before, &snapshot(root.path()));
     assert!(

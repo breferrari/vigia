@@ -17,7 +17,8 @@ use std::io;
 use std::sync::{Mutex, PoisonError, mpsc};
 use std::time::Duration;
 use vigia::post::{
-    IN_FLIGHT_MAX, Posted, content, context_for, names_a_pipe, permit, post, post_each, spawn, word,
+    Advice, IN_FLIGHT_MAX, Posted, after_leaving, content, context_for, names_a_pipe, permit, post,
+    post_each, shown, spawn, words,
 };
 use vigia_core::{Note, Registration, Registry, Side, Store};
 
@@ -92,6 +93,11 @@ fn anchored(id: &str, body: &str) -> Note {
     }
 }
 
+/// The answer when the sessions `ids` took it.
+fn sent(ids: &[&str]) -> Posted {
+    Posted::Sent(ids.iter().map(|id| (*id).to_owned()).collect())
+}
+
 #[test]
 fn enter_writes_the_auth_line_then_exactly_one_user_frame() {
     // The issue's own gate. Two lines, in this order, and nothing else: the
@@ -100,7 +106,7 @@ fn enter_writes_the_auth_line_then_exactly_one_user_frame() {
     let wire = Wire::default();
 
     let posted = post_each(&registry, None, || "the note".to_owned(), wire.taking());
-    assert_eq!(posted, Posted::Sent);
+    assert_eq!(posted, sent(&["aaaa-1111"]));
 
     let lines = wire.only();
     assert_eq!(lines.len(), 2, "two lines and no more: {lines:?}");
@@ -215,7 +221,6 @@ fn no_registration_attempts_no_connection() {
     let posted = post_each(&registry, None, || "the note".to_owned(), wire.taking());
     assert_eq!(posted, Posted::Unregistered);
     assert!(wire.sessions().is_empty(), "something was opened");
-    assert_eq!(word(Posted::Unregistered), "noted");
 }
 
 #[test]
@@ -255,7 +260,7 @@ fn every_registration_on_the_worktree_takes_exactly_one_message() {
     let wire = Wire::default();
 
     let posted = post_each(&registry, None, || "the note".to_owned(), wire.taking());
-    assert_eq!(posted, Posted::Sent);
+    assert_eq!(posted, sent(&["aaaa-1111", "bbbb-2222"]));
 
     let mut sessions = wire.sessions();
     sessions.sort();
@@ -280,7 +285,7 @@ fn one_session_taking_it_is_sent_even_when_another_refuses() {
         },
     );
 
-    assert_eq!(posted, Posted::Sent, "one took it, so it was sent");
+    assert_eq!(posted, sent(&["bbbb-2222"]), "one took it, so it was sent");
     assert_eq!(taken.into_inner(), vec!["bbbb-2222"]);
 }
 
@@ -288,9 +293,85 @@ fn one_session_taking_it_is_sent_even_when_another_refuses() {
 fn footer_words() {
     // `sent` cannot mean delivered: the channel writes nothing back, so the
     // strongest true claim is that the line left this process.
-    assert_eq!(word(Posted::Sent), "sent");
-    assert_eq!(word(Posted::Failed), "noted");
-    assert_eq!(word(Posted::Unregistered), "noted");
+    let name = |id: &str| (id == "aaaa").then(|| "fix auth".to_owned());
+    let start = "saved · start an agent to pick it up";
+    let prompt = "saved · prompt your agent to pick it up";
+    let connect = "saved · press m to connect Claude Code";
+    let saved = "saved, but no agent got it";
+    for (posted, advice, wide, narrow) in [
+        (sent(&["aaaa"]), Advice::None, "sent to fix auth", "sent"),
+        (sent(&["bbbb"]), Advice::None, "sent", "sent"),
+        (sent(&["aaaa", "bbbb"]), Advice::None, "sent", "sent"),
+        (sent(&["aaaa"]), Advice::Connect, "sent to fix auth", "sent"),
+        (
+            Posted::Unregistered,
+            Advice::Start,
+            start,
+            "saved · start an agent",
+        ),
+        (
+            Posted::Failed,
+            Advice::Start,
+            start,
+            "saved · start an agent",
+        ),
+        (
+            Posted::Unregistered,
+            Advice::Connect,
+            connect,
+            "saved · press m",
+        ),
+        (Posted::Unregistered, Advice::None, saved, "saved, not sent"),
+        // Aimed at one that has gone, with another there.
+        (
+            Posted::Failed,
+            Advice::Prompt,
+            prompt,
+            "saved · prompt your agent",
+        ),
+        // Its session is told at its next prompt, so no other is needed.
+        (
+            Posted::Busy,
+            Advice::Prompt,
+            prompt,
+            "saved · prompt your agent",
+        ),
+        (Posted::Busy, Advice::Connect, connect, "saved · press m"),
+        (Posted::Busy, Advice::None, saved, "saved, not sent"),
+    ] {
+        let said = words(&posted, name, advice);
+        assert_eq!(said, wide, "{posted:?} {advice:?}");
+        assert_eq!(shown(&said), Some((narrow, wide == connect)), "{said}");
+        let left = after_leaving(said);
+        assert_eq!(left, if wide.contains('·') { saved } else { wide });
+    }
+    assert_eq!(shown("sent 3 lines to the clipboard"), None);
+}
+
+#[test]
+fn busy_or_gone() {
+    // A session that has gone and one that is there are told apart.
+    let (_scratch, _root, two) = registry("socket-busy", &["aaaa-1111", "bbbb-2222"]);
+    let came_to = |first, second| {
+        post_each(&two, None, String::new, |to, _| {
+            let kind = if to.session.starts_with('a') {
+                first
+            } else {
+                second
+            };
+            Err(io::Error::from(kind))
+        })
+    };
+    let (none, refused, slow) = (
+        io::ErrorKind::NotFound,
+        io::ErrorKind::ConnectionRefused,
+        io::ErrorKind::WouldBlock,
+    );
+    assert_eq!(came_to(none, refused), Posted::Failed);
+    let unnamed = io::ErrorKind::InvalidInput;
+    assert_eq!(came_to(unnamed, none), Posted::Failed, "not a named pipe");
+    assert_eq!(came_to(slow, refused), Posted::Busy);
+    assert_eq!(came_to(refused, slow), Posted::Busy);
 }
 
 #[test]
@@ -407,7 +488,10 @@ fn a_registry_that_cannot_be_read_is_noted_rather_than_silent() {
     let wire = Wire::default();
     let posted = post_each(&registry, None, || "the note".to_owned(), wire.taking());
     assert_eq!(posted, Posted::Failed);
-    assert_eq!(word(posted), "noted");
+    assert_eq!(
+        words(&posted, |_| None, Advice::None),
+        "saved, but no agent got it"
+    );
     assert!(wire.sessions().is_empty(), "something was opened");
 }
 
@@ -491,7 +575,7 @@ fn the_message_is_built_only_when_a_registration_is_in_hand() {
     let (_scratch, _root, two) = registry("socket-lazy-two", &["aaaa-1111", "bbbb-2222"]);
     assert_eq!(
         post_each(&two, None, counting(&calls), |_, _| Ok(())),
-        Posted::Sent
+        sent(&["aaaa-1111", "bbbb-2222"])
     );
     assert_eq!(calls.get(), 1, "two registrations built the message twice");
 
@@ -583,7 +667,7 @@ fn a_real_socket_receives_the_two_lines() {
 
     assert_eq!(
         post_all(&registry, None, || "the note".to_owned()),
-        Posted::Sent,
+        sent(&["aaaa-1111"]),
         "the real transport refused a socket that is listening"
     );
 
@@ -652,7 +736,7 @@ fn a_post_takes_its_slot_before_spawning_and_gives_it_back_when_it_ends() {
     assert_eq!(
         rx.recv_timeout(support::ceiling(ANSWERED))
             .expect("an answer without a thread"),
-        Posted::Failed,
+        Posted::Busy,
         "a post with no slot to take reached the registry instead of being refused"
     );
     drop(held);
@@ -705,7 +789,11 @@ fn a_week_of_dead_registrations_still_reaches_the_one_live_session() {
         },
     );
 
-    assert_eq!(posted, Posted::Sent, "the live session was not reached");
+    assert_eq!(
+        posted,
+        sent(&["live-0001"]),
+        "the live session was not reached"
+    );
     assert_eq!(
         taken.into_inner(),
         vec!["live-0001"],
@@ -723,46 +811,46 @@ fn post_to_one() {
     // A note aimed at one session goes to it alone; one aimed at a session no
     // longer registered goes nowhere.
     let (_scratch, _root, two) = registry("socket-post-one", &["aaaa-1111", "bbbb-2222"]);
-    let mut sent = Vec::new();
+    let mut took = Vec::new();
     let posted = post_each(
         &two,
         Some("bbbb-2222"),
         || "the note".to_owned(),
         |to, _| {
-            sent.push(to.session.clone());
+            took.push(to.session.clone());
             Ok(())
         },
     );
-    assert_eq!(posted, Posted::Sent);
-    assert_eq!(sent, ["bbbb-2222"], "the note reached another session");
+    assert_eq!(posted, sent(&["bbbb-2222"]));
+    assert_eq!(took, ["bbbb-2222"], "the note reached another session");
 
-    sent.clear();
+    took.clear();
     let posted = post_each(
         &two,
         None,
         || "the note".to_owned(),
         |to, _| {
-            sent.push(to.session.clone());
+            took.push(to.session.clone());
             Ok(())
         },
     );
-    assert_eq!(posted, Posted::Sent);
-    sent.sort();
-    assert_eq!(sent, ["aaaa-1111", "bbbb-2222"], "all did not reach both");
+    assert_eq!(posted, sent(&["aaaa-1111", "bbbb-2222"]));
+    took.sort();
+    assert_eq!(took, ["aaaa-1111", "bbbb-2222"], "all did not reach both");
 
-    sent.clear();
+    took.clear();
     let posted = post_each(
         &two,
         Some("cccc-3333"),
         || "the note".to_owned(),
         |to, _| {
-            sent.push(to.session.clone());
+            took.push(to.session.clone());
             Ok(())
         },
     );
     assert_eq!(posted, Posted::Unregistered);
     assert!(
-        sent.is_empty(),
-        "a note for an ended session reached {sent:?}"
+        took.is_empty(),
+        "a note for an ended session reached {took:?}"
     );
 }

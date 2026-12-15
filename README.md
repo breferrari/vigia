@@ -65,7 +65,7 @@ You see a line you want changed. Click its line number, type one sentence, press
 ```
 
 1. **The pane writes the note first.** Each note is a file in a directory kept for this worktree under your state directory, never inside the worktree or `.git`. So a note survives a restart of the pane or the agent, and two repositories never see each other's notes.
-2. **Then it hands the note to the agent.** The footer says `sent` when a registered agent session took it, and `noted` when none did and the note is waiting for the agent to look. `sent` means the session took the line. It does not mean the agent has read it. If the agent is waiting on a permission prompt, the note queues and is handled once you answer (observed 2026-10-20 with Claude Code 2.1.304 on macOS).
+2. **Then it hands the note to the agent.** The footer says which agent session took it, such as `sent to session1`, or what to do when none did, such as `saved · start an agent to pick it up`. The note then waits for the agent to look. `sent` means the session took the line. It does not mean the agent has read it. If the agent is waiting on a permission prompt, the note queues and is handled once you answer (observed 2026-10-20 with Claude Code 2.1.304 on macOS).
 3. **The agent gets the file, the line, your words and the code around it**, as plain text:
 
    ```

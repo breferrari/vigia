@@ -45,7 +45,7 @@ Four notes on one file, each in a different state:
 
 Two pieces, and both go in your own config rather than in the repository, because `vigia` is yours and so is the pane you run it in.
 
-**The pane can do both steps for you.** Press `m`, open the Notes tab, and press `Space` on `Claude Code`. The four lines under it say what works and what is missing, and the press adds only what is missing. By hand, it is two steps.
+**The pane can do both steps for you.** Press `m`, open the Notes tab, and press `Space` on `Claude Code`. The four lines under it say what works and what is missing, and the press adds only what is missing. If a Claude Code plugin supplies the hooks, press it only while an agent is running: vigia cannot see them otherwise, and would add them a second time. By hand, it is two steps.
 
 **1. Give the agent the server.** `vigia mcp` is an MCP server over stdio:
 
@@ -87,7 +87,7 @@ The resource is `vigia://notes`, and the server announces every change to the st
 }
 ```
 
-`vigia mcp register` records the session's own socket beside the store when it starts and clears it when it ends. `Enter` then posts the note into that session directly, and a session sitting idle starts a turn on it, so the answer can arrive while you are still looking at the line. The footer says **sent** when a socket took the line and **noted** when nothing live did, so the note is waiting in the store. Nothing is written back, so *sent* is the honest word: it says the line went, never that it arrived.
+`vigia mcp register` records the session's own socket beside the store when it starts and clears it when it ends. `Enter` then posts the note into that session directly, and a session sitting idle starts a turn on it, so the answer can arrive while you are still looking at the line. The footer says who got it, such as `sent to session1`. When nothing live did, the note is waiting in the store, and the footer says what to do: `saved · start an agent to pick it up`, `saved · prompt your agent to pick it up` when one is there but did not take it, or `saved · press m to connect Claude Code` when part of the setup is missing, and `m` then opens the menu on the row that adds it. With no Claude Code here it says `saved, but no agent got it`. Nothing is written back, so *sent* is the honest word: it says the line went, never that it arrived.
 
 **A session is listed, and gets its notes, in the worktree it works in.** A note pinned in that worktree's pane reaches it, and a note pinned in the one it left does not. A subfolder or another repository does not move it. What moves it depends on how the agent got there:
 
@@ -179,4 +179,4 @@ The server and `pending` work with any agent. The live push does not.
 
 - **The server is plain MCP over stdio**, so any client can run it. For Codex: `codex mcp add vigia -- vigia mcp`. Claude Code tells the server which project it is in. Other clients do not, so the server serves the worktree it was started in. If your agent starts somewhere else, set the client's `cwd` for the server to the worktree. The server names the worktree in its handshake, so the agent can see which one it has.
 - **`vigia mcp pending` needs nothing from its hook**, so any prompt hook that passes a command's output to the model can run it. Codex's `UserPromptSubmit` hook is one.
-- **`vigia mcp register` is Claude Code's alone.** It records a socket that only Claude Code opens. Under any other agent a note waits in the store until the agent next calls `notes`, and the footer says **noted**.
+- **`vigia mcp register` is Claude Code's alone.** It records a socket that only Claude Code opens. Under any other agent a note waits in the store until the agent next calls `notes`, and the footer says `saved, but no agent got it`.
