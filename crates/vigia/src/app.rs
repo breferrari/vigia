@@ -807,10 +807,18 @@ impl App {
         }
     }
 
-    /// Whether the agent the open box is aimed at has ended.
-    pub fn set_box_ended(&mut self, ended: bool) {
+    /// Take the agents that have `ended`, for the notes and the open box.
+    pub fn set_ended(&mut self, ended: std::collections::HashSet<String>) {
+        self.outbox.set_ended(&ended);
         if let Some(open) = self.open_mut() {
             open.set_ended(ended);
+        }
+    }
+
+    /// Aim the open box at `now` where it was aimed at `was`.
+    pub fn box_follow(&mut self, was: &str, now: crate::notes::Recipient) {
+        if let Some(open) = self.open_mut() {
+            open.follow(was, now);
         }
     }
 

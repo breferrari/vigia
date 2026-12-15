@@ -1622,3 +1622,112 @@ fn away_agents_unasked() {
         others.away().len() == 1
     });
 }
+
+fn ids<const N: usize>(ids: [&str; N]) -> std::collections::HashSet<String> {
+    ids.map(str::to_owned).into()
+}
+
+/// A pane that asks after an agent pays one read for it, and none while nothing
+/// changes.
+#[test]
+fn sought_agent_read_once() {
+    let scratch = three_trees("others-sought-once");
+    let state = scratch.path_of("state");
+    register(&state, scratch.root(), SESSION);
+    let (others, _) = started_with(&scratch, Some(state));
+    others.seek(ids(["gone"]));
+    others.want_sessions(true);
+    until(&others, "the sought agent was never looked for", || {
+        others.ended() == ids(["gone"])
+    });
+    assert!(others.seek(ids(["gone"])), "the read did not answer for it");
+    std::thread::sleep(IDLE);
+    let reads = others.agent_reads();
+    // A pane asks on every paint.
+    for _ in 0..20 {
+        assert!(others.seek(ids(["gone", SESSION])), "listed, and not known");
+    }
+    std::thread::sleep(IDLE);
+    assert_eq!(others.agent_reads(), reads, "read again for nothing");
+
+    assert!(!others.seek(ids(["gone", "more"])), "answered for unread");
+    for _ in 0..20 {
+        others.seek(ids(["gone", "more"]));
+    }
+    until(&others, "the second agent was never looked for", || {
+        others.ended() == ids(["gone", "more"])
+    });
+    std::thread::sleep(IDLE);
+    assert_eq!(others.agent_reads(), reads + 1, "more than one read");
+}
+
+/// An agent the pane first asks after while a read is under way is not ended by
+/// that read, which can have looked before it registered.
+#[test]
+fn late_agent_not_ended() {
+    let scratch = three_trees("others-late-agent");
+    let state = scratch.path_of("state");
+    let one = scratch.path_of("one");
+    register(&state, &one, SESSION);
+    vigia_core::Whereabouts::open(&state)
+        .set(SESSION, &one, one.to_str().expect("UTF-8"))
+        .expect("place");
+    let (others, _) = started_with(&scratch, Some(state.clone()));
+    // Asked in the middle of a read, so it can be held there.
+    let (entered, inside) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    others.offer_away(move |_| {
+        let _ = entered.send(());
+        let _ = held.lock().expect("held").recv();
+        true
+    });
+    others.seek(ids(["gone"]));
+    others.want_sessions(true);
+    inside.recv().expect("no read began");
+    let reads = others.agent_reads();
+    others.seek(ids(["gone", "late"]));
+    release.send(()).expect("release");
+    until(&others, "the read never landed", || {
+        others.agent_reads() == reads + 1
+    });
+    assert_eq!(others.ended(), ids(["gone"]));
+    // Registered before the read its asking costs.
+    register(&state, scratch.root(), "late");
+    drop(release);
+    until(&others, "the late agent was never looked for", || {
+        others.seek(ids(["gone", "late"]))
+    });
+    assert_eq!(others.ended(), ids(["gone"]));
+}
+
+/// While the registrations cannot be read, an ended agent stays ended and one
+/// found running does not, and the read is made again a few times only.
+#[test]
+fn failed_read_keeps_ended() {
+    let scratch = three_trees("others-read-fails");
+    let state = scratch.path_of("state");
+    let (others, _) = started_with(&scratch, Some(state.clone()));
+    others.seek(ids(["gone", SESSION]));
+    others.want_sessions(true);
+    until(&others, "nobody had ended", || {
+        others.ended() == ids(["gone", SESSION])
+    });
+    let places = vigia_core::Whereabouts::open(&state).dir().to_path_buf();
+    let _ = fs::remove_dir_all(&places);
+    fs::create_dir_all(places.parent().expect("a parent")).expect("state");
+    fs::write(&places, "not a folder").expect("block");
+    register(&state, scratch.root(), SESSION);
+    until(&others, "a running agent stayed ended", || {
+        others.ended() == ids(["gone"])
+    });
+    let reads = others.agent_reads();
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    let after = others.agent_reads();
+    assert!(after > reads, "a failed read was not made again");
+    assert!(after <= reads + 4, "read {} times", after - reads);
+    assert_eq!(others.ended(), ids(["gone"]), "the mark went");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(others.agent_reads(), after, "it never gave up");
+    fs::remove_file(&places).expect("unblock");
+}

@@ -177,10 +177,7 @@ impl Reads {
     /// that asks for one.
     pub fn due(&mut self, reads: u64, wanted: bool) -> bool {
         if !wanted {
-            *self = Self {
-                asked: Some(reads),
-                taken: None,
-            };
+            self.pass(reads);
             return false;
         }
         if self.asked == Some(reads) || self.taken == Some(reads) {
@@ -194,6 +191,14 @@ impl Reads {
     #[must_use]
     pub const fn landed(&self) -> bool {
         self.taken.is_some()
+    }
+
+    /// Wait for the read after the one numbered `reads`.
+    pub const fn pass(&mut self, reads: u64) {
+        *self = Self {
+            asked: Some(reads),
+            taken: None,
+        };
     }
 
     /// Hand the last read over again, once the one asked for has landed.
@@ -364,45 +369,31 @@ impl Outbox {
         }
     }
 
-    /// The notes with one of `sessions`.
+    /// The agents the notes here are with.
+    pub fn holders(&self) -> impl Iterator<Item = &Holder> {
+        self.entries.iter().filter_map(|entry| match &entry.post {
+            Post::With { agent, .. } => Some(agent),
+            _ => None,
+        })
+    }
+
+    /// The agent the note `id` is with.
     #[must_use]
-    pub fn with_any(&self, sessions: &HashSet<String>) -> HashSet<String> {
-        let with = |entry: &&Entry| match &entry.post {
-            Post::With { agent, .. } => sessions.contains(&agent.session),
-            _ => false,
-        };
-        let found = self.entries.iter().filter(with);
-        found.map(|entry| entry.note.id.clone()).collect()
-    }
-
-    /// The sessions `registered` anywhere, read `again` when a note here, or the
-    /// open box's agent `aimed`, is with one that is not among them: it can have
-    /// started since. A note in `there` had its agent in the first read. `None`
-    /// when the second read fails, and then none is known to have ended.
-    pub fn confirmed(
-        &self,
-        mut registered: HashSet<String>,
-        there: &HashSet<String>,
-        aimed: Option<&str>,
-        again: impl FnOnce() -> Option<HashSet<String>>,
-    ) -> Option<HashSet<String>> {
-        let missing = self.entries.iter().any(|entry| {
-            matches!(&entry.post, Post::With { agent, .. }
-                if !registered.contains(&agent.session) && !there.contains(&entry.note.id))
-        });
-        if missing || aimed.is_some_and(|id| !registered.contains(id)) {
-            registered.extend(again()?);
+    pub fn holder(&self, id: &str) -> Option<&Holder> {
+        let entry = self.entries.iter().find(|entry| entry.note.id == id)?;
+        match &entry.post {
+            Post::With { agent, .. } => Some(agent),
+            _ => None,
         }
-        Some(registered)
     }
 
-    /// Take the sessions `registered` anywhere. A note whose agent is not one of
-    /// them has nobody to answer it, unless it is in `there`.
-    pub fn set_registered(&mut self, registered: &HashSet<String>, there: &HashSet<String>) {
+    /// Take the sessions that have `gone`. A note with one of them has nobody to
+    /// answer it.
+    pub fn set_ended(&mut self, gone: &HashSet<String>) {
         self.ended.clear();
         for entry in &mut self.entries {
             if let Post::With { agent, ended } = &mut entry.post {
-                *ended = !registered.contains(&agent.session) && !there.contains(&entry.note.id);
+                *ended = gone.contains(&agent.session);
                 if *ended {
                     self.ended.insert(agent.session.clone());
                 }
@@ -769,10 +760,10 @@ mod tests {
         let there = entry("there", "c.rs", 1, with("two", false));
         let entries = vec![sent, answered, there];
         outbox.fill(entries.clone(), vec![agent("two", None)]);
-        outbox.set_registered(&["one", "two"].map(str::to_owned).into(), &HashSet::new());
+        outbox.set_ended(&HashSet::new());
         assert!(outbox.due().ids.is_empty(), "an agent that is there");
 
-        outbox.set_registered(&["two".to_owned()].into(), &HashSet::new());
+        outbox.set_ended(&["one".to_owned()].into());
         let word = |outbox: &Outbox, id: &str| {
             let mut entries = outbox.entries().iter();
             let found = entries.find(|it| it.note.id == id).expect("an entry");
@@ -799,18 +790,14 @@ mod tests {
         );
         assert!(!outbox.is_left(&note("sent"), Some("two")), "moved since");
 
-        // Read before its agent went on as another, which is there too.
-        let one = ["one".to_owned()].into();
-        let there = outbox.with_any(&one);
+        // Its agent went on as another, not asked after yet.
         let mut renamed = entries.clone();
         renamed[0].post = with("next", false);
         outbox.set_entries(renamed);
-        outbox.set_registered(&one, &there);
+        outbox.set_ended(&["one".to_owned()].into());
         assert_ne!(word(&outbox, "sent"), "next ended");
-        outbox.set_registered(&one, &HashSet::new());
-        assert_eq!(word(&outbox, "sent"), "next ended");
         outbox.set_entries(entries.clone());
-        outbox.set_registered(&["two".to_owned()].into(), &HashSet::new());
+        outbox.set_ended(&["one".to_owned()].into());
 
         // The store changed, and the agents were not read again.
         outbox.set_entries(entries);
@@ -828,7 +815,7 @@ mod tests {
         assert_eq!(can_go(&outbox), ["sent", "answered"]);
 
         // Resumed.
-        outbox.set_registered(&["one", "two"].map(str::to_owned).into(), &HashSet::new());
+        outbox.set_ended(&HashSet::new());
         assert_eq!(word(&outbox, "sent"), "one · sent");
     }
 
@@ -855,7 +842,7 @@ mod tests {
         note.note.reply = Some("done".to_owned());
         outbox.fill(vec![note], vec![agent("two", None)]);
         assert_eq!(outbox.entries()[0].word(outbox.auto()), "one · sent");
-        outbox.set_registered(&["two".to_owned()].into(), &HashSet::new());
+        outbox.set_ended(&["one".to_owned()].into());
         assert_eq!(outbox.entries()[0].word(outbox.auto()), "one ended");
         assert_eq!(outbox.due().ids, ["n"]);
     }
@@ -868,7 +855,7 @@ mod tests {
             vec![entry("n", "a.rs", 1, with("one", false))],
             vec![agent("far", Some("api"))],
         );
-        outbox.set_registered(&["far".to_owned()].into(), &HashSet::new());
+        outbox.set_ended(&["one".to_owned()].into());
         assert_eq!(outbox.due().ids, ["n"]);
         assert_eq!(outbox.recipient(), Ok(None));
     }
@@ -879,7 +866,7 @@ mod tests {
         let mut note = entry("n", "a.rs", 1, with("one", false));
         let other = entry("m", "b.rs", 1, with("one", false));
         outbox.fill(vec![note.clone(), other.clone()], vec![agent("two", None)]);
-        outbox.set_registered(&["two".to_owned()].into(), &HashSet::new());
+        outbox.set_ended(&["one".to_owned()].into());
         note.note.status = Status::Seen;
         outbox.set_entries(vec![note, other]);
         let words: Vec<String> = outbox.entries().iter().map(|it| it.word(None)).collect();
