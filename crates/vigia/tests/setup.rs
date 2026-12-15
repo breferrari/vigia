@@ -281,6 +281,11 @@ fn partial_matchers() {
             [false, false],
         ),
         (
+            "startup, resume, clear, compact, fork, x.*",
+            &["EnterWorktree, ExitWorktree, mcp__.*"],
+            [false, false],
+        ),
+        (
             "^startup$|^resume$|^clear$|^compact$|^fork$",
             &["(EnterWorktree)|(ExitWorktree)"],
             [true, true],
