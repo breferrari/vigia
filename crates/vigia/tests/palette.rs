@@ -64,6 +64,8 @@ fn chrome() -> Chrome {
         memory: None,
         pulse: None,
         worktrees: None,
+        tray: Default::default(),
+        notes_list: None,
         notes: Default::default(),
     }
 }
@@ -1895,7 +1897,7 @@ fn the_note_states_and_the_reply_draw_in_different_inks() {
         for depth in [Depth::Truecolor, Depth::Ansi256, Depth::Ansi16] {
             let theme = base.resolve(depth);
             let inks = [
-                ("open", theme.note_open.fg),
+                ("sent", theme.note_open.fg),
                 ("seen", theme.note_seen.fg),
                 ("changed", theme.note_changed.fg),
                 ("gone", theme.note_gone.fg),

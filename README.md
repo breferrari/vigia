@@ -166,6 +166,8 @@ Each row answers one question: the caret says where you are, the pulse `●` whi
 | `a` | show or hide staged changes |
 | `B` | everywhere else it can stand |
 | `W` | the repository's other worktrees |
+| `N` | your notes: send, clear, or go to one |
+| `S` | send the notes that wait |
 | `Ctrl+L` | redraw, and send pictures again after a tmux reattach |
 | `?` `Esc` | every gesture, on screen |
 | `q` `Ctrl+C` | quit |

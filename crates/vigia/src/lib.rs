@@ -30,6 +30,8 @@ pub mod menu;
 pub mod motion;
 mod notes;
 /// Public for [`menu`]'s reason: the suite drives the list as the loop does.
+pub mod notes_list;
+/// Public for the same reason.
 pub mod outbox;
 /// The history list's reads, off the loop thread.
 pub mod pager;
@@ -95,8 +97,8 @@ pub use ratatui_textarea::{Input, Key};
 pub use render::{
     Areas, Band, Beat, Body, COUNT_CELL, Chrome, HINT_SEPARATOR, Heat, LIST_SETTLED, MENU_SPLICE,
     Mode, NoteCells, NoteCount, PaintStats, SHEET_PURPOSE, SHEET_SPLICE, WORD_INSET, body_layout,
-    box_cells, count_cell, diff_height, menu_cell, note_cells, notice_area, regions, render,
-    voice_style,
+    box_cells, count_cell, diff_height, menu_cell, note_cells, notes_list_cell, notice_area,
+    regions, render, voice_style,
 };
 pub use state::state_root;
 #[cfg(unix)]
@@ -110,8 +112,9 @@ pub use theme::{THEME_FILE, THEME_VAR, Theme, ThemeError};
 pub use update::{UPDATE_VAR, UpdateError};
 pub use view::{
     Anchor, BOX_FRAME, BOX_ROWS, BoxPart, FileEntry, FileNotes, HEAT_BUCKETS, HeatBucket, ListRow,
-    Marked, NoteLead, NoteMark, Noted, Position, Row, Scale, Slot, View, Viewport, block_rows,
-    diff_rows, file_at, last_top, list_plan, list_rows_wanted, rows_in, rows_of, span_in,
+    Marked, NoteLead, NoteMark, Noted, Placing, Position, Row, Scale, Slot, View, Viewport,
+    block_rows, diff_rows, file_at, last_top, list_plan, list_rows_wanted, rows_in, rows_of,
+    span_in,
 };
 pub use worktrees::WorktreeMenu;
 
@@ -121,6 +124,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Instant, SystemTime};
 
+use self::notes_list::{Routed, Wish};
 use ratatui::crossterm::event::{Event, MouseButton, MouseEventKind};
 use ratatui::layout::Rect;
 use tachyonfx::EffectManager;
@@ -999,6 +1003,17 @@ fn visit<'w>(
                             continue;
                         }
                     }
+                    if shell.app.notes_list_open() {
+                        let cells = regions.notes.as_ref();
+                        match shell.app.notes_list_event(&event, cells, Instant::now()) {
+                            Routed::Wish(wish) => {
+                                shell.grant(wish, tx, frame, worktree);
+                                continue;
+                            }
+                            Routed::Taken => continue,
+                            Routed::Through => {}
+                        }
+                    }
                     // The pane's second bounded mode, and a narrow one: four keys are
                     // the menu's while it is up and every other one reaches the map
                     // below, so `r` still flips the rail from inside it. B22.
@@ -1108,6 +1123,18 @@ fn visit<'w>(
                         }
                         continue;
                     };
+                    if action == Action::SendNotes {
+                        shell.grant(Wish::Send, tx, frame, worktree);
+                        continue;
+                    }
+                    if action == Action::ToggleNotesList && shell.app.outbox().entries().is_empty()
+                    {
+                        let said = "no notes yet · click a line number".to_owned();
+                        shell.say(said, Voice::Said, Instant::now());
+                    }
+                    if action == Action::ToggleNotesList {
+                        shell.sessions_read = None;
+                    }
                     // Asked for only by the one action that reads it, and that is the
                     // drain's doing rather than tidiness.
                     let height = shell.diff_rows_for(action, frame)?;
@@ -2587,6 +2614,11 @@ impl Shell {
         if after == before {
             return;
         }
+        self.arm_receipt();
+    }
+
+    /// Draw the word that just changed arriving, in whichever menu drew it.
+    fn arm_receipt(&mut self) {
         self.menu_effect = Some(Timed::armed(
             motion::coalescing(SAID_ARRIVING),
             Instant::now(),
@@ -2632,6 +2664,77 @@ impl Shell {
     fn answer_claude(&mut self, asked: u64, answer: ClaudeAnswer, now: Instant) {
         if let Some(why) = self.app.set_claude(asked, answer.0, answer.1) {
             self.say(why, Voice::Alert, now);
+        }
+    }
+
+    /// Do what the notes list asked for.
+    fn grant(
+        &mut self,
+        wish: Wish,
+        tx: &Sender<Wake>,
+        frame: &mut vigia_core::Frame,
+        worktree: &Worktree,
+    ) {
+        let now = Instant::now();
+        match wish {
+            Wish::Send => {
+                let outbox = self.app.outbox();
+                if outbox.due().ids.is_empty() {
+                    self.say("nothing to send".to_owned(), Voice::Said, now);
+                } else {
+                    // With nobody to take them the list stays, for another choice.
+                    let refused = outbox.recipient().is_err();
+                    self.send_due(tx, now);
+                    if refused {
+                        return;
+                    }
+                }
+                self.app.close_notes_list();
+            }
+            Wish::SendOne(id) => self.send_notes(&[id], tx, now),
+            Wish::Remove(id) => self.withdraw_note(&id, now),
+            Wish::Clear => {
+                let notes = self.app.outbox().entries().len();
+                self.clear_notes(now);
+                if self.app.outbox().entries().is_empty() {
+                    let said = format!("cleared {}", notes_list::counted(notes));
+                    self.say(said, Voice::Said, now);
+                }
+            }
+            Wish::Open(id) => self.open_note(&id, frame, worktree, now),
+            Wish::Shown => self.flip_menu(Action::ToggleNotes, frame, worktree),
+            Wish::Chose => self.arm_receipt(),
+            Wish::Close => self.app.close_notes_list(),
+        }
+    }
+
+    /// Put the list away and the diff at note `id`'s line, with the notes drawn.
+    fn open_note(
+        &mut self,
+        id: &str,
+        frame: &mut vigia_core::Frame,
+        worktree: &Worktree,
+        now: Instant,
+    ) {
+        let entries = self.app.outbox().entries();
+        let Some(note) = entries.iter().find(|it| it.note.id == id) else {
+            return;
+        };
+        let note = note.note.clone();
+        self.app.close_notes_list();
+        match self.app.show_note(&note, frame) {
+            Ok(true) => {}
+            Ok(false) => {
+                let name = note.path.rsplit('/').next().unwrap_or(&note.path);
+                self.say(format!("{name} is not in this diff"), Voice::Said, now);
+                return;
+            }
+            Err(e) => return self.app.warn(e.to_string()),
+        }
+        if !self.app.settings().notes {
+            self.flip_menu(Action::ToggleNotes, frame, worktree);
+            let said = "notes are on again · c hides them".to_owned();
+            self.say(said, Voice::Said, now);
         }
     }
 
@@ -2930,7 +3033,6 @@ impl Shell {
     }
 
     /// Send everything the list has due, as one message.
-    #[expect(dead_code, reason = "the list's keys call it")]
     fn send_due(&mut self, tx: &Sender<Wake>, now: Instant) {
         let due = self.app.outbox().due().ids;
         self.send_notes(&due, tx, now);
@@ -2945,7 +3047,7 @@ impl Shell {
         let holder = match self.app.outbox().recipient() {
             Ok(holder) => holder,
             Err(why) => {
-                self.app.outbox_mut().choose(outbox::To::Auto);
+                // The choice stays, or the next press would send to another agent.
                 self.say(why, Voice::Alert, now);
                 return;
             }
@@ -2966,7 +3068,6 @@ impl Shell {
     }
 
     /// Remove every note the list shows, sent or not.
-    #[expect(dead_code, reason = "the list's popup calls it")]
     fn clear_notes(&mut self, now: Instant) {
         let Some(store) = self.store.clone() else {
             return;
@@ -2994,6 +3095,7 @@ impl Shell {
         if settled.changed {
             self.publish_notes();
         }
+        self.app.settle_notes_list();
         // A wake later than the one that read the resolve, because `RESOLVE_BEAT`
         // separates them and the ledger is what holds the clock across it.
         self.note_effects.arm(
@@ -3344,6 +3446,7 @@ impl Shell {
             self.app.menu_open(),
             self.app.positions_open(),
             self.app.worktree_rows(),
+            self.app.notes_list().cloned(),
         )
     }
 
@@ -3620,6 +3723,7 @@ impl Shell {
             // clipped to the columns the word takes.
             if let Some(armed) = menu_effect.as_mut()
                 && let Some(over) = render::menu_cell(area, &chrome, screen.files)
+                    .or_else(|| render::notes_list_cell(area, &chrome, screen))
             {
                 armed.draw(since, f.buffer_mut(), over);
             }
@@ -3652,6 +3756,9 @@ impl Shell {
         if chrome.selected.is_none() {
             self.deselect();
         }
+        if let Some(notes) = &regions.notes {
+            self.app.notes_list_drawn(notes);
+        }
         self.regions = regions;
         self.laid = self.overlays();
     }
@@ -3674,8 +3781,14 @@ type Pointer = (
     Option<notes::NoteDrag>,
 );
 /// The sheet's page, whether the config menu and the position list are drawn,
-/// and the worktree menu's rows while it is.
-type Overlays = (Option<usize>, bool, bool, Option<(usize, usize)>);
+/// the worktree menu's rows while it is, and the notes list's state.
+type Overlays = (
+    Option<usize>,
+    bool,
+    bool,
+    Option<(usize, usize)>,
+    Option<notes_list::NotesList>,
+);
 
 /// The worktree menu's rows, and what they were read from.
 struct MenuRead {

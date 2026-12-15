@@ -33,18 +33,21 @@ pub use self::overlay::age_due;
 use self::overlay::history::positions_drawn;
 use self::overlay::menu::menu_plan;
 pub use self::overlay::menu::{MENU_SPLICE, menu_cell};
+use self::overlay::notes_list::list_drawn;
+pub use self::overlay::notes_list::notes_list_cell;
 use self::overlay::sheet::sheet_plan;
 pub use self::overlay::sheet::{SHEET_PURPOSE, SHEET_SPLICE};
 pub use self::overlay::worktrees::worktree_stop;
 use self::overlay::worktrees::worktrees_plan;
 use self::text::{CONTINUES, widest_fitting_or_last};
 pub(crate) use self::text::{
-    breaks_of, content_width, detabbed, gutter_width, indent_of, span, split_at, width_of,
+    breaks_of, clipped, content_width, detabbed, gutter_width, indent_of, span, split_at, width_of,
 };
 use crate::app::Voice;
 use crate::glyphs::Glyphs;
 use crate::input::{Grabbed, Hovered, Selection};
 use crate::menu::Menu;
+use crate::notes_list::{NotesMenu, Tray};
 use crate::positions::Positions;
 use crate::theme::Theme;
 use crate::view::View;
@@ -156,6 +159,10 @@ pub struct Chrome {
     pub pulse: Option<Beat>,
     /// The worktree menu, when `W` or a click on the name has drawn it.
     pub worktrees: Option<WorktreeMenu>,
+    /// What the header counts of the notes.
+    pub tray: Tray,
+    /// The notes list, when `N` or a click on that count has drawn it.
+    pub notes_list: Option<NotesMenu>,
 }
 
 /// What one paint cost, in the term that decides whether it followed the pane.
@@ -218,11 +225,13 @@ pub fn render(
             chrome,
             view,
             margins,
-            &header_left(chrome, view),
+            &header_left(area, chrome, view, margins),
             true,
         );
         worktrees_plan(area, footer.height(), margins, notch, menu).map(|plan| (plan, menu))
     });
+    let drawn_notes =
+        list_drawn(area, footer.height(), chrome, view).zip(chrome.notes_list.as_ref());
 
     let mut painter = Painter {
         buf,
@@ -251,6 +260,7 @@ pub fn render(
             .map(|(plan, _)| plan.area)
             .or_else(|| drawn_list.as_ref().map(|(plan, _)| plan.area))
             .or_else(|| drawn_worktrees.as_ref().map(|(plan, _)| plan.area))
+            .or_else(|| drawn_notes.as_ref().map(|(plan, _)| plan.covers()))
             .or_else(|| sheet.as_ref().map(|plan| plan.area)),
         icons: chrome.icons,
         link_root: (chrome.links && !chrome.root.is_empty()).then(|| chrome.root.clone()),
@@ -320,6 +330,9 @@ pub fn render(
     }
     if let Some((plan, menu)) = drawn_worktrees {
         painter.worktrees(&plan, menu);
+    }
+    if let Some((plan, menu)) = drawn_notes {
+        painter.notes_list(&plan, menu);
     }
     if let Some(plan) = sheet {
         painter.sheet(&plan);

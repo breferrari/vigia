@@ -95,8 +95,8 @@ const KEYBOARD: [Gesture; 19] = [
     },
     // Both cells sit inside the field maxima above, so no rung's width moves.
     Gesture {
-        keys: ["c", "c"],
-        verb: ["show or hide the note rows", "the note rows"],
+        keys: ["c  N  S", "c  N  S"],
+        verb: ["note rows, list, send them", "note rows, list"],
     },
     // Reach nothing while the box is closed, and are the whole keymap while it is open.
     Gesture {
@@ -182,8 +182,8 @@ const MOUSE: [Gesture; 13] = [
         verb: ["where it stands", "where it stands"],
     },
     Gesture {
-        keys: ["click the name", "click name"],
-        verb: ["the worktree menu", "worktrees"],
+        keys: ["click name or count", "click name"],
+        verb: ["worktrees, note list", "worktrees"],
     },
     Gesture {
         keys: ["drag the diff", "drag the diff"],

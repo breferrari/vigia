@@ -206,7 +206,7 @@ pub(in crate::render) fn menu_rows_of(
 
 /// `1-6 of 9`, in the gestures sheet's own words: a box that cannot draw everything it
 /// holds says so the same way wherever it happens.
-fn overlay_counter(top: usize, rows: usize, of: usize) -> String {
+pub(super) fn overlay_counter(top: usize, rows: usize, of: usize) -> String {
     format!("{}-{} of {of} ", top + 1, top + rows)
 }
 

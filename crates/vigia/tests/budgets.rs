@@ -2398,9 +2398,9 @@ fn a_frame_full_of_notes_holds_the_frame_budget() {
             .count()
     };
     assert!(
-        placed("open") >= 10 && placed("changed") >= 12,
+        placed("sent") >= 10 && placed("changed") >= 12,
         "{} notes stood where they were and {} down the ladder, against the 13          and 15 this frame was measured with, so it is not paying for both          placements as it was",
-        placed("open"),
+        placed("sent"),
         placed("changed")
     );
 

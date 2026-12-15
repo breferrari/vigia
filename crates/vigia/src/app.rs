@@ -16,6 +16,9 @@ use crate::view::{Anchor, Position, View, Viewport, rows_in};
 /// Completed frames the status bar's p99 is taken over.
 const FRAME_SAMPLES: usize = 128;
 
+/// Rows kept over a note's line when the notes list goes to it.
+const NOTE_LEAD: usize = 3;
+
 /// What the footer says where the reading has no commit to flip. *Places* rather
 /// than commits, because this fires under `since`, where `B`'s top rows are the live
 /// pane and the branch point; and the gesture comes first because the footer clips a
@@ -250,6 +253,8 @@ pub struct App {
     /// The box the reader is typing a note into, or one still drawn while it
     /// leaves; `None` when the pane has no mode.
     note_box: Option<NoteBox>,
+    /// The notes list, when it is open.
+    notes_list: Option<crate::notes_list::NotesList>,
     /// The list in the header: every note, its agent, and who the next send goes to.
     outbox: crate::outbox::Outbox,
     /// The notes as the footer counts them, from the last collect.
@@ -379,6 +384,7 @@ impl Default for App {
             notes: Vec::new(),
             notes_shown: true,
             note_box: None,
+            notes_list: None,
             outbox: crate::outbox::Outbox::default(),
             note_count: NoteCount::default(),
             end: None,
@@ -887,6 +893,18 @@ impl App {
                 folded: self.worktree_folded.len(),
                 previous: self.previous.clone(),
             }),
+            tray: crate::notes_list::Tray {
+                held: self.outbox.held(),
+                total: self.outbox.entries().len(),
+            },
+            notes_list: self
+                .notes_list
+                .as_ref()
+                .map(|list| crate::notes_list::NotesMenu {
+                    list: list.clone(),
+                    outbox: self.outbox.clone(),
+                    shown: self.notes_shown,
+                }),
             frame: self.frames.percentile(0.99),
             memory: self.memory,
             pulse: None,
@@ -1277,6 +1295,7 @@ impl App {
         let free = self.sheet.is_none()
             && self.menu.is_none()
             && self.positions.is_none()
+            && self.notes_list.is_none()
             && self.note_box.is_none();
         if self.listable && free && self.worktrees.is_none() {
             self.open_worktrees();
@@ -1289,6 +1308,78 @@ impl App {
         self.menu = None;
         self.positions = None;
         self.worktrees = None;
+        self.close_notes_list();
+    }
+
+    /// Whether the notes list is open.
+    #[must_use]
+    pub const fn notes_list_open(&self) -> bool {
+        self.notes_list.is_some()
+    }
+
+    /// The open list's caret and what is open over it, for a layout to notice a
+    /// change.
+    #[must_use]
+    pub const fn notes_list(&self) -> Option<&crate::notes_list::NotesList> {
+        self.notes_list.as_ref()
+    }
+
+    /// Put the notes list away.
+    pub fn close_notes_list(&mut self) {
+        if self.notes_list.take().is_some() {
+            self.outbox.show(false);
+        }
+    }
+
+    /// What `event` means to the open notes list, last drawn at `cells`.
+    pub fn notes_list_event(
+        &mut self,
+        event: &ratatui::crossterm::event::Event,
+        cells: Option<&crate::input::NotesCells>,
+        now: std::time::Instant,
+    ) -> crate::notes_list::Routed {
+        match self.notes_list.as_mut() {
+            Some(list) => list.route(event, cells, &mut self.outbox, now),
+            None => crate::notes_list::Routed::Through,
+        }
+    }
+
+    /// Bring the open list up to date with the notes, and close it with the last
+    /// of them.
+    pub fn settle_notes_list(&mut self) {
+        if self.outbox.entries().is_empty() {
+            self.close_notes_list();
+        }
+        if let Some(list) = self.notes_list.as_mut() {
+            list.settle(&self.outbox);
+        }
+    }
+
+    /// Keep what the last frame drew the list with.
+    pub fn notes_list_drawn(&mut self, cells: &crate::input::NotesCells) {
+        if let Some(list) = self.notes_list.as_mut() {
+            list.drew(cells, &self.outbox);
+        }
+    }
+
+    /// Put `note`'s line near the top of the diff, or say that its file is not in
+    /// it.
+    pub fn show_note(&mut self, note: &Note, frame: &mut Frame) -> Result<bool> {
+        let files = frame.files();
+        let Some(file) = files
+            .iter()
+            .position(|file| file.paths().any(|it| it == note.path))
+        else {
+            return Ok(false);
+        };
+        let (_, diff) = frame.diff(file)?;
+        let row = crate::view::note_row(diff, note);
+        self.following = false;
+        self.landing = false;
+        self.list_follows = true;
+        self.jump_to(file);
+        self.position.row = row.saturating_sub(NOTE_LEAD);
+        Ok(true)
     }
 
     /// Where its caret is, for the shell to resolve a pick against.
@@ -1620,6 +1711,7 @@ impl App {
             Action::Escape if self.menu.is_some() => self.menu = None,
             Action::Escape if self.worktrees.is_some() => self.worktrees = None,
             Action::Escape if self.sheet.is_some() => self.sheet = None,
+            Action::Escape if self.notes_list.is_some() => self.close_notes_list(),
             Action::Escape => return Ok(false),
             Action::Redraw | Action::Refresh => {}
             // Re-engaging jumps rather than arming: `less +F` goes to the end when you
@@ -1807,6 +1899,19 @@ impl App {
                     self.open_worktrees();
                 }
             }
+            Action::ToggleNotesList => {
+                let open = self.notes_list.is_some();
+                if !open && self.outbox.entries().is_empty() {
+                    return Ok(true);
+                }
+                self.close_overlays();
+                if !open {
+                    self.outbox.show(true);
+                    self.notes_list = Some(crate::notes_list::NotesList::opened(&self.outbox));
+                }
+            }
+            // The shell's, which holds the store and the agents.
+            Action::SendNotes => {}
             Action::ToggleWorktrees => self.worktrees_asked = true,
             Action::CloseWorktrees => self.worktrees = None,
             Action::WorktreesMove(rows) => {
@@ -2189,6 +2294,11 @@ impl App {
             .take()
             .map(|(anchor, by, _)| (anchor, by))
             .or_else(|| (self.kept == Some(self.position)).then_some((self.position, 0)));
+        let auto = self.outbox.auto();
+        let words = self.outbox.entries().iter();
+        let words = words
+            .map(|entry| (entry.note.id.clone(), entry.word(auto)))
+            .collect();
         let view = View::collect_noted(
             frame,
             highlighter,
@@ -2227,8 +2337,11 @@ impl App {
                 pictures: self.pictures.then_some(self.picture_cell),
                 rise,
             },
-            &self.notes,
-            self.notes_shown,
+            crate::view::Placing {
+                notes: &self.notes,
+                words: &words,
+                hidden: !self.notes_shown,
+            },
             self.note_box.as_ref(),
         )?;
         // Off the screen the collect built rather than off the store: under `only`

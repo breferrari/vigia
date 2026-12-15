@@ -75,7 +75,7 @@ pub const FRAMES: &[Frame] = &[
         size: "80x40",
         rows: &[(0, 27), (39, 40)],
         file: "frame-note-states.svg",
-        label: "The vigia pane with one changed file carrying four notes: one whose line has left the diff, drawn under the file's heading and marked gone; one the agent has read and answered, marked seen with its reply under it; one on the changed line, marked open; and one whose line was edited under it, marked changed.",
+        label: "The vigia pane with one changed file carrying four notes: one whose line has left the diff, drawn under the file's heading and marked gone; one the agent has read and answered, marked seen with its reply under it; one on the changed line, marked sent; and one whose line was edited under it, marked changed.",
         labels: &[],
     },
     Frame {

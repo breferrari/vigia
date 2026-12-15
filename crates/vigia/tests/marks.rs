@@ -66,6 +66,8 @@ fn chrome() -> Chrome {
         memory: None,
         pulse: None,
         worktrees: None,
+        tray: Default::default(),
+        notes_list: None,
         notes: Default::default(),
     }
 }

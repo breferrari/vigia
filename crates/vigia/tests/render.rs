@@ -202,6 +202,8 @@ fn chrome() -> Chrome {
         memory: None,
         pulse: None,
         worktrees: None,
+        tray: Default::default(),
+        notes_list: None,
         notes: Default::default(),
     }
 }
@@ -217,6 +219,8 @@ fn diagnostics_chrome() -> Chrome {
         memory: Some(19 * 1024 * 1024),
         pulse: None,
         worktrees: None,
+        tray: Default::default(),
+        notes_list: None,
         notes: Default::default(),
         ..following_chrome()
     }
@@ -5663,6 +5667,8 @@ fn an_over_magnitude_readout_is_tinted_whole_and_terminates() {
                 memory: Some(2 * 1024 * 1024 * 1024),
                 pulse: None,
                 worktrees: None,
+                tray: Default::default(),
+                notes_list: None,
                 notes: Default::default(),
                 ..diagnostics_chrome()
             },

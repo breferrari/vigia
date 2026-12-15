@@ -1,0 +1,28 @@
+---
+source: crates/vigia/tests/notes_list.rs
+expression: "pane.paint().join(\"\\n\")"
+---
+  fixture · main · current ▾ · 3 changed              ┌2 to send ▴┐  +90   -90
+        ┌─────────────────────────────────────────────┘           └──────────┐
+▸ M src/│                                                                    │
+  M src/│ ▸ Send 2 notes                                    auto: agent-1 ▴  │
+  M src/│   Clear 4 notes…     ┌────────────────────────────────────────────┐│
+────────│                      │ ▸ Auto             agent-1, active last  ✓ ││──
+  M src/│   about a5           │   agent-1                                  ││ ▲
+  @@ -1,│   about d20          │   agent-2                                  ││ █
+   1 - o│   about c9           │                                            ││ │
+   2 - o│   about c2           │   Elsewhere                                ││ │
+   3 - o│                      │   agent-3          other-tree              ││ │
+   4 - o│   Show notes in the c└ ↑↓ move · Space pick · Esc back ───────────┘│ │
+   5 - o└ ↑↓ move · Space send · Tab changes who · Esc close ────────────────┘ │
+   6 - old 6                                                                   │
+   7 - old 7                                                                   │
+   8 - old 8                                                                   │
+   9 - old 9                                                                   │
+  10 - old 10                                                                  │
+  11 - old 11                                                                  │
+  12 - old 12                                                                  │
+  13 - old 13                                                                  │
+  14 - old 14                                                                  ▼
+────────────────────────────────────────────────────────────────────────────────
+  q quit · f follow · m config · ? keys                 4 notes  follow ▶  1/3

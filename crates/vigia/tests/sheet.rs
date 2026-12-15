@@ -1007,7 +1007,7 @@ fn every_gesture_the_readme_teaches_is_named_on_the_sheet() {
 }
 
 /// One value of every [`Action`] variant, for the two gates that walk them.
-const ALL_ACTIONS: [Action; 48] = [
+const ALL_ACTIONS: [Action; 50] = [
     Action::Quit,
     Action::Escape,
     Action::Scroll(1),
@@ -1038,6 +1038,8 @@ const ALL_ACTIONS: [Action; 48] = [
     Action::WorktreesPick,
     Action::WorktreesAt(0),
     Action::WorktreesPrevious,
+    Action::ToggleNotesList,
+    Action::SendNotes,
     Action::ToggleSheet,
     Action::CloseSheet,
     Action::ToggleIcons,
@@ -1115,6 +1117,9 @@ fn reach_of(action: &Action) -> Reach {
         Action::WorktreesAt(_) => Reach::Mode("a click on a row the menu draws"),
         // `-`, from anywhere.
         Action::WorktreesPrevious => Reach::Keyboard,
+        // `N`, and a press on the header's count.
+        Action::ToggleNotesList => Reach::Both,
+        Action::SendNotes => Reach::Keyboard,
         // `j`/`k`/arrows, and the wheel and the step buttons.
         Action::Scroll(_) => Reach::Both,
         // `J`/`K`/`Shift`+arrows, and the list's own bar.
@@ -1274,7 +1279,8 @@ fn mouse_phrases() -> Vec<&'static str> {
             Action::ListTo(_) | Action::DiffTo(_) => vec!["click a track"],
             Action::ListRow(_) => vec!["click a listed file"],
             Action::TogglePositions => vec!["click the position"],
-            Action::ToggleWorktrees => vec!["click the name"],
+            Action::ToggleWorktrees => vec!["click name or count"],
+            Action::ToggleNotesList => vec!["click name or count"],
             Action::CloseSheet => vec!["click  ✕"],
             Action::Quit
             | Action::Page(_)
@@ -1313,6 +1319,7 @@ fn mouse_phrases() -> Vec<&'static str> {
             | Action::WorktreesPick
             | Action::WorktreesAt(_)
             | Action::WorktreesPrevious
+            | Action::SendNotes
             | Action::Escape
             | Action::Redraw
             | Action::Refresh => Vec::new(),
@@ -1330,6 +1337,11 @@ fn mouse_phrases() -> Vec<&'static str> {
         Hovered::WorktreeRow(0),
         Hovered::Position,
         Hovered::Name,
+        Hovered::Tray,
+        Hovered::NotesRow(0),
+        Hovered::NotesWord(0),
+        Hovered::NotesAgent(0),
+        Hovered::NotesAnswer(false),
         Hovered::Gutter(0),
         Hovered::NoteEdge(0),
     ] {
@@ -1346,6 +1358,11 @@ fn mouse_phrases() -> Vec<&'static str> {
             | Hovered::WorktreeRow(_)
             | Hovered::Position
             | Hovered::Name
+            | Hovered::Tray
+            | Hovered::NotesRow(_)
+            | Hovered::NotesWord(_)
+            | Hovered::NotesAgent(_)
+            | Hovered::NotesAnswer(_)
             | Hovered::Gutter(_)
             | Hovered::NoteEdge(_) => "just point",
         });

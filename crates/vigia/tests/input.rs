@@ -310,17 +310,16 @@ fn n_and_p_are_the_file_step() {
         Some(Action::File(-1))
     );
 
-    // Held as refusals rather than left to chance, exactly as `D` and `U` are
-    // one test up: `g`/`G` already teach that case is load bearing here, so an
-    // upper-case letter that quietly gained a meaning would be a surprise this
-    // map has avoided everywhere else.
-    for event in [press(KeyCode::Char('N')), press(KeyCode::Char('P'))] {
-        assert_eq!(
-            action_for(&event, Regions::default()),
-            None,
-            "{event:?} became an action, on a map where case is load bearing"
-        );
-    }
+    // Case is load bearing here, so `P` is held as a refusal, and `N` is the
+    // notes list rather than a step.
+    assert_eq!(
+        action_for(&press(KeyCode::Char('P')), Regions::default()),
+        None
+    );
+    assert_eq!(
+        action_for(&press(KeyCode::Char('N')), Regions::default()),
+        Some(Action::ToggleNotesList)
+    );
 }
 
 #[test]
@@ -647,6 +646,8 @@ fn two_regions() -> Regions {
         positions: None,
         position: None,
         worktrees: None,
+        notes: None,
+        tray: None,
         name: None,
     }
 }
@@ -662,6 +663,8 @@ fn beside() -> Regions {
         positions: None,
         position: None,
         worktrees: None,
+        notes: None,
+        tray: None,
         name: None,
     }
 }
@@ -725,6 +728,8 @@ fn a_bar_in_one_region_leaves_the_others_rows_clickable() {
         positions: None,
         position: None,
         worktrees: None,
+        notes: None,
+        tray: None,
         name: None,
     };
     // The list's last row, in the column the diff's bar occupies further down.
@@ -985,6 +990,8 @@ fn a_stepped_list_bar_steps_the_map_and_not_the_diff() {
         positions: None,
         position: None,
         worktrees: None,
+        notes: None,
+        tray: None,
         name: None,
     };
     let press = MouseEventKind::Down(MouseButton::Left);
@@ -1455,6 +1462,8 @@ fn a_step_button_inherits_the_follow_rule_of_the_region_it_is_on() {
         positions: None,
         position: None,
         worktrees: None,
+        notes: None,
+        tray: None,
         name: None,
     };
     let press = MouseEventKind::Down(MouseButton::Left);
@@ -2142,6 +2151,8 @@ fn a_region_with_no_rows_lights_nothing() {
         positions: None,
         position: None,
         worktrees: None,
+        notes: None,
+        tray: None,
         name: None,
     };
     assert_eq!(
