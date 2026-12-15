@@ -45,6 +45,8 @@ Four notes on one file, each in a different state:
 
 Two pieces, and both go in your own config rather than in the repository, because `vigia` is yours and so is the pane you run it in.
 
+**The pane can do both steps for you.** Press `m`, open the Notes tab, and press `Space` on `Claude Code`. The four lines under it say what works and what is missing, and the press adds only what is missing. By hand, it is two steps.
+
 **1. Give the agent the server.** `vigia mcp` is an MCP server over stdio:
 
 ```sh

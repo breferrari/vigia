@@ -7,6 +7,7 @@ use ratatui::crossterm::event::{
 use std::borrow::Cow;
 
 use crate::input::{Action, Sheet};
+use crate::setup::{Fixed, Setup};
 
 /// One toggle the menu draws.
 ///
@@ -188,6 +189,9 @@ pub enum Row {
     Glyphs,
     /// The update check.
     Updates,
+    /// Claude Code's setup for the notes, which Space completes. Last on its
+    /// tab: its four lines are drawn under the tab's rows.
+    Claude,
     /// Remove the config file's unused lines, which it counts.
     Cleanup,
     /// Put every setting back. No value.
@@ -217,16 +221,25 @@ pub const TABS: [(&str, &[Row]); 5] = [
         ],
     ),
     ("Pictures", &[Row::Protocol]),
-    ("Notes", &[Row::Toggle(Setting::Notes)]),
+    ("Notes", &[Row::Toggle(Setting::Notes), Row::Claude]),
     ("App", &[Row::Updates, Row::Cleanup, Row::Reset]),
 ];
 
-/// The most rows any tab has, which sizes the box on every tab.
+/// The most rows any tab has, with the lines under the `Claude Code` row, which
+/// sizes the box on every tab.
 pub const TALLEST: usize = {
     let (mut at, mut most) = (0, 0);
     while at < TABS.len() {
-        if TABS[at].1.len() > most {
-            most = TABS[at].1.len();
+        let (rows, mut row) = (TABS[at].1, 0);
+        let mut tall = rows.len();
+        while row < rows.len() {
+            if matches!(rows[row], Row::Claude) {
+                tall += CLAUDE_LINES;
+            }
+            row += 1;
+        }
+        if tall > most {
+            most = tall;
         }
         at += 1;
     }
@@ -259,6 +272,7 @@ impl Row {
             Self::Protocol => "Protocol",
             Self::Glyphs => "Glyphs",
             Self::Updates => "Update check",
+            Self::Claude => "Claude Code",
             Self::Cleanup => "Clean up config",
             Self::Reset => RESET,
         }
@@ -303,6 +317,8 @@ impl Row {
             Self::Toggle(Setting::Notes) => "Show the notes pinned to lines.",
             Self::Protocol => "Which image protocol draws pictures.",
             Self::Updates => "Look for a new release now and at launch.",
+            // Menu::describe says it from the setup.
+            Self::Claude => "",
             Self::Cleanup if matches!(settings.unused, Some(0)) => {
                 "Nothing to remove: every line is in use."
             }
@@ -355,9 +371,96 @@ impl Row {
                     ..value("", true, false)
                 },
             }),
-            Self::Reset => None,
+            // Menu::value reads the setup.
+            Self::Claude | Self::Reset => None,
         }
     }
+}
+
+/// What the pane knows of Claude Code's setup.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Claude {
+    /// As last read, or `None` until the first read answers.
+    pub setup: Option<Setup>,
+    /// Whether a press is being carried out.
+    pub fixing: bool,
+    /// What the last press came to, until the menu opens again.
+    pub fixed: Option<Fixed>,
+}
+
+impl Claude {
+    /// The four lines under the row, and whether each works.
+    #[must_use]
+    pub fn lines(&self) -> Option<[(&'static str, bool); CLAUDE_LINES]> {
+        let setup = self.setup.as_ref()?;
+        Some([
+            ("The agent can read your notes", setup.reads),
+            ("A note reaches a running session", setup.reaches),
+            ("Open notes are mentioned at each prompt", setup.mentions),
+            ("Notes follow the agent to its worktree", setup.follows),
+        ])
+    }
+
+    /// Whether a press has anything to do.
+    #[must_use]
+    pub fn fixable(&self) -> bool {
+        !self.fixing && self.setup.as_ref().is_some_and(Setup::fixable)
+    }
+
+    fn value(&self) -> Option<Value> {
+        if self.fixing {
+            return Some(Value {
+                word: "adding".into(),
+                short: None,
+                on: false,
+                held: true,
+            });
+        }
+        let setup = self.setup.as_ref()?;
+        Some(Value {
+            word: setup.value().into(),
+            short: None,
+            on: setup.ready(),
+            held: false,
+        })
+    }
+
+    fn describe(&self) -> Cow<'_, str> {
+        if self.fixing {
+            return "Adding what is missing.".into();
+        }
+        let Some(setup) = &self.setup else {
+            return "".into();
+        };
+        match (&self.fixed, &setup.trouble) {
+            (Some(fixed), _) if !fixed.refused.is_empty() => fixed.refused.join("; ").into(),
+            (_, Some(why)) => why.as_str().into(),
+            (Some(fixed), _) if fixed.needs_new_session() => {
+                "Fixed. Agents you start from now on have it.".into()
+            }
+            (Some(fixed), _) if !fixed.hooks.is_empty() => "Fixed.".into(),
+            _ if setup.hooks_off && setup.fixable() => {
+                "Hooks are turned off in Claude Code's settings. Space adds the server.".into()
+            }
+            _ if setup.hooks_off => "Hooks are turned off in Claude Code's settings.".into(),
+            _ if setup.ready() => "Your notes reach the agent.".into(),
+            _ => "Space fixes it. Adds what is missing to Claude Code's settings.".into(),
+        }
+    }
+}
+
+/// How many lines say what works under the `Claude Code` row.
+const CLAUDE_LINES: usize = 4;
+
+/// Which of those lines the slot `offset` rows down a window of `slots` draws
+/// on tab `tab`. All of them or none: a part of the list would read as the
+/// whole.
+#[must_use]
+pub fn claude_line(tab: usize, slots: usize, offset: usize) -> Option<usize> {
+    let rows = rows(tab);
+    let line = offset.checked_sub(rows.len())?;
+    (rows.last() == Some(&Row::Claude) && slots >= rows.len() + CLAUDE_LINES && line < CLAUDE_LINES)
+        .then_some(line)
 }
 
 /// Where the reader is inside the menu, which is all that survives between frames.
@@ -381,9 +484,20 @@ pub struct Menu {
     /// Why the config file does not parse, which the cleanup row says in place
     /// of its description.
     pub refused: Option<String>,
+    /// What the `Claude Code` row and its lines say.
+    pub claude: Claude,
 }
 
 impl Menu {
+    /// What the value column draws for `row`.
+    #[must_use]
+    pub fn value(&self, row: Row) -> Option<Value> {
+        match row {
+            Row::Claude => self.claude.value(),
+            row => row.value(self.settings),
+        }
+    }
+
     /// The description line under the menu while the caret is on `row`.
     #[must_use]
     pub fn describe(&self, row: Row) -> Cow<'_, str> {
@@ -392,6 +506,7 @@ impl Menu {
             (Some(why), Row::Cleanup) => {
                 why.split_whitespace().collect::<Vec<_>>().join(" ").into()
             }
+            (_, Row::Claude) => self.claude.describe(),
             _ => row.describe(self.settings).into(),
         }
     }

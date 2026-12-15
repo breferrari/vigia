@@ -99,13 +99,13 @@ Without the live post, a note waits until the agent next calls `notes` or you se
 
 **How fast.** From `Enter` to the note arriving on the session's socket. Measured 2026-10-20: 3.4 ms at the median and 21 ms at the slowest, over 32 notes on an Apple M1 Max with a release build ([how](https://github.com/breferrari/vigia/blob/main/docs/NOTES.md#how-fast-a-note-leaves)). How soon the agent acts on it after that is up to the agent.
 
-**Set it up once**, for every project you open:
+**Set it up once**, for every project you open: press `m`, open the Notes tab, and press `Space` on `Claude Code`. Or by hand:
 
 ```sh
 claude mcp add --scope user vigia -- vigia mcp
 ```
 
-Then add the three hooks to `~/.claude/settings.json`. [**Notes to the agent**](https://github.com/breferrari/vigia/blob/main/docs/NOTES.md) has the hooks, what each note state means, other agents, and the small print.
+Then add the hooks to `~/.claude/settings.json`. [**Notes to the agent**](https://github.com/breferrari/vigia/blob/main/docs/NOTES.md) has the hooks, what each note state means, other agents, and the small print.
 
 ---
 

@@ -195,6 +195,18 @@ pub(super) fn elide_head(text: &str, room: usize) -> String {
     kept
 }
 
+/// `text` cut at its end to `room` columns, with a mark where it was cut.
+pub(super) fn cut_tail(text: &str, room: usize) -> std::borrow::Cow<'_, str> {
+    if width_of(text) <= room {
+        return text.into();
+    }
+    let Some(room) = room.checked_sub(1) else {
+        return "".into();
+    };
+    let kept = split_at(text, room).map_or(text, |at| &text[..at]);
+    format!("{}{ELIDED}", kept.trim_end()).into()
+}
+
 /// One run of a line, made safe for the screen and stopped at the pane's edge.
 pub(super) struct Printed {
     pub(super) text: String,

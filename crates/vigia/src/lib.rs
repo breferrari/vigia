@@ -116,6 +116,7 @@ pub use worktrees::WorktreeMenu;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Instant, SystemTime};
 
 use ratatui::crossterm::event::{Event, MouseButton, MouseEventKind};
@@ -170,6 +171,9 @@ enum Wake {
     Counted,
     /// A read the history list asked for came back.
     Paged,
+    /// Claude Code's setup was read for the menu, for the request numbered
+    /// `.0`, with what a press came to.
+    Claude(u64, Box<ClaudeAnswer>),
     /// One of these from the worktree the pane was in during visit `.0`: the
     /// loop drops it once the pane has left.
     Tree(u64, Box<Wake>),
@@ -1221,6 +1225,9 @@ fn visit<'w>(
                     shell.hider = Some(hider);
                     shell.watch_stop = Some(stop);
                 }
+                Wake::Claude(asked, answer) => {
+                    shell.answer_claude(asked, *answer, began);
+                }
                 Wake::Tree(..) => {}
                 Wake::Posted(posted) => {
                     shell.say(post::word(posted).to_owned(), Voice::Said, began)
@@ -1575,6 +1582,21 @@ fn drain(batch: &mut Vec<Wake>, first: Wake, rx: &Receiver<Wake>, cap: usize) {
             Err(_) => break,
         }
     }
+}
+
+/// Claude Code's setup, and what a press on it came to when one asked.
+type ClaudeAnswer = (setup::Setup, Option<setup::Fixed>);
+
+/// The answer when Claude Code's setup could not be looked at, which a press
+/// is refused with.
+fn no_setup(why: &str, complete: bool) -> ClaudeAnswer {
+    let mut setup = setup::Setup::default();
+    setup.trouble = Some(why.to_owned());
+    let fixed = complete.then(|| setup::Fixed {
+        refused: vec![why.to_owned()],
+        ..Default::default()
+    });
+    (setup, fixed)
 }
 
 /// The terminal and everything drawn onto it that outlives one frame.
@@ -2218,6 +2240,9 @@ impl Shell {
         self.stand(frame, worktree);
         if !menu_was_open && self.app.menu_open() {
             self.count_unused();
+            if !self.app.fixing_claude() {
+                self.ask_claude(worktree, false);
+            }
         }
         // Owed where the list opened or the pane moved and on no other keystroke: the
         // facts are a walk, and a caret crossing a row re-measures nothing.
@@ -2527,6 +2552,9 @@ impl Shell {
         if self.app.take_cleanup() {
             self.clean_config();
         }
+        if self.app.take_claude() {
+            self.ask_claude(worktree, true);
+        }
         let after = self.app.settings();
         self.settings_moved(before, frame);
         // A pointer can land on the rule and the air around it, and a receipt over a
@@ -2538,6 +2566,48 @@ impl Shell {
             motion::coalescing(SAID_ARRIVING),
             Instant::now(),
         ));
+    }
+
+    /// Read Claude Code's setup for the menu, after completing it when the
+    /// reader asked. On a thread: it reads files and asks each registered
+    /// session, and completing it can wait for `claude`.
+    fn ask_claude(&mut self, worktree: &Worktree, complete: bool) {
+        let asked = self.app.ask_claude();
+        let wakes = TreeWakes::new(&self.wakes, self.visit);
+        let registry = self.registry.clone();
+        let workdir = worktree.workdir().to_path_buf();
+        let read = move || {
+            let windows = cfg!(windows);
+            let env = |key: &str| std::env::var(key).ok();
+            // A press in the worktree just left can still be at work on the
+            // same files.
+            static ONE: Mutex<()> = Mutex::new(());
+            let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+            let answer = match setup::Files::of(&workdir, windows, env) {
+                Some(files) => {
+                    let registered = registry
+                        .map(|registry| registry.reading(process::directories()))
+                        .is_some_and(|registry| setup::registered(&registry, post::probe));
+                    let fixed = complete
+                        .then(|| setup::fix(&files, windows, registered, setup::add_server));
+                    (setup::read(&files, windows, registered), fixed)
+                }
+                None => no_setup("no home directory", complete),
+            };
+            wakes.send(Wake::Claude(asked, Box::new(answer)));
+        };
+        if let Err(why) = std::thread::Builder::new().spawn(read) {
+            let answer = no_setup(&why.to_string(), complete);
+            self.answer_claude(asked, answer, Instant::now());
+        }
+    }
+
+    /// Take the answer to the read numbered `asked`, and say why a press was
+    /// refused.
+    fn answer_claude(&mut self, asked: u64, answer: ClaudeAnswer, now: Instant) {
+        if let Some(why) = self.app.set_claude(asked, answer.0, answer.1) {
+            self.say(why, Voice::Alert, now);
+        }
     }
 
     /// Count the lines of the reader's file this version does not use, for the

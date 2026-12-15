@@ -7,7 +7,7 @@ use vigia_core::{Counted, Frame, Highlighter, History, Note, Reading, Result, Sa
 
 use crate::input::{Action, Pointing};
 use crate::memory;
-use crate::menu::{Caret, Menu, PROTOCOLS, Row, Settings, TABS};
+use crate::menu::{Caret, Claude, Menu, PROTOCOLS, Row, Settings, TABS};
 use crate::notes::NoteBox;
 use crate::positions::{self, Places, Positions};
 use crate::render::{Body, Chrome, Mode, NoteCount};
@@ -138,7 +138,7 @@ fn flips(row: Row) -> Option<Action> {
     match row {
         Row::Toggle(setting) => Some(setting.action()),
         Row::Reset => Some(Action::MenuReset),
-        Row::Protocol | Row::Glyphs | Row::Updates | Row::Cleanup => None,
+        Row::Protocol | Row::Glyphs | Row::Updates | Row::Claude | Row::Cleanup => None,
     }
 }
 
@@ -227,6 +227,11 @@ pub struct App {
     unused: std::result::Result<usize, String>,
     /// Whether `Clean up config` ran since the shell last asked.
     cleanup: bool,
+    /// What the `Claude Code` row says, and whether a press on it waits for
+    /// the shell.
+    claude: Claude,
+    claude_pressed: bool,
+    claude_asked: u64,
     /// Whether the reader has asked for the list beside the diff. What the pane
     /// can give is [`Body::rail`].
     rail: bool,
@@ -389,6 +394,9 @@ impl Default for App {
             reset: false,
             unused: Ok(0),
             cleanup: false,
+            claude: Claude::default(),
+            claude_pressed: false,
+            claude_asked: 0,
             staged_files: 0,
             sheet: None,
             sheet_pages: 1,
@@ -856,6 +864,7 @@ impl App {
                 caret,
                 settings: self.settings(),
                 refused: self.unused.as_ref().err().cloned(),
+                claude: self.claude.clone(),
             }),
             worktrees: self.worktrees.map(|caret| crate::worktrees::WorktreeMenu {
                 caret,
@@ -915,6 +924,48 @@ impl App {
     /// Whether `Clean up config` ran since the shell last asked.
     pub const fn take_cleanup(&mut self) -> bool {
         std::mem::replace(&mut self.cleanup, false)
+    }
+
+    /// Number a read of Claude Code's setup, for [`App::set_claude`] to know
+    /// the last one asked for.
+    pub const fn ask_claude(&mut self) -> u64 {
+        self.claude_asked += 1;
+        self.claude_asked
+    }
+
+    /// Take the answer to the read numbered `asked`, and what a press came to
+    /// when one asked for it. An answer to an earlier read is dropped: it can
+    /// end after the press that made it wrong. Returns why the press was
+    /// refused, for the footer: a short pane draws no description.
+    pub fn set_claude(
+        &mut self,
+        asked: u64,
+        setup: crate::setup::Setup,
+        fixed: Option<crate::setup::Fixed>,
+    ) -> Option<String> {
+        if asked != self.claude_asked {
+            return None;
+        }
+        let refused = fixed.as_ref().filter(|fixed| !fixed.refused.is_empty());
+        let refused = refused.map(|fixed| fixed.refused.join("; "));
+        self.claude = Claude {
+            setup: Some(setup),
+            fixing: false,
+            fixed,
+        };
+        refused
+    }
+
+    /// Whether a press on the `Claude Code` row is being carried out.
+    #[must_use]
+    pub const fn fixing_claude(&self) -> bool {
+        self.claude.fixing
+    }
+
+    /// Whether the reader asked for the setup to be completed since the shell
+    /// last asked. The row says it is being done from here on.
+    pub const fn take_claude(&mut self) -> bool {
+        std::mem::replace(&mut self.claude_pressed, false)
     }
 
     /// The menu row the caret is on, while the menu is open.
@@ -1095,6 +1146,8 @@ impl App {
     /// Leave the worktree the pane was in: every overlay and the note box
     /// close, and what was drawn from it goes.
     pub fn leave_worktree(&mut self) {
+        self.claude = Claude::default();
+        self.claude_pressed = false;
         self.close_overlays();
         self.worktrees_asked = false;
         self.mode = Mode::default();
@@ -1386,6 +1439,12 @@ impl App {
     /// The row a click `offset` rows down the drawn window landed on.
     fn menu_at(&self, offset: usize) -> Option<usize> {
         let caret = self.menu?;
+        // A line under the `Claude Code` row that reads `no` is that row.
+        if let Some(line) = crate::menu::claude_line(caret.tab, self.menu_rows, offset) {
+            let broken = self.claude.lines().is_some_and(|lines| !lines[line].1);
+            return (broken && self.claude.fixable())
+                .then(|| crate::menu::rows(caret.tab).len() - 1);
+        }
         let top = caret.window(self.menu_rows);
         (offset < self.menu_rows && crate::menu::rows(caret.tab).get(top + offset).is_some())
             .then_some(top + offset)
@@ -1410,6 +1469,11 @@ impl App {
             }
             Row::Updates if !self.held.updates => self.updates = !self.updates,
             Row::Cleanup if self.unused.is_ok() => self.cleanup = true,
+            Row::Claude if self.claude.fixable() => {
+                self.claude.fixing = true;
+                self.claude.fixed = None;
+                self.claude_pressed = true;
+            }
             _ => {}
         }
         match flips(row) {
@@ -1651,6 +1715,7 @@ impl App {
                     None => Some(Caret::default()),
                     Some(_) => None,
                 };
+                self.claude.fixed = None;
             }
             Action::CloseMenu => self.menu = None,
             Action::MenuMove(rows) => {
@@ -1663,8 +1728,11 @@ impl App {
             }
             Action::MenuFlip => return self.change_menu(1, frame, height),
             Action::MenuChange(by) => {
-                // Reset and cleanup are acts, not values: the arrows leave them alone.
-                if !matches!(self.menu_row(), Some(Row::Reset | Row::Cleanup)) {
+                // These are acts, not values: the arrows leave them alone.
+                if !matches!(
+                    self.menu_row(),
+                    Some(Row::Reset | Row::Cleanup | Row::Claude)
+                ) {
                     return self.change_menu(by, frame, height);
                 }
             }

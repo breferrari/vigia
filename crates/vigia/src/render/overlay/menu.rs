@@ -10,7 +10,7 @@ use crate::menu;
 use crate::menu::{Menu, TABS, TALLEST};
 use crate::render::footer::Footer;
 use crate::render::layout::margins_of;
-use crate::render::text::{widest, widest_fitting_or_last, width_of, wrapped_two};
+use crate::render::text::{cut_tail, widest, widest_fitting_or_last, width_of, wrapped_two};
 use crate::render::{CARET, Chrome, Painter};
 
 /// The bottom edge, widest rung first.
@@ -47,6 +47,11 @@ const VALUE_WIDTH: usize = widest(
     &menu::PROTOCOLS,
     widest(&crate::config::GLYPHS, menu::OFF.len()),
 );
+
+/// What ends a line under the `Claude Code` row, and how far it is set in.
+const YES: &str = "yes";
+const NO: &str = "no";
+const CLAUDE_INDENT: usize = 2;
 
 /// Where a row's label starts and the gap that rung wants. Widest first.
 const MENU_INSETS: [(usize, usize); 2] = [(5, MENU_AIR), (4, MENU_GAP)];
@@ -180,7 +185,7 @@ pub(in crate::render) fn menu_plan(
 pub fn menu_cell(area: Rect, chrome: &Chrome, files: usize) -> Option<Rect> {
     let menu = chrome.menu.as_ref()?;
     let row = *menu::rows(menu.caret.tab).get(menu.caret.at)?;
-    let value = row.value(menu.settings)?;
+    let value = menu.value(row)?;
     let footer = Footer::plan(area, chrome, files).height();
     let plan = menu_plan(area, footer, margins_of(area.width), menu)?;
     let window = menu.caret.window(plan.rows);
@@ -355,6 +360,7 @@ impl Painter<'_> {
             };
             self.menu_row(plan, menu, offset, row, window);
         }
+        self.claude_lines(plan, menu);
 
         if plan.describe
             && let Some(row) = rows.get(menu.caret.at)
@@ -445,6 +451,40 @@ impl Painter<'_> {
         }
     }
 
+    /// What works and what does not, under the `Claude Code` row. A line that
+    /// does not is a press away from working, so it is drawn brighter and takes
+    /// the pointer's mark.
+    fn claude_lines(&mut self, plan: &MenuPlan, menu: &Menu) {
+        let Some(lines) = menu.claude.lines() else {
+            return;
+        };
+        let x = plan.area.x + u16::try_from(plan.inset + CLAUDE_INDENT).unwrap_or(0);
+        let end = plan.area.x + plan.area.width - u16::try_from(plan.inset).unwrap_or(0);
+        let room = usize::from(end.saturating_sub(x)).saturating_sub(YES.len() + MENU_GAP);
+        for offset in 0..plan.rows {
+            let Some(line) = menu::claude_line(menu.caret.tab, plan.rows, offset) else {
+                continue;
+            };
+            let (text, works) = lines[line];
+            let y = plan.row_y(offset);
+            let (word, ink) = if works {
+                (YES, self.theme.added)
+            } else {
+                (NO, self.theme.removed)
+            };
+            let name = if works || !menu.claude.fixable() {
+                self.theme.chrome_dim
+            } else if self.hovered == Some(Hovered::MenuRow(y)) {
+                self.theme.chrome.add_modifier(Modifier::UNDERLINED)
+            } else {
+                self.theme.chrome
+            };
+            self.put(x, y, &cut_tail(text, room), room, name);
+            let width = u16::try_from(word.len()).unwrap_or(0);
+            self.put(end - width, y, word, word.len(), ink);
+        }
+    }
+
     /// One row: its mark, its name, and its value.
     fn menu_row(
         &mut self,
@@ -460,7 +500,7 @@ impl Painter<'_> {
         let inset = u16::try_from(plan.inset).unwrap_or(0);
         let carets = at == menu.caret.at;
         let pointed = self.hovered == Some(Hovered::MenuRow(y));
-        let value = row.value(menu.settings);
+        let value = menu.value(row);
         let held = value.as_ref().is_some_and(|value| value.held);
         let name = if held {
             self.theme.chrome_dim
