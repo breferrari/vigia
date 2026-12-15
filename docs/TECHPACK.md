@@ -1,8 +1,8 @@
 # The tech pack
 
-`techpack.yaml` at the root of this repository packages what [Notes to the agent](NOTES.md#setting-it-up) asks you to set up by hand, so that [`mcs`](https://github.com/mcs-cli/mcs) installs and maintains it instead: the server from **Give the agent the server**, and the four hooks from **Reach the session already running**.
+`techpack.yaml` at the root of this repository packages what [Notes to the agent](NOTES.md#by-hand) sets up by hand, so that [`mcs`](https://github.com/mcs-cli/mcs) installs and maintains it instead: the server from **Give the agent the server**, and the four hooks from **Reach the session already running**.
 
-**macOS and Linux.** `mcs` installs the binary through Homebrew and the hooks are shell scripts, so this route does not reach Windows even though `vigia` itself is a tier-1 target there. On Windows, follow [Notes to the agent](NOTES.md#setting-it-up) instead, which are three lines of `claude mcp add` and settings and cost nothing extra.
+**macOS and Linux.** `mcs` installs the binary through Homebrew and the hooks are shell scripts, so this route does not reach Windows even though `vigia` itself is a tier-1 target there. On Windows, [the press in the pane](NOTES.md#setting-it-up) does the same.
 
 ## Installing
 
@@ -11,7 +11,7 @@ mcs pack add breferrari/vigia
 mcs sync --global
 ```
 
-`--global` is the scope [Notes to the agent](NOTES.md#setting-it-up) recommends: it registers the server for your user and installs the hooks under `~/.claude/`, so every repository you open is covered.
+`--global` is the scope [Notes to the agent](NOTES.md#by-hand) uses: it registers the server for your user and installs the hooks under `~/.claude/`, so every repository you open is covered.
 
 ## What it installs
 

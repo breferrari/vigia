@@ -103,6 +103,22 @@ pub const FRAMES: &[Frame] = &[
         labels: &[],
     },
     Frame {
+        snapshot: "menu__claude_frame_braille.snap",
+        size: "80x24",
+        rows: &[(0, 24)],
+        file: "frame-claude.svg",
+        label: "The vigia pane with the config menu open on the Notes tab. The Claude Code row reads ready, and the four lines under it each read yes: the agent can read your notes, a note reaches a running session, open notes are mentioned at each prompt, and notes follow the agent to its worktree.",
+        labels: &[],
+    },
+    Frame {
+        snapshot: "notes_list__readme_frame_braille.snap",
+        size: "80x17",
+        rows: &[(0, 17)],
+        file: "frame-notes-list.svg",
+        label: "The vigia pane with the notes list open from the header. The first row sends the two notes that wait to the agent named at its right end. Under it are four notes with their file and line, two to send and two sent, then the settings to show notes in the code and to send each note as it is written.",
+        labels: &[],
+    },
+    Frame {
         snapshot: "render__rename_frame_braille.snap",
         size: "100x14",
         rows: &[(0, 14)],
@@ -404,7 +420,7 @@ fn runs(
 
 /// Glyphs drawn as shapes: braille, and every other one outside code pages 437
 /// and 1252, which are the ones Consolas lists. SF Mono lacks `↳` and `✕` too.
-const DRAWN: &str = "╭╮╰╯↳✕▶▸▾●";
+const DRAWN: &str = "╭╮╰╯↳✕▶▸▾▴●";
 
 /// What a picture may leave as text past ASCII: Consolas lists code pages 437
 /// and 1252, which carry all of these, and Menlo, SF Mono and `DejaVu Sans Mono`
@@ -498,6 +514,7 @@ fn shape(x: f64, y: usize, glyph: char, tone: &str) -> String {
         '▶' => fill([(x + 1.5, y - 10.0), (x + 1.5, y - 1.0), (x + 7.5, y - 5.5)]),
         '▸' => fill([(x + 2.5, y - 8.5), (x + 2.5, y - 2.5), (x + 6.5, y - 5.5)]),
         '▾' => fill([(x + 1.5, y - 7.5), (x + 6.5, y - 7.5), (x + 4.0, y - 3.5)]),
+        '▴' => fill([(x + 1.5, y - 3.5), (x + 6.5, y - 3.5), (x + 4.0, y - 7.5)]),
         '●' => format!(
             "    <circle class=\"{tone}\" cx=\"{mid:.1}\" cy=\"{:.1}\" r=\"3.5\"/>\n",
             y - 4.8
@@ -636,8 +653,8 @@ fn tones(row: &str, first: bool, last: bool) -> Vec<&'static str> {
             // The empty sparkline bucket, in the track's ink, on either rung.
             '▁' | '⣀' => tones[i] = "faint",
             c if is_braille(*c) && *c != '\u{2800}' => tones[i] = "cyn",
-            '▂' | '▃' | '▄' | '▅' | '▆' | '▇' | '█' | '▸' | '▾' | '↳' | '✕' | '▲' | '▼' | '●'
-            | '▶' | '←' => tones[i] = "cyn",
+            '▂' | '▃' | '▄' | '▅' | '▆' | '▇' | '█' | '▸' | '▾' | '▴' | '↳' | '✕' | '▲' | '▼'
+            | '●' | '▶' | '←' => tones[i] = "cyn",
             _ => {}
         }
     }

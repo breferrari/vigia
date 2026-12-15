@@ -29,17 +29,24 @@ Four notes on one file, each in a different state:
 |---|---|
 | `sent` | The agent has it and has not looked yet |
 | `to send` | Kept until you send it. The agent cannot see it |
-| `saved` | Kept, with no agent here to take it |
+| `saved` | Kept, with no agent here to take it. The box says `Enter saves` when there is none |
 | `seen` | The agent has read it |
+| `answered` | The agent wrote back and left the note open |
 | `changed` | You edited the line underneath, so the row draws dim |
 | `gone` | The line left the diff, and the note moved under the file's heading |
 | `adrift` | The whole file left the diff. The footer counts it beside the position as `2 notes · 1 adrift` |
+
+When a session other than the one `auto` picks has the note, its name comes first: `session2 · seen`.
+
+**When the session that has a note ends**, the note says `session1 ended`. `S` then sends it to the session you prompted last. If nobody had read it yet, a session that is alone in the worktree picks it up by itself, when it starts or at its next prompt. A note that was answered stays as it is, because sending it again would remove the answer.
 
 **No state loses a note.** An adrift one is back under its line the moment the file returns. A line's number stays lit while a note is on it, and the file's own row in the list carries `✎` while you are waiting and `↳` once the agent has answered, which is how you find one note in a run of thirty files. `c` hides the note rows without hiding those marks.
 
 **When the agent resolves one**, its answer arrives on a row under the note, holds for a minute, and the note leaves.
 
 **Your notes in one list.** The header counts them, `3 notes ▾`, or `2 to send ▾` while some have not gone out yet. Press `N` or click the count to open the list.
+
+![The vigia pane with the notes list open from the header. The first row sends the two notes that wait to the agent named at its right end. Under it are four notes with their file and line, two to send and two sent, then the settings to show notes in the code and to send each note as it is written.](../assets/frame-notes-list.svg)
 
 | | |
 |---|---|
@@ -60,11 +67,25 @@ A note is with one session at a time. Send it to another and it moves there, and
 
 **Where they live.** One directory per worktree under your own state directory: `$XDG_STATE_HOME/vigia/`, or `~/.local/state/vigia/`, and `%LOCALAPPDATA%\vigia\state\` on Windows. Never inside the worktree and never inside `.git`, because a monitor that wrote where it watches would wake itself.
 
+<a id="setting-it-up"></a>
+
 ## Setting it up
 
-Two pieces, and both go in your own config rather than in the repository, because `vigia` is yours and so is the pane you run it in.
+**For Claude Code, it is one press.** In the pane, press `m`, open the Notes tab, and press `Space` on `Claude Code`. The four lines under it say what works and what is missing.
 
-**The pane can do both steps for you.** Press `m`, open the Notes tab, and press `Space` on `Claude Code`. The four lines under it say what works and what is missing, and the press adds only what is missing. If a Claude Code plugin supplies the hooks, press it only while an agent is running: vigia cannot see them otherwise, and would add them a second time. By hand, it is two steps.
+![The vigia pane with the config menu open on the Notes tab. The Claude Code row reads ready, and the four lines under it each read yes: the agent can read your notes, a note reaches a running session, open notes are mentioned at each prompt, and notes follow the agent to its worktree.](../assets/frame-claude.svg)
+
+The press adds vigia's MCP server and its hooks, and only what is missing. Both go in your own Claude Code settings rather than in the repository, so one press covers every project you open. It needs `claude` on your `PATH`. A session you start afterwards has everything. One that is already open gets the hooks by itself, and needs a restart for the server.
+
+If a Claude Code plugin supplies the hooks, press it only while an agent is running: vigia cannot see them otherwise, and would add them a second time.
+
+Not using Claude Code? See [Other agents](#other-agents).
+
+<a id="by-hand"></a>
+
+### By hand
+
+The same two pieces, without the press.
 
 **1. Give the agent the server.** `vigia mcp` is an MCP server over stdio:
 
@@ -72,7 +93,7 @@ Two pieces, and both go in your own config rather than in the repository, becaus
 claude mcp add --scope user vigia -- vigia mcp
 ```
 
-`--scope user` writes `~/.claude.json`, which covers **every project you open on this machine** and stays private to you. Claude Code tells the server which project a session is in, so that one registration finds whichever worktree you are watching, and notes are kept per worktree, so two repositories never see each other's.
+`--scope user` writes `~/.claude.json`, which covers **every project you open on this machine** and stays private to you. Claude Code tells the server which project a session is in, so that one registration finds whichever worktree you are watching, and notes are kept per worktree, so a session in another repository sees only the ones you send it.
 
 The agent gets four tools and one resource:
 
@@ -108,7 +129,7 @@ The resource is `vigia://notes`, and the server announces every change to the st
 
 `vigia mcp register` records the session's own socket beside the store when it starts and clears it when it ends. `Enter` then posts the note into that session directly, and a session sitting idle starts a turn on it, so the answer can arrive while you are still looking at the line. The footer says who got it, such as `sent to session1`. When nothing live did, the note is waiting in the store, and the footer says what to do: `saved · start an agent to pick it up`, `saved · prompt your agent to pick it up` when one is there but did not take it, or `saved · press m to connect Claude Code` when part of the setup is missing, and `m` then opens the menu on the row that adds it. With no Claude Code here it says `saved, but no agent got it`. Nothing is written back, so *sent* is the honest word: it says the line went, never that it arrived.
 
-**A session is listed, and gets its notes, in the worktree it works in.** A note pinned in that worktree's pane reaches it, and a note pinned in the one it left does not. A subfolder or another repository does not move it. What moves it depends on how the agent got there:
+**A session is listed, and gets its notes, in the worktree it works in.** A note pinned in that worktree's pane reaches it. A new one pinned in the worktree it left does not, unless you pick that session under `Elsewhere`. The notes it already has stay with it. A subfolder or another repository does not move it. What moves it depends on how the agent got there:
 
 | The agent | macOS and Linux | Windows |
 |---|---|---|
@@ -191,6 +212,8 @@ Measured 2026-10-20 on an Apple M1 Max, macOS 27.0.1, with a release build of `m
 Two runs of 16 notes each, since a pane that size fits 16 note boxes. Over the 32: 0.98 ms at the fastest, 3.40 ms at the median, 12.01 ms at the 90th percentile and 20.64 ms at the slowest.
 
 That is the part `vigia` controls: the store write, the post on its own thread and the socket write. What the agent does after the line arrives is not measured here.
+
+<a id="other-agents"></a>
 
 ## Other agents
 

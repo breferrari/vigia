@@ -1609,6 +1609,28 @@ fn word_ink(buf: &Buffer, label: &str) -> ratatui::style::Color {
         .fg
 }
 
+/// The `Claude Code` row with nothing missing.
+#[test]
+fn claude_frame() {
+    insta::assert_snapshot!(claude_ready(Glyphs::default()));
+}
+
+/// [`claude_frame`] on the braille rung, which the README picture draws.
+#[test]
+fn claude_frame_braille() {
+    insta::assert_snapshot!(claude_ready(Glyphs::Braille));
+}
+
+fn claude_ready(glyphs: Glyphs) -> String {
+    let mut pane = Pane::open("menu-claude-frame");
+    pane.with(|app, frame, highlighter, history| {
+        on_claude(app, frame);
+        answer(app, setup([true; 4]), None);
+        let (buf, _) = paint_on(app, frame, highlighter, history, area(), glyphs);
+        text_of(&buf, area())
+    })
+}
+
 #[test]
 fn claude_states() {
     let mut pane = Pane::open("menu-claude-states");

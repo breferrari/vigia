@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 697 408" width="697" height="408" role="img"
+     aria-label="The vigia pane with the notes list open from the header. The first row sends the two notes that wait to the agent named at its right end. Under it are four notes with their file and line, two to send and two sent, then the settings to show notes in the code and to send each note as it is written.">
+  <!-- source: crates/vigia/tests/snapshots/notes_list__readme_frame_braille.snap rows=1-17, rendered at 80x17. Drawn by the xtask frames binary; package.rs::frame_svgs_match holds it to the snapshot. -->
+  <defs>
+    <clipPath id="win"><rect x="8" y="8" width="681" height="392" rx="12"/></clipPath>
+    <style>
+      .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; white-space: pre; }
+      .fg { fill: #e6edf3 } .dim { fill: #7d8590 } .faint { fill: #6e7681 }
+      .grn { fill: #3fb950 } .red { fill: #f85149 } .cyn { fill: #39c5cf }
+      .con { fill: #e3b341 }
+      .ln { fill: none; stroke-width: 1.1; stroke-linecap: square } .ln.fg { stroke: #e6edf3 } .ln.dim { stroke: #7d8590 }
+      .ln.faint { stroke: #6e7681 } .ln.grn { stroke: #3fb950 } .ln.red { stroke: #f85149 } .ln.cyn { stroke: #39c5cf } .ln.con { stroke: #e3b341 }
+    </style>
+  </defs>
+  <rect x="8" y="8" width="681" height="392" rx="12" fill="#0d1117"/>
+  <g clip-path="url(#win)">
+    <rect x="8" y="8" width="681" height="46" fill="#161b22"/>
+    <circle cx="34" cy="31" r="6" fill="#f85149"/>
+    <circle cx="54" cy="31" r="6" fill="#e3b341"/>
+    <circle cx="74" cy="31" r="6" fill="#3fb950"/>
+    <rect x="8" y="370" width="681" height="30" fill="#161b22"/>
+    <line x1="8" y1="370" x2="689" y2="370" stroke="#21262d" stroke-width="1"/>
+    <text class="m row" y="36" font-size="13.5" xml:space="preserve"><tspan x="102.0" class="fg">fixture · main · current </tspan><tspan x="312.6" class="fg"> · 3 changed</tspan> <tspan x="469.7" class="fg">2 to send </tspan><tspan x="566.9" class="fg">  +90  </tspan><tspan x="623.6" class="fg"> -90</tspan></text>
+    <polygon class="cyn" points="306.0,28.5 311.0,28.5 308.5,32.5"/>
+    <path class="faint ln" d="M469.7 31.8H469.7A4.0 4.0 0 0 0 465.6 35.9V40.1"/>
+    <polygon class="cyn" points="552.2,32.5 557.2,32.5 554.7,28.5"/>
+    <path class="faint ln" d="M558.8 31.8H558.8A4.0 4.0 0 0 1 562.9 35.9V40.1"/>
+    <text class="m row" y="76" font-size="13.5" xml:space="preserve"><tspan x="89.0" class="faint"> ───────────────────────────────────────────── </tspan><tspan x="558.8" class="faint"> ────────── </tspan></text>
+    <path class="faint ln" d="M97.1 71.8H97.1A4.0 4.0 0 0 0 93.0 75.8V80.1"/>
+    <path class="faint ln" d="M465.6 62.9V67.8A4.0 4.0 0 0 1 461.6 71.8H461.6"/>
+    <path class="faint ln" d="M562.9 62.9V67.8A4.0 4.0 0 0 0 566.9 71.8H566.9"/>
+    <path class="faint ln" d="M647.9 71.8H647.9A4.0 4.0 0 0 1 651.9 75.8V80.1"/>
+    <text class="m row" y="96" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/</tspan><tspan x="89.0" class="faint">│</tspan><tspan x="647.9" class="faint">│</tspan></text>
+    <polygon class="cyn" points="26.7,87.5 26.7,93.5 30.7,90.5"/>
+    <text class="m row" y="116" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/</tspan><tspan x="89.0" class="faint">│</tspan><tspan x="113.3" class="fg"> Send 2 notes                                   </tspan><tspan x="502.1" class="fg"> auto: agent-1 </tspan><tspan x="647.9" class="faint">│</tspan></text>
+    <polygon class="cyn" points="107.7,107.5 107.7,113.5 111.7,110.5"/>
+    <polygon class="cyn" points="625.1,108.5 630.1,108.5 627.6,112.5"/>
+    <text class="m row" y="136" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/</tspan><tspan x="89.0" class="faint">│</tspan><tspan x="113.3" class="fg"> Clear 4 notes…                                                  </tspan><tspan x="647.9" class="faint">│</tspan></text>
+    <text class="m row" y="156" font-size="13.5" xml:space="preserve"><tspan x="24.2" class="faint">────────│</tspan><tspan x="647.9" class="faint">│──</tspan></text>
+    <text class="m row" y="176" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">M</tspan><tspan x="48.5" class="fg"> src/</tspan><tspan x="89.0" class="faint">│</tspan><tspan x="113.3" class="fg"> return an error, not a panic    </tspan><tspan x="380.6" class="fg"> auth.rs:5             </tspan><tspan x="566.9" class="fg"> to send </tspan><tspan x="647.9" class="faint">│</tspan><tspan x="664.1" class="cyn">▲</tspan></text>
+    <text class="m row" y="196" font-size="13.5" xml:space="preserve"><tspan x="24.2" class="cyn">  @@ -1,</tspan><tspan x="89.0" class="faint">│</tspan><tspan x="113.3" class="fg"> cache this query                </tspan><tspan x="380.6" class="fg"> db.rs:20              </tspan><tspan x="566.9" class="fg"> to send </tspan><tspan x="647.9" class="faint">│</tspan><tspan x="664.1" class="cyn">█</tspan></text>
+    <text class="m row" y="216" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">1</tspan><tspan x="48.5" class="red"> - ol</tspan><tspan x="89.0" class="faint">│</tspan><tspan x="113.3" class="fg"> round to whole cents            </tspan><tspan x="380.6" class="fg"> cart.rs:9                </tspan><tspan x="591.2" class="fg"> sent </tspan><tspan x="647.9" class="faint">│</tspan><tspan x="664.1" class="faint">│</tspan></text>
+    <text class="m row" y="236" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">2</tspan><tspan x="48.5" class="red"> - ol</tspan><tspan x="89.0" class="faint">│</tspan><tspan x="113.3" class="fg"> is this still needed?           </tspan><tspan x="380.6" class="fg"> cart.rs:2                </tspan><tspan x="591.2" class="fg"> sent </tspan><tspan x="647.9" class="faint">│</tspan><tspan x="664.1" class="faint">│</tspan></text>
+    <text class="m row" y="256" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">3</tspan><tspan x="48.5" class="red"> - ol</tspan><tspan x="89.0" class="faint">│</tspan><tspan x="647.9" class="faint">│</tspan><tspan x="664.1" class="faint">│</tspan></text>
+    <text class="m row" y="276" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">4</tspan><tspan x="48.5" class="red"> - ol</tspan><tspan x="89.0" class="faint">│</tspan><tspan x="113.3" class="fg"> Show notes in the code                                      </tspan><tspan x="607.4" class="fg"> on </tspan><tspan x="647.9" class="faint">│</tspan><tspan x="664.1" class="faint">│</tspan></text>
+    <text class="m row" y="296" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">5</tspan><tspan x="48.5" class="red"> - ol</tspan><tspan x="89.0" class="faint">│</tspan><tspan x="113.3" class="fg"> Send each note as I write it                                </tspan><tspan x="607.4" class="fg"> on </tspan><tspan x="647.9" class="faint">│</tspan><tspan x="664.1" class="faint">│</tspan></text>
+    <text class="m row" y="316" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">6</tspan><tspan x="48.5" class="red"> - ol</tspan><tspan x="97.1" class="fg"> ↑↓ move · Space send · Tab changes who · Esc close </tspan><tspan x="518.3" class="faint">──────────────── </tspan><tspan x="664.1" class="faint">│</tspan></text>
+    <path class="faint ln" d="M93.0 302.9V307.8A4.0 4.0 0 0 0 97.1 311.8H97.1"/>
+    <path class="faint ln" d="M651.9 302.9V307.8A4.0 4.0 0 0 1 647.9 311.8H647.9"/>
+    <text class="m row" y="336" font-size="13.5" xml:space="preserve"><tspan x="40.4" class="dim">7</tspan><tspan x="48.5" class="red"> - old 7                                                                   </tspan><tspan x="664.1" class="cyn">▼</tspan></text>
+    <line class="rule" x1="24.2" y1="351" x2="672.2" y2="351" stroke="#30363d" stroke-width="1"/>
+    <text class="m row" y="390" font-size="13.5" xml:space="preserve"><tspan x="24.2" class="dim">  q quit · f follow · m config · ? keys                </tspan><tspan x="469.7" class="dim"> 4 notes </tspan><tspan x="542.6" class="dim"> follow </tspan><tspan x="615.5" class="dim">  1/3</tspan></text>
+    <polygon class="cyn" points="608.9,380.0 608.9,389.0 614.9,384.5"/>
+  </g>
+  <rect x="8.5" y="8.5" width="680" height="391" rx="12" fill="none" stroke="#30363d"/>
+</svg>
