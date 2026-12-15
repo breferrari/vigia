@@ -4,6 +4,11 @@ Every released version of `vigia`, newest first. The date is the day the release
 
 Each version lists the pull requests labelled `release`, one line each: what the pane shows or does, a key or gesture, a theme, installation, or the MCP tools. Internal work such as CI, tests and documentation is not listed.
 
+## [1.4.1] - 2026-12-15
+
+- A Claude Code session now shows, and gets its notes, in the worktree it is working in: entering or leaving a worktree moves it with no new hook on macOS and Linux, and an agent working in a worktree by path can say so with the new worktree tool.
+- The mouse wheel moves through the rows of the history, worktree and config menus.
+
 ## [1.4.0] - 2026-12-15
 
 - With several Claude Code sessions in one worktree, the note box says which one a note goes to, and Tab picks another or all of them.
