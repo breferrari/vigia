@@ -1,4 +1,4 @@
-//! Opening another worktree from the worktree menu, in the real binary.
+//! The worktree and history menus, opened by their keys in the real binary.
 //! `SPEC.md` §11.1.
 #![cfg(unix)]
 
@@ -289,4 +289,65 @@ fn keys_after_open() {
         .exited_unread(support::ceiling(Duration::from_secs(10)))
         .expect("the key typed after Space was lost");
     assert!(status.success(), "the pane quit with {status}");
+}
+
+/// Commits `commit_01` up to `count` on a branch off `main`, and an edit.
+fn branched(name: &str, count: usize) -> Scratch {
+    let scratch = Scratch::new(name);
+    scratch.write("a.txt", "first\n");
+    scratch.commit_all("first");
+    scratch.git(&["branch", "-M", "main"]);
+    scratch.git(&["checkout", "-q", "-b", "work"]);
+    for nth in 1..=count {
+        scratch.write("a.txt", format!("{nth}\n"));
+        scratch.commit_all(&format!("commit_{nth:02}"));
+    }
+    scratch.write("a.txt", "edited_line\n");
+    scratch.settled()
+}
+
+/// What the pane on `scratch` writes when `B` opens the history menu and no
+/// other key is pressed, once it holds `needle`.
+fn history(scratch: &Scratch, home: &TempDir, needle: &str) -> String {
+    let (mut child, mut keys, seen) = launched(scratch, home);
+    shown_after(&seen, 0, "edited_line");
+    let from = written(&seen);
+    keys.write_all(b"B").expect("open the menu");
+    shown_after(&seen, from, needle);
+    shown_after(&seen, from, "close");
+    let held = seen.lock().expect("seen")[from..].to_vec();
+    quit(&mut child, &mut keys);
+    String::from_utf8_lossy(&held).into_owned()
+}
+
+#[test]
+fn history_opens_whole() {
+    let scratch = branched("history-whole", 6);
+    let home = TempDir::new("history-whole-home");
+    let drawn = history(&scratch, &home, "began");
+    for nth in 1..=6 {
+        assert!(
+            drawn.contains(&format!("commit_{nth:02}")),
+            "commit {nth} of 6 is missing above where the branch began: {drawn:?}"
+        );
+    }
+}
+
+#[test]
+fn long_history_fills_pane() {
+    let scratch = branched("history-long", 60);
+    let home = TempDir::new("history-long-home");
+    let drawn = history(&scratch, &home, "commit_60");
+    let commits = (1..=60)
+        .filter(|nth| drawn.contains(&format!("commit_{nth:02}")))
+        .count();
+    // The header, the footer, the box's frame and the now row take the rest.
+    assert!(
+        (18..30).contains(&commits),
+        "{commits} of 60 commits were drawn in 30 rows: {drawn:?}"
+    );
+    assert!(
+        !drawn.contains("began"),
+        "the menu says where the branch began with commits still to come: {drawn:?}"
+    );
 }
