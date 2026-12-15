@@ -3389,6 +3389,13 @@ fn ahead_words() {
             .find(|row| row.contains("where this branch began"))
             .expect("the branch point row")
     };
+    // A box spanning from the left widens to hold the clause.
+    app.set_ahead(Some(2));
+    let row = point(&app, 66);
+    assert!(
+        row.contains("main is 2 commits ahead"),
+        "the box did not widen for the clause: {row:?}"
+    );
     for (ahead, said) in [
         (1, "where this branch began · main is 1 commit ahead"),
         (2, "where this branch began · main is 2 commits ahead"),
@@ -3470,6 +3477,9 @@ fn ahead_per_open() {
     let (at, named) = worktree.branch_point().expect("a point");
     let point = Standing::Since { at, named };
     let mut counter = counter_of(&worktree);
+    // Asked with commits, it is counted once they are.
+    let walk = worktree.commits_from(None, 20).expect("a page");
+    counter.ask(&walk.commits);
     counter.ask_ahead(&point);
     ahead_reaches(&counter, 1);
     counter.reset();
