@@ -14,8 +14,8 @@
 //!
 //! [`Store::watch`]: crate::Store::watch
 
-use std::cell::Cell;
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
@@ -77,10 +77,6 @@ const LINEAGE_LINE: &str = "vigia lineage 1";
 
 /// The file a [`Lineage::turn`] locks. Its name is no session's.
 const TURN_FILE: &str = "turn.lock";
-
-/// How long a hook waits for its turn, which is a few small files. Claude Code
-/// stops a `SessionEnd` hook after 1.5 seconds.
-const TURN_WAIT: Duration = Duration::from_millis(500);
 
 /// How often a file operation that fails is tried again, and how far apart.
 const STEADY_TRIES: u32 = 5;
@@ -1010,11 +1006,11 @@ impl Lineage {
     /// This process's turn at the lineage, until the value is dropped. A hook takes
     /// one over all it does, since both hooks of a `/clear` can run at once and
     /// each reads what the other writes. Taking a second while holding one waits
-    /// for itself. `None` goes ahead without: another kept its turn past the wait,
+    /// for itself. `None` goes ahead without: another kept its turn past `wait`,
     /// the file system has no locks, or nothing was recorded yet and this does not
     /// `create`.
     #[must_use]
-    pub fn turn(&self, create: bool) -> Option<fs::File> {
+    pub fn turn(&self, create: bool, wait: Duration) -> Option<fs::File> {
         if create {
             fs::create_dir_all(&self.dir).ok()?;
         } else if !self.dir.is_dir() {
@@ -1026,7 +1022,7 @@ impl Lineage {
             .write(true)
             .open(self.dir.join(TURN_FILE))
             .ok()?;
-        let until = Instant::now() + TURN_WAIT;
+        let until = Instant::now() + wait;
         loop {
             match file.try_lock() {
                 Ok(()) => return Some(file),
@@ -1227,7 +1223,7 @@ fn write_into(dir: &Path, done: &Path, text: &str) -> Result<()> {
     let stem = done.file_name().unwrap_or_default().to_string_lossy();
     let tmp = dir.join(temp_name(&stem));
     write_private(&tmp, text).map_err(|source| Error::session(&tmp, source))?;
-    steadily(|| fs::rename(&tmp, done)).map_err(|source| {
+    steadily(done, || fs::rename(&tmp, done)).map_err(|source| {
         let _ = fs::remove_file(&tmp);
         Error::session(done, source)
     })
@@ -1235,33 +1231,40 @@ fn write_into(dir: &Path, done: &Path, text: &str) -> Result<()> {
 
 /// What `path` holds, or `None` when it is not there or stays unreadable.
 fn read_whole(path: &Path) -> Option<Vec<u8>> {
-    steadily(|| fs::read(path)).ok()
+    steadily(path, || fs::read(path)).ok()
 }
 
 /// `work`, tried again for a moment when it fails for any reason but a missing
-/// file: Windows refuses a file that another process is replacing. A thread where
-/// that never helped tries once from then on, since the pane draws on one.
-fn steadily<T>(mut work: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    thread_local!(static GAVE_UP: Cell<bool> = const { Cell::new(false) });
+/// file: Windows refuses a file that another process is replacing. Where that did
+/// not help for `path`, this thread tries it once from then on, since the pane
+/// draws on one.
+fn steadily<T>(path: &Path, mut work: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    thread_local!(static GAVE_UP: RefCell<HashSet<PathBuf>> = RefCell::default());
     let failed = |done: &io::Result<T>| {
         let why = done.as_ref().err();
         why.is_some_and(|why| why.kind() != io::ErrorKind::NotFound)
     };
     let mut done = work();
+    if !failed(&done) {
+        return done;
+    }
+    if GAVE_UP.with_borrow(|paths| paths.contains(path)) {
+        return done;
+    }
     for _ in 0..STEADY_TRIES {
-        if !failed(&done) || GAVE_UP.get() {
-            return done;
-        }
         std::thread::sleep(STEADY_WAIT);
         done = work();
+        if !failed(&done) {
+            return done;
+        }
     }
-    GAVE_UP.set(failed(&done));
+    GAVE_UP.with_borrow_mut(|paths| paths.insert(path.to_owned()));
     done
 }
 
 /// Remove the file at `path`. One already gone is not an error.
 fn remove_if_present(path: &Path) -> Result<()> {
-    match steadily(|| fs::remove_file(path)) {
+    match steadily(path, || fs::remove_file(path)) {
         Ok(()) => Ok(()),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(source) => Err(Error::session(path, source)),
@@ -1372,14 +1375,17 @@ mod tests {
 
     #[test]
     fn gives_up_retrying() {
-        let tries = Cell::new(0);
+        let tries = std::cell::Cell::new(0);
         let refused = || {
             tries.set(tries.get() + 1);
             Err::<(), _>(io::Error::from(io::ErrorKind::PermissionDenied))
         };
-        assert!(steadily(refused).is_err());
+        let (bad, other) = (Path::new("bad"), Path::new("other"));
+        assert!(steadily(bad, refused).is_err());
         assert_eq!(tries.replace(0), STEADY_TRIES + 1);
-        assert!(steadily(refused).is_err());
-        assert_eq!(tries.get(), 1, "a pane would sleep for every note");
+        assert!(steadily(bad, refused).is_err());
+        assert_eq!(tries.replace(0), 1, "a pane would sleep for every note");
+        assert!(steadily(other, refused).is_err());
+        assert_eq!(tries.get(), STEADY_TRIES + 1, "one file is not every file");
     }
 }

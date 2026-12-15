@@ -4064,7 +4064,7 @@ fn hooks_take_turns() {
     give(&store, "n1", "s1");
     let root = state_of(moves.root.path());
     let lineage = Lineage::open(&root);
-    let turn = lineage.turn(true).expect("a turn");
+    let turn = lineage.turn(true, Duration::from_secs(5)).expect("a turn");
     thread::scope(|scope| {
         let hooks = scope.spawn(|| moves.clear("s1", "s3"));
         thread::sleep(Duration::from_millis(300));
@@ -4083,7 +4083,7 @@ fn old_prompt_leaves_clear() {
     give(&store, "n1", "s1");
     let root = state_of(moves.root.path());
     let lineage = Lineage::open(&root);
-    let turn = lineage.turn(true).expect("a turn");
+    let turn = lineage.turn(true, Duration::from_secs(5)).expect("a turn");
     thread::scope(|scope| {
         let cwd = moves.main.root().to_str().expect("a path");
         for event in ["UserPromptSubmit", "CwdChanged"] {
@@ -4091,6 +4091,14 @@ fn old_prompt_leaves_clear() {
             scope.spawn(|| moves.hook(event, "s1", "inbox.sock", cwd));
         }
         thread::sleep(Duration::from_millis(100));
+        let mut next = Registry::of_session(&root, "s1").and_then(|it| it.get("s1"));
+        let next = next.as_mut().expect("registered");
+        next.session = "s3".to_owned();
+        let registry = Registry::open(&root, moves.main.root()).expect("registry");
+        registry.put(next).expect("register");
+        let cwd = moves.main.root().to_string_lossy();
+        let places = Whereabouts::open(&root);
+        places.set("s3", moves.main.root(), &cwd).expect("place");
         lineage.put("s1", "s3").expect("link");
         let registry = Registry::of_session(&root, "s1").expect("placed");
         registry.remove("s1").expect("remove");
@@ -4102,6 +4110,26 @@ fn old_prompt_leaves_clear() {
         Registry::of_session(&root, "s1").is_none(),
         "registered again"
     );
+}
+
+#[test]
+fn resume_during_clear_registers() {
+    // A second terminal resumes the conversation while the first one clears it.
+    let (moves, store, _) = held_rig("clear-resumed");
+    give(&store, "n1", "s1");
+    let root = state_of(moves.root.path());
+    let lineage = Lineage::open(&root);
+    let turn = lineage.turn(true, Duration::from_secs(5)).expect("a turn");
+    thread::scope(|scope| {
+        let resumed = json!({"source": "resume"});
+        scope.spawn(|| moves.hook("SessionStart", "s1", "second.sock", resumed));
+        thread::sleep(Duration::from_millis(100));
+        lineage.put("s1", "s3").expect("link");
+        drop(turn);
+    });
+    let there = Registry::of_session(&root, "s1").and_then(|it| it.get("s1"));
+    assert_eq!(there.expect("registered").socket, "second.sock");
+    assert_eq!(with(&store, "n1"), "s1");
 }
 
 #[cfg(unix)]

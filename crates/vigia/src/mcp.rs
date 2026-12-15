@@ -580,7 +580,7 @@ impl Follows {
     /// it there. Its reported directory is kept, so only a move out of that one
     /// ends this.
     fn declare(&self, session: &str, workdir: &Path) -> vigia_core::Result<bool> {
-        let _turn = Lineage::open(&self.root).turn(false);
+        let _turn = Lineage::open(&self.root).turn(false, TURN_WAIT);
         let places = Whereabouts::open(&self.root);
         let before = places.get(session);
         let registry = match (&before, &self.home) {
@@ -1410,9 +1410,14 @@ const CLEARED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a sweep waits before it probes a refusing socket again.
 pub const SWEEP_WAIT: Duration = Duration::from_secs(1);
 
-/// The same for a hook that asks one or two sockets. An end hook has 1.5 seconds
-/// for this, its turn and its work.
-const ASK_WAIT: Duration = Duration::from_millis(300);
+/// The same for an end hook. Claude Code gives those 1.5 seconds in all.
+const END_SWEEP_WAIT: Duration = Duration::from_millis(300);
+
+/// How long a hook waits for its turn at the lineage.
+const TURN_WAIT: Duration = Duration::from_secs(2);
+
+/// The same for an end hook.
+const END_TURN_WAIT: Duration = Duration::from_millis(500);
 
 /// Remove the registrations in `registry`, other than `own`'s, whose session is
 /// gone: past [`SWEEP_AFTER`], and its socket not there, or refusing both
@@ -1603,10 +1608,12 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
     };
     let done = match &wanted {
         Hooked::Put(registration) => {
-            let asked = Asked::before(&root, &registration.socket, &registration.session);
+            let asked = Asked::before(&root, &registration.socket, None);
             let lineage = Lineage::open(&root);
-            let turn = lineage.turn(true);
-            if lineage.went_on_since(&registration.session, began) {
+            let turn = lineage.turn(true, TURN_WAIT);
+            let starts =
+                hook.get("hook_event_name").and_then(Value::as_str) == Some("SessionStart");
+            if !starts && went_on(&root, registration, began) {
                 return ExitCode::SUCCESS;
             }
             let Some((workdir, cwd)) = hook_place(&hook, &env, &root) else {
@@ -1647,15 +1654,15 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
                 });
                 Servers::open(&root).sweep(SWEEP_AFTER, post::is_bound);
                 let lineage = Lineage::open(&root);
-                let _turn = lineage.turn(true);
+                let _turn = lineage.turn(true, TURN_WAIT);
                 lineage.sweep(CLEARED_FOR);
             }
             placed.and(opened).and(continued)
         }
         Hooked::Clear(session) => {
             let here = env(SOCKET_VAR).filter(|socket| !socket.is_empty());
-            let asked = Asked::before(&root, here.as_deref().unwrap_or_default(), session);
-            let _turn = Lineage::open(&root).turn(true);
+            let asked = Asked::before(&root, here.as_deref().unwrap_or_default(), Some(session));
+            let _turn = Lineage::open(&root).turn(true, END_TURN_WAIT);
             let registered = registered(&root, session).map(|it| it.socket);
             if let (Some(here), Some(there)) = (&here, &registered)
                 && asked.runs_on(there, here)
@@ -1743,32 +1750,54 @@ fn carry_on(root: &Path, socket: &str, session: &str, asked: &Asked) -> vigia_co
     lineage.forget_cleared(socket)
 }
 
+/// Whether the session of a hook that `began` then went on as another on the same
+/// socket since, so the hook is out of date.
+fn went_on(root: &Path, here: &Registration, began: SystemTime) -> bool {
+    let lineage = Lineage::open(root);
+    let on_this = |next: String| registered(root, &next).is_some_and(|it| it.socket == here.socket);
+    lineage.went_on_since(&here.session, began) && lineage.next(&here.session).is_some_and(on_this)
+}
+
 /// The sockets a hook may have to ask, asked before its turn: one that refuses is
-/// asked again a second later, and every other hook would wait for that.
+/// asked again later, and every other hook would wait for that.
 struct Asked(Vec<(String, bool)>);
 
 impl Asked {
-    fn before(root: &Path, here: &str, session: &str) -> Self {
+    /// Asks for the session a `/clear` ended on `here`, and for the one that `ends`.
+    fn before(root: &Path, here: &str, ends: Option<&str>) -> Self {
+        let wait = if ends.is_some() {
+            END_SWEEP_WAIT
+        } else {
+            SWEEP_WAIT
+        };
         let cleared = Lineage::open(root).cleared(here);
-        let sessions = [Some(session.to_owned()), cleared];
+        let sessions = [ends.map(str::to_owned), cleared];
         let sockets = sessions.into_iter().flatten().filter_map(|session| {
             let there = registered(root, &session)?.socket;
             (there != here).then_some(there)
         });
-        let asked = sockets.map(|there| (runs_on(&there, here), there));
-        Self(asked.map(|(runs, there)| (there, runs)).collect())
+        let mut sockets: Vec<String> = sockets.collect();
+        sockets.dedup();
+        let asked = sockets.into_iter().map(|there| {
+            let runs = runs_on(&there, here, wait);
+            (there, runs)
+        });
+        Self(asked.collect())
     }
 
     /// As [`runs_on`], asking now only where the state changed since.
     fn runs_on(&self, there: &str, here: &str) -> bool {
         let known = self.0.iter().find(|(socket, _)| socket == there);
-        known.map_or_else(|| runs_on(there, here), |(_, runs)| there != here && *runs)
+        known.map_or_else(
+            || runs_on(there, here, END_SWEEP_WAIT),
+            |(_, runs)| there != here && *runs,
+        )
     }
 }
 
 /// Whether a session registered at `there` runs on in another terminal than the
 /// one on `here`. One that was killed left its registration behind.
-fn runs_on(there: &str, here: &str) -> bool {
+fn runs_on(there: &str, here: &str, wait: Duration) -> bool {
     let gone = || {
         let failed = post::probe(there).err().map(|e| e.kind());
         match failed {
@@ -1782,7 +1811,7 @@ fn runs_on(there: &str, here: &str) -> bool {
     }
     let gone = gone().or_else(|| {
         // Busy, or killed: as in `sweep`, one refusal does not tell.
-        std::thread::sleep(ASK_WAIT);
+        std::thread::sleep(wait);
         gone()
     });
     gone == Some(false)
@@ -1918,10 +1947,10 @@ pub fn pending_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Opti
     if let Some(Hooked::Put(here)) = hooked(&payload, &env)
         && let Some(root) = state::state_root(cfg!(windows), &env)
     {
-        let asked = Asked::before(&root, &here.socket, &here.session);
+        let asked = Asked::before(&root, &here.socket, None);
         let lineage = Lineage::open(&root);
-        turn = lineage.turn(false);
-        if lineage.went_on_since(&here.session, began) {
+        turn = lineage.turn(false, TURN_WAIT);
+        if went_on(&root, &here, began) {
             return None;
         }
         let _ = carry_on(&root, &here.socket, &here.session, &asked);
