@@ -3834,7 +3834,7 @@ dependencies = [
  "rustls-graviola",
  "serde_json",
  "signal-hook 0.4.6",
- "skrifa 0.44.0",
+ "skrifa 0.50.0",
  "tachyonfx",
  "ureq",
  "vigia-core",

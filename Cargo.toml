@@ -88,7 +88,7 @@ svgtypes = "0.16.1"
 hayro = { package = "vigia-hayro", version = "=0.10.0", path = "vendor/hayro" }
 hayro-syntax = { package = "vigia-hayro-syntax", version = "=0.10.0", path = "vendor/hayro-syntax" }
 # The requirement `usvg` declares, so the two resolve to one copy.
-skrifa = { version = "0.44", default-features = false, features = ["std"] }
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
 # Effects over the drawn buffer, for §5.3's *a change may be drawn arriving*.
 # Under the `ratatui` organisation, and it schedules nothing: the host passes the
 # elapsed duration in, so I1's clock stays this program's. The `dsl` feature is
