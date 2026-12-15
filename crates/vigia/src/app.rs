@@ -912,6 +912,7 @@ impl App {
                 caret,
                 places: self.places.clone(),
                 reading: self.list_reading(),
+                before: self.places.before(caret.at),
             }),
             menu: self.menu.map(|caret| Menu {
                 caret,

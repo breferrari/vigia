@@ -2812,6 +2812,44 @@ fn rail_lit_rows() {
     );
 }
 
+/// The rail follows what a merge brought in, wherever the list puts it.
+#[test]
+fn rail_lit_merge() {
+    let scratch = deep("standing-rail-merge", 1);
+    let mut second = 2_000_000_000;
+    let mut dated = |args: &[&str]| {
+        second += 60;
+        scratch.git_at(&format!("{second} +0000"), args);
+    };
+    let mut commit = |name: &str| {
+        scratch.write(name, "new\n");
+        scratch.git(&["add", name]);
+        dated(&["commit", "-q", "-m", name]);
+    };
+    scratch.git(&["checkout", "-q", "-b", "side"]);
+    commit("side");
+    scratch.git(&["checkout", "-q", "work"]);
+    commit("mine");
+    dated(&["merge", "-q", "--no-ff", "-m", "merged", "side"]);
+
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    let _ = drawn(&mut frame, Standing::Current);
+    opened(&worktree, &mut frame, &mut app, 8);
+    let subjects: Vec<_> = app.places().commits.iter().map(|at| &at.subject).collect();
+    assert_eq!(subjects[..4], ["merged", "mine", "side", "step 0"]);
+    app.apply(Action::PositionsMove(1), &mut frame, 20)
+        .expect("move");
+    let list = chrome_of(&app).positions.expect("a list");
+    let lit: Vec<bool> = (0..list.places.rows()).map(|at| list.lit(at)).collect();
+    assert_eq!(
+        lit,
+        [true, true, false, true, false, false],
+        "now, the merge and what it brought in are what Space would show"
+    );
+}
+
 /// A click maps through the blank line under now to the row drawn there.
 #[test]
 fn click_past_blank() {

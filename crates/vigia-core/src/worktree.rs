@@ -2037,6 +2037,7 @@ impl Worktree {
             page.visited += 1;
             page.commits.push(Landmark {
                 id: walked.id,
+                parents: walked.parents,
                 named: walked.id.to_hex_with_len(SHORT_ID).to_string(),
                 subject: walked.subject,
                 when: walked.time,
@@ -2090,7 +2091,14 @@ impl Worktree {
                 let tree = git::tree(&self.repo(), *at).map_err(Error::Standing)?.id;
                 self.since(tree, options)?
             }
-            Standing::From { at, .. } => self.since(self.tree_before(*at)?, options)?,
+            Standing::From { at, .. } => {
+                let tree = {
+                    let repo = self.repo();
+                    let (_, before) = Self::commit_tree(&repo, *at)?;
+                    before.map_or_else(|| git::empty_tree(&repo), |tree| tree.id)
+                };
+                self.since(tree, options)?
+            }
             Standing::Only { at, .. } => self.only(*at, options)?,
         };
         Ok(Changes::over(
@@ -2116,17 +2124,8 @@ impl Worktree {
     ///
     /// The commit, either tree, or the diff between them cannot be read.
     fn only(&self, at: gix::ObjectId, options: ChangeOptions<'_>) -> Result<Vec<FileChange>> {
-        // Where the line between the two errors falls, and it decides both whether a
-        // failure moves the reader and what the footer tells them. [`Error::Standing`]
-        // is what the shell answers by bringing the pane home, so it covers this
-        // position's own object and nothing else: a commit that cannot be read is a
-        // place nobody can stand. The parent and the diff between them are the
-        // comparison, which leaves the reader where they are.
         let repo = self.repo();
-        let (tree, parent) = git::commit_tree(&repo, at).map_err(Error::Standing)?;
-        let before = parent
-            .map(|parent| git::tree(&repo, parent).map_err(Error::Comparison))
-            .transpose()?;
+        let (tree, before) = Self::commit_tree(&repo, at)?;
 
         let rewrites = options.track_renames.then(git::exact_rewrites);
         let changes: Vec<FileChange> = git::tree_changes(&repo, before.as_ref(), &tree, rewrites)
@@ -2141,19 +2140,25 @@ impl Worktree {
         })
     }
 
-    /// The tree `at` was made on: its first parent's, or the empty tree.
+    /// The tree of commit `at` and its first parent, which a root commit and a
+    /// shallow clone's oldest commits do not have, as in `git show`.
     ///
     /// # Errors
     ///
-    /// The commit or its parent cannot be read, told apart as [`Worktree::only`]
-    /// tells them.
-    fn tree_before(&self, at: gix::ObjectId) -> Result<gix::ObjectId> {
-        let repo = self.repo();
-        let (_, parent) = git::commit_tree(&repo, at).map_err(Error::Standing)?;
-        parent.map_or_else(
-            || Ok(gix::ObjectId::empty_tree(repo.object_hash())),
-            |parent| Ok(git::tree(&repo, parent).map_err(Error::Comparison)?.id),
-        )
+    /// [`Error::Standing`] where the commit cannot be read, so nobody can stand
+    /// there, and [`Error::Comparison`] for the rest, which leaves the reader
+    /// where they are.
+    fn commit_tree<'r>(
+        repo: &'r gix::Repository,
+        at: gix::ObjectId,
+    ) -> Result<(gix::Tree<'r>, Option<gix::Tree<'r>>)> {
+        let (tree, parent) = git::commit_tree(repo, at).map_err(Error::Standing)?;
+        let cut = git::is_cut(repo, at).map_err(Error::Comparison)?;
+        let before = parent
+            .filter(|_| !cut)
+            .map(|parent| git::tree(repo, parent).map_err(Error::Comparison))
+            .transpose()?;
+        Ok((tree, before))
     }
 
     /// Everything since `tree`, against the working tree.
@@ -2934,6 +2939,8 @@ pub const SHORT_ID: usize = 6;
 pub struct Landmark {
     /// The commit itself, which is what a position measures from.
     pub id: gix::ObjectId,
+    /// Its parents, the first one first. None past a shallow clone's end.
+    pub parents: Vec<gix::ObjectId>,
     /// The abbreviation a row draws, [`SHORT_ID`] digits of the id.
     pub named: String,
     /// The commit message's first line.
