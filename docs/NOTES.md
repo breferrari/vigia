@@ -32,6 +32,7 @@ Four notes on one file, each in a different state:
 | `saved` | Kept, with no agent here to take it. The box says `Enter saves` when there is none |
 | `seen` | The agent has read it |
 | `answered` | The agent wrote back and left the note open |
+| `resolved` | The agent closed it. The notes list shows it until its answer leaves the code |
 | `changed` | You edited the line underneath, so the row draws dim |
 | `gone` | The line left the diff, and the note moved under the file's heading |
 | `adrift` | The whole file left the diff. The footer counts it beside the position as `2 notes · 1 adrift` |
