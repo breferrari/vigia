@@ -228,6 +228,19 @@ pub fn content(note: &Note, context: &[(u32, String)]) -> String {
     out
 }
 
+/// What is put after [`content`] for an agent that works in another worktree than
+/// `workdir`, where the note is.
+#[must_use]
+pub fn content_away(workdir: &Path) -> String {
+    // The pane keeps the path it was started with, which is often `.`.
+    let whole = std::fs::canonicalize(workdir).or_else(|_| std::path::absolute(workdir));
+    format!(
+        "\nThis is in {}, which is not the worktree you work in. Use absolute paths there. If you \
+         cannot read or edit there, use reply(id, text) to say why, and leave the note open.\n",
+        crate::mcp::shown(whole.as_deref().unwrap_or(workdir))
+    )
+}
+
 /// Write the whole conversation into `sink`: the auth line, then one frame,
 /// each its own line. This is the entire protocol, so it is what the gates
 /// drive rather than a socket that only one platform can stand a server up for.
@@ -325,6 +338,17 @@ pub fn is_bound(socket: &str) -> bool {
     })
 }
 
+/// Whether a session runs behind `socket`, for one nothing may ever be sent to.
+/// A busy one does.
+#[must_use]
+pub fn is_live(socket: &str) -> bool {
+    if cfg!(windows) {
+        return is_bound(socket);
+    }
+    let gone = [io::ErrorKind::NotFound, io::ErrorKind::ConnectionRefused];
+    !probe(socket).is_err_and(|why| gone.contains(&why.kind()))
+}
+
 /// A unix domain socket, which is what every platform but Windows binds.
 #[cfg(unix)]
 fn connect(socket: &str) -> io::Result<impl Write> {
@@ -363,8 +387,9 @@ fn connect(socket: &str) -> io::Result<impl Write> {
 /// whole-file read on a message nobody is listening for.
 ///
 /// Each registration `to` names gets exactly one message: one session, or with
-/// `None` every one registered here. A session named that is no longer
-/// registered takes nothing, and the note is only in the store.
+/// `None` every one registered here. A session named may work in another
+/// worktree. One registered nowhere takes nothing, and the note is only in the
+/// store.
 ///
 /// A refusal is not a reason to forget a registration: `SessionEnd` clears it,
 /// and dropping a live session over one busy socket would cost the reader the
@@ -383,6 +408,9 @@ pub fn post_each(
     };
     if let Some(to) = to {
         registered.retain(|registration| registration.session == to);
+        if registered.is_empty() {
+            registered.extend(registry.away(to));
+        }
     }
     if registered.is_empty() {
         return Posted::Unregistered;

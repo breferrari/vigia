@@ -2428,6 +2428,7 @@ fn leave_forgets_agents() {
     let mut pane = Pane::open("menu-leave-agents");
     pane.with(|app, _, _, _| {
         app.outbox_mut().set_agents(vec![vigia::outbox::Agent {
+            outdated: false,
             id: "s1".to_owned(),
             name: "first".to_owned(),
             elsewhere: None,

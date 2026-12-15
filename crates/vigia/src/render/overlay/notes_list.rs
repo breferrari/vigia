@@ -48,6 +48,9 @@ const AGENTS: u16 = 46;
 const AGENT: (u16, usize) = (4, 15);
 const MEANS: (u16, usize) = (21, 21);
 
+/// What is said of an agent elsewhere whose notes server is an older one.
+const OUTDATED: &str = "needs a new session";
+
 /// The question: its width, its height with air and without, and where its
 /// answers start from its left edge.
 const QUESTION: u16 = 48;
@@ -520,6 +523,7 @@ impl Painter<'_> {
             };
             let agent = choice.checked_sub(1).and_then(|at| agents.get(at));
             let (name, means) = match agent {
+                Some(agent) if agent.outdated => (agent.name.clone(), Some(OUTDATED.to_owned())),
                 Some(agent) => (agent.name.clone(), agent.elsewhere.clone()),
                 None => (
                     "Auto".to_owned(),
@@ -530,7 +534,11 @@ impl Painter<'_> {
                 ),
             };
             let on = menu.list.picking(&menu.outbox) == Some(choice);
-            let ink = row_ink(self.theme, on, self.hovered == Some(Hovered::NotesAgent(y)));
+            let ink = if menu.outbox.refuses(choice) {
+                dim
+            } else {
+                row_ink(self.theme, on, self.hovered == Some(Hovered::NotesAgent(y)))
+            };
             if on {
                 self.put(area.x + 2, y, CARET, 1, self.theme.chrome);
             }
@@ -547,14 +555,17 @@ impl Painter<'_> {
             }
         }
         let room = width.saturating_sub(2 + MENU_EDGE_RULE);
-        let hint = widest_fitting_or_last(
+        let picking = menu.list.picking(&menu.outbox);
+        let hints: &[&str] = if picking.is_some_and(|choice| menu.outbox.refuses(choice)) {
+            &[" ↑↓ move · Esc back ", " ↑↓ · Esc ", ""]
+        } else {
             &[
                 " ↑↓ move · Space pick · Esc back ",
                 " ↑↓ · Space · Esc ",
                 "",
-            ],
-            room,
-        );
+            ]
+        };
+        let hint = widest_fitting_or_last(hints, room);
         let y = area.y + area.height - 1;
         self.box_edge(area.x, y, width, self.corners(false), (hint, ""), dim);
     }

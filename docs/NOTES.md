@@ -52,6 +52,8 @@ Four notes on one file, each in a different state:
 
 A note is with one session at a time. Send it to another and it moves there, and the first one no longer sees it. The first row says so before you do it: `Send 5 notes, 2 from another agent`. With two or more sessions in the worktree, the note box names the one it sends to: the one you prompted last, or for a note you are editing, the one that has it. `Tab` there picks another. If the note cannot be saved, the footer says why and the box stays open with your text.
 
+**The agent can be in another folder.** Press `N`, then `Tab`: under `Elsewhere` are the sessions running in your other worktrees and other repositories, each with its folder. Pick one and send. It gets the full path of the folder the note is about, and its answer shows in your pane, under the note. `auto` never picks one of these. If that session is not allowed to edit your folder, it is told to say so in its answer and leave the note open, so you can send it to someone else. A session started before you updated vigia says `needs a new session`: start it again to send to it.
+
 **To write several and send them together**, turn off `Send each note as I write it`, on the last row of that list or on the Notes tab of the config menu. `Enter` then keeps each note as `to send`, and `S` sends them all. Turning it on again sends nothing by itself.
 
 **To take one back**, point at the note's left side. The cell under your pointer becomes `✕`, and clicking it withdraws the note whether or not the agent has answered. Emptying the box and pressing `Enter` does the same. A note the agent resolved in the meantime is left alone, because its answer is already on its way to you.

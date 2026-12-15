@@ -220,6 +220,16 @@ impl Registry {
         Some(Self::of_place(root, &Whereabouts::open(root).get(session)?))
     }
 
+    /// The registration of `session` while it works in another worktree than this
+    /// registry's, of any repository.
+    #[must_use]
+    pub fn away(&self, session: &str) -> Option<Registration> {
+        if self.list().ok()?.iter().any(|one| one.session == session) {
+            return None;
+        }
+        Self::of_session(&self.root, session)?.get(session)
+    }
+
     /// The registry of the worktree `place` names, under the state `root`.
     #[must_use]
     pub fn of_place(root: &Path, place: &Place) -> Self {

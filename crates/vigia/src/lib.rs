@@ -1949,7 +1949,9 @@ impl Shell {
                 id: session.id.clone(),
                 name: session.label.clone(),
                 elsewhere: None,
+                outdated: false,
             })
+            .chain(worktrees::agents_away(others.away()))
             .collect();
         self.app.outbox_mut().set_agents(agents);
         self.app.set_box_sessions(sessions);
@@ -2509,14 +2511,19 @@ impl Shell {
         }
     }
 
-    /// Whether the agent `id` was in a worktree of this repository when the
-    /// agents were last read.
+    /// Whether the agent `id` was running, in any repository, when the agents
+    /// were last read. True until that read lands: those elsewhere are read only
+    /// while the box or the list is open.
     fn lives(&self, id: &str) -> bool {
+        if !self.sessions_read.landed() {
+            return true;
+        }
         self.others.as_ref().is_some_and(|others| {
             let own = others.agents(others.own_key());
             let rest = others.list();
             let rest = rest.iter().flat_map(|other| others.agents(other.key()));
             own.into_iter().chain(rest).any(|agent| agent.id == id)
+                || others.away().iter().any(|away| away.agent.id == id)
         })
     }
 
@@ -2536,17 +2543,29 @@ impl Shell {
         // Asked on the posting thread, when it lists.
         let registry = registry.reading(process::directories());
         let asked = registry.clone();
+        let away = to.clone().map(|to| (registry.clone(), to));
         let (root, note, tx) = (self.root.clone(), note.clone(), tx.clone());
         let (workdir, visit) = (PathBuf::from(&root), self.visit);
         let named = self.own_sessions();
+        let others = self.app.outbox().agents().to_vec();
         let name = move |id: &str| {
             let held = named.iter().find(|session| session.id == id);
-            held.map(|session| session.label.clone())
+            held.map(|session| session.label.clone()).or_else(|| {
+                let away = others.iter().find(|agent| agent.id == id);
+                away.map(|agent| agent.name.clone())
+            })
         };
         post::spawn(
             registry,
             to,
-            move || post::content(&note, &post::context_for(Path::new(&root), &note)),
+            move || {
+                let root = Path::new(&root);
+                let mut said = post::content(&note, &post::context_for(root, &note));
+                if away.is_some_and(|(registry, to)| registry.away(&to).is_some()) {
+                    said.push_str(&post::content_away(root));
+                }
+                said
+            },
             move |posted| {
                 let busy = posted == Posted::Busy;
                 let say = move || {
@@ -3884,7 +3903,7 @@ fn watch_others(worktree: &Worktree, wakes: &TreeWakes) -> vigia_core::Others {
             .is_some_and(|sessions| !sessions.is_empty())
     };
     let wakes = wakes.clone();
-    vigia_core::Others::start_reading(
+    let others = vigia_core::Others::start_reading(
         worktree.workdir(),
         worktree.common_dir(),
         state::state_root(cfg!(windows), |key| std::env::var(key).ok()),
@@ -3893,7 +3912,9 @@ fn watch_others(worktree: &Worktree, wakes: &TreeWakes) -> vigia_core::Others {
         move || {
             wakes.send(Wake::Others);
         },
-    )
+    );
+    others.offer_away(post::is_live);
+    others
 }
 
 /// Forward coalesced working-tree changes onto the shell's channel.

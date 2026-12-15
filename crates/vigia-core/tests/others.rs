@@ -2,6 +2,7 @@
 
 mod support;
 
+use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -1526,4 +1527,98 @@ fn linked_index_rereads() {
         "the linked worktree's index did not read the listing again",
         || others.refreshes() > refreshes,
     );
+}
+
+/// The sessions in other worktrees, of any repository, are offered while they
+/// listen, each once, and none that works here.
+#[test]
+fn away_agents_read() {
+    let scratch = three_trees("others-away");
+    let far = Scratch::new("others-away-far");
+    far.write("a.txt", "a\n");
+    far.commit_all("initial");
+    let state = scratch.path_of("state");
+    let one = scratch.path_of("one");
+    let place = |id: &str, tree: &std::path::Path, socket: &str, at: u64| {
+        let registry = vigia_core::Registry::open(&state, tree).expect("registry");
+        registry
+            .put(&vigia_core::Registration {
+                session: id.to_owned(),
+                socket: socket.to_owned(),
+                token: "token".to_owned(),
+                written: std::time::UNIX_EPOCH + Duration::from_secs(at),
+            })
+            .expect("register");
+        vigia_core::Whereabouts::open(&state)
+            .set(id, tree, tree.to_str().expect("UTF-8"))
+            .expect("place");
+    };
+    place("here", scratch.root(), "here.sock", 1);
+    place("linked", &one, "linked.sock", 3);
+    place("far", far.root(), "far.sock", 2);
+    place("dead", far.root(), "dead.sock", 4);
+    place("cleared", far.root(), "far.sock", 1);
+    // Cleared while it worked elsewhere, and now here.
+    place("was-away", far.root(), "here.sock", 0);
+    // Cleared while it worked here, and now elsewhere.
+    place("was-here", scratch.root(), "gone.sock", 1);
+    place("moved", far.root(), "gone.sock", 5);
+    vigia_core::Servers::open(&state)
+        .add("far.sock", 1)
+        .expect("a server");
+
+    let (others, _) = started_with(&scratch, Some(state.clone()));
+    others.show(true);
+    until(&others, "the sessions were never read", || {
+        others.agent_reads() > 0
+    });
+    others.offer_away(|socket| socket != "dead.sock");
+    others.want_sessions(true);
+    until(&others, "no agent elsewhere was read", || {
+        !others.away().is_empty()
+    });
+    let away = others.away();
+    let found: Vec<(&str, bool)> = away
+        .iter()
+        .map(|it| (it.agent.id.as_str(), it.answers))
+        .collect();
+    assert_eq!(found, [("far", true), ("linked", false), ("moved", false)]);
+    assert_eq!(
+        away[0].workdir,
+        fs::canonicalize(far.root()).expect("canonical")
+    );
+
+    place("linked", scratch.root(), "linked.sock", 3);
+    until(&others, "a session that came here stayed elsewhere", || {
+        others.away().len() == 2
+    });
+}
+
+/// The worktree menu alone asks no session elsewhere whether it runs.
+#[test]
+fn away_agents_unasked() {
+    let scratch = three_trees("others-away-unasked");
+    let state = scratch.path_of("state");
+    let one = scratch.path_of("one");
+    register(&state, &one, SESSION);
+    vigia_core::Whereabouts::open(&state)
+        .set(SESSION, &one, one.to_str().expect("UTF-8"))
+        .expect("place");
+    let (others, _) = started_with(&scratch, Some(state));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    others.offer_away(move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+        true
+    });
+    let reads = others.agent_reads();
+    others.show(true);
+    until(&others, "the rows were never read", || {
+        others.agent_reads() > reads
+    });
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    others.want_sessions(true);
+    until(&others, "the wanted sessions were not read", || {
+        others.away().len() == 1
+    });
 }

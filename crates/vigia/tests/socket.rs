@@ -14,11 +14,12 @@ mod support;
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::io;
+use std::path::Path;
 use std::sync::{Mutex, PoisonError, mpsc};
 use std::time::Duration;
 use vigia::post::{
-    Advice, IN_FLIGHT_MAX, Posted, after_leaving, content, context_for, is_bound, names_a_pipe,
-    permit, post, post_each, shown, spawn, words,
+    Advice, IN_FLIGHT_MAX, Posted, after_leaving, content, content_away, context_for, is_bound,
+    names_a_pipe, permit, post, post_each, shown, spawn, words,
 };
 use vigia_core::{Note, Registration, Registry, Side, Store};
 
@@ -526,6 +527,55 @@ fn bound_pipe_untouched() {
     server.wait().expect("the server ends");
 }
 
+/// An agent named works in another worktree: the message reaches it there, and
+/// one for everybody here does not.
+#[test]
+fn away_session_posted() {
+    let scratch = Scratch::new("post-away");
+    scratch.write("a.txt", "a\n");
+    scratch.commit_all("initial");
+    let far = Scratch::new("post-away-far");
+    far.write("a.txt", "a\n");
+    far.commit_all("initial");
+    let root = TempDir::new("post-away-state");
+    let here = Registry::open(root.path(), scratch.root()).expect("registry");
+    let there = Registry::open(root.path(), far.root()).expect("registry");
+    there
+        .put(&registration("aaaa-1111", "/tmp/far.sock"))
+        .expect("register");
+    vigia_core::Whereabouts::open(root.path())
+        .set("aaaa-1111", far.root(), far.root().to_str().expect("UTF-8"))
+        .expect("place");
+    assert!(here.away("aaaa-1111").is_some() && there.away("aaaa-1111").is_none());
+
+    let wire = Wire::default();
+    let text = || "the note".to_owned();
+    assert_eq!(
+        post_each(&here, Some("aaaa-1111"), text, wire.taking()),
+        sent(&["aaaa-1111"])
+    );
+    for to in [None, Some("bbbb-2222")] {
+        assert_eq!(
+            post_each(&here, to, text, wire.taking()),
+            Posted::Unregistered
+        );
+    }
+    assert_eq!(wire.sessions(), ["aaaa-1111"]);
+
+    for (given, whole) in [
+        (scratch.root(), scratch.root()),
+        (Path::new("."), Path::new(env!("CARGO_MANIFEST_DIR"))),
+    ] {
+        let said = content_away(given);
+        let whole = std::fs::canonicalize(whole).expect("a folder");
+        assert!(
+            said.contains(&format!("in {}, ", vigia::mcp::shown(&whole)))
+                && said.contains("reply("),
+            "{said}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn bound_socket() {
@@ -533,8 +583,11 @@ fn bound_socket() {
     let path = root.path().join("s.sock");
     let socket = path.to_string_lossy().into_owned();
     assert!(!is_bound(&socket));
-    drop(std::os::unix::net::UnixListener::bind(&path).expect("bind"));
+    let listener = std::os::unix::net::UnixListener::bind(&path).expect("bind");
+    assert!(vigia::post::is_live(&socket));
+    drop(listener);
     assert!(is_bound(&socket), "a killed session leaves its socket");
+    assert!(!vigia::post::is_live(&socket), "nothing listens on it");
 }
 
 #[test]

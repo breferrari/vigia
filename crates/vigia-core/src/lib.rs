@@ -71,8 +71,8 @@ pub use notes::{
     StoreWatch, first_of, key, names_a_record, resolve, run_of,
 };
 pub use others::{
-    AHEAD_CAP, Activity, Agent, Coverage, FILE_ROWS, FileRow, Files, Head, Other, Others, Reach,
-    Tally, canonical as worktree_key,
+    AHEAD_CAP, Activity, Agent, Away, Coverage, FILE_ROWS, FileRow, Files, Head, Other, Others,
+    Reach, Tally, canonical as worktree_key,
 };
 pub use picture::{Format, ImageSide, Picture, Source, Sources};
 pub use pulse::{PULSE_CELLS, PULSE_SPAN, ROW_CELLS};
