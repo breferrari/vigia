@@ -292,7 +292,7 @@ impl Painter<'_> {
         let bottom = self.corners(false);
         self.blank(area, frame);
         let right = area.x + area.width - 1;
-        self.drop_top(area, plan.notch, 1);
+        self.drop_top(area, plan.notch);
         self.sheet_pipes_over(area, area.y + 1);
         let x = area.x + WORKTREES_INSET;
         // The last column before the blank and the frame on the right.

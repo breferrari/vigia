@@ -91,7 +91,7 @@ const NAME_WIDTH: usize = {
 /// The title bar, corner excluded.
 const MENU_TITLE: &str = "─ config ";
 
-/// The title spliced into a bar that already has its rule.
+/// The title's word, which the rounded rungs draw brighter than the rule.
 pub const MENU_SPLICE: &str = " config ";
 
 /// Rows the description takes: the blank above it and its two lines.

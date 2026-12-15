@@ -6784,8 +6784,8 @@ fn the_word_patch_and_gutter_tone_drop_out_below_truecolor() {
     }
 }
 
-/// The sheet's corners follow the glyph rung, and the dense rungs splice the title into
-/// the border btop's way.
+/// The sheet's corners follow the glyph rung, and its title sits on the rule on
+/// every one.
 #[test]
 fn the_sheets_corners_follow_the_glyph_rung() {
     let view = emphasised_view();
@@ -6813,20 +6813,17 @@ fn the_sheets_corners_follow_the_glyph_rung() {
                 joined.contains('╭') && joined.contains('╯'),
                 "a dense rung drew square corners:\n{joined}"
             );
-            assert!(
-                joined.contains("┐ gestures"),
-                "the dense rung lost the border splice:\n{joined}"
-            );
         } else {
             assert!(
                 !joined.contains('╭') && joined.contains('┌'),
                 "the Block rung drew an arc its console cannot:\n{joined}"
             );
-            assert!(
-                joined.contains("─ gestures"),
-                "the Block rung lost its inline title:\n{joined}"
-            );
         }
+        let corner = if arc { '╭' } else { '┌' };
+        assert!(
+            joined.contains(&format!("{corner}─ gestures ")),
+            "the title does not sit on the rule:\n{joined}"
+        );
     }
 }
 
@@ -7943,8 +7940,7 @@ fn notch_keeps_header() {
             let after: Vec<char> = row_text(&screen(w, 12, &view, &open), 0).chars().collect();
             for (x, (was, now)) in before.iter().zip(&after).enumerate() {
                 assert!(
-                    was == now
-                        || matches!((was, now), ('▾', '▴') | (' ', '┌' | '╭') | ('·', '┐' | '╮')),
+                    was == now || matches!((was, now), ('▾', '▴') | (' ', '┌' | '╭' | '┐' | '╮')),
                     "opening the menu at {w} turned column {x} from {was:?} into {now:?}:\n{}\n{}",
                     before.iter().collect::<String>(),
                     after.iter().collect::<String>()

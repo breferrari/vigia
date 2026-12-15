@@ -409,7 +409,7 @@ impl Painter<'_> {
         let frame = self.theme.chrome_dim;
         let width = usize::from(area.width);
         self.blank(area, frame);
-        self.drop_top(area, plan.notch, 0);
+        self.drop_top(area, plan.notch);
         self.sheet_pipes_over(area, area.y + 1);
         let columns = plan.columns;
         let x = area.x;
