@@ -26,6 +26,18 @@ Not sent yet. Nothing built. The timing probe was a throwaway and is deleted.
 - The source-text gate in lib.rs over `refresh_places` needs its rules moved.
 - SPEC: I4's third exception and the history menu paragraphs in 11.1.
 
-## UI question for the coordinator
+## Large repositories (2026-12-15, release, warm disk cache, 30 rows, 15 opens each)
 
-On most opens the list is empty until the page lands. Frame one can draw now (with the header's counts) and the branch point row when its name is held, then the commits appear and the box grows about 3 to 8 ms later. Options: (a) exactly that, no word; (b) a dim line where the commits go, so a slow read does not look like a branch with no commits; (c) keep the last first page across a close and correct it, which changes the 2026-12-14 ruling.
+| Repository | Commits | First page, first / p50 | Branch point, p50 |
+|---|---|---|---|
+| vigia | 710 | 19.4 / 2.1 ms | 0.4 ms |
+| git/git at master | 83281 | 2.8 / 1.5 ms | 0.2 ms |
+| git/git, branch at v2.20.0 | 54132 | 2.7 / 2.6 ms | 249 ms |
+| generated, linear | 1000000 | 9.2 / 6.9 ms | 0.1 ms |
+| generated, branch 400000 behind | 600000 | 8.9 / 8.5 ms | 979 ms |
+
+The page does not grow with the history. The branch point does, with how far behind the branch is. A cold disk cache was not measured.
+
+## Recommendation
+
+No loading line. Frame one draws now; the page lands within a frame or so. The branch point gets its own ask, so a slow one never holds the commits back, and its row appears when it lands.
