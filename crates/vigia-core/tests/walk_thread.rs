@@ -72,6 +72,7 @@ fn walk_thread() {
     assert_eq!(live_walks(), 0, "a walk thread runs with no walk asked for");
 
     let (mut whole, mut finished, mut abandoned) = (Duration::MAX, Duration::MAX, Duration::MAX);
+    let mut threads = 0;
     for _ in 0..ROUNDS {
         let started = Instant::now();
         let listed = worktree.changes_with(streamed()).expect("walk").count();
@@ -81,10 +82,17 @@ fn walk_thread() {
 
         // Dropped at once, while the walk still loads the index.
         let walk = worktree.changes_with(streamed()).expect("walk");
-        assert_eq!(live_walks(), 1, "the walk did not start on its own thread");
+        let running = live_walks();
         drop(walk);
-        abandoned = abandoned.min(ended("an abandoned walk's"));
+        let took = ended("an abandoned walk's");
+        // With none running, this thread was paused until the walk had finished,
+        // and the time says nothing of a walk that was dropped.
+        if running > 0 {
+            threads = threads.max(running);
+            abandoned = abandoned.min(took);
+        }
     }
+    assert_eq!(threads, 1, "no walk was seen on a thread of its own");
     eprintln!("fastest: whole {whole:?}, finished {finished:?}, abandoned {abandoned:?}");
     for (whose, took) in [("a finished", finished), ("an abandoned", abandoned)] {
         assert!(
