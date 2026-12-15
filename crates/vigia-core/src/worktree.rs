@@ -4137,20 +4137,18 @@ mod reading {
     #[test]
     fn only_maps_every_failure_past_the_commit_to_the_comparison() {
         let source = include_str!("worktree.rs");
-        let body = source
-            .split("fn only(&self, at: gix::ObjectId")
-            .nth(1)
-            .expect("`Worktree::only` is gone");
-        let body = &body[..body
-            .find(
-                "
-    }
-",
-            )
-            .expect("`only` never closes")];
-        let (position, comparison) = body
-            .split_once("let before =")
-            .expect("`only` no longer reads the parent's tree after the commit it names");
+        let body = |opening: &str| {
+            let body = source.split(opening).nth(1).expect("a reading is gone");
+            let close = body.find("\n    }\n").expect("it never closes");
+            &body[..close]
+        };
+        let (position, parent) = body("fn commit_tree<'r>(")
+            .split_once("let cut =")
+            .expect("the parent is no longer read after the commit");
+        let (_, diff) = body("fn only(&self, at: gix::ObjectId")
+            .split_once("Self::commit_tree(")
+            .expect("`only` no longer reads its commit first");
+        let comparison = format!("{parent}{diff}");
 
         // Which kinds each half names, never how many times: how many reads a
         // helper makes changes nothing about where a failure sends the reader.
