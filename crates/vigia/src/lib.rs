@@ -44,6 +44,9 @@ pub mod post;
 pub mod process;
 mod quote;
 mod render;
+/// `SPEC.md` §11.2 B24's Claude Code setup. Public for [`config`]'s reason: the
+/// suite reads and writes scratch folders through it.
+pub mod setup;
 mod signal;
 mod state;
 mod terminal;

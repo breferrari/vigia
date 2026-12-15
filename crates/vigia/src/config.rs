@@ -514,7 +514,7 @@ pub fn changed(before: &Config, after: &Config) -> Vec<(&'static str, &'static s
 /// Where a write to `path` has to land: what a link points at, never the link.
 /// `canonicalize` refuses a path with anything missing in it, which is a first save
 /// and also a link laid down before what it names exists, and that is still a link.
-fn landing(path: &Path) -> PathBuf {
+pub(crate) fn landing(path: &Path) -> PathBuf {
     if let Ok(whole) = std::fs::canonicalize(path) {
         return whole;
     }
