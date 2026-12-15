@@ -1242,17 +1242,19 @@ fn forget(
     Whereabouts::open(root).clear(session)
 }
 
-/// Move a session the register hook placed to the worktree its prompt now comes
-/// from, bring its registration and title up to date, and say where it is, or
-/// `None` for a session never placed. A prompt from where it already is costs
-/// three small reads.
+/// Move a placed session to the worktree its prompt now comes from, bring its
+/// registration and title up to date, and say where it is. One with no place is
+/// registered, or is `None` when there is nothing to register. A prompt from
+/// where it already is costs three small reads.
 fn follow(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let session = hook.get("session_id").and_then(Value::as_str)?;
     let cwd = hook_cwd(hook)?;
     let root = state::state_root(cfg!(windows), env)?;
     let title = hook_title(hook);
     let places = Whereabouts::open(&root);
-    let placed = places.get(session)?;
+    let Some(placed) = places.get(session) else {
+        return enroll(hook, env, &root);
+    };
     let registry = Registry::of_place(&root, &placed);
     if placed.cwd == cwd && placed.stands() {
         restore(&registry, hook, env);
@@ -1285,6 +1287,18 @@ fn follow(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf
     }
     retitle(&registry, session, title);
     Some(placed.workdir)
+}
+
+/// Register a session that was open before the register hook was added, which
+/// never runs for it, and say where. A failed write retries on the next prompt.
+fn enroll(hook: &Value, env: &impl Fn(&str) -> Option<String>, root: &Path) -> Option<PathBuf> {
+    let Hooked::Put(registration) = hooked(hook, env)? else {
+        return None;
+    };
+    let (workdir, cwd) = hook_place(hook, env, root)?;
+    let title = hook_title(hook);
+    place(root, None, &registration, title, &workdir, &cwd).ok()?;
+    Some(workdir)
 }
 
 /// Write a placed session's registration again when its file is gone, as after
@@ -1470,8 +1484,8 @@ pub fn pending() -> ExitCode {
 }
 
 /// The line [`pending`] puts up, given its payload and environment. The payload
-/// moves the session's registration first, when its prompt comes from another
-/// worktree, and the line is about the notes of the worktree the session is in.
+/// first registers a session that is not, or moves one whose prompt comes from
+/// another worktree, and the line is about the notes of the one it is in.
 pub fn pending_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Option<String> {
     let workdir = follow(&hook_payload(payload), &env).or_else(|| {
         let project = project_dir(&env).unwrap_or_else(|| PathBuf::from("."));

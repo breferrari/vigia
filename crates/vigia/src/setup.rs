@@ -198,15 +198,15 @@ pub struct Fixed {
 
 impl Fixed {
     /// Whether a session already open still lacks something: it loads a server
-    /// and runs `SessionStart` only as it starts.
+    /// only as it starts.
     #[must_use]
     pub fn needs_new_session(&self) -> bool {
-        self.server || self.hooks.contains(&Hook::Start)
+        self.server
     }
 }
 
-/// Whether a session in `registry` answers, which shows its register hook runs,
-/// whichever file or plugin it came from.
+/// Whether a session in `registry` answers, which shows that a hook registers
+/// sessions, whichever file or plugin it came from.
 pub fn registered(registry: &Registry, mut probe: impl FnMut(&str) -> io::Result<()>) -> bool {
     registry
         .list()
@@ -246,8 +246,11 @@ pub fn read(files: &Files, windows: bool, registered: bool) -> Setup {
     let has = |hook| settings.iter().any(|one| runs_hook(one, hook, files));
     let lacks: Vec<Hook> = Hook::ALL.into_iter().filter(|hook| !has(*hook)).collect();
     let lacks = |hook: Hook| lacks.contains(&hook);
-    let written = !lacks(Hook::Start) && !lacks(Hook::End);
-    let reaches = written || registered;
+    // Registered by a hook no file here holds: what supplies it is taken to
+    // supply the end hook too. The prompt hook registers as well and has no end
+    // hook beside it, so a file that holds that one rules this out.
+    let elsewhere = registered && lacks(Hook::Start) && lacks(Hook::Prompt);
+    let reaches = elsewhere || (!lacks(Hook::End) && (registered || !lacks(Hook::Start)));
     let mentions = !lacks(Hook::Prompt);
     // Elsewhere the pane asks a registered session's own process where it is.
     let follows = if windows {
@@ -265,9 +268,8 @@ pub fn read(files: &Files, windows: bool, registered: bool) -> Setup {
     }
     if windows {
         wanted.extend([Hook::Moved, Hook::Tool]);
-    } else if !wanted.is_empty() && (written || !registered) {
-        // Not when a hook no file here holds registers the session: the same
-        // place may supply this one too.
+    } else if !wanted.is_empty() && !elsewhere {
+        // The same place may supply this one too.
         wanted.push(Hook::Moved);
     }
     wanted.retain(|hook| lacks(*hook));

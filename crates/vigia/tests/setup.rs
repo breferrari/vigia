@@ -365,6 +365,45 @@ fn live_session_counts() {
 }
 
 #[test]
+fn live_session_by_prompt() {
+    // The prompt hook registers a session too, so where a file holds that one
+    // a session that answers says nothing about the end hook.
+    let place = Place::new("setup-live-prompt");
+    place.served();
+    let hook = |word: &str| json!([{ "hooks": [{ "type": "command", "command": format!("vigia mcp {word}") }] }]);
+    let (register, pending) = (hook("register"), hook("pending"));
+    for (present, reaches, added) in [
+        (
+            json!({ "UserPromptSubmit": pending }),
+            false,
+            &[Hook::Start, Hook::End, Hook::Moved][..],
+        ),
+        (
+            json!({ "UserPromptSubmit": pending, "SessionStart": register }),
+            false,
+            &[Hook::End, Hook::Moved],
+        ),
+        (
+            json!({ "SessionStart": register }),
+            false,
+            &[Hook::End, Hook::Prompt, Hook::Moved],
+        ),
+        (
+            json!({ "UserPromptSubmit": pending, "SessionEnd": register }),
+            true,
+            &[],
+        ),
+    ] {
+        let text = json!({ "hooks": present }).to_string();
+        place.put("claude/settings.json", &text);
+        assert_eq!(read(&place.files, UNIX, true).reaches, reaches, "{present}");
+        let fixed = fix(&place.files, UNIX, true, || Ok(()));
+        assert_eq!(fixed.hooks, added, "{present}");
+        assert!(read(&place.files, UNIX, true).ready(), "{present}");
+    }
+}
+
+#[test]
 fn fix_from_nothing() {
     let place = Place::new("setup-nothing");
     fs::remove_dir_all(place.path("claude")).expect("remove");
@@ -391,21 +430,18 @@ fn fix_from_nothing() {
 
 #[test]
 fn half_present() {
-    // Only what is missing is added, and only the server and `SessionStart`
-    // need a new session.
+    // Only what is missing is added, and an open session picks up every hook.
     let place = Place::new("setup-half");
     place.served();
     let hook = |word: &str| json!([{ "hooks": [{ "type": "command", "command": format!("vigia mcp {word}") }] }]);
-    for (present, added, new_session) in [
+    for (present, added) in [
         (
             json!({ "SessionStart": hook("register"), "CwdChanged": hook("register") }),
             &[Hook::End, Hook::Prompt][..],
-            false,
         ),
         (
             json!({ "SessionEnd": hook("register"), "UserPromptSubmit": hook("pending") }),
             &[Hook::Start, Hook::Moved],
-            true,
         ),
     ] {
         place.put(
@@ -415,7 +451,7 @@ fn half_present() {
         let fixed = place.fix(UNIX);
         assert!(!fixed.server);
         assert_eq!(fixed.hooks, added, "{present}");
-        assert_eq!(fixed.needs_new_session(), new_session, "{present}");
+        assert!(!fixed.needs_new_session(), "{present}");
     }
 }
 

@@ -1651,6 +1651,7 @@ fn hook_run(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .current_dir(project)
         .env("XDG_STATE_HOME", root)
         .env("LOCALAPPDATA", root)
         .env("HOME", root)
@@ -2791,6 +2792,67 @@ fn prompt_reregisters() {
         "the prompt did not register it again"
     );
     assert_eq!(registry.title("s1").as_deref(), Some("payments"));
+}
+
+/// A session that was open before the hooks were added is registered at its
+/// next prompt, in the worktree that prompt comes from.
+#[test]
+fn prompt_registers() {
+    let moves = Moves::new("prompt-registers");
+    let main = moves.main.root();
+    let payload = Moves::payload("UserPromptSubmit", "s1", &moves.linked, Some("payments"));
+    pending_with(&payload, moves.env());
+    assert_eq!(moves.reached(&moves.linked), ["s1"], "it did not register");
+    assert!(
+        moves.reached(main).is_empty(),
+        "it is listed in two worktrees"
+    );
+    let registry = Registry::open(&state_of(moves.root.path()), &moves.linked).expect("registry");
+    assert_eq!(registry.title("s1").as_deref(), Some("payments"));
+
+    // Placed like any other from there on.
+    pending_with(
+        &Moves::payload("UserPromptSubmit", "s1", main, Some("payments")),
+        moves.env(),
+    );
+    assert_eq!(moves.reached(main), ["s1"], "it did not move");
+    moves.register("SessionEnd", "s1", main);
+    assert!(moves.reached(main).is_empty(), "its end did not clear it");
+}
+
+/// The line is about the notes of the worktree the session was registered in.
+#[test]
+fn prompt_registers_line() {
+    let moves = Moves::new("prompt-registers-line");
+    moves.pin(&moves.linked, "n1");
+    let payload = Moves::payload("UserPromptSubmit", "s1", &moves.linked, None);
+    let line = pending_with(&payload, moves.env());
+    assert!(line.is_some(), "the linked worktree's note went unsaid");
+}
+
+/// A prompt with nothing to register writes nothing and says nothing.
+#[test]
+fn prompt_registers_nothing() {
+    let moves = Moves::new("prompt-nothing");
+    let main = moves.main.root();
+    let outside = TempDir::new("prompt-nothing-outside");
+    let state = state_of(moves.root.path());
+    let prompt = |cwd| Moves::payload("UserPromptSubmit", "s1", cwd, None);
+
+    // The binary, because the hook's own directory is looked at too.
+    let away = outside.path();
+    let socket = [(SOCKET_VAR, "inbox.sock"), (TOKEN_VAR, "the-token")];
+    let said = hook_run("pending", away, moves.root.path(), &prompt(away), &socket);
+    assert_eq!(said, (Some(0), String::new(), String::new()));
+
+    let mut subagent: Value = serde_json::from_str(&prompt(main)).expect("JSON");
+    subagent["agent_id"] = json!("a1");
+    assert_eq!(pending_with(&subagent.to_string(), moves.env()), None);
+    for missing in [SOCKET_VAR, TOKEN_VAR] {
+        let env = |key: &str| (key != missing).then(|| moves.env()(key)).flatten();
+        assert_eq!(pending_with(&prompt(main), env), None);
+    }
+    assert!(!state.exists(), "a prompt with nothing to register wrote");
 }
 
 impl Moves {
