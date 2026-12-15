@@ -1440,7 +1440,7 @@ const TEXT: &str = "·…";
 const LABELS: &[(&str, &str)] = &[
     (
         "frame-history.svg",
-        "The vigia pane with the history menu open from the header. The first row is what is not committed yet, then four commits with their age, id, subject, file count and line counts, then the point where the branch began. The cursor is on the second commit, with its three files listed under it, and the line below says whether to show everything since that commit or only that commit.",
+        "The vigia pane with the history menu open from the header. The first row is what is not committed yet, then four commits with their age, id, subject, file count and line counts, then the point where the branch began. The cursor is on the second commit, with its three files listed under it. A bar down the left runs from now to that commit, and the line at the bottom says whether to show everything since it, as here, or only that commit.",
     ),
     (
         "frame-worktrees.svg",

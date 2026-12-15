@@ -53,9 +53,9 @@
 | just point | it marks itself |
 | `Shift`+drag | your terminal selects text |
 
-**`B` opens the history menu**, and so does a click on `current` in the header. Pick a commit, press `Tab` for everything since it or that commit alone, and `Space` to show it:
+**`B` opens the history menu**, and so does a click on `current` in the header. Pick a commit, press `Tab` to choose between everything since it, that commit included, and that commit alone, then `Space` to show it:
 
-![The vigia pane with the history menu open from the header. The first row is what is not committed yet, then four commits with their age, id, subject, file count and line counts, then the point where the branch began. The cursor is on the second commit, with its three files listed under it, and the line below says whether to show everything since that commit or only that commit.](../assets/frame-history.svg)
+![The vigia pane with the history menu open from the header. The first row is what is not committed yet, then four commits with their age, id, subject, file count and line counts, then the point where the branch began. The cursor is on the second commit, with its three files listed under it. A bar down the left runs from now to that commit, and the line at the bottom says whether to show everything since it, as here, or only that commit.](../assets/frame-history.svg)
 
 **`W` opens the worktree menu**, and so does a click on the name in the header. It lists the repository's other worktrees, with any agent in them and how recently each was written. `Space` moves the pane to the one under the cursor, and `-` brings it back:
 

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 745 520" width="1012" height="706" role="img"
-     aria-label="The vigia pane with the history menu open from the header. The first row is what is not committed yet, then four commits with their age, id, subject, file count and line counts, then the point where the branch began. The cursor is on the second commit, with its three files listed under it, and the line below says whether to show everything since that commit or only that commit.">
+     aria-label="The vigia pane with the history menu open from the header. The first row is what is not committed yet, then four commits with their age, id, subject, file count and line counts, then the point where the branch began. The cursor is on the second commit, with its three files listed under it. A bar down the left runs from now to that commit, and the line at the bottom says whether to show everything since it, as here, or only that commit.">
 <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13.5">
 <rect x="8" y="8" width="729.0" height="504.0" rx="12" fill="#0d1117"/>
 <path d="M8 54V20.0a12 12 0 0 1 12 -12H725.0a12 12 0 0 1 12 12V54z" fill="#161b22"/>
@@ -70,7 +70,7 @@
 <rect x="729.9" y="194.0" width="6" height="48.0" rx="3" fill="#8b949e"/>
 </g>
 <rect x="149.8" y="54.0" width="575.1" height="411.0" rx="4" fill="#11161d"/>
-<rect x="180.7" y="114.0" width="3" height="78.0" fill="#39c5cf"/>
+<rect x="180.7" y="114.0" width="3" height="182.0" fill="#39c5cf"/>
 <rect x="230.8" y="17.0" width="81.0" height="38.0" rx="4" fill="#11161d"/>
 <path d="M178.1 387.0L186.2 387.0" fill="none" stroke="#484f58"/>
 <path d="M182.2 374.0L182.2 387.0" fill="none" stroke="#484f58"/>
@@ -103,7 +103,6 @@
 <text x="639.8" y="183.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+31</text>
 <text x="696.5" y="183.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#f85149">-6</text>
 <path d="M163.3 201.5v7l5.4 -3.5z" fill="#39c5cf"/>
-<path d="M182.2 194.1v4.6m0 4v4.6m0 4v4.6" fill="none" stroke="#8b949e" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="194.3" y="209.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#8b949e">2h</text>
 <text x="251.0" y="209.8" textLength="48.6" lengthAdjust="spacingAndGlyphs" fill="#8b949e">e07b95</text>
 <text x="323.9" y="209.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">Skip</text>
@@ -112,15 +111,12 @@
 <text x="607.4" y="209.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">3</text>
 <text x="639.8" y="209.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+24</text>
 <text x="696.5" y="209.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#f85149">-9</text>
-<path d="M182.2 220.1v4.6m0 4v4.6m0 4v4.6" fill="none" stroke="#8b949e" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="340.1" y="235.8" textLength="97.2" lengthAdjust="spacingAndGlyphs" fill="#8b949e">src/frame.rs</text>
 <text x="639.8" y="235.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+12</text>
 <text x="696.5" y="235.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#f85149">-6</text>
-<path d="M182.2 246.1v4.6m0 4v4.6m0 4v4.6" fill="none" stroke="#8b949e" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="340.1" y="261.8" textLength="89.1" lengthAdjust="spacingAndGlyphs" fill="#8b949e">src/rows.rs</text>
 <text x="639.8" y="261.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+10</text>
 <text x="696.5" y="261.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#f85149">-2</text>
-<path d="M182.2 272.1v4.6m0 4v4.6m0 4v4.6" fill="none" stroke="#8b949e" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="340.1" y="287.8" textLength="97.2" lengthAdjust="spacingAndGlyphs" fill="#8b949e">src/watch.rs</text>
 <text x="647.9" y="287.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+2</text>
 <text x="696.5" y="287.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#f85149">-1</text>
