@@ -53,17 +53,18 @@ claude mcp add --scope user vigia -- vigia mcp
 
 `--scope user` writes `~/.claude.json`, which covers **every project you open on this machine** and stays private to you. Claude Code tells the server which project a session is in, so that one registration finds whichever worktree you are watching, and notes are kept per worktree, so two repositories never see each other's.
 
-The agent gets three tools and one resource:
+The agent gets four tools and one resource:
 
 | | |
 |---|---|
 | `notes` | Lists what is open, each with its line's current number, the line's text and three lines either side, and marks them `seen` |
 | `reply` | Writes a line under a note and leaves it unresolved |
 | `resolve` | Closes one. Its line is required, because that line is what you watch arrive |
+| `worktree` | Says which worktree the agent is working in, when that is not the one its session started in |
 
 The resource is `vigia://notes`, and the server announces every change to the store, so an agent that subscribes hears about a note the moment you send it.
 
-**2. Reach the session already running.** With the server alone your note waits until the agent next looks. Three hooks make it arrive instead, and they go in `~/.claude/settings.json`, which is the same scope as the line above: write them once, and every repository is covered.
+**2. Reach the session already running.** With the server alone your note waits until the agent next looks. Four hooks make it arrive instead, and they go in `~/.claude/settings.json`, which is the same scope as the line above: write them once, and every repository is covered.
 
 ```json
 {
@@ -76,6 +77,9 @@ The resource is `vigia://notes`, and the server announces every change to the st
     ],
     "UserPromptSubmit": [
       { "hooks": [{ "type": "command", "command": "vigia mcp pending" }] }
+    ],
+    "CwdChanged": [
+      { "hooks": [{ "type": "command", "command": "vigia mcp register" }] }
     ]
   }
 }
@@ -83,13 +87,25 @@ The resource is `vigia://notes`, and the server announces every change to the st
 
 `vigia mcp register` records the session's own socket beside the store when it starts and clears it when it ends. `Enter` then posts the note into that session directly, and a session sitting idle starts a turn on it, so the answer can arrive while you are still looking at the line. The footer says **sent** when a socket took the line and **noted** when nothing live did, so the note is waiting in the store. Nothing is written back, so *sent* is the honest word: it says the line went, never that it arrived.
 
-A session is registered in the worktree it works in. When it moves into a linked worktree of the same repository, the next prompt moves its registration there, so a note pinned in that worktree's pane reaches it and a note pinned in the old one does not. A subfolder or another repository does not move it. To move it the moment the session changes directory, rather than at the next prompt, add one more hook beside the three above:
+**A session is listed, and gets its notes, in the worktree it works in.** A note pinned in that worktree's pane reaches it, and a note pinned in the one it left does not. A subfolder or another repository does not move it. What moves it depends on how the agent got there:
+
+| The agent | macOS and Linux | Windows |
+|---|---|---|
+| Enters or leaves a worktree with Claude Code's own worktree tools | Nothing to set up | Needs the extra hook below |
+| Runs `cd` into another worktree and stays there | The `CwdChanged` hook | The `CwdChanged` hook |
+| Works in a worktree by path and never changes directory | The agent calls `worktree` | The agent calls `worktree` |
+
+Without the hook a row asks for, the session moves at its next prompt. The server tells the agent when to call `worktree`, and to call it again after a session is resumed. What it names holds until the session itself goes to another worktree.
+
+**On Windows, add one more hook** beside the four above. `CwdChanged` does not run when the agent enters a worktree, and `vigia` cannot read where another process is there. It has not been tried on Windows yet.
 
 ```json
-"CwdChanged": [
-  { "hooks": [{ "type": "command", "command": "vigia mcp register" }] }
+"PostToolUse": [
+  { "matcher": "EnterWorktree|ExitWorktree", "hooks": [{ "type": "command", "command": "vigia mcp register" }] }
 ]
 ```
+
+**Upgrading from 1.4.0 or earlier?** On macOS and Linux the new binary is enough for the first row and the last: restart the pane, and start a new agent session so it sees the `worktree` tool. The second row needs `CwdChanged` added to your settings, or `mcs sync --global` if you use the tech pack.
 
 `vigia mcp pending` works without a socket. It puts one line in front of your next prompt saying what your notes are waiting on: a read, a resolve, or you, once the agent has answered one with `reply` and left it with you. Nothing at all when nothing is pending.
 

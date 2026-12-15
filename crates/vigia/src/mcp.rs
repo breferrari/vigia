@@ -16,15 +16,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use vigia_core::{
-    CONTEXT, FileDiff, Frame, Hunk, LineKind, Listing, Note, Placement, Registration, Registry,
-    Side, Status, Store, StoreWatch, Whereabouts, Worktree, first_of, names_a_record, resolve,
-    run_of,
+    CONTEXT, Directories, FileDiff, Frame, Hunk, LineKind, Listing, Note, Placement, Registration,
+    Registry, Side, Status, Store, StoreWatch, Whereabouts, Worktree, first_of, names_a_record,
+    resolve, run_of,
 };
 
 use crate::config::{self, Config};
 use crate::notes;
 use crate::state;
-use crate::{VERSION, post};
+use crate::{VERSION, post, process};
 
 /// The handshake revisions this server speaks, oldest first. The shapes it
 /// sends are the same in every one of them.
@@ -42,7 +42,10 @@ const INSTRUCTIONS: &str = "vigia is the live diff monitor in the reader's other
                             reader pins to a line of the diff is here: call notes, act on the code \
                             it points at, then resolve it by id with one line saying what you did, \
                             or why you declined. Ask only if a note is unclear, in your own \
-                            session: the reader cannot answer in the pane.";
+                            session: the reader cannot answer in the pane. When you start work in \
+                            a worktree other than the one this session was launched in, call \
+                            worktree with its path, and again after a resume: notes pinned there \
+                            then reach you.";
 
 const LIST_CHANGED: &str = r#"{"jsonrpc":"2.0","method":"notifications/resources/list_changed"}"#;
 
@@ -62,6 +65,8 @@ pub struct Server {
     follows: Option<Follows>,
     /// The site moved since [`Server::take_moved`] last asked.
     moved: bool,
+    /// The state root, for a site opened with no session to follow.
+    root: Option<PathBuf>,
     /// The view defaults every site is opened with.
     config: Config,
     /// The config file did not parse, so the unstaged diff is read alone.
@@ -84,7 +89,12 @@ struct Site {
 /// The session a server follows, and the state root its place and its stores
 /// are kept under.
 struct Follows {
+    /// The session the client named when it started the server.
     session: String,
+    /// The socket in the server's own environment, which outlives a `/clear`
+    /// where the session's id does not.
+    socket: Option<String>,
+    directories: Directories,
     root: PathBuf,
     /// A place that could not be opened, not tried again until the session
     /// moves somewhere else.
@@ -117,6 +127,8 @@ impl Server {
             .zip(root.clone())
             .map(|(session, root)| Follows {
                 session,
+                socket: env(SOCKET_VAR).filter(|socket| !socket.is_empty()),
+                directories: process::directories(),
                 root,
                 stuck: None,
                 home: None,
@@ -129,6 +141,7 @@ impl Server {
         Self {
             site,
             follows,
+            root,
             moved: false,
             config,
             notice,
@@ -142,7 +155,7 @@ impl Server {
         let Some(follows) = &mut self.follows else {
             return;
         };
-        let place = Whereabouts::open(&follows.root).get(&follows.session);
+        let place = Registry::place_now(&follows.root, &follows.now(), &follows.directories);
         let Some(wanted) = place
             .map(|place| place.workdir)
             .or_else(|| follows.home.clone())
@@ -173,7 +186,7 @@ impl Server {
     #[must_use]
     pub fn place_file(&self) -> Option<PathBuf> {
         let follows = self.follows.as_ref()?;
-        Whereabouts::open(&follows.root).file(&follows.session)
+        Whereabouts::open(&follows.root).file(&follows.now())
     }
 
     /// Whether the site moved since the last ask, so the loop re-arms its
@@ -296,12 +309,71 @@ impl Server {
         }
     }
 
-    fn call(&self, params: &Value) -> Result<Value, Refused> {
+    /// Place the session in the worktree its agent says it works in, and serve
+    /// that worktree from here on.
+    fn declare(&mut self, args: &Value) -> Value {
+        let Some(path) = string_arg(args, "path").map(PathBuf::from) else {
+            return failed("worktree needs path, the absolute path of the worktree you work in");
+        };
+        if !path.is_absolute() {
+            return failed(&format!(
+                "{} is not an absolute path; pass the worktree's whole path",
+                path.display()
+            ));
+        }
+        let named = match Worktree::discover(&path) {
+            Ok(named) => named,
+            Err(_) => return failed(&format!("{} is not inside a git worktree", path.display())),
+        };
+        if let Ok(site) = &self.site
+            && !site.worktree.same_repository(&named)
+        {
+            return failed(&format!(
+                "{} is in another repository than {}, where this session works",
+                path.display(),
+                site.worktree.workdir().display()
+            ));
+        }
+        let workdir = named.workdir().to_path_buf();
+        let reached = match &self.follows {
+            Some(follows) => match follows.declare(&workdir) {
+                Ok(reached) => reached,
+                Err(e) => return failed(&format!("could not record the worktree: {e}")),
+            },
+            None => {
+                match Site::open(&workdir, self.root.as_deref(), &self.config) {
+                    Ok(site) => self.site = Ok(site),
+                    Err(why) => return failed(&why),
+                }
+                self.moved = true;
+                false
+            }
+        };
+        self.follow_session();
+        let shown = workdir.display();
+        let said = if reached {
+            format!("vigia has this session in {shown}. Notes pinned there reach it.")
+        } else {
+            format!(
+                "notes now reads the notes pinned in {shown}. vigia cannot post them to this \
+                 session, which has not registered: call notes to read them."
+            )
+        };
+        answer(
+            said,
+            json!({ "worktree": shown.to_string(), "posted": reached }),
+        )
+    }
+
+    fn call(&mut self, params: &Value) -> Result<Value, Refused> {
         let name = params
             .get("name")
             .and_then(Value::as_str)
             .ok_or_else(|| (INVALID_PARAMS, "tools/call needs a tool name".to_owned()))?;
         let args = params.get("arguments").cloned().unwrap_or(Value::Null);
+        if name == "worktree" {
+            return Ok(self.declare(&args));
+        }
         // A tool this server does not have is a protocol error whatever the
         // site; a tool it has answers the site's sentence when there is none.
         Ok(match (name, &self.site) {
@@ -331,7 +403,9 @@ impl Server {
             (other, _) => {
                 return Err((
                     INVALID_PARAMS,
-                    format!("unknown tool: {other}; the tools are notes, resolve and reply"),
+                    format!(
+                        "unknown tool: {other}; the tools are notes, resolve, reply and worktree"
+                    ),
                 ));
             }
         })
@@ -354,6 +428,55 @@ impl Server {
                 "text": pretty(&document),
             }],
         }))
+    }
+}
+
+impl Follows {
+    /// The session now: the one named at the start while it has a place, else
+    /// the one registered with this server's socket, as after a `/clear`.
+    fn now(&self) -> String {
+        if Whereabouts::open(&self.root).get(&self.session).is_some() {
+            return self.session.clone();
+        }
+        self.socket
+            .as_deref()
+            .and_then(|socket| Registry::session_on(&self.root, socket))
+            .unwrap_or_else(|| self.session.clone())
+    }
+
+    /// Place the session in `workdir`, and say whether a note can be posted to
+    /// it there. Its reported directory is kept, so only a move out of that one
+    /// ends this.
+    fn declare(&self, workdir: &Path) -> vigia_core::Result<bool> {
+        let session = self.now();
+        let places = Whereabouts::open(&self.root);
+        let before = places.get(&session);
+        let registry = match (&before, &self.home) {
+            (Some(place), _) => Some(Registry::of_place(&self.root, place)),
+            // A hook older than places registered it where it started.
+            (None, Some(home)) => Some(Registry::open(&self.root, home)?),
+            (None, None) => None,
+        };
+        // Where it is now: recording the directory it left would make its next
+        // prompt look like a move.
+        let now = Registry::place_now(&self.root, &session, &self.directories);
+        let cwd = now.map(|place| place.cwd).or_else(|| {
+            let home = self.home.as_deref()?;
+            Some(home.to_string_lossy().into_owned())
+        });
+        let cwd = cwd.unwrap_or_default();
+        let registration = registry.as_ref().and_then(|it| it.get(&session));
+        let (Some(registry), Some(registration)) = (registry, registration) else {
+            places.set(&session, workdir, &cwd)?;
+            return Ok(false);
+        };
+        let title = registry.title(&session);
+        place(&self.root, &registration, title.as_deref(), workdir, &cwd)?;
+        // Where it had no place, nothing above removed the old file.
+        if Registry::open(&self.root, workdir)?.dir() != registry.dir() {
+            registry.remove(&session)?;
+        }
+        Ok(true)
     }
 }
 
@@ -688,7 +811,7 @@ fn initialize(params: &Value, instructions: &str) -> Value {
     })
 }
 
-/// The three tools, each described in the sentence that teaches its step of
+/// The four tools, each described in the sentence that teaches its step of
 /// the loop: read, act, resolve with what you did.
 fn tools() -> Value {
     json!([
@@ -737,6 +860,21 @@ fn tools() -> Value {
                     "text": { "type": "string", "description": "What to say to the reader." },
                 },
                 "required": ["id", "text"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "worktree",
+            "description": "Say which worktree of this repository you are working in, when it is \
+                            not the one the session was launched in. The vigia pane watching that \
+                            worktree then lists this session, and notes reads the notes pinned \
+                            there.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "The worktree's absolute path." },
+                },
+                "required": ["path"],
                 "additionalProperties": false,
             },
         },
@@ -855,6 +993,10 @@ pub fn hooked(hook: &Value, env: impl Fn(&str) -> Option<String>) -> Option<Hook
     if !names_a_record(session) {
         return None;
     }
+    // A subagent's event carries its parent's session and its own directory.
+    if hook.get("agent_id").is_some_and(|agent| !agent.is_null()) {
+        return None;
+    }
     if hook.get("hook_event_name").and_then(Value::as_str) == Some("SessionEnd") {
         return Some(Hooked::Clear(session.to_owned()));
     }
@@ -905,7 +1047,7 @@ fn hook_worktree(
         Some(Whereabouts::open(root).get(session)?.workdir)
     };
     let worktree = match (project, here) {
-        (Some(project), Some(here)) if same_repository(&project, &here) => here,
+        (Some(project), Some(here)) if project.same_repository(&here) => here,
         (None, Some(here)) => here,
         (project, _) => match placed() {
             Some(workdir) => return Some(workdir),
@@ -915,10 +1057,46 @@ fn hook_worktree(
     Some(worktree.workdir().to_path_buf())
 }
 
-/// Whether two worktrees are of one repository, by their shared git dir.
-fn same_repository(a: &Worktree, b: &Worktree) -> bool {
-    let common = |worktree: &Worktree| fs::canonicalize(worktree.common_dir()).ok();
-    common(a).is_some_and(|dir| Some(dir) == common(b))
+/// The worktree and directory to record for a hook's session: the placed ones
+/// while it has not gone to another worktree, so a worktree its agent named
+/// holds, else the one [`hook_worktree`] reads.
+fn hook_place(
+    hook: &Value,
+    env: &impl Fn(&str) -> Option<String>,
+    root: &Path,
+) -> Option<(PathBuf, String)> {
+    let cwd = hook_cwd(hook).unwrap_or_default().to_owned();
+    let placed = hook
+        .get("session_id")
+        .and_then(Value::as_str)
+        .and_then(|session| Whereabouts::open(root).get(session))
+        .filter(vigia_core::Place::stands);
+    if let Some(placed) = placed {
+        if placed.cwd == cwd {
+            return Some((placed.workdir, cwd));
+        }
+        let kin = Worktree::discover(&placed.workdir).ok();
+        let here = Worktree::discover(&cwd)
+            .ok()
+            .filter(|here| kin.as_ref().is_some_and(|kin| kin.same_repository(here)));
+        let Some(here) = here else {
+            // Outside the repository: not a move, and coming back is not one.
+            return Some((placed.workdir, placed.cwd));
+        };
+        if Worktree::discover(&placed.cwd)
+            .is_ok_and(|before| same_tree(before.workdir(), here.workdir()))
+        {
+            return Some((placed.workdir, cwd));
+        }
+        return Some((here.workdir().to_path_buf(), cwd));
+    }
+    Some((hook_worktree(hook, env, root)?, cwd))
+}
+
+/// Whether two worktree roots are one folder, however each is spelled.
+fn same_tree(a: &Path, b: &Path) -> bool {
+    let real = |path: &Path| fs::canonicalize(path).ok();
+    real(a).is_some_and(|a| Some(a) == real(b))
 }
 
 /// Register `registration` in the worktree at `workdir`, and move the session
@@ -939,7 +1117,10 @@ fn place(
     let registry = Registry::open(root, workdir)?;
     registry.put(registration)?;
     registry.put_title(&registration.session, title)?;
-    Whereabouts::open(root).set(&registration.session, workdir, cwd)?;
+    let places = Whereabouts::open(root);
+    let process = process::directory_of(&registration.socket);
+    places.set_process(&registration.session, process.as_deref())?;
+    places.set(&registration.session, workdir, cwd)?;
     match before {
         Some(old) if old.dir() != registry.dir() => old.remove(&registration.session),
         _ => Ok(()),
@@ -1035,7 +1216,7 @@ fn follow(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf
     let title = hook_title(hook);
     let placed = Whereabouts::open(&root).get(session)?;
     let registry = Registry::of_place(&root, &placed);
-    if placed.cwd == cwd {
+    if placed.cwd == cwd && placed.stands() {
         restore(&registry, hook, env);
         retitle(&registry, session, title);
         return Some(placed.workdir);
@@ -1044,9 +1225,9 @@ fn follow(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf
     // documented only for the hooks before SessionStart.
     restore(&registry, hook, env);
     if let Some(registration) = registry.get(session)
-        && let Some(workdir) = hook_worktree(hook, env, &root)
+        && let Some((workdir, cwd)) = hook_place(hook, env, &root)
         // A failed move retries on the next prompt.
-        && place(&root, &registration, title, &workdir, cwd).is_ok()
+        && place(&root, &registration, title, &workdir, &cwd).is_ok()
     {
         return Some(workdir);
     }
@@ -1110,7 +1291,7 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
     };
     let done = match &wanted {
         Hooked::Put(registration) => {
-            let Some(workdir) = hook_worktree(&hook, &env, &root) else {
+            let Some((workdir, cwd)) = hook_place(&hook, &env, &root) else {
                 return ExitCode::SUCCESS;
             };
             // Only `SessionStart` of the events this runs on carries the title,
@@ -1125,7 +1306,7 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
                 registration,
                 hook_title(&hook).or(kept.as_deref()),
                 &workdir,
-                hook_cwd(&hook).unwrap_or_default(),
+                &cwd,
             );
             // Written first, so a failed sweep costs nothing but a later one.
             if placed.is_ok()
@@ -1267,7 +1448,7 @@ pub fn serve() -> ExitCode {
     let mut armed = Armed::NotYet;
     // A move is announced when the session's place changes, so a client that
     // reads the resource then is served the new store.
-    let mut place: Option<Option<vigia_core::FileWatch>> = None;
+    let mut place: Option<(Option<PathBuf>, Option<vigia_core::FileWatch>)> = None;
     let stdin = io::stdin();
     for line in stdin.lock().lines() {
         let line = match line {
@@ -1307,12 +1488,13 @@ pub fn serve() -> ExitCode {
         if matches!(armed, Armed::NotYet) && server.initialised() {
             armed = arm(&server, &out);
         }
-        if place.is_none() && server.initialised() {
-            place = Some(server.place_file().and_then(|file| {
-                vigia_core::watch_file(&file, announcer(&out))
-                    .ok()
-                    .flatten()
-            }));
+        // Armed again when the session's id changed, as after a `/clear`.
+        let file = server.place_file();
+        if server.initialised() && place.as_ref().is_none_or(|(armed, _)| *armed != file) {
+            let watch = file
+                .as_deref()
+                .and_then(|file| vigia_core::watch_file(file, announcer(&out)).ok().flatten());
+            place = Some((file, watch));
         }
     }
     ExitCode::SUCCESS

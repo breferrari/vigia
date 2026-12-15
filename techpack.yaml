@@ -36,9 +36,9 @@ components:
       args: ["mcp"]
       scope: user
 
-  # All three fail open, so they are safe to install once and forget: see the
-  # scripts. Register runs on both ends of a session because its stdin payload is
-  # what tells one from the other.
+  # All four fail open, so they are safe to install once and forget: see the
+  # scripts. Register runs on both ends of a session, and when it changes
+  # directory, because its stdin payload is what tells them apart.
   - id: hook-register-start
     displayName: Socket registered on session start
     description: Records the session's socket beside the note store, so a note posts into it
@@ -51,6 +51,14 @@ components:
     displayName: Socket cleared on session end
     description: Clears the session's socket when it ends
     hookEvent: SessionEnd
+    hook:
+      source: .techpack/hooks/register.sh
+      destination: register.sh
+
+  - id: hook-register-cwd
+    displayName: Session moved when it changes directory
+    description: Moves the session to the worktree it changed directory to
+    hookEvent: CwdChanged
     hook:
       source: .techpack/hooks/register.sh
       destination: register.sh
