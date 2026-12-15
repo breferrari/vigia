@@ -9,7 +9,7 @@ use std::io;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
-use vigia::setup::{Files, Fixed, Hook, Setup, fix, read, registered};
+use vigia::setup::{Files, Fixed, Hook, Setup, add_server, fix, read, registered};
 use vigia_core::Registry;
 
 use support::{TempDir, fresh_registration};
@@ -426,6 +426,68 @@ fn fix_from_nothing() {
     let again = place.fix(UNIX);
     assert_eq!(again, Fixed::default(), "a second press added something");
     assert_eq!(place.settings(), wanted);
+}
+
+/// Set for the copy of this test that presses.
+const CHILD: &str = "VIGIA_SETUP_CHILD";
+
+/// The whole press, with the `claude` that `PATH` finds. In a process of its
+/// own: the environment is the process's, and the other tests share it.
+#[test]
+fn press_runs_claude() {
+    if std::env::var_os(CHILD).is_some() {
+        let project = std::env::current_dir().expect("a folder");
+        let files = Files::of(&project, cfg!(windows), |name| std::env::var(name).ok());
+        let files = files.expect("a home");
+        let fixed = fix(&files, cfg!(windows), false, add_server);
+        assert!(fixed.server && fixed.refused.is_empty(), "{fixed:?}");
+        let setup = read(&files, cfg!(windows), false);
+        assert!(setup.ready() && !setup.fixable(), "{setup:?}");
+        return;
+    }
+    let place = Place::new("setup-press");
+    // As npm installs it on Windows, where only its full name is found.
+    let name = if cfg!(windows) {
+        "claude.cmd"
+    } else {
+        "claude"
+    };
+    let servers = r#"{"mcpServers":{"vigia":{"command":"vigia","args":["mcp"]}}}"#;
+    let script = if cfg!(windows) {
+        format!(
+            "@echo off\r\n\
+             echo %*>\"%CLAUDE_CONFIG_DIR%\\args\"\r\n\
+             echo {servers}>\"%CLAUDE_CONFIG_DIR%\\.claude.json\"\r\n"
+        )
+    } else {
+        format!(
+            "#!/bin/sh\n\
+             echo \"$*\" > \"$CLAUDE_CONFIG_DIR/args\"\n\
+             echo '{servers}' > \"$CLAUDE_CONFIG_DIR/.claude.json\"\n"
+        )
+    };
+    place.put(&format!("bin/{name}"), &script);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(place.path("bin/claude"), mode).expect("chmod");
+    }
+    let ran = std::process::Command::new(std::env::current_exe().expect("this test"))
+        .args(["--exact", "press_runs_claude", "--nocapture"])
+        .current_dir(place.path("project"))
+        .env(CHILD, "1")
+        .env("PATH", place.path("bin"))
+        .env("HOME", place.path("home"))
+        .env("USERPROFILE", place.path("home"))
+        .env("CLAUDE_CONFIG_DIR", place.path("claude"))
+        .output()
+        .expect("run");
+    let said = String::from_utf8_lossy(&ran.stdout) + String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "the press never ran: {said}");
+    let args = fs::read_to_string(place.path("claude/args")).expect("claude never ran");
+    assert_eq!(args.trim(), "mcp add --scope user vigia -- vigia mcp");
 }
 
 #[test]
