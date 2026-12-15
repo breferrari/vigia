@@ -505,11 +505,8 @@ fn frame_budget_on(
             Some(rung),
         )),
         Overlay::Menu => Some((vigia::Action::ToggleMenu, vigia::MENU_SPLICE.trim(), None)),
-        Overlay::Positions => Some((
-            vigia::Action::TogglePositions,
-            vigia_core::Reading::default().word(),
-            None,
-        )),
+        // The caret opens on now, whose show line names it.
+        Overlay::Positions => Some((vigia::Action::TogglePositions, "current", None)),
     };
     // Retained state, so one toggle covers every frame the loop below times.
     if let Some((action, _, _)) = asked {
@@ -523,6 +520,7 @@ fn frame_budget_on(
         let walk = worktree
             .commits_from(None, POSITIONS_PAGE)
             .expect("a page of history");
+        let point = walk.commits.last().expect("a commit").id;
         app.set_places(vigia::Places {
             commits: walk.commits,
             more: walk.more,
@@ -532,7 +530,10 @@ fn frame_budget_on(
                 removed: 100,
             }),
             point: Some((
-                "main".to_owned(),
+                vigia_core::Standing::Since {
+                    at: point,
+                    named: "main".to_owned(),
+                },
                 Some(vigia::Facts {
                     files: FILES,
                     added: 900,

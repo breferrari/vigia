@@ -1007,7 +1007,7 @@ fn every_gesture_the_readme_teaches_is_named_on_the_sheet() {
 }
 
 /// One value of every [`Action`] variant, for the two gates that walk them.
-const ALL_ACTIONS: [Action; 47] = [
+const ALL_ACTIONS: [Action; 48] = [
     Action::Quit,
     Action::Escape,
     Action::Scroll(1),
@@ -1031,6 +1031,7 @@ const ALL_ACTIONS: [Action; 47] = [
     Action::PositionsMove(1),
     Action::PositionsPick,
     Action::PositionsRow(0),
+    Action::PositionsReading(None),
     Action::ToggleWorktrees,
     Action::CloseWorktrees,
     Action::WorktreesMove(1),
@@ -1096,8 +1097,11 @@ fn reach_of(action: &Action) -> Reach {
         // `B`, and a press on the header's position token, which is the one piece of
         // chrome outside the two regions that answers a click.
         Action::TogglePositions => Reach::Both,
-        Action::ClosePositions | Action::PositionsMove(_) | Action::PositionsPick => {
-            Reach::Mode("the list writes its four keys on its own bottom edge")
+        Action::ClosePositions
+        | Action::PositionsMove(_)
+        | Action::PositionsPick
+        | Action::PositionsReading(_) => {
+            Reach::Mode("the list writes its keys on its own bottom edge")
         }
         Action::PositionsRow(_) => {
             Reach::Mode("a press inside the box, which only the box ever sees")
@@ -1303,6 +1307,7 @@ fn mouse_phrases() -> Vec<&'static str> {
             | Action::PositionsMove(_)
             | Action::PositionsPick
             | Action::PositionsRow(_)
+            | Action::PositionsReading(_)
             | Action::CloseWorktrees
             | Action::WorktreesMove(_)
             | Action::WorktreesPick

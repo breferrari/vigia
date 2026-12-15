@@ -1979,3 +1979,33 @@ fn previous_after() {
         "reopening the same worktree moved the previous"
     );
 }
+
+#[test]
+fn worktrees_asked() {
+    // `W` with nothing listed asks for a listing, and the menu opens when it
+    // finds a worktree, unless another overlay opened meanwhile.
+    let mut pane = Pane::open("menu-worktrees-asked");
+    pane.with(|app, frame, _, _| {
+        apply(app, frame, area(), Action::ToggleWorktrees);
+        assert!(
+            !app.worktrees_open(),
+            "`W` opened a menu with nothing listed"
+        );
+        assert!(app.take_worktrees_asked(), "`W` asked for no listing");
+        assert!(!app.take_worktrees_asked(), "the ask was taken twice");
+
+        app.set_listable(true);
+        apply(app, frame, area(), Action::ToggleMenu);
+        app.worktrees_found();
+        assert!(
+            !app.worktrees_open(),
+            "the found menu closed the config menu"
+        );
+        apply(app, frame, area(), Action::ToggleMenu);
+        app.worktrees_found();
+        assert!(
+            app.worktrees_open(),
+            "a listing found did not open the menu"
+        );
+    });
+}

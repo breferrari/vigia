@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use notify::Watcher as _;
 
@@ -259,6 +259,8 @@ struct Shared {
     refreshes: u64,
     /// Times the arming thread has woken.
     passes: u64,
+    /// Re-reads of the listing done for [`Others::reread`].
+    rereads: u64,
     /// Whether the rows are drawn, so a change to one wakes the pane.
     showing: bool,
     /// Watch units the last arm left, which the registry watches may take.
@@ -325,6 +327,7 @@ impl Others {
             arms: 0,
             refreshes: 0,
             passes: 0,
+            rereads: 0,
             showing: false,
             left: 0,
             registry: None,
@@ -343,6 +346,7 @@ impl Others {
         let mut listing = Listing {
             list: list_watch(
                 common_dir,
+                own_name(workdir, common_dir),
                 beside,
                 Arc::clone(&touched),
                 requests.clone(),
@@ -361,11 +365,23 @@ impl Others {
             let touched = Arc::clone(&touched);
             move || {
                 let mut counting = Counting::new(&workdir, Arc::clone(&touched));
+                // When the listing is read again with nothing heard: every few
+                // seconds while the rows are shown, and once after the pane's own
+                // index or `HEAD` moves. A listing event can be missed.
+                let (mut every, mut soon): (Option<Instant>, Option<Instant>) = (None, None);
                 loop {
                     let due = {
                         let mut shared = lock(&shared);
                         shared.passes += 1;
-                        shared.stale.values().min().copied()
+                        if shared.showing {
+                            every.get_or_insert_with(|| Instant::now() + REREAD);
+                        } else {
+                            every = None;
+                        }
+                        [shared.stale.values().min().copied(), every, soon]
+                            .into_iter()
+                            .flatten()
+                            .min()
                     };
                     let first = match due {
                         None => match asked.recv() {
@@ -393,10 +409,27 @@ impl Others {
                         drop(gone);
                         break;
                     }
+                    let now = Instant::now();
+                    if batch.contains(&Asked::Soon) {
+                        soon.get_or_insert(now + PULSE_STEP);
+                    }
+                    let mut reread = false;
+                    for at in [&mut every, &mut soon] {
+                        if at.is_some_and(|at| at <= now) {
+                            *at = None;
+                            reread = true;
+                        }
+                    }
+                    let asked_reread = batch.contains(&Asked::Reread);
                     let agents = batch.contains(&Asked::Agents);
                     let wanted = batch
                         .into_iter()
-                        .filter(|asked| !matches!(asked, Asked::Agents | Asked::Tally))
+                        .filter_map(|asked| match asked {
+                            Asked::Agents | Asked::Tally | Asked::Soon => None,
+                            Asked::Reread => Some(Asked::Refresh),
+                            asked => Some(asked),
+                        })
+                        .chain(reread.then_some(Asked::Refresh))
                         .max();
                     if wanted == Some(Asked::Relist) {
                         watch_listing(&mut listing, &folder);
@@ -418,6 +451,10 @@ impl Others {
                         read_agents(&workdir, state.as_deref(), &shared, &requests, &*wake);
                     }
                     counting.count(&workdir, &shared, armed, &*wake);
+                    if asked_reread {
+                        lock(&shared).rereads += 1;
+                        wake();
+                    }
                 }
             }
         };
@@ -628,6 +665,18 @@ impl Others {
     pub fn passes(&self) -> u64 {
         lock(&self.shared).passes
     }
+
+    /// Read the listing again, on the arming thread. [`Others::rereads`] counts
+    /// each one done.
+    pub fn reread(&self) {
+        let _ = self.requests.send(Asked::Reread);
+    }
+
+    /// How many re-reads [`Others::reread`] asked for are done.
+    #[must_use]
+    pub fn rereads(&self) -> u64 {
+        lock(&self.shared).rereads
+    }
 }
 
 /// What the arming thread is asked for. An arm lists everything again, so it
@@ -649,6 +698,11 @@ enum Asked {
     Tally,
     /// The `Others` was dropped: let every watch go and end.
     Stop,
+    /// Read the listing again now, and count it in [`Others::rereads`].
+    Reread,
+    /// The pane's own index or `HEAD` was written: read the listing again once
+    /// that write's step is over.
+    Soon,
 }
 
 thread_local! {
@@ -729,6 +783,7 @@ fn change_paths(watcher: &mut impl notify::Watcher, mut ops: Vec<notify::PathOp>
 /// refresh arms only when the listing changed.
 fn list_watch(
     common_dir: &Path,
+    own: GitName,
     beside: Arc<Mutex<Vec<PathBuf>>>,
     touched: Arc<Touched>,
     requests: Sender<Asked>,
@@ -750,6 +805,9 @@ fn list_watch(
             .iter()
             .filter_map(|path| staged(&commons, &folders, path))
             .collect();
+        if names.contains(&own) {
+            let _ = requests.send(Asked::Soon);
+        }
         if !names.is_empty() && touched.showing.load(Ordering::Relaxed) {
             lock(&touched.names).extend(names);
             let _ = requests.send(Asked::Tally);
@@ -1460,6 +1518,18 @@ fn refresh(workdir: &Path, shared: &Mutex<Shared>, wake: &(dyn Fn() + Send + Syn
     true
 }
 
+/// How often the listing is read again while the rows are shown.
+const REREAD: Duration = Duration::from_secs(3);
+
+/// How the listing watcher names `workdir`'s git dir, read from its `.git`: a
+/// folder, or a file naming the common dir, is the main worktree's.
+fn own_name(workdir: &Path, common_dir: &Path) -> GitName {
+    let named = std::fs::read_to_string(workdir.join(".git")).ok()?;
+    let git_dir = workdir.join(named.trim().strip_prefix("gitdir:")?.trim());
+    (canonical(&git_dir) != canonical(common_dir))
+        .then(|| git_dir.file_name().map(ToOwned::to_owned))?
+}
+
 /// The watch units a commits-only watch takes: its git dir and its `logs`.
 const COMMITS_UNITS: u64 = 2;
 
@@ -1927,6 +1997,7 @@ mod tests {
         let mut listing = Listing {
             list: list_watch(
                 &common,
+                None,
                 Arc::new(Mutex::new(Vec::new())),
                 Arc::default(),
                 requests.clone(),

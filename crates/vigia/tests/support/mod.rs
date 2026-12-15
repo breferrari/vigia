@@ -189,7 +189,8 @@ pub fn place_of(action: &Action) -> Place {
         | Action::ClosePositions
         | Action::PositionsMove(_)
         | Action::PositionsPick
-        | Action::PositionsRow(_) => Place::Excluded(
+        | Action::PositionsRow(_)
+        | Action::PositionsReading(_) => Place::Excluded(
             "the list moves where the pane stands, which `SPEC.md` §11.2 B6 keeps              out of the file for the same reason `b` is out of it",
         ),
         // A key of the file since `SPEC.md` §11.2 B22, whose exclusion

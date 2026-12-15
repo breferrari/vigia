@@ -1,0 +1,24 @@
+---
+source: crates/vigia/tests/standing.rs
+expression: history_picture(60)
+---
+ fixture · work ·┌current ▴┐· 1 changed           +1    -0
+┌────────────────┘         └───────────────────────────────┐
+│     when   commit   what it did         files    changes │
+│                                                          │
+│   ┃ now             not committed yet       1   +1    -0 │
+│   ┃                                                      │
+│   ┃ 0s     000000   step 3                               │
+│ ▸ ╎ 0s     000001   step 2                               │
+│   ╎ 0s     000002   step 1                               │
+│   ╎ 0s     000003   step 0                               │
+│   ╎                                                      │
+│   ┴ main   where this branch began                       │
+├──────────────────────────────────────────────────────────┤
+│ show   everything since 000001   only 000001             │
+└ ↑↓ move · tab since / only · space show · esc close ─────┘
+
+
+
+────────────────────────────────────────────────────────────
+ q quit · f follow · m config · ? keys        follow ▶  1/1
