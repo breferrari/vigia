@@ -2988,16 +2988,19 @@ fn commit_opens() {
         "the commit row does not carry its counts: {:?}",
         rows[at]
     );
-    let subject = rows[at].find("wide").expect("subject");
+    let cells = |row: &str| row.chars().collect::<Vec<char>>();
+    let commit = cells(&rows[at]);
+    let subject = (0..commit.len())
+        .find(|at| commit[*at..].starts_with(&['w', 'i', 'd', 'e']))
+        .expect("subject");
     let files: Vec<&String> = rows[at + 1..at + 7].iter().collect();
     for row in &files[..5] {
-        let path = row.trim_start_matches(|c: char| c != 's' && c != 'l');
+        let row = cells(row);
         assert!(
-            row.char_indices()
-                .any(|(i, c)| i == subject + 2 && c != ' '),
-            "a file row is not two columns past the subject: {row:?}"
+            row[subject..subject + 2] == [' ', ' '] && row[subject + 2] != ' ',
+            "a file row does not start two columns past the subject: {:?}",
+            row.iter().collect::<String>()
         );
-        assert!(!path.is_empty(), "no path on {row:?}");
     }
     assert!(
         files[5].contains("+4 more"),
