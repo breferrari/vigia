@@ -1132,6 +1132,59 @@ fn the_list_closes_the_way_the_sheet_closes() {
     );
 }
 
+/// The wheel over the history menu moves its caret as the arrows do.
+#[test]
+fn wheel_moves_history() {
+    let scratch = deep("standing-wheel", 3);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    let view = drawn(&mut frame, Standing::Current);
+    opened(&worktree, &mut frame, &mut app, 8);
+
+    let regions = vigia::regions(
+        ratatui::layout::Rect::new(0, 0, 80, 20),
+        &chrome_of(&app),
+        &view,
+    );
+    let over = regions.positions.expect("the pane drew no box");
+    let wheel = |kind, column, row| {
+        Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    let last = app.places().rows() - 1;
+    let mut turn = |kind, steps: usize| {
+        for _ in 0..steps {
+            match vigia::positions_route(&wheel(kind, over.left + 2, over.top + 2), Some(over)) {
+                vigia::PositionsRoute::Move(by) => app
+                    .apply(Action::PositionsMove(by), &mut frame, 20)
+                    .expect("move"),
+                other => panic!("{kind:?} over the box is {other:?}"),
+            };
+        }
+        app.positions_caret().expect("the list is open").at
+    };
+    assert_eq!(turn(MouseEventKind::ScrollUp, 1), 0, "past the first row");
+    assert_eq!(turn(MouseEventKind::ScrollDown, 1), 1, "one step down");
+    assert_eq!(turn(MouseEventKind::ScrollUp, 1), 0, "one step up");
+    assert_eq!(
+        turn(MouseEventKind::ScrollDown, last + 2),
+        last,
+        "past the last row"
+    );
+    for kind in [MouseEventKind::ScrollDown, MouseEventKind::ScrollUp] {
+        assert_eq!(
+            vigia::positions_route(&wheel(kind, 0, 19), Some(over)),
+            vigia::PositionsRoute::Through,
+            "{kind:?} outside the box did not reach the diff"
+        );
+    }
+}
+
 /// One overlay at a time, whichever one the reader asks for.
 #[test]
 fn only_one_overlay_is_ever_up() {
