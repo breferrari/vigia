@@ -18,7 +18,7 @@ It shows the working-tree diff live, as the agent writes it. Click a line, type 
 
 </div>
 
-<img src="https://raw.githubusercontent.com/breferrari/vigia/main/assets/preview.svg" alt="The vigia interface: a pinned list of changed files, each row carrying a caret, a status letter, a path, a note mark, a change sparkline, a heat strip and line counts, above a syntax highlighted diff whose own file heading repeats the same row, with a note box open under a changed line holding a half-typed sentence for the agent, a scrollbar down its side and a status bar showing key hints, frame time, resident memory and the follow state." width="100%">
+<img src="https://raw.githubusercontent.com/breferrari/vigia/main/assets/preview.svg" alt="The vigia interface: a pinned list of three changed files, each row with a status letter, a path, a heat strip, a sparkline and line counts, a caret on the file being read and a dot on the one written last; under it that file's syntax highlighted diff, with a note box open under a changed line and the sentence for the agent typed in it, a scrollbar down the side, and a status bar with key hints, frame time, memory and the follow state." width="100%">
 
 ---
 

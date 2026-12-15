@@ -3,7 +3,7 @@
 Point at a line number in the diff and it becomes a pencil `✎`. Click it, type one sentence, press `Enter`.
 
 ```
-  41 +      self.deadline = Instant::now() + DEBOUNCE;
+  40 +      self.deadline = Instant::now() + DEBOUNCE;
      ✎ should this reset on every event, or just the first?
 ```
 

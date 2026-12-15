@@ -22,6 +22,7 @@
 | `a` | show or hide staged changes |
 | `b` | stand at the branch point |
 | `B` | everywhere else it can stand |
+| `W` | the repository's other worktrees |
 | `O` | that commit alone, or everything since it |
 | `w` | wrap a long line onto the row below, or clip it |
 | `c` | show or hide note rows |

@@ -1,5 +1,5 @@
-//! The docs' frame pictures, `assets/frame-*.svg`, drawn from the pane's own cells
-//! in the style of `assets/preview.svg`.
+//! The docs' pictures, `assets/preview.svg` and `assets/frame-*.svg`, drawn from
+//! the pane's own cells.
 //!
 //! `PICTURES=write cargo test -p vigia --test frames` writes them.
 
@@ -1374,6 +1374,10 @@ const TEXT: &str = "·…";
 /// Each picture and its alt text, which every page that shows it repeats.
 const LABELS: &[(&str, &str)] = &[
     (
+        "preview.svg",
+        "The vigia interface: a pinned list of three changed files, each row with a status letter, a path, a heat strip, a sparkline and line counts, a caret on the file being read and a dot on the one written last; under it that file's syntax highlighted diff, with a note box open under a changed line and the sentence for the agent typed in it, a scrollbar down the side, and a status bar with key hints, frame time, memory and the follow state.",
+    ),
+    (
         "frame-glance.svg",
         "The vigia pane, labelled down its left side: the header naming the worktree and how many files changed; the list of changed files with their status letters, paths, sparklines and line counts, the newest marked by a pulse, and heat strips showing where in each file the changes sit; the diff of the file being read, with its heading, hunk and lines; and the status bar with key hints, frame time, memory and position.",
     ),
@@ -1460,6 +1464,25 @@ fn pictures() -> Vec<(&'static str, &'static str, String)> {
     save("frame-note-box.svg", &|label| framed(&boxed, label));
     let answered = one_hunk();
     let worktree = answered.worktree();
+    let preview = pane(&answered, &worktree, (90, 23), WATCH, |app, _| {
+        let mut why = entry(
+            "n2",
+            FRAME,
+            14,
+            "        rows.dedup();",
+            "why?",
+            Status::Seen,
+        );
+        why.note.reply = Some("two events can name one row".to_owned());
+        fill(app, vec![why]);
+        app.open_box(anchor(), None);
+        app.set_box_sessions(vec![vigia::Recipient {
+            id: "1".to_owned(),
+            label: "session1".to_owned(),
+        }]);
+        app.box_paste(ASKED);
+    });
+    save("preview.svg", &|label| framed(&preview, label));
     let noted = pane(&answered, &worktree, (90, 32), WATCH, |app, frame| {
         app.apply(Action::ToggleSingle, frame, 10)
             .expect("one file");
@@ -1594,6 +1617,8 @@ fn pages_name_pictures() {
                 );
                 shown += 1;
             }
+            let shows = format!("<img src=\"{prefix}{file}\" alt=\"{label}\"");
+            shown += text.matches(&shows).count();
         }
         assert!(shown > 0, "no page shows {file}");
     }
