@@ -592,7 +592,13 @@ impl Site {
                     Ok(Changed::Done(now)) => *note = *now,
                     // Withdrawn by the reader or sent to another agent since.
                     Ok(Changed::Elsewhere(_) | Changed::Gone) => continue,
-                    Err(e) => warnings.push(format!("could not mark {} seen: {e}", note.id)),
+                    Err(e) => {
+                        warnings.push(format!("could not mark {} seen: {e}", note.id));
+                        // It may have just been sent to another agent.
+                        if self.store.holder(&note.id).is_err() {
+                            continue;
+                        }
+                    }
                 }
             }
             notes.push(self.describe(&mut frame, note));
