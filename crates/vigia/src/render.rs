@@ -3683,6 +3683,22 @@ const HISTORY_SHOW: &str = "show";
 /// What the branch point row says after the branch's name.
 const HISTORY_POINT: &str = "where this branch began";
 
+/// The mark on a commit made since the list last closed.
+const HISTORY_NEW: &str = "new";
+
+/// How far the branch point's ref has moved past it, or `None` at zero.
+fn ahead_clause(named: &str, ahead: u32) -> Option<String> {
+    match ahead {
+        0 => None,
+        1 => Some(format!(" · {named} is 1 commit ahead")),
+        _ if ahead > vigia_core::AHEAD_CAP => Some(format!(
+            " · {named} is {}+ commits ahead",
+            vigia_core::AHEAD_CAP
+        )),
+        _ => Some(format!(" · {named} is {ahead} commits ahead")),
+    }
+}
+
 /// Rows the menu's frame takes: its top edge, the labels and the blank row under
 /// them, the rule and the `show` line, and the hint edge.
 const HISTORY_FRAME: u16 = 6;
@@ -3897,7 +3913,7 @@ fn history_wanted(list: &Positions, shown: std::ops::Range<usize>) -> usize {
     let [_, _, first] = HISTORY_INSETS[0];
     let gap = HISTORY_GAP[0];
     let longest = longest_subject(list).min(HISTORY_SUBJECT[0]);
-    usize::from(first)
+    let rows = usize::from(first)
         + HISTORY_WHEN
         + gap
         + POSITIONS_ID
@@ -3907,7 +3923,21 @@ fn history_wanted(list: &Positions, shown: std::ops::Range<usize>) -> usize {
         + HISTORY_FILES
         + gap
         + changes_width(list, shown)
-        + 2
+        + 2;
+    // The branch point row, its ahead clause whole.
+    let point = list.places.point_name().map_or(0, |named| {
+        let clause = list
+            .places
+            .ahead
+            .and_then(|ahead| ahead_clause(named, ahead))
+            .map_or(0, |clause| width_of(&clause));
+        usize::from(first)
+            + (HISTORY_WHEN + gap).max(width_of(named) + gap)
+            + width_of(HISTORY_POINT)
+            + clause
+            + 2
+    });
+    rows.max(point)
 }
 
 /// The plan, or `None` on a pane that cannot hold the menu. Takes the pane and
@@ -5412,13 +5442,22 @@ impl Painter<'_> {
                 let after = self.put(from, y, named, usize::from(end.saturating_sub(from)), ink);
                 let gap = u16::try_from(HISTORY_GAP[usize::from(columns.tight)]).unwrap_or(0);
                 let said = (x + columns.commit).max(after + gap);
-                self.put(
+                let after = self.put(
                     said,
                     y,
                     HISTORY_POINT,
                     usize::from(end.saturating_sub(said)),
                     dim,
                 );
+                // Whole or not at all: a cut count reads as a smaller one.
+                if let Some(clause) = list
+                    .places
+                    .ahead
+                    .and_then(|ahead| ahead_clause(named, ahead))
+                    && width_of(&clause) <= usize::from(end.saturating_sub(after))
+                {
+                    self.put(after, y, &clause, width_of(&clause), dim);
+                }
             }
             Some(positions::Row::Commit(nth)) => {
                 let Some(commit) = list.places.commits.get(nth) else {
@@ -5427,7 +5466,18 @@ impl Painter<'_> {
                 let age = spelled_age(commit.when, now);
                 self.put(x + columns.when, y, &age, width_of(&age), dim);
                 self.put(x + columns.commit, y, &commit.named, POSITIONS_ID, dim);
-                self.put_marked(subject_at, y, &commit.subject, subject_room, ink);
+                let gap = HISTORY_GAP[usize::from(columns.tight)];
+                // The subject column is never narrower than `not committed
+                // yet`, so `new` always fits beside some of the subject.
+                let room = if list.places.is_new(nth) {
+                    let word = width_of(HISTORY_NEW);
+                    let at = stop.saturating_sub(u16::try_from(word).unwrap_or(0));
+                    self.put(at, y, HISTORY_NEW, word, self.theme.path_live);
+                    subject_room.saturating_sub(word + gap)
+                } else {
+                    subject_room
+                };
+                self.put_marked(subject_at, y, &commit.subject, room, ink);
                 if let Some(counted) = list.places.counted_of(nth) {
                     self.history_facts(columns, x, y, counted.facts);
                 }

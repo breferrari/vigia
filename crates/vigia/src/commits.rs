@@ -45,11 +45,22 @@ struct Done {
     counts: u64,
     /// Bumped by [`Counter::reset`], so a count begun before it is dropped.
     generation: u64,
+    ahead: Option<u32>,
+}
+
+/// What the worker is asked to count.
+enum Ask {
+    /// These commits, replacing those asked before.
+    Commits(Vec<Landmark>),
+    /// How far the branch point's ref has moved.
+    Ahead,
 }
 
 /// The counts done so far, and a worker counting the ones asked for.
 pub struct Counter {
-    asks: Sender<Vec<Landmark>>,
+    asks: Sender<Ask>,
+    /// The branch point the ahead count was last asked for.
+    ahead_for: Option<vigia_core::Standing>,
     done: Arc<Mutex<Done>>,
     asked: Vec<String>,
     /// The `svg` the counts are taken under, to tell when they go stale.
@@ -72,6 +83,7 @@ impl Counter {
             asks,
             done,
             asked: Vec::new(),
+            ahead_for: None,
             svg,
         }
     }
@@ -80,12 +92,14 @@ impl Counter {
     /// and then dropped.
     pub fn reset(&mut self) {
         self.asked.clear();
-        let _ = self.asks.send(Vec::new());
+        self.ahead_for = None;
+        let _ = self.asks.send(Ask::Commits(Vec::new()));
         let mut done = self
             .done
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         done.counted.clear();
+        done.ahead = None;
         done.generation += 1;
     }
 
@@ -106,7 +120,19 @@ impl Counter {
         let ids: Vec<String> = commits.iter().map(|commit| commit.id.to_string()).collect();
         if ids != self.asked {
             self.asked = ids;
-            let _ = self.asks.send(commits.to_vec());
+            let _ = self.asks.send(Ask::Commits(commits.to_vec()));
+        }
+    }
+
+    /// Count how far `point`'s ref has moved, once for each point asked.
+    pub fn ask_ahead(&mut self, point: &vigia_core::Standing) {
+        if self.ahead_for.as_ref() != Some(point) {
+            self.ahead_for = Some(point.clone());
+            self.done
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .ahead = None;
+            let _ = self.asks.send(Ask::Ahead);
         }
     }
 
@@ -120,7 +146,16 @@ impl Counter {
         (done.counted.clone(), done.counts)
     }
 
-    /// How many counts there have been.
+    /// The branch point's ref's commits not on HEAD, once counted.
+    #[must_use]
+    pub fn ahead(&self) -> Option<u32> {
+        self.done
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .ahead
+    }
+
+    /// How many times the worker has written a count, the ahead one included.
     #[must_use]
     pub fn counts(&self) -> u64 {
         self.done
@@ -133,7 +168,7 @@ impl Counter {
 fn count_asked(
     workdir: &std::path::Path,
     under: &Under,
-    asked: &Receiver<Vec<Landmark>>,
+    asked: &Receiver<Ask>,
     done: &Mutex<Done>,
     wake: &dyn Fn(),
 ) {
@@ -148,23 +183,33 @@ fn count_asked(
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
     let mut wanted: Vec<Landmark> = Vec::new();
+    let mut ahead = false;
     loop {
-        if wanted.is_empty() {
+        if wanted.is_empty() && !ahead {
             match asked.recv() {
-                Ok(ids) => wanted = ids,
+                Ok(ask) => take(ask, &mut wanted, &mut ahead),
                 Err(_) => return,
             }
         }
-        // The newest ask replaces what is left of the last.
         loop {
             match asked.try_recv() {
-                Ok(ids) => wanted = ids,
+                Ok(ask) => take(ask, &mut wanted, &mut ahead),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return,
             }
         }
-        // An empty ask means nothing is wanted.
         if wanted.is_empty() {
+            if std::mem::take(&mut ahead) {
+                let generation = lock().generation;
+                let count = worktree.point_ahead().ok();
+                let mut done = lock();
+                if done.generation == generation {
+                    done.ahead = count;
+                    done.counts += 1;
+                    drop(done);
+                    wake();
+                }
+            }
             continue;
         }
         let commit = wanted.remove(0);
@@ -187,6 +232,15 @@ fn count_asked(
         done.counts += 1;
         drop(done);
         wake();
+    }
+}
+
+/// Hold `ask`: commits replace what is left of the last, and ahead is
+/// counted once the commits are done.
+fn take(ask: Ask, wanted: &mut Vec<Landmark>, ahead: &mut bool) {
+    match ask {
+        Ask::Commits(commits) => *wanted = commits,
+        Ask::Ahead => *ahead = true,
     }
 }
 

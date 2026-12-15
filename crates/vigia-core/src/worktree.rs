@@ -1880,6 +1880,35 @@ impl Worktree {
     ///
     /// There is no other branch to measure from, or no commit in common with it.
     pub fn branch_point(&self) -> Result<(gix::ObjectId, String)> {
+        self.point_and_tip().map(|(at, named, _, _)| (at, named))
+    }
+
+    /// Commits on the branch point's ref and not on HEAD, up to one past
+    /// [`crate::AHEAD_CAP`]. A walk of the ref's new commits: not for the
+    /// frame thread.
+    ///
+    /// # Errors
+    ///
+    /// As [`Worktree::branch_point`], or any step of the walk, so a count is
+    /// never short.
+    pub fn point_ahead(&self) -> Result<u32> {
+        let (_, _, tip, head) = self.point_and_tip()?;
+        let repo = self.repo();
+        let walk = repo
+            .rev_walk([tip])
+            .with_hidden([head])
+            .all()
+            .map_err(|e| Error::Standing(Box::new(e)))?;
+        let mut count = 0;
+        for step in walk.take(crate::AHEAD_CAP as usize + 1) {
+            step.map_err(|e| Error::Standing(Box::new(e)))?;
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    /// The branch point, the ref it was found on, that ref's commit, and HEAD.
+    fn point_and_tip(&self) -> Result<(gix::ObjectId, String, gix::ObjectId, gix::ObjectId)> {
         let repo = self.repo();
         let head = git::head(&repo).map_err(Error::Standing)?;
         for (reference, named) in self.candidates() {
@@ -1893,7 +1922,7 @@ impl Worktree {
                 continue;
             }
             if let Some(base) = git::merge_base(&repo, head, other) {
-                return Ok((base, named));
+                return Ok((base, named, other, head));
             }
         }
         Err(Error::NoBranchPoint)
