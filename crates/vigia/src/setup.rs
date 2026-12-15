@@ -198,6 +198,14 @@ impl Setup {
         }
     }
 
+    /// Whether notes arrive: everything is in place, but for a `cd` that is
+    /// followed only at the next prompt.
+    #[must_use]
+    pub fn delivers(&self) -> bool {
+        self.ready()
+            || (self.reads && self.reaches && self.mentions && self.missing == [Hook::Moved])
+    }
+
     /// Whether a press has anything to add.
     #[must_use]
     pub fn fixable(&self) -> bool {
@@ -272,11 +280,12 @@ pub fn read(files: &Files, windows: bool, registered: bool) -> Setup {
     let elsewhere = registered && lacks(Hook::Start) && lacks(Hook::Prompt);
     let reaches = elsewhere || (!lacks(Hook::End) && (registered || !lacks(Hook::Start)));
     let mentions = !lacks(Hook::Prompt);
-    // Elsewhere the pane asks a registered session's own process where it is.
+    // Elsewhere than on Windows the pane asks a registered session's own process
+    // where it is, which shows everything but a `cd`.
     let follows = if windows {
         !lacks(Hook::Moved) && !lacks(Hook::Tool)
     } else {
-        reaches
+        reaches && (elsewhere || !lacks(Hook::Moved))
     };
 
     let mut wanted = Vec::new();
@@ -288,7 +297,7 @@ pub fn read(files: &Files, windows: bool, registered: bool) -> Setup {
     }
     if windows {
         wanted.extend([Hook::Moved, Hook::Tool]);
-    } else if !wanted.is_empty() && !elsewhere {
+    } else if !elsewhere {
         // The same place may supply this one too.
         wanted.push(Hook::Moved);
     }

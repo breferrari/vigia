@@ -150,10 +150,12 @@ impl Advice {
     pub fn of(setup: &Setup, there: bool) -> Self {
         if setup.hooks_off {
             Self::None
-        } else if setup.fixable() {
-            Self::Connect
-        } else if !setup.ready() {
-            Self::None
+        } else if !setup.delivers() {
+            if setup.fixable() {
+                Self::Connect
+            } else {
+                Self::None
+            }
         } else if there {
             Self::Prompt
         } else {

@@ -126,7 +126,7 @@ Without the hook a row asks for, the session moves at its next prompt. The serve
 ]
 ```
 
-**Upgrading from 1.4.0 or earlier?** On macOS and Linux the new binary is enough for the first row and the last: restart the pane, and start a new agent session so it sees the `worktree` tool. The second row needs `CwdChanged` added to your settings, or `mcs sync --global` if you use the tech pack.
+**Upgrading from 1.4.0 or earlier?** On macOS and Linux the new binary is enough for the first row and the last: restart the pane, and start a new agent session so it sees the `worktree` tool. The second row needs one more hook. The `Claude Code` row on the config menu's Notes tab reads `1 to fix` until it is there: press `Space` on it, or run `mcs sync --global` if you use the tech pack.
 
 **Is a session already open?** It picks the hooks up by itself, and your notes reach it from its next prompt on. The server is different: only a session you start afterwards has it.
 

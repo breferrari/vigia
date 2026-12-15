@@ -34,6 +34,13 @@ const STANDARD: &str = r#"{
 }
 "#;
 
+/// [`STANDARD`] with the hook a press adds to it, everything else as it was.
+fn with_moved() -> String {
+    let moved = ",\n    \"CwdChanged\": [\n      { \"hooks\": [{ \"type\": \"command\", \
+                 \"command\": \"vigia mcp register\" }] }\n    ]\n  }\n}\n";
+    STANDARD.replace("\n  }\n}\n", moved)
+}
+
 /// A home, a Claude Code folder and a project, all scratch.
 struct Place {
     dir: TempDir,
@@ -139,8 +146,18 @@ fn lines_by_platform() {
     place.served();
     place.put("claude/settings.json", STANDARD);
     let unix = place.read(UNIX);
+    assert_eq!(
+        (lines(&unix), unix.value()),
+        ([true, true, true, false], "1 to fix".into()),
+        "a `cd` into another worktree is followed only with CwdChanged"
+    );
+    assert_eq!(place.fix(UNIX).hooks, [Hook::Moved]);
+    assert_eq!(place.settings(), with_moved(), "the press changed more");
+    let unix = place.read(UNIX);
     assert_eq!((lines(&unix), unix.value()), ([true; 4], "ready".into()));
-    assert!(unix.ready() && !unix.fixable(), "CwdChanged was asked for");
+    assert!(unix.ready() && !unix.fixable());
+
+    place.put("claude/settings.json", STANDARD);
     let windows = place.read(WINDOWS);
     assert_eq!(
         (lines(&windows), windows.value()),
@@ -394,7 +411,7 @@ fn live_session_by_prompt() {
         (
             json!({ "UserPromptSubmit": pending, "SessionEnd": register }),
             true,
-            &[],
+            &[Hook::Moved],
         ),
     ] {
         let text = json!({ "hooks": present }).to_string();
@@ -416,9 +433,7 @@ fn fix_from_nothing() {
         fixed.hooks,
         [Hook::Start, Hook::End, Hook::Prompt, Hook::Moved]
     );
-    let moved = ",\n    \"CwdChanged\": [\n      { \"hooks\": [{ \"type\": \"command\", \
-                 \"command\": \"vigia mcp register\" }] }\n    ]\n  }\n}\n";
-    let wanted = STANDARD.replace("\n  }\n}\n", moved);
+    let wanted = with_moved();
     assert_eq!(
         place.settings(),
         wanted,
@@ -747,4 +762,13 @@ fn note_advice() {
     assert!(setup.ready(), "{setup:?}");
     assert_eq!(Advice::of(&setup, false), Advice::Start);
     assert_eq!(Advice::of(&setup, true), Advice::Prompt);
+
+    // Notes arrive with 1.4.0's three hooks, so the footer asks for nothing.
+    place.put("claude/settings.json", STANDARD);
+    let older = read(&place.files, UNIX, false);
+    assert!(!older.ready() && older.fixable(), "{older:?}");
+    assert_eq!(Advice::of(&older, false), Advice::Start);
+    assert_eq!(Advice::of(&older, true), Advice::Prompt);
+    let windows = read(&place.files, WINDOWS, false);
+    assert_eq!(Advice::of(&windows, false), Advice::Connect);
 }
