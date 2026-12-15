@@ -7995,3 +7995,37 @@ fn box_aim_held() {
     rig.app.box_drop_target("id-0");
     assert_eq!(aimed(&rig).as_deref(), Some("third"));
 }
+
+#[test]
+fn held_note_edited_stays_held() {
+    let scratch = fixture("notes-held-edit");
+    let rig = Rig::open(&scratch);
+    let store = &rig.store;
+    let kept = note("n1", 5, EDITED, BODY);
+    store.hold(&kept).expect("hold");
+    let anchor = || vigia::Anchor {
+        path: kept.path.clone(),
+        side: kept.side,
+        line: kept.line,
+        text: kept.text.clone(),
+        first: None,
+        origin: vigia_core::Origin::Unstaged,
+    };
+    let mut open = vigia::NoteBox::open(anchor(), Some(&kept));
+    open.edit(vigia::Input {
+        key: vigia::Key::Char('!'),
+        ..vigia::Input::default()
+    });
+    let done = commit(store, &open).expect("commit");
+    assert!(matches!(done, vigia::Committed::Rewritten(_)), "{done:?}");
+    let listing = store.list().expect("list");
+    assert!(listing.notes.is_empty(), "editing a held note sent it");
+    assert_eq!(listing.held.len(), 1);
+    assert_ne!(listing.held[0].body, BODY, "the edit was lost");
+
+    assert!(withdraw(store, "n1").expect("withdraw"));
+    assert!(
+        store.list().expect("list").held.is_empty(),
+        "a held note cannot be taken back"
+    );
+}

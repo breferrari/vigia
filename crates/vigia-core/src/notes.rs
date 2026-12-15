@@ -569,8 +569,7 @@ impl Store {
     /// The note cannot be read, or a file cannot be written or moved into place.
     pub fn send(&self, id: &str, holder: Option<&Holder>) -> Result<Option<Note>> {
         let done = self.path_of(id)?;
-        let held = done.with_extension(HELD_EXT);
-        let found = match read_note(&held, id)? {
+        let found = match self.held(id)? {
             Some(note) => Some(note),
             None => self.get(id)?,
         };
@@ -593,6 +592,18 @@ impl Store {
         self.put(&note)?;
         self.delete(id, HELD_EXT)?;
         Ok(Some(note))
+    }
+
+    /// The note `id` while it is held, or `None` when it is not.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::get`].
+    pub fn held(&self, id: &str) -> Result<Option<Note>> {
+        match self.path_of(id) {
+            Ok(path) => read_note(&path.with_extension(HELD_EXT), id),
+            Err(_) => Ok(None),
+        }
     }
 
     /// The agent the note `id` is with, or `None` when any agent may have it.
@@ -641,6 +652,14 @@ impl Store {
             let file = Path::new(&name);
             let ext = file.extension().and_then(|ext| ext.to_str());
             let held = ext == Some(HELD_EXT);
+            if ext == Some(HOLDER_EXT) {
+                if let Some(id) = file.file_stem().and_then(|stem| stem.to_str())
+                    && let Some(holder) = self.holder(id)
+                {
+                    listing.holders.insert(id.to_owned(), holder);
+                }
+                continue;
+            }
             if !held && ext != Some(NOTE_EXT) {
                 continue;
             }
@@ -692,11 +711,7 @@ impl Store {
         for list in [&mut *notes, held] {
             list.sort_by(|a, b| a.written.cmp(&b.written).then_with(|| a.id.cmp(&b.id)));
         }
-        for note in notes {
-            if let Some(holder) = self.holder(&note.id) {
-                holders.insert(note.id.clone(), holder);
-            }
-        }
+        holders.retain(|id, _| notes.iter().any(|note| note.id == *id));
         Ok(listing)
     }
 

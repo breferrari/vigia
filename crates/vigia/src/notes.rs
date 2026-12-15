@@ -513,6 +513,9 @@ pub enum Committed {
 /// resolve landing between them is lost, which is the window the store's own
 /// rewrite names and no portable primitive closes.
 fn standing(store: &Store, id: &str) -> Option<Note> {
+    if let Ok(Some(note)) = store.held(id) {
+        return Some(note);
+    }
     match store.get(id) {
         Ok(Some(note)) if note.status != Status::Resolved => Some(note),
         _ => None,
@@ -560,6 +563,11 @@ pub fn commit(store: &Store, open: &NoteBox) -> Result<Committed> {
                 first: open.anchor.first.clone(),
                 ..note
             };
+            // One not sent yet stays so, whoever else is in the worktree.
+            if store.held(&rewritten.id)?.is_some() {
+                store.hold(&rewritten)?;
+                return Ok(Committed::Rewritten(rewritten.id));
+            }
             if store.rewrite(&rewritten)? {
                 return Ok(Committed::Rewritten(rewritten.id));
             }

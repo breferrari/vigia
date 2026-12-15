@@ -48,7 +48,7 @@ pub enum To {
     /// The agent active last in this worktree.
     #[default]
     Auto,
-    /// The agent with this session id.
+    /// The agent whose session id this is.
     Named(String),
 }
 
