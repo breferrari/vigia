@@ -98,6 +98,21 @@ pub struct Own {
     pub branch: Option<String>,
 }
 
+/// The worktree `-` opens once the pane has gone from `here` to `to`.
+pub fn previous_after(
+    previous: Option<PathBuf>,
+    here: PathBuf,
+    to: &Path,
+    removed: bool,
+) -> Option<PathBuf> {
+    if here == to {
+        return previous;
+    }
+    // A removed worktree is not one to go back to.
+    let before = if removed { previous } else { Some(here) };
+    before.filter(|before| before != to)
+}
+
 /// The menu's rows: the pane's own, then the others by name.
 pub fn menu_rows(
     own: &Own,

@@ -617,7 +617,6 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         visit: 0,
         home: vigia_core::worktree_key(worktree.workdir()),
         home_said: false,
-        previous: None,
         carried: Vec::new(),
         watch_stop: None,
         kept: std::collections::HashMap::new(),
@@ -761,16 +760,10 @@ pub fn run(path: &Path) -> Result<(), Failure> {
             leave = Leave::Switch(here.clone());
             continue;
         }
-        // A removed worktree is not one to go back to.
-        if to != here {
-            let before = if removed {
-                shell.previous.take()
-            } else {
-                Some(here)
-            };
-            shell.previous = before.filter(|before| *before != to);
-        }
-        shell.app.set_previous(shell.previous.clone());
+        let previous = shell.app.previous().cloned();
+        shell
+            .app
+            .set_previous(worktrees::previous_after(previous, here, &to, removed));
         here = to;
         shell.home_said = false;
         shell.draw(&mut frame, &worktree, &mut aside, Instant::now())?;
@@ -1710,8 +1703,6 @@ struct Shell {
     /// Whether the pane said that `home` could not be opened, since the pane's
     /// worktree went.
     home_said: bool,
-    /// The worktree the pane was in before this one, which `-` opens.
-    previous: Option<PathBuf>,
     /// The wakes of a batch still untaken when the pane opened another worktree.
     carried: Vec<Wake>,
     /// Ends the tree watch's thread when the pane leaves the worktree.
@@ -2980,6 +2971,9 @@ impl Shell {
     fn cannot_open(&mut self, to: &Path, reason: &str) {
         let (wide, narrow) = open_alert(&short_name(to), reason);
         self.app.warn_fitted(wide, narrow);
+        if self.app.previous().is_some_and(|previous| previous == to) {
+            self.app.set_previous(None);
+        }
     }
 
     /// The caret stop of the worktree menu's line `offset` rows down, for a click.

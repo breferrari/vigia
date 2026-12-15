@@ -1947,3 +1947,35 @@ fn worktree_previous() {
         );
     });
 }
+
+#[test]
+fn previous_after() {
+    use std::path::{Path, PathBuf};
+    use vigia::worktrees::previous_after;
+    let path = |name: &str| PathBuf::from(name);
+    assert_eq!(
+        previous_after(None, path("a"), Path::new("b"), false),
+        Some(path("a")),
+        "a switch did not remember the worktree left"
+    );
+    assert_eq!(
+        previous_after(Some(path("a")), path("b"), Path::new("a"), false),
+        Some(path("b")),
+        "going back did not swap the two"
+    );
+    assert_eq!(
+        previous_after(Some(path("c")), path("b"), Path::new("home"), true),
+        Some(path("c")),
+        "a removal forgot the previous"
+    );
+    assert_eq!(
+        previous_after(Some(path("home")), path("b"), Path::new("home"), true),
+        None,
+        "home became its own previous"
+    );
+    assert_eq!(
+        previous_after(Some(path("a")), path("b"), Path::new("b"), false),
+        Some(path("a")),
+        "reopening the same worktree moved the previous"
+    );
+}

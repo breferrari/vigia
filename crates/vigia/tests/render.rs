@@ -8334,11 +8334,8 @@ fn previous_tag() {
     assert!(
         !rows
             .iter()
-            .any(|row| row.contains("previous ·") && row.contains("feat/checkout"))
-            && !rows
-                .iter()
-                .filter(|row| row.contains("feat/checkout"))
-                .any(|row| row.contains("previous")),
+            .filter(|row| row.contains("feat/checkout"))
+            .any(|row| row.contains("previous")),
         "the tag hid a live sparkline: {rows:#?}"
     );
 
@@ -8350,4 +8347,27 @@ fn previous_tag() {
         !rows.iter().any(|row| row.contains("previous")),
         "`previous` drawn with nothing to go back to: {rows:#?}"
     );
+}
+
+#[test]
+fn previous_rungs() {
+    // `-` joins the edge on rows that open and rows that do not, wide and tight.
+    let view = a_list_of(3, 3, 0);
+    let mut chrome = pulsed("⣤⣶⣿⣤", true);
+    for (caret, width, edge) in [
+        (1, 80, "↑↓ move · space open · - previous · esc close"),
+        (0, 80, "↑↓ move · - previous · esc close"),
+        (1, 40, "↑↓ · space · - · esc"),
+        (0, 30, "↑↓ · - · esc"),
+    ] {
+        let mut menu = sample_menu(caret);
+        menu.previous = Some(std::path::PathBuf::from("/w/docs/readme"));
+        chrome.worktrees = Some(menu);
+        let backend = screen_on(Glyphs::Braille, width, 24, &view, &chrome);
+        let rows: Vec<String> = (0..24).map(|y| row_text(&backend, y)).collect();
+        assert!(
+            rows.iter().any(|row| row.contains(edge)),
+            "no `{edge}` at {width} with the caret on {caret}: {rows:#?}"
+        );
+    }
 }

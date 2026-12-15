@@ -967,6 +967,11 @@ impl App {
         self.previous = previous;
     }
 
+    /// The worktree `-` opens.
+    pub fn previous(&self) -> Option<&std::path::PathBuf> {
+        self.previous.as_ref()
+    }
+
     /// The worktree asked for, taken once.
     pub fn take_switch(&mut self) -> Option<std::path::PathBuf> {
         self.switch.take()

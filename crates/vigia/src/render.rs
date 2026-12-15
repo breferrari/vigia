@@ -2619,24 +2619,25 @@ pub fn render(
     painter.paint
 }
 
-/// The worktree menu's bottom edge, widest rung first.
-const WORKTREES_HINT_RUNGS: [&str; 3] = [" ↑↓ move · esc close ", " ↑↓ · esc ", ""];
-
-/// The bottom edge while the caret is on a line `Space` opens: another
-/// worktree, or the folded line.
-const WORKTREES_OPEN_RUNGS: [&str; 3] = [
-    " ↑↓ move · space open · esc close ",
-    " ↑↓ · space · esc ",
-    "",
-];
-
-/// The same two edges with a worktree for `-` to open.
-const WORKTREES_BACK_RUNGS: [&str; 3] =
-    [" ↑↓ move · - previous · esc close ", " ↑↓ · - · esc ", ""];
-const WORKTREES_OPEN_BACK_RUNGS: [&str; 3] = [
-    " ↑↓ move · space open · - previous · esc close ",
-    " ↑↓ · space · - · esc ",
-    "",
+/// The worktree menu's bottom edge, widest rung first, indexed by whether
+/// `Space` opens the caret's line and then whether `-` has a worktree to open.
+const WORKTREES_HINT_RUNGS: [[[&str; 3]; 2]; 2] = [
+    [
+        [" ↑↓ move · esc close ", " ↑↓ · esc ", ""],
+        [" ↑↓ move · - previous · esc close ", " ↑↓ · - · esc ", ""],
+    ],
+    [
+        [
+            " ↑↓ move · space open · esc close ",
+            " ↑↓ · space · esc ",
+            "",
+        ],
+        [
+            " ↑↓ move · space open · - previous · esc close ",
+            " ↑↓ · space · - · esc ",
+            "",
+        ],
+    ],
 ];
 
 /// The menu's column labels, left to right.
@@ -5411,12 +5412,7 @@ impl Painter<'_> {
             None => menu.folded > 0,
         };
         let hint = widest_fitting_or_last(
-            match (opens, menu.previous.is_some()) {
-                (true, false) => &WORKTREES_OPEN_RUNGS,
-                (false, false) => &WORKTREES_HINT_RUNGS,
-                (true, true) => &WORKTREES_OPEN_BACK_RUNGS,
-                (false, true) => &WORKTREES_BACK_RUNGS,
-            },
+            &WORKTREES_HINT_RUNGS[usize::from(opens)][usize::from(menu.previous.is_some())],
             width.saturating_sub(2 + MENU_EDGE_RULE),
         );
         self.box_edge(
@@ -5519,12 +5515,10 @@ impl Painter<'_> {
         // A live sparkline says more than `previous`, so it wins.
         let word = if item.own {
             Some(worktrees::HERE[usize::from(columns.narrow)])
-        } else if item.reason.is_some() {
-            item.reason
-        } else if !live && menu.previous.as_ref() == Some(&item.key) {
-            Some(worktrees::PREVIOUS)
         } else {
-            None
+            item.reason.or_else(|| {
+                (!live && menu.previous.as_ref() == Some(&item.key)).then_some(worktrees::PREVIOUS)
+            })
         };
         if let Some(word) = word {
             self.put(x, y, word, room, dim);
