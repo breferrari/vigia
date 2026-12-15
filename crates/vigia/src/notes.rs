@@ -16,7 +16,7 @@ use ratatui::style::Style;
 use ratatui_textarea::{CursorMove, Input, TextArea};
 use tachyonfx::Effect;
 use tachyonfx::pattern::AnyPattern;
-use vigia_core::{CONTEXT, Listing, Note, Origin, Result, Status, Store};
+use vigia_core::{CONTEXT, Holder, Listing, Note, Origin, Result, Status, Store};
 
 use crate::input::{Regions, settled};
 use crate::motion::{self, BOX_ARRIVING, LEAVING, RESOLVE_ARRIVING, RESOLVED_DEPARTURE, Timed};
@@ -198,10 +198,15 @@ pub struct NoteBox {
     editor: TextArea<'static>,
     /// When its rows are dropped, once Esc has sent it away.
     leaving: Option<Instant>,
-    /// The sessions working in this worktree, oldest first.
+    /// The id a new note gets, the same on every Enter, so trying again after a
+    /// failure cannot leave two.
+    id: String,
+    /// The agents it can be sent to, in the order Tab takes them.
     targets: Vec<Recipient>,
-    /// The one the note goes to; one past the last is all of them.
+    /// The one the note goes to.
     aimed: usize,
+    /// Whether that one was not listed here when the agents were last read.
+    away: bool,
     /// Whether Enter keeps the note to send later.
     keeps: bool,
 }
@@ -215,13 +220,13 @@ pub struct Recipient {
     pub label: String,
 }
 
-/// Who a note goes to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Aim<'b> {
-    /// One session.
-    One(&'b Recipient),
-    /// Every session, this many.
-    All(usize),
+impl Recipient {
+    fn holder(&self) -> Holder {
+        Holder {
+            session: self.id.clone(),
+            name: self.label.clone(),
+        }
+    }
 }
 
 /// The box as the walk places it: an anchor in a note's shape, so it resolves
@@ -238,8 +243,10 @@ pub struct Standing<'b> {
     pub lines: &'b [String],
     /// The editor's cursor, as a line and a character within it.
     pub cursor: (usize, usize),
-    /// Who the note goes to, when there is a choice.
+    /// Who the note goes to, when the box names it.
     pub to: Option<String>,
+    /// Whether Tab chooses another.
+    pub choice: bool,
     /// Whether Enter keeps it.
     pub keeps: bool,
 }
@@ -260,8 +267,10 @@ impl NoteBox {
             over: existing.map(|note| note.id.clone()),
             editor,
             leaving: None,
+            id: Store::new_id(),
             targets: Vec::new(),
             aimed: 0,
+            away: false,
             keeps: false,
         }
     }
@@ -274,80 +283,88 @@ impl NoteBox {
         self
     }
 
-    /// The sessions it can be sent to. The aim stays on the session it was on,
-    /// listed or not.
+    /// The box aimed at the agent that has its note.
+    #[must_use]
+    pub fn with_agent(mut self, agent: Option<Recipient>) -> Self {
+        self.targets = agent.into_iter().collect();
+        self
+    }
+
+    /// The agents it can be sent to, the one Auto picks first. The aim stays on
+    /// the agent it was on, listed or not, and so does the order Tab goes in.
     pub fn set_targets(&mut self, mut targets: Vec<Recipient>) {
-        let all = !self.targets.is_empty() && self.aimed == self.targets.len();
+        // Ended under the box: kept aimed, so Enter says so rather than send to
+        // another.
+        let aimed = self.targets.get(self.aimed);
+        let gone = aimed.filter(|held| targets.iter().all(|target| target.id != held.id));
+        self.away = gone.is_some();
+        targets.extend(gone.cloned());
+        let place = |id: &str| self.targets.iter().position(|was| was.id == id);
+        targets.sort_by_key(|target| place(&target.id).unwrap_or(usize::MAX));
         let held = self.targets.get(self.aimed);
-        self.aimed = match held {
-            Some(held) => match targets.iter().position(|target| target.id == held.id) {
-                Some(at) => at,
-                // Ended under the box: kept aimed, so Enter says so rather
-                // than send to another.
-                None => {
-                    let at = self.aimed.min(targets.len());
-                    targets.insert(at, held.clone());
-                    at
-                }
-            },
-            None if all => targets.len(),
-            None => 0,
-        };
+        self.aimed = held
+            .and_then(|held| targets.iter().position(|target| target.id == held.id))
+            .unwrap_or(0);
         self.targets = targets;
     }
 
-    /// Who the note goes to, when there is a choice: with one session or none
-    /// it goes where it always did.
+    /// The agent Enter sends to, or `None` when it sends to nobody in particular
+    /// or keeps the note.
     #[must_use]
-    pub fn aim(&self) -> Option<Aim<'_>> {
-        if self.keeps || self.targets.len() < 2 {
-            return None;
-        }
-        Some(
-            self.targets
-                .get(self.aimed)
-                .map_or(Aim::All(self.targets.len()), Aim::One),
-        )
+    pub fn recipient(&self) -> Option<&Recipient> {
+        self.targets.get(self.aimed).filter(|_| !self.keeps)
     }
 
-    /// Tab: the next session, then all of them, then the first again. `false`
-    /// when there is no choice to make.
+    /// [`NoteBox::recipient`] when the box names it: there is another to choose,
+    /// or it is not the one agent here.
+    #[must_use]
+    pub fn aim(&self) -> Option<&Recipient> {
+        self.recipient().filter(|_| self.away || self.has_choice())
+    }
+
+    /// Whether Tab has another agent to choose.
+    #[must_use]
+    pub const fn has_choice(&self) -> bool {
+        !self.keeps && self.targets.len() > 1
+    }
+
+    /// Tab: the next agent, then the first again. `false` when there is no
+    /// choice to make.
     pub fn step_aim(&mut self) -> bool {
-        if self.keeps || self.targets.len() < 2 {
+        if !self.has_choice() {
             return false;
         }
-        self.aimed = (self.aimed + 1) % (self.targets.len() + 1);
+        self.away = false;
+        self.aimed = (self.aimed + 1) % self.targets.len();
         true
     }
 
-    /// The session aimed at, when Enter would send to it and `live` no longer
-    /// keeps it.
+    /// The agent Enter would send to, when `live` no longer keeps it.
     #[must_use]
     pub fn ended(&self, live: impl Fn(&str) -> bool) -> Option<&Recipient> {
-        match self.aim()? {
-            Aim::One(session) if !live(&session.id) && !self.body().is_empty() => Some(session),
-            _ => None,
-        }
+        self.recipient()
+            .filter(|agent| !live(&agent.id) && !self.body().is_empty())
     }
 
-    /// Take the session `id` out of the cycle; the aim moves to the next.
+    /// Take the agent `id` out of the cycle; the aim moves to the next.
     pub fn drop_target(&mut self, id: &str) {
         let Some(at) = self.targets.iter().position(|target| target.id == id) else {
             return;
         };
         self.targets.remove(at);
+        self.away = false;
         if at < self.aimed {
             self.aimed -= 1;
         }
+        if self.aimed == self.targets.len() {
+            self.aimed = 0;
+        }
     }
 
-    /// Who the top edge names after the anchor.
+    /// The id a new note gets.
     #[must_use]
-    pub fn aim_name(&self) -> Option<String> {
-        self.aim().map(|aim| match aim {
-            Aim::One(target) => target.label.clone(),
-            Aim::All(count) => format!("all {count}"),
-        })
+    pub fn id(&self) -> &str {
+        &self.id
     }
 
     /// The line the box is open under.
@@ -435,7 +452,8 @@ impl NoteBox {
             over: self.over.as_deref(),
             lines: self.editor.lines(),
             cursor: self.cursor(),
-            to: self.aim_name(),
+            to: self.aim().map(|agent| agent.label.clone()),
+            choice: self.has_choice(),
             keeps: self.keeps,
         }
     }
@@ -533,12 +551,12 @@ pub enum Committed {
 /// withdrawal read the note back here before they touch it. The read sits as
 /// close to its caller's write as it can, and the two are still not one act: a
 /// resolve landing between them is lost.
-fn standing(store: &Store, id: &str) -> Option<(Note, bool)> {
+fn standing(store: &Store, id: &str) -> Option<Note> {
     if let Ok(Some(note)) = store.held(id) {
-        return Some((note, true));
+        return Some(note);
     }
     match store.get(id) {
-        Ok(Some(note)) if note.status != Status::Resolved => Some((note, false)),
+        Ok(Some(note)) if note.status != Status::Resolved => Some(note),
         _ => None,
     }
 }
@@ -552,27 +570,37 @@ fn standing(store: &Store, id: &str) -> Option<(Note, bool)> {
 ///
 /// The store could not remove the file.
 pub fn withdraw(store: &Store, id: &str) -> Result<bool> {
-    let Some((note, _)) = standing(store, id) else {
+    let Some(note) = standing(store, id) else {
         return Ok(false);
     };
     store.remove(&note.id)?;
     Ok(true)
 }
 
-/// The session an edited note's text goes to: the agent the note is with, and
-/// where it is with none, the one the box is aimed at.
-///
-/// # Errors
-///
-/// As [`Store::holder`].
-pub fn reader_of(store: &Store, id: &str, aim: Option<String>) -> Result<Option<String>> {
-    Ok(store.holder(id)?.map(|holder| holder.session).or(aim))
+/// Put `note`, which is not in the store, with the agent the box is aimed at, or
+/// keep it. One that cannot be sent is not left behind, so Enter can try again.
+fn place(store: &Store, note: &Note, open: &NoteBox) -> Result<()> {
+    if open.keeps {
+        return store.hold(note);
+    }
+    let Some(agent) = open.recipient() else {
+        return store.put(note);
+    };
+    // Held until it has its agent, so no other one sees it.
+    let sent = store
+        .hold(note)
+        .and_then(|()| store.send(&note.id, Some(&agent.holder())));
+    if let Err(e) = sent {
+        let _ = store.remove(&note.id);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// Write what the box holds: a new note under its anchor, the reopened note
 /// rewritten with the new text and its status back to open so the agent reads
-/// it again, or that note withdrawn when the box was emptied. Empty text over
-/// nothing writes nothing.
+/// it again, and moved when the box is aimed at another agent, or that note
+/// withdrawn when the box was emptied. Empty text over nothing writes nothing.
 ///
 /// # Errors
 ///
@@ -581,8 +609,6 @@ pub fn reader_of(store: &Store, id: &str, aim: Option<String>) -> Result<Option<
 pub fn commit(store: &Store, open: &NoteBox) -> Result<Committed> {
     let body = open.body();
     let held = open.over.as_deref().and_then(|id| standing(store, id));
-    let unsent = matches!(held, Some((_, true)));
-    let held = held.map(|(note, _)| note);
     match (held, body.is_empty()) {
         (Some(note), true) => {
             store.remove(&note.id)?;
@@ -596,30 +622,34 @@ pub fn commit(store: &Store, open: &NoteBox) -> Result<Committed> {
                 first: open.anchor.first.clone(),
                 ..note
             };
-            // One not sent yet stays so, whoever else is in the worktree.
-            if store.rewrite_held(&rewritten)? {
-                return Ok(Committed::Rewritten(rewritten.id));
+            let held = store.rewrite_held(&rewritten)?;
+            if held || store.rewrite(&rewritten)? {
+                let with = store.holder(&rewritten.id).ok().flatten();
+                let to = open.recipient();
+                let moves = to.is_some_and(|to| with.is_none_or(|agent| agent.session != to.id));
+                // One not sent yet stays so when that is what the box says.
+                let stays = open.keeps || !(held || moves);
+                if stays
+                    || store
+                        .send(&rewritten.id, to.map(Recipient::holder).as_ref())?
+                        .is_some()
+                {
+                    return Ok(Committed::Rewritten(rewritten.id));
+                }
             }
-            if store.rewrite(&rewritten)? {
-                return Ok(Committed::Rewritten(rewritten.id));
-            }
-            // Withdrawn under the box by another hand; the words are still the
-            // reader's to send.
+            // Withdrawn or resolved under the box by another hand; the words are
+            // still the reader's to send.
             let fresh = Note {
-                id: Store::new_id(),
+                id: open.id.clone(),
                 ..rewritten
             };
-            if unsent {
-                store.hold(&fresh)?;
-            } else {
-                store.put(&fresh)?;
-            }
+            place(store, &fresh, open)?;
             Ok(Committed::Written(fresh.id))
         }
         (None, true) => Ok(Committed::Nothing),
         (None, false) => {
             let note = Note {
-                id: Store::new_id(),
+                id: open.id.clone(),
                 path: open.anchor.path.clone(),
                 side: open.anchor.side,
                 line: open.anchor.line,
@@ -630,11 +660,7 @@ pub fn commit(store: &Store, open: &NoteBox) -> Result<Committed> {
                 reply: None,
                 written: SystemTime::now(),
             };
-            if open.keeps {
-                store.hold(&note)?;
-            } else {
-                store.put(&note)?;
-            }
+            place(store, &note, open)?;
             Ok(Committed::Written(note.id))
         }
     }

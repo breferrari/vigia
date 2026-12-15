@@ -7854,7 +7854,7 @@ fn box_aims() {
         bottom.contains(" Enter sends · Tab changes who · Esc cancels "),
         "{bottom:?}"
     );
-    for want in ["to review pass", "to session 3f2a", "to all 3", "to mind"] {
+    for want in ["to review pass", "to session 3f2a", "to mind"] {
         assert!(rig.app.box_step_aim(), "Tab did not step");
         let (top, _) = box_edges(&mut rig, &mut frame, wide);
         assert!(top.contains(want), "Tab did not reach {want:?}: {top:?}");
@@ -7910,15 +7910,13 @@ fn box_aim_ended() {
     );
     assert_eq!(ended(&rig, &|_| true), None, "a live session read as ended");
     rig.app.box_step_aim();
-    rig.app.box_step_aim();
-    assert_eq!(ended(&rig, &|_| false), None, "all read as one session");
-    rig.app.box_step_aim();
-    rig.app.box_drop_target("id-0");
+    rig.app.box_drop_target("id-1");
     assert_eq!(
-        ended(&rig, &|_| false),
-        None,
-        "with one session left the note still chose one"
+        ended(&rig, &|_| false).as_deref(),
+        Some("mind"),
+        "the last in the cycle left no agent aimed at"
     );
+    assert!(!rig.app.box_step_aim(), "Tab chose with one agent left");
 
     // The narrow form where the footer cannot hold the whole line.
     assert_eq!(vigia::ended_said("mind"), "mind ended; note not sent");
@@ -7964,7 +7962,10 @@ fn box_aim_held() {
     let (left, _, _) = plain.gutter();
     assert!(rig.press_opens(&plain, left + 1, y));
     rig.type_text("for review");
-    let aimed = |rig: &Rig| rig.app.note_box().and_then(vigia::NoteBox::aim_name);
+    let aimed = |rig: &Rig| {
+        let agent = rig.app.note_box().and_then(vigia::NoteBox::aim)?;
+        Some(agent.label.clone())
+    };
 
     // The session aimed at ends while the box is open: the aim stays on it, so
     // Enter says it ended rather than send to another.
@@ -8015,7 +8016,7 @@ fn held_note_edited_stays_held() {
         first: None,
         origin: vigia_core::Origin::Unstaged,
     };
-    let mut open = vigia::NoteBox::open(anchor(), Some(&kept));
+    let mut open = vigia::NoteBox::open(anchor(), Some(&kept)).keeping(true);
     open.edit(vigia::Input {
         key: vigia::Key::Char('!'),
         ..vigia::Input::default()
@@ -8034,25 +8035,217 @@ fn held_note_edited_stays_held() {
     );
 }
 
+/// Enter in a box on `over`, holding `text` more, with `agents` read and Tab
+/// pressed `tabs` times.
+fn entered(
+    store: &Store,
+    over: Option<(&vigia_core::Note, Option<usize>)>,
+    agents: &[&str],
+    tabs: usize,
+) {
+    let line = note("line", 5, EDITED, "");
+    let anchor = vigia::Anchor {
+        path: line.path.clone(),
+        side: line.side,
+        line: line.line,
+        text: line.text,
+        first: None,
+        origin: vigia_core::Origin::Unstaged,
+    };
+    let listed = sessions(agents);
+    let with = over.and_then(|(_, with)| with).map(|at| listed[at].clone());
+    let mut open = vigia::NoteBox::open(anchor, over.map(|(note, _)| note)).with_agent(with);
+    open.set_targets(listed);
+    for _ in 0..tabs {
+        assert!(open.step_aim());
+    }
+    open.edit(vigia::Input {
+        key: vigia::Key::Char('!'),
+        ..vigia::Input::default()
+    });
+    commit(store, &open).expect("commit");
+}
+
 #[test]
-fn edit_goes_to_holder() {
-    let scratch = fixture("notes-edit-holder");
+fn box_names_agent() {
+    let scratch = fixture("notes-box-names");
     let rig = Rig::open(&scratch);
     let store = &rig.store;
-    let aim = || Some("one".to_owned());
-    store.put(&note("n1", 5, EDITED, BODY)).expect("put");
-    let reader = |aim| vigia::reader_of(store, "n1", aim).expect("read");
-    assert_eq!(reader(aim()), aim());
-    let two = vigia_core::Holder {
-        session: "two".to_owned(),
-        name: "second".to_owned(),
+    let with = || {
+        let listing = store.list().expect("list");
+        assert!(listing.held.is_empty(), "a note was left unsent");
+        assert_eq!(listing.notes.len(), 1);
+        let one = listing.notes[0].clone();
+        let holder = store.holder(&one.id).expect("holder");
+        (one, holder.map(|agent| agent.session))
     };
-    store.send("n1", Some(&two)).expect("send");
+    let with_id = |id: &str| Some(id.to_owned());
+
+    entered(store, None, &["mind", "review"], 0);
+    let (one, agent) = with();
     assert_eq!(
-        reader(aim()).as_deref(),
-        Some("two"),
-        "an edit went to an agent that does not have the note"
+        agent,
+        with_id("id-0"),
+        "a new note is not with the first agent"
     );
+
+    // Edited where it is, then moved by Tab, with the new text both times.
+    entered(store, Some((&one, Some(0))), &["mind", "review"], 0);
+    let (two, agent) = with();
+    assert_eq!((two.body.as_str(), agent), ("!!", with_id("id-0")));
+    entered(store, Some((&two, Some(0))), &["mind", "review"], 1);
+    let (three, agent) = with();
+    assert_eq!((three.body.as_str(), agent), ("!!!", with_id("id-1")));
+    assert_eq!(three.id, one.id, "moving a note wrote a second one");
+
+    // Read again in another order, an edit still stays with its agent.
+    entered(store, Some((&three, Some(1))), &["mind", "review"], 0);
+    assert_eq!(with().1, with_id("id-1"), "an edit moved the note");
+
+    store.remove(&one.id).expect("remove");
+    entered(store, None, &["mind"], 0);
+    let (only, agent) = with();
+    assert_eq!(agent, with_id("id-0"), "the only agent does not have it");
+    store.remove(&only.id).expect("remove");
+    entered(store, None, &[], 0);
+    assert_eq!(with().1, None);
+}
+
+#[test]
+fn failed_note_retries() {
+    let scratch = fixture("notes-box-unsent");
+    let rig = Rig::open(&scratch);
+    let store = &rig.store;
+    let line = note("line", 5, EDITED, "");
+    let anchor = vigia::Anchor {
+        path: line.path.clone(),
+        side: line.side,
+        line: line.line,
+        text: line.text.clone(),
+        first: None,
+        origin: vigia_core::Origin::Unstaged,
+    };
+    let mut open = vigia::NoteBox::open(anchor, None);
+    open.set_targets(sessions(&["mind"]));
+    open.paste("words");
+
+    // Its agent cannot be recorded, and the note is already written by then.
+    let blocked = store.dir().join(format!("{}.with", open.id()));
+    std::fs::create_dir_all(&blocked).expect("block");
+    for _ in 0..2 {
+        assert!(commit(store, &open).is_err(), "the refusal was not told");
+        let listing = store.list().expect("list");
+        assert!(
+            listing.notes.is_empty() && listing.held.is_empty(),
+            "a copy was left"
+        );
+        assert_eq!(open.body(), "words");
+    }
+    std::fs::remove_dir(&blocked).expect("unblock");
+
+    // A copy that could not be taken back is written over, not joined.
+    let left = vigia_core::Note {
+        id: open.id().to_owned(),
+        ..line
+    };
+    store.hold(&left).expect("hold");
+    assert_matches!(commit(store, &open), Ok(Committed::Written(_)));
+    let listing = store.list().expect("list");
+    assert!(listing.held.is_empty());
+    assert_eq!(listing.notes.len(), 1);
+    assert_eq!(listing.notes[0].body, "words");
+    assert_eq!(listing.holders[open.id()].session, "id-0");
+}
+
+#[test]
+fn failed_move_retries() {
+    // The agent's name cannot be written, so the edit is not sent. The box says
+    // Enter sends, so the next one does, and does not leave the note held.
+    let scratch = fixture("notes-box-retry");
+    let rig = Rig::open(&scratch);
+    let store = &rig.store;
+    let one = note("n1", 5, EDITED, BODY);
+    store.put(&one).expect("put");
+    let blocked = store.dir().join("n1.with");
+    std::fs::create_dir(&blocked).expect("block");
+    let anchor = vigia::Anchor {
+        path: one.path.clone(),
+        side: one.side,
+        line: one.line,
+        text: one.text.clone(),
+        first: None,
+        origin: vigia_core::Origin::Unstaged,
+    };
+    let mut open = vigia::NoteBox::open(anchor, Some(&one));
+    open.set_targets(sessions(&["mind"]));
+    open.paste(" more");
+    assert!(commit(store, &open).is_err(), "the refusal was not told");
+    let listing = store.list().expect("list");
+    assert!(listing.notes.is_empty(), "it reads as sent");
+    assert!(listing.held[0].body.ends_with(" more"), "the edit was lost");
+
+    std::fs::remove_dir(&blocked).expect("unblock");
+    assert_matches!(commit(store, &open), Ok(Committed::Rewritten(_)));
+    let listing = store.list().expect("list");
+    assert!(listing.held.is_empty(), "the note was left unsent");
+    assert_eq!(listing.holders["n1"].session, "id-0");
+    assert!(listing.notes[0].body.ends_with(" more"));
+}
+
+#[test]
+fn edited_note_names_holder() {
+    let scratch = fixture("notes-box-holder");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let mut rig = Rig::open(&scratch);
+    let one = note("n1", 5, EDITED, BODY);
+    rig.app.set_notes(vec![one.clone()]);
+    rig.app.outbox_mut().set_entries(vec![vigia::outbox::Entry {
+        note: one.clone(),
+        post: vigia::outbox::Post::With {
+            agent: vigia_core::Holder {
+                session: "id-1".to_owned(),
+                name: "review pass".to_owned(),
+            },
+            ended: false,
+        },
+    }]);
+    let anchor = vigia::Anchor {
+        path: one.path.clone(),
+        side: one.side,
+        line: one.line,
+        text: one.text.clone(),
+        first: None,
+        origin: vigia_core::Origin::Unstaged,
+    };
+    rig.app.open_box(anchor, Some(&one));
+    rig.app.set_box_sessions(sessions(&["mind", "review pass"]));
+    let (top, _) = box_edges(&mut rig, &mut frame, PANE);
+    assert!(top.contains("to review pass"), "{top:?}");
+
+    // One agent here, and the note is with one in another worktree.
+    let mut away = rig.app.note_box().expect("box").clone();
+    away.drop_target("id-0");
+    away.set_targets(sessions(&["mind"]));
+    assert_eq!(away.aim().map(|agent| agent.id.as_str()), Some("id-1"));
+    let mut alone = vigia::NoteBox::open(away.anchor().clone(), Some(&one));
+    alone = alone.with_agent(Some(sessions(&["mind", "review pass"])[1].clone()));
+    alone.set_targets(Vec::new());
+    assert_eq!(alone.aim().map(|agent| agent.id.as_str()), Some("id-1"));
+    assert!(!alone.step_aim(), "Tab chose with nobody to choose");
+    alone.set_targets(sessions(&["mind", "review pass"])[1..].to_vec());
+    assert_eq!(alone.aim(), None, "the one agent here is named");
+
+    // Agents read again in another order: the choice and Tab's order hold.
+    let mut turned = sessions(&["mind", "review pass", "late"]);
+    turned.reverse();
+    rig.app.set_box_sessions(turned);
+    for want in ["to review pass", "to mind", "to late", "to review pass"] {
+        let (top, _) = box_edges(&mut rig, &mut frame, PANE);
+        assert!(top.contains(want), "{want:?}: {top:?}");
+        rig.app.box_step_aim();
+    }
 }
 
 /// With the setting off Enter keeps a new note, and the box says so while open.

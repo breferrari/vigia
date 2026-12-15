@@ -50,7 +50,7 @@ Four notes on one file, each in a different state:
 | `Tab` or click the agent's name | Choose which session they go to |
 | `Clear 3 notes…` | Remove them all. It asks first |
 
-A note is with one session at a time. Send it to another and it moves there, and the first one no longer sees it. The first row says so before you do it: `Send 5 notes, 2 from another agent`.
+A note is with one session at a time. Send it to another and it moves there, and the first one no longer sees it. The first row says so before you do it: `Send 5 notes, 2 from another agent`. With two or more sessions in the worktree, the note box names the one it sends to: the one you prompted last, or for a note you are editing, the one that has it. `Tab` there picks another. If the note cannot be saved, the footer says why and the box stays open with your text.
 
 **To write several and send them together**, turn off `Send each note as I write it`, on the last row of that list or on the Notes tab of the config menu. `Enter` then keeps each note as `to send`, and `S` sends them all. Turning it on again sends nothing by itself.
 
