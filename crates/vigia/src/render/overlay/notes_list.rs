@@ -2,6 +2,7 @@
 
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
+use vigia_core::Status;
 
 use super::menu::overlay_counter;
 use super::{MENU_EDGE_RULE, overlay_target, row_ink};
@@ -9,7 +10,7 @@ use crate::glyphs::Glyphs;
 use crate::input::{Hovered, NotesCells, Sheet, Token};
 use crate::menu::{OFF, ON, SENDS_EACH, SENDS_SHORT};
 use crate::notes_list::{Layout, Line, NotesMenu, PickLine, can_go, chosen, counted, pick_lines};
-use crate::outbox::{Outbox, Post};
+use crate::outbox::{Entry, Outbox, Post, name_within};
 use crate::render::footer::Footer;
 use crate::render::header::tray_token;
 use crate::render::layout::margins_of;
@@ -333,10 +334,10 @@ const fn word_of(on: bool) -> &'static str {
     if on { ON } else { OFF }
 }
 
-/// The word on a note's line: what became of it, or the agent it is with when
-/// that is not the one the Send row names. With nobody named there, that is one
-/// in another folder.
-fn state_of(entry: &crate::outbox::Entry, outbox: &Outbox) -> String {
+/// The word on a note's line in `room` columns: what became of it, after the
+/// agent it is with when that is not the one the Send row names. With nobody
+/// named there, that is one in another folder.
+fn state_of(entry: &Entry, outbox: &Outbox, room: usize) -> String {
     let another = |session: &str| match outbox.target() {
         Some(target) => target.id != session,
         None => outbox
@@ -349,7 +350,12 @@ fn state_of(entry: &crate::outbox::Entry, outbox: &Outbox) -> String {
             agent,
             ended: false,
         } if another(&agent.session) => {
-            format!("with {}", agent.name)
+            const WITH: &str = "with ";
+            if entry.note.status != Status::Open {
+                return entry.word_within(None, room);
+            }
+            name_within(&agent.name, room.saturating_sub(WITH.len()))
+                .map_or_else(|| "sent".to_owned(), |name| format!("{WITH}{name}"))
         }
         // With no agent named, none is another.
         Post::With { agent, .. } => entry.word_within(
@@ -358,19 +364,20 @@ fn state_of(entry: &crate::outbox::Entry, outbox: &Outbox) -> String {
                 .iter()
                 .find(|it| it.id == agent.session)
                 .or(outbox.auto()),
-            STATE,
+            room,
         ),
-        _ => entry.word_within(None, STATE),
+        _ => entry.word_within(None, room),
     }
 }
 
-/// The columns a note's line gives its state and its place, in `room`.
-fn columns(states: &[String], room: usize) -> (usize, usize) {
+/// The columns a note's line gives its state and its place, in `room`, with
+/// `widest` what the longest state asks for.
+fn columns(widest: usize, room: usize) -> (usize, usize) {
     let place = PLACE.min(room / 4);
-    if room >= WORDS + GAP + place + 1 + STATE {
-        return (STATE, place);
+    let left = room.saturating_sub(WORDS + GAP + place + 1);
+    if left >= STATE {
+        return (widest.clamp(STATE, left), place);
     }
-    let widest = states.iter().map(|it| width_of(it)).max().unwrap_or(0);
     (widest.min(STATE).min(room / 2), 0)
 }
 
@@ -384,15 +391,16 @@ impl Painter<'_> {
         self.drop_top(area, plan.notch);
         self.sheet_pipes_over(area, area.y + 1);
         let entries = menu.outbox.entries();
-        let states: Vec<String> = entries
+        let (x, end) = plan.span();
+        // Over all of them, so the columns stay where they are as it scrolls.
+        let states = entries
             .iter()
-            .skip(plan.layout.top)
-            .take(plan.layout.shown)
-            .map(|entry| state_of(entry, &menu.outbox))
-            .collect();
+            .map(|entry| state_of(entry, &menu.outbox, usize::MAX));
+        let widest = states.map(|it| width_of(&it)).max().unwrap_or(0);
+        let columns = columns(widest, usize::from(end.saturating_sub(x)));
         for offset in 0..plan.layout.lines() {
             if let Some(line) = plan.layout.line(offset) {
-                self.notes_line(plan, menu, line, plan.row(offset), &states);
+                self.notes_line(plan, menu, line, plan.row(offset), columns);
             }
         }
         let room = usize::from(area.width).saturating_sub(2 + MENU_EDGE_RULE);
@@ -426,7 +434,7 @@ impl Painter<'_> {
         menu: &NotesMenu,
         line: Line,
         y: u16,
-        states: &[String],
+        (state, place): (usize, usize),
     ) {
         let (x, end) = plan.span();
         let room = usize::from(end.saturating_sub(x));
@@ -475,7 +483,6 @@ impl Painter<'_> {
             }
             Line::Note(at) => {
                 let entry = &outbox.entries()[at];
-                let (state, place) = columns(states, room);
                 let placed = if place > 0 { place + 1 } else { 0 };
                 let own = room.saturating_sub(GAP + placed + state);
                 // A note of several lines is one line here.
@@ -487,7 +494,7 @@ impl Painter<'_> {
                     let from = x + u16::try_from(own + GAP).unwrap_or(0);
                     self.put_marked(from, y, &at, place, dim);
                 }
-                let word = &states[at - plan.layout.top];
+                let word = state_of(entry, outbox, state);
                 let waits = entry.post == Post::Held;
                 let ink = if waits {
                     self.theme.note_ink(WAITS)

@@ -85,10 +85,10 @@ pub use motion::{
     effect_interval, length,
 };
 pub use notes::{
-    Alerts, BoxRoute, Change, Committed, ENDED_NARROW, Ledger, NoteBox, NoteDrag, NoteEffects,
-    Recipient, SWEEP, Settled, TRANSITION, box_entrance, box_exit, box_route, commit, drag_after,
-    edge_at, ended_narrow, ended_said, has_room, leaving, opening, press_at, resolve_arrival,
-    withdraw, word_arrival,
+    Alerts, BoxRoute, Change, Committed, ENDED_NARROW, Enter, Ledger, NoteBox, NoteDrag,
+    NoteEffects, Recipient, SWEEP, Settled, TRANSITION, box_entrance, box_exit, box_route, commit,
+    drag_after, edge_at, ended_narrow, ended_said, has_room, leaving, opening, press_at,
+    resolve_arrival, withdraw, word_arrival,
 };
 pub use positions::{Facts, Places, Positions, PositionsRoute, positions_route, resume_from};
 pub use post::Posted;

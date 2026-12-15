@@ -8325,3 +8325,27 @@ fn box_edit_ignores_setting() {
         assert_eq!(bottom.contains("keeps"), held, "{bottom:?}");
     }
 }
+
+#[test]
+fn saves_without_agent() {
+    let scratch = fixture("notes-box-saves");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let mut rig = Rig::open(&scratch);
+    let plain = rig.paint(&mut frame, PANE, Pointing::default());
+    let (left, _, _) = plain.gutter();
+    assert!(rig.press_opens(&plain, left + 1, plain.row_of("margin.checked")));
+    let mut bottom = |rig: &mut Rig| box_edges(rig, &mut frame, PANE).1;
+    let unread = bottom(&mut rig);
+    assert!(
+        unread.contains(" Enter sends · Esc "),
+        "agents not read yet: {unread}"
+    );
+    rig.app.set_box_sessions(Vec::new());
+    let none = bottom(&mut rig);
+    assert!(none.contains(" Enter saves · Esc cancels "), "{none}");
+    rig.app.set_box_sessions(sessions(&["mind"]));
+    let one = bottom(&mut rig);
+    assert!(one.contains(" Enter sends · Esc cancels "), "{one}");
+}
