@@ -2,6 +2,7 @@
 
 pub(super) mod history;
 pub(super) mod menu;
+pub(super) mod sheet;
 pub(super) mod worktrees;
 
 use ratatui::layout::Rect;
