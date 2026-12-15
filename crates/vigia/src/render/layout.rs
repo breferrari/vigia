@@ -5,11 +5,12 @@ use ratatui::layout::Rect;
 use super::footer::{Footer, footer_right};
 use super::header::{CELL_GAP, header_left, name_token, position_token};
 use super::list::SETTLED_CELLS;
+use super::notes::word_tail;
 use super::scrollbar::{Bar, bar_for, planning_width, reserved};
 use super::text::{gutter_width, width_of};
 use super::{
     Chrome, menu_plan, menu_rows_of, positions_drawn, positions_rows_of, sheet_pages_of,
-    sheet_plan, word_tail, worktrees_plan,
+    sheet_plan, worktrees_plan,
 };
 use crate::input::{Region, Regions};
 use crate::view::{NoteLead, Row, View};
