@@ -1988,8 +1988,16 @@ impl Shell {
             .unwrap_or_default();
         // A `/clear` changes whose a note is and writes nothing in the store.
         self.reload_notes(now);
-        if let Some(registered) = registered {
+        let aimed = self.app.note_box().and_then(notes::NoteBox::recipient);
+        let aimed = aimed.map(|agent| agent.id.clone());
+        let again = || self.registry.as_ref()?.present_now().ok();
+        let outbox = self.app.outbox();
+        let confirmed =
+            registered.and_then(|it| outbox.confirmed(it, &there, aimed.as_deref(), again));
+        if let Some(registered) = confirmed {
             self.app.outbox_mut().set_registered(&registered, &there);
+            let ended = aimed.is_some_and(|id| !registered.contains(&id));
+            self.app.set_box_ended(ended);
         }
     }
 

@@ -207,6 +207,8 @@ pub struct NoteBox {
     aimed: usize,
     /// Whether that one was not listed here when the agents were last read.
     away: bool,
+    /// Whether that one has ended.
+    ended: bool,
     /// Whether Enter keeps the note to send later.
     keeps: bool,
     /// Whether the agents were read since it opened.
@@ -284,6 +286,7 @@ impl NoteBox {
             targets: Vec::new(),
             aimed: 0,
             away: false,
+            ended: false,
             keeps: false,
             read: false,
         }
@@ -323,12 +326,23 @@ impl NoteBox {
         self.read = true;
     }
 
+    /// Whether the agent the box is aimed at has ended. It stays aimed, so Enter
+    /// says so once there is another to take the note.
+    pub const fn set_ended(&mut self, ended: bool) {
+        self.ended = ended;
+    }
+
+    /// Whether no agent is there to take the note.
+    const fn saves(&self) -> bool {
+        self.read && (self.targets.is_empty() || (self.ended && !self.has_choice()))
+    }
+
     /// What Enter does now. Until the agents are read it is taken to send.
     #[must_use]
     pub const fn enter(&self) -> Enter {
         if self.keeps {
             Enter::Keeps
-        } else if self.read && self.targets.is_empty() {
+        } else if self.saves() {
             Enter::Saves
         } else {
             Enter::Sends
@@ -346,7 +360,8 @@ impl NoteBox {
     /// or it is not the one agent here.
     #[must_use]
     pub fn aim(&self) -> Option<&Recipient> {
-        self.recipient().filter(|_| self.away || self.has_choice())
+        self.recipient()
+            .filter(|_| !self.saves() && (self.away || self.has_choice()))
     }
 
     /// Whether Tab has another agent to choose.
@@ -362,6 +377,7 @@ impl NoteBox {
             return false;
         }
         self.away = false;
+        self.ended = false;
         self.aimed = (self.aimed + 1) % self.targets.len();
         true
     }
@@ -380,6 +396,7 @@ impl NoteBox {
         };
         self.targets.remove(at);
         self.away = false;
+        self.ended = false;
         if at < self.aimed {
             self.aimed -= 1;
         }

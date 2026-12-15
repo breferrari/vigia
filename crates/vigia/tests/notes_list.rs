@@ -1065,3 +1065,54 @@ fn resolved_row() {
         "{rows:#?}"
     );
 }
+
+/// The agents are read, then the notes. One that starts or is resumed in
+/// between is in the second read alone.
+#[test]
+fn late_agent_not_ended() {
+    let root = support::TempDir::new("late-agent");
+    let tree = root.path().join("tree");
+    std::fs::create_dir_all(&tree).expect("tree");
+    let registry = vigia_core::Registry::open(root.path(), &tree).expect("registry");
+    let read = vigia_core::Registry::present(root.path()).expect("present");
+    let late = support::fresh_registration("late", "late.sock");
+    registry.put(&late).expect("register");
+
+    let mut outbox = vigia::outbox::Outbox::default();
+    let with = |id: &str, session: &str| {
+        let agent = Holder {
+            session: session.to_owned(),
+            name: format!("agent-{session}"),
+        };
+        entry(
+            id,
+            "auth.rs",
+            1,
+            Post::With {
+                agent,
+                ended: false,
+            },
+        )
+    };
+    outbox.set_entries(vec![with("n1", "late"), with("n2", "gone")]);
+    let nobody = std::collections::HashSet::new();
+    let failed = outbox.confirmed(read.clone(), &nobody, None, || None);
+    assert_eq!(failed, None, "an agent that cannot be looked up has ended");
+    let again = || registry.present_now().ok();
+    let now = outbox.confirmed(read, &nobody, None, again).expect("read");
+    outbox.set_registered(&now, &nobody);
+    let ended = |id: &str| {
+        let mut entries = outbox.entries().iter();
+        let found = entries.find(|it| it.note.id == id).expect("an entry");
+        matches!(found.post, Post::With { ended: true, .. })
+    };
+    assert!(!ended("n1"), "an agent that is there reads as ended");
+    assert!(ended("n2"), "an agent that is gone does not");
+    assert_eq!(outbox.due().ids, ["n2"]);
+
+    // Nothing is read twice while every agent is known.
+    let known: std::collections::HashSet<_> = ["late", "gone"].map(str::to_owned).into();
+    let twice = || panic!("read again for nothing");
+    let same = outbox.confirmed(known.clone(), &nobody, Some("late"), twice);
+    assert_eq!(same, Some(known));
+}

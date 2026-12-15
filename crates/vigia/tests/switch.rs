@@ -645,6 +645,49 @@ fn box_agent_ended() {
 }
 
 #[test]
+fn box_last_agent_ended() {
+    // The note's agent has ended and there is no other, so Enter saves it.
+    let scratch = fixture("box-last-ended");
+    let home = TempDir::new("box-last-ended-home");
+    let store = Store::open(&home.path().join("state/vigia"), scratch.root()).expect("store");
+    held(&store, "n1", "alpha_note_body");
+    let gone = vigia_core::Holder {
+        session: "sg".to_owned(),
+        name: "agent-9".to_owned(),
+    };
+    store.send("n1", Some(&gone)).expect("send");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "alpha_note_body");
+    let row = on_screen(&seen, "alpha_edit");
+    let click = format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m");
+    keys.write_all(click.as_bytes()).expect("click");
+    on_screen(&seen, "Enter saves · Esc cancels");
+    let drawn = screen(&seen).concat();
+    assert!(!drawn.contains("· to agent-9"), "still aimed: {drawn}");
+    keys.write_all(b" again\r").expect("write");
+    wait_for("the note was not saved", || {
+        let note = store.get("n1").expect("get").expect("a note");
+        note.body == "alpha_note_body again"
+    });
+
+    // One that starts under the open box does not get it unasked.
+    let row = on_screen(&seen, "alpha_edit");
+    let click = format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m");
+    keys.write_all(click.as_bytes()).expect("click");
+    on_screen(&seen, "Enter saves · Esc cancels");
+    let agent = Agent::new(&home.path().join("state/vigia"), scratch.root(), "sn");
+    on_screen(&seen, "· to agent-9");
+    keys.write_all(b" more\r").expect("write");
+    on_screen(&seen, "agent-9 ended; note not sent");
+    assert_eq!(agent.messages(), [""; 0]);
+    keys.write_all(b"\r").expect("again");
+    wait_for("the new agent was not sent it", || {
+        agent.messages().len() == 1
+    });
+    quit(&mut child, &mut keys);
+}
+
+#[test]
 fn unsent_text_stays() {
     // The store refuses the write: the box keeps the text, the footer says why,
     // nothing goes out, and the next Enter sends it once.

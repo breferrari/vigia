@@ -375,6 +375,27 @@ impl Outbox {
         found.map(|entry| entry.note.id.clone()).collect()
     }
 
+    /// The sessions `registered` anywhere, read `again` when a note here, or the
+    /// open box's agent `aimed`, is with one that is not among them: it can have
+    /// started since. A note in `there` had its agent in the first read. `None`
+    /// when the second read fails, and then none is known to have ended.
+    pub fn confirmed(
+        &self,
+        mut registered: HashSet<String>,
+        there: &HashSet<String>,
+        aimed: Option<&str>,
+        again: impl FnOnce() -> Option<HashSet<String>>,
+    ) -> Option<HashSet<String>> {
+        let missing = self.entries.iter().any(|entry| {
+            matches!(&entry.post, Post::With { agent, .. }
+                if !registered.contains(&agent.session) && !there.contains(&entry.note.id))
+        });
+        if missing || aimed.is_some_and(|id| !registered.contains(id)) {
+            registered.extend(again()?);
+        }
+        Some(registered)
+    }
+
     /// Take the sessions `registered` anywhere. A note whose agent is not one of
     /// them has nobody to answer it, unless it is in `there`.
     pub fn set_registered(&mut self, registered: &HashSet<String>, there: &HashSet<String>) {

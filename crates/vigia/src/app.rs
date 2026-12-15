@@ -807,6 +807,13 @@ impl App {
         }
     }
 
+    /// Whether the agent the open box is aimed at has ended.
+    pub fn set_box_ended(&mut self, ended: bool) {
+        if let Some(open) = self.open_mut() {
+            open.set_ended(ended);
+        }
+    }
+
     /// Tab in the open box: `false` when there is no session to choose.
     pub fn box_step_aim(&mut self) -> bool {
         self.open_mut().is_some_and(crate::notes::NoteBox::step_aim)

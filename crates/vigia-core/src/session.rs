@@ -251,6 +251,15 @@ impl Registry {
         Self::of_session(&self.root, session)?.get(session)
     }
 
+    /// [`Registry::present`] under this registry's own root.
+    ///
+    /// # Errors
+    ///
+    /// As [`Registry::present`].
+    pub fn present_now(&self) -> Result<HashSet<String>> {
+        Self::present(&self.root)
+    }
+
     /// The registry of the worktree `place` names, under the state `root`.
     #[must_use]
     pub fn of_place(root: &Path, place: &Place) -> Self {
