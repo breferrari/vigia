@@ -59,7 +59,7 @@ enum PageAsk {
     Head(usize),
     /// The page after this commit.
     More(Landmark, usize),
-    /// Let the kept walk go.
+    /// Close the repository, and the walk kept in it.
     Drop,
 }
 
@@ -72,7 +72,7 @@ enum RunAsk {
         current: bool,
         under: Under,
     },
-    /// Let the kept frame go.
+    /// Close the repository, and the frame kept on it.
     Drop,
 }
 
@@ -84,7 +84,15 @@ enum Read {
     Point(Option<Standing>),
     Facts(Standing, Option<Facts>),
     /// The last answer to a [`RunAsk::Count`].
-    Counted,
+    Done,
+}
+
+/// A first draw waiting for its first page and branch point.
+#[derive(Debug, Clone, Copy)]
+struct Hold {
+    until: Instant,
+    paged: bool,
+    pointed: bool,
 }
 
 /// The reads the open history list has asked for, and what came back.
@@ -103,10 +111,7 @@ pub struct Pager {
     run_owed: bool,
     /// The named rows' facts are to be taken from the header again.
     fill_owed: bool,
-    /// Whether this opening's first page and branch point were answered.
-    paged: bool,
-    pointed: bool,
-    hold: Option<Instant>,
+    hold: Option<Hold>,
     under: Option<Under>,
 }
 
@@ -131,8 +136,12 @@ impl Pager {
             .name("vigia-runs".to_owned())
             .spawn(move || {
                 read_runs(&workdir, &runs, &|answer| {
+                    // `Done` follows at once, and its wake serves both.
+                    let alone = !matches!(answer.1, Read::Facts(..));
                     let sent = answers.send(answer).is_ok();
-                    wake();
+                    if alone {
+                        wake();
+                    }
                     sent
                 });
             });
@@ -158,8 +167,6 @@ impl Pager {
             more_owed: false,
             run_owed: false,
             fill_owed: false,
-            paged: false,
-            pointed: false,
             hold: None,
             under: None,
         };
@@ -185,16 +192,22 @@ impl Pager {
 
     /// When the first draw stops waiting, while it waits.
     #[must_use]
-    pub const fn held_until(&self) -> Option<Instant> {
-        self.hold
+    pub fn held_until(&self) -> Option<Instant> {
+        self.hold.map(|hold| hold.until)
     }
 
     /// Whether the frame at `now` is still held, ending the hold where it is not.
     pub fn holds(&mut self, now: Instant) -> bool {
         self.hold = self
             .hold
-            .filter(|until| now < *until && !(self.paged && self.pointed));
+            .filter(|hold| now < hold.until && !(hold.paged && hold.pointed));
         self.hold.is_some()
+    }
+
+    /// Whether a closed list is owed nothing, so a frame can skip it.
+    #[must_use]
+    pub const fn rests(&self) -> bool {
+        !self.open && !self.page_out && !self.run_out
     }
 
     /// Put what came back into `app`'s list, and ask for what it still lacks.
@@ -203,12 +216,20 @@ impl Pager {
         let open = app.positions_open();
         if open && !self.open {
             self.now.opening += 1;
-            self.paged = false;
-            self.pointed = false;
             self.more_owed = false;
-            self.hold = Some(now + HOLD);
+            self.hold = Some(Hold {
+                until: now + HOLD,
+                paged: false,
+                pointed: point.is_some(),
+            });
             self.stale();
-            forget_facts(app);
+            // An earlier opening's.
+            app.edit_places(|places| {
+                places.current = None;
+                if let Some((_, facts)) = places.point.as_mut() {
+                    *facts = None;
+                }
+            });
         }
         if !open && self.open {
             self.hold = None;
@@ -222,13 +243,10 @@ impl Pager {
             if app.places().frees(&here.standing) {
                 self.now.list += 1;
                 let _ = self.pages.send((self.now, PageAsk::Drop));
-                let mut places = app.places().clone();
-                places.restart(Page::default());
-                app.set_places(places);
+                app.edit_places(|places| places.restart(Page::default()));
             }
             return;
         }
-        self.pointed |= point.is_some();
         if std::mem::take(&mut self.fill_owed) {
             fill(app, here, point.as_ref());
         }
@@ -275,7 +293,9 @@ impl Pager {
         match read {
             Read::Head(head) => {
                 self.page_out = false;
-                self.paged |= this_opening;
+                if this_opening && let Some(hold) = self.hold.as_mut() {
+                    hold.paged = true;
+                }
                 match head {
                     Ok(head) if stamp.list == self.now.list => {
                         self.front(head, app);
@@ -291,65 +311,67 @@ impl Pager {
                 self.page_out = false;
                 match page {
                     Ok(page) if stamp.list == self.now.list => {
-                        let mut places = app.places().clone();
-                        places.extend(page);
-                        app.set_places(places);
+                        app.edit_places(|places| places.extend(page));
                     }
                     Ok(_) => {}
                     Err(e) => self.say(e, app),
                 }
             }
             Read::Point(found) => {
-                self.pointed |= this_opening;
                 if point.is_none() {
                     *point = found;
                 }
-                if this_opening {
-                    let mut places = app.places().clone();
-                    if point.is_none() {
-                        places.point = None;
-                    }
-                    app.set_places(places);
-                    fill(app, here, point.as_ref());
+                if !this_opening {
+                    return;
                 }
+                if let Some(hold) = self.hold.as_mut() {
+                    hold.pointed = true;
+                }
+                if point.is_none() {
+                    app.edit_places(|places| places.point = None);
+                }
+                fill(app, here, point.as_ref());
             }
             Read::Facts(of, facts) => {
                 if !this_opening || self.under.as_ref() != Some(&here.under) {
                     return;
                 }
-                let mut places = app.places().clone();
-                if of == Standing::Current {
-                    if !here.is_current() {
-                        places.current = facts;
+                app.edit_places(|places| {
+                    if of == Standing::Current {
+                        if !here.is_current() {
+                            places.current = facts;
+                        }
+                    } else if let Some((at, held)) = places.point.as_mut()
+                        && *at == of
+                        && here.is_current()
+                    {
+                        *held = facts;
                     }
-                } else if let Some((at, held)) = places.point.as_mut()
-                    && *at == of
-                    && here.is_current()
-                {
-                    *held = facts;
-                }
-                app.set_places(places);
+                });
             }
-            Read::Counted => self.run_out = false,
+            Read::Done => self.run_out = false,
         }
     }
 
     /// Take `head` as the front of the list.
     fn front(&self, head: HeadPage, app: &mut App) {
-        let mut places = app.places().clone();
-        let filled = !places.commits.is_empty();
-        let replaced = if head.restarted {
-            places.restart(head.page);
-            true
-        } else {
-            places.re_anchor(head.page)
-        };
         // Not for the first rows of an empty list: the caret is owed since it
         // opened, unless the reader has moved it.
-        if replaced && filled && self.open {
+        let mut owes = false;
+        app.edit_places(|places| {
+            let filled = !places.commits.is_empty();
+            let replaced = if head.restarted {
+                places.restart(head.page);
+                true
+            } else {
+                places.re_anchor(head.page)
+            };
+            owes = replaced && filled;
+        });
+        if owes && self.open {
             app.owe_caret();
+            app.edit_places(|_| {});
         }
-        app.set_places(places);
     }
 
     /// A failed read is said while the list is open, and its rows stay.
@@ -367,130 +389,113 @@ struct Ends {
     answers: Sender<(Stamp, Read)>,
 }
 
-/// Drop the facts an earlier opening counted.
-fn forget_facts(app: &mut App) {
-    let mut places = app.places().clone();
-    places.current = None;
-    if let Some((_, facts)) = places.point.as_mut() {
-        *facts = None;
-    }
-    app.set_places(places);
-}
-
 /// Name the branch point, and give the row the pane stands on the header's facts.
 fn fill(app: &mut App, here: &Here, point: Option<&Standing>) {
-    let mut places = app.places().clone();
-    if let Some(point) = point
-        && places.point.as_ref().is_none_or(|(held, _)| held != point)
-    {
-        places.point = Some((point.clone(), None));
-    }
-    if here.is_current() {
-        places.current = Some(here.drawn);
-    }
-    if let Some((point, facts)) = places.point.as_mut()
-        && !here.is_current()
-    {
-        // Under `only` the drawn run is that commit alone, never the point's.
-        let drawn =
-            here.standing.at() == point.at() && !matches!(here.standing, Standing::Only { .. });
-        *facts = drawn.then_some(here.drawn);
-    }
-    app.set_places(places);
+    app.edit_places(|places| {
+        if let Some(point) = point
+            && places.point.as_ref().is_none_or(|(held, _)| held != point)
+        {
+            places.point = Some((point.clone(), None));
+        }
+        if here.is_current() {
+            places.current = Some(here.drawn);
+        } else if let Some((point, facts)) = places.point.as_mut() {
+            // Under `only` the drawn run is that commit alone, never the point's.
+            let drawn =
+                here.standing.at() == point.at() && !matches!(here.standing, Standing::Only { .. });
+            *facts = drawn.then_some(here.drawn);
+        }
+    });
 }
 
-/// Answer every page ask, opening `workdir` at the first and again after a
-/// failed open.
+/// Answer every page ask, on one open of `workdir` kept from the first until
+/// the list is freed. A failed open is tried again at the next ask.
 fn read_pages(
     workdir: &Path,
     asks: &Receiver<(Stamp, PageAsk)>,
     answer: &dyn Fn((Stamp, Read)) -> bool,
 ) {
     let mut opened: Option<Worktree> = None;
+    let said = |e: vigia_core::Error| e.to_string();
     while let Ok((stamp, ask)) = asks.recv() {
-        if matches!(ask, PageAsk::Drop) {
-            if let Some(worktree) = &opened {
-                worktree.drop_history();
+        if opened.is_none() && !matches!(ask, PageAsk::Drop) {
+            match Worktree::discover(workdir) {
+                Ok(tree) => opened = Some(tree),
+                Err(e) => {
+                    if !answer((stamp, Read::Head(Err(said(e))))) {
+                        return;
+                    }
+                    continue;
+                }
             }
-            continue;
         }
-        let worktree = match opened.take() {
-            Some(worktree) => Ok(worktree),
-            None => Worktree::discover(workdir),
-        };
-        let read = match (&worktree, ask) {
-            (Ok(tree), PageAsk::Head(want)) => {
-                Read::Head(tree.head_page(want).map_err(|e| e.to_string()))
+        let read = match (ask, &opened) {
+            (PageAsk::Head(want), Some(tree)) => Read::Head(tree.head_page(want).map_err(said)),
+            (PageAsk::More(last, want), Some(tree)) => {
+                Read::More(tree.commits_from(Some(last.id), want).map_err(said))
             }
-            (Ok(tree), PageAsk::More(from, want)) => Read::More(
-                tree.commits_from(Some(from.id), want)
-                    .map_err(|e| e.to_string()),
-            ),
-            (Err(e), PageAsk::More(..)) => Read::More(Err(e.to_string())),
-            (Err(e), _) => Read::Head(Err(e.to_string())),
-            (Ok(_), PageAsk::Drop) => continue,
+            (PageAsk::Drop, _) | (_, None) => {
+                opened = None;
+                continue;
+            }
         };
-        opened = worktree.ok();
         if !answer((stamp, read)) {
             return;
         }
     }
 }
 
-/// Answer every run ask. A failed open answers with no branch point: the page
-/// thread says why.
+/// Answer every run ask, on one open of `workdir` for each opening of the list.
+/// A failed open answers with no branch point: the page thread says why.
 fn read_runs(
     workdir: &Path,
     asks: &Receiver<(Stamp, RunAsk)>,
     answer: &dyn Fn((Stamp, Read)) -> bool,
 ) {
-    let (worktree, first) = loop {
-        let Ok((stamp, ask)) = asks.recv() else {
-            return;
-        };
-        if matches!(ask, RunAsk::Drop) {
+    while let Ok(first) = asks.recv() {
+        if matches!(first.1, RunAsk::Drop) {
             continue;
         }
-        if let Ok(worktree) = Worktree::discover(workdir) {
-            break (worktree, (stamp, ask));
-        }
-        if !answer((stamp, Read::Point(None))) || !answer((stamp, Read::Counted)) {
-            return;
-        }
-    };
-    let mut aside: Option<(Standing, Frame<'_>)> = None;
-    let mut next = Some(first);
-    while let Some((stamp, ask)) = next.take().or_else(|| asks.recv().ok()) {
-        let RunAsk::Count {
-            point,
-            current,
-            under,
-        } = ask
-        else {
-            aside = None;
-            continue;
-        };
-        if !current {
-            let facts = facts_at(&worktree, &mut aside, &Standing::Current, &under);
-            if !answer((stamp, Read::Facts(Standing::Current, facts))) {
+        let Ok(worktree) = Worktree::discover(workdir) else {
+            if !answer((first.0, Read::Point(None))) || !answer((first.0, Read::Done)) {
                 return;
             }
-        }
-        let point = point.or_else(|| {
-            let found = worktree
-                .branch_point()
-                .ok()
-                .map(|(at, named)| Standing::Since { at, named });
-            answer((stamp, Read::Point(found.clone())));
-            found
-        });
-        // Only one frame is kept, and standing at a commit `current` took it.
-        if current && let Some(point) = point {
-            let facts = facts_at(&worktree, &mut aside, &point, &under);
-            answer((stamp, Read::Facts(point, facts)));
-        }
-        if !answer((stamp, Read::Counted)) {
-            return;
+            continue;
+        };
+        let mut aside: Option<(Standing, Frame<'_>)> = None;
+        let mut next = Some(first);
+        while let Some((stamp, ask)) = next.take().or_else(|| asks.recv().ok()) {
+            let RunAsk::Count {
+                point,
+                current,
+                under,
+            } = ask
+            else {
+                break;
+            };
+            // First, because the list's first draw waits for it.
+            let point = point.or_else(|| {
+                let found = worktree
+                    .branch_point()
+                    .ok()
+                    .map(|(at, named)| Standing::Since { at, named });
+                answer((stamp, Read::Point(found.clone())));
+                found
+            });
+            // Only one frame is kept, so the run the pane is not drawing: the
+            // branch point's, or at a commit the current state's.
+            let counted = if current {
+                point
+            } else {
+                Some(Standing::Current)
+            };
+            if let Some(of) = counted {
+                let facts = facts_at(&worktree, &mut aside, &of, &under);
+                answer((stamp, Read::Facts(of, facts)));
+            }
+            if !answer((stamp, Read::Done)) {
+                return;
+            }
         }
     }
 }
@@ -647,7 +652,7 @@ mod tests {
             assert!(matches!(ask, RunAsk::Count { .. }), "{ask:?}");
             let (at, named) = self.tree.branch_point().expect("a branch point");
             self.land((stamp, Read::Point(Some(Standing::Since { at, named }))));
-            self.land((stamp, Read::Counted));
+            self.land((stamp, Read::Done));
         }
 
         fn stale(&mut self) {
@@ -781,7 +786,7 @@ mod tests {
     }
 
     #[test]
-    fn one_page_at_a_time() {
+    fn single_page_out() {
         let scratch = branched("pager-single");
         let tree = scratch.worktree();
         let mut pane = Pane::new(&tree);
@@ -817,6 +822,13 @@ mod tests {
         pane.act(Action::PositionsMove(2));
         assert_eq!(pane.caret_row(), Some(Row::Commit(1)));
         let above = pane.subjects()[..2].to_vec();
+        pane.stale();
+        pane.page(8);
+        assert_eq!(
+            pane.caret_row(),
+            Some(Row::Commit(1)),
+            "a page read again moved the caret"
+        );
 
         // Two commits are this branch's own; the point takes the rest away.
         pane.find_point();
@@ -875,7 +887,7 @@ mod tests {
     }
 
     #[test]
-    fn moved_caret_not_taken_back() {
+    fn moved_caret_kept() {
         let scratch = branched("pager-moved");
         let tree = scratch.worktree();
         let mut pane = Pane::new(&tree);
@@ -1088,7 +1100,7 @@ mod tests {
     }
 
     #[test]
-    fn only_point_has_no_facts() {
+    fn only_omits_facts() {
         let scratch = branched("pager-only");
         let tree = scratch.worktree();
         let mut pane = Pane::new(&tree);
@@ -1135,10 +1147,7 @@ mod tests {
             .answers
             .send((stamp, Read::Facts(point.clone(), counted)))
             .expect("send");
-        pane.ends
-            .answers
-            .send((stamp, Read::Counted))
-            .expect("send");
+        pane.ends.answers.send((stamp, Read::Done)).expect("send");
         pane.pager
             .sync(&mut pane.app, &staged, &mut pane.point, pane.now);
         assert_eq!(

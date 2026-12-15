@@ -2476,7 +2476,10 @@ impl Shell {
         now: Instant,
     ) {
         let stale = std::mem::take(&mut self.places_stale);
-        if self.pager.is_none() && !self.app.positions_open() {
+        if !self.app.positions_open()
+            && self.pager.as_ref().is_none_or(pager::Pager::rests)
+            && !self.app.places().frees(frame.standing())
+        {
             return;
         }
         let here = pager::Here {
@@ -4331,6 +4334,10 @@ mod tests {
         assert!(
             refresh.contains("pager.sync("),
             "the open list no longer takes its rows from the pager"
+        );
+        assert!(
+            !refresh.contains("worktree.frame()") && !refresh.contains("advance("),
+            "a named row is counted on the loop thread again"
         );
         for read in [
             "head_page(",

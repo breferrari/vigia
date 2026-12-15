@@ -1234,11 +1234,16 @@ impl App {
     /// The caret is settled with them, because a page that grew or a branch point
     /// that stopped resolving changes how many rows there are.
     pub fn set_places(&mut self, places: Places) {
+        self.edit_places(|held| *held = places);
+    }
+
+    /// The same, changing the places held.
+    pub fn edit_places(&mut self, edit: impl FnOnce(&mut Places)) {
         // The branch point row is last, so new rows above it move its index.
         let on_point = self
             .positions
             .is_some_and(|caret| self.places.row_at(caret.at) == Some(positions::Row::Point));
-        self.places = places;
+        edit(&mut self.places);
         if on_point && let Some(caret) = self.positions.as_mut() {
             caret.at = self.places.rows() - 1;
         }
