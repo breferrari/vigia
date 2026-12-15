@@ -3900,9 +3900,17 @@ fn positions_plan(
     // The notch's left side needs a column of frame before the token, and its
     // right corner one inside the box's.
     let notch = notch.filter(|token| token.left > left && margins.0 > 0);
+    // Hung from the token down to the right margin, leaving the pane to its left
+    // in view, while the wide form fits there; spanning from the left otherwise.
+    let hung = notch
+        .map(|token| token.left - 1)
+        .filter(|hang| right.saturating_sub(*hang) >= HISTORY_TIGHT);
     let reach = notch.map_or(0, |token| token.left + token.width + 2 - left);
     let wanted = u16::try_from(history_wanted(list)).unwrap_or(u16::MAX);
-    let width = wanted.max(reach).max(HISTORY_FLOOR).min(room);
+    let (left, width) = match hung {
+        Some(hang) => (hang, right - hang),
+        None => (left, wanted.max(reach).max(HISTORY_FLOOR).min(room)),
+    };
     let notch = notch.filter(|token| token.left + token.width + 1 < left + width);
     let columns = history_columns(list, width);
     let fit = usize::from(body - HISTORY_FRAME);

@@ -593,15 +593,17 @@ fn list_rows(buffer: &ratatui::buffer::Buffer) -> Vec<String> {
     let Some(rule) = rows.iter().position(|row| row.contains('├')) else {
         return Vec::new();
     };
+    // From the box's left edge: a hung box leaves the pane drawn to its left.
+    let left = rows[rule].chars().position(|c| c == '├').unwrap_or(0);
     // Under the notch's row, the top edge, the labels and the blank row.
     rows.get(4..rule)
         .unwrap_or_default()
         .iter()
+        .map(|row| row.chars().skip(left).collect::<String>())
         .filter(|row| {
             row.chars()
                 .any(|c| !matches!(c, ' ' | '│' | '┃' | '╎' | '▁'))
         })
-        .cloned()
         .collect()
 }
 
@@ -612,7 +614,8 @@ fn show_line(buffer: &ratatui::buffer::Buffer) -> String {
         .iter()
         .position(|row| row.contains('├'))
         .expect("the box draws no rule");
-    rows[rule + 1].clone()
+    let left = rows[rule].chars().position(|c| c == '├').unwrap_or(0);
+    rows[rule + 1].chars().skip(left).collect()
 }
 
 /// The chrome a pane draws with, so a gate asking `regions` asks about the screen it
@@ -2768,19 +2771,23 @@ fn token_notch() {
     let view = drawn(&mut frame, Standing::Current);
     opened(&worktree, &mut frame, &mut app, 8);
 
-    let rows = rows_of(&screen(&view, &app, 80, 20));
-    assert!(
-        rows[0].contains("┌current ▴┐·"),
-        "the header does not wrap the token: {:?}",
-        rows[0]
-    );
-    let open = rows[0].chars().position(|c| c == '┌').expect("corner");
-    assert_eq!(
-        rows[1].chars().nth(open),
-        Some('┘'),
-        "the menu's top edge does not turn up into the token's box: {:?}",
-        rows[1]
-    );
+    // Hung from the token, its side runs straight down; spanning, the rule
+    // from the left turns up into the token's box.
+    for (width, side) in [(80, '│'), (60, '┘')] {
+        let rows = rows_of(&screen(&view, &app, width, 20));
+        assert!(
+            rows[0].contains("┌current ▴┐·"),
+            "the header does not wrap the token: {:?}",
+            rows[0]
+        );
+        let open = rows[0].chars().position(|c| c == '┌').expect("corner");
+        assert_eq!(
+            rows[1].chars().nth(open),
+            Some(side),
+            "the menu's top edge is wrong under the token at {width}: {:?}",
+            rows[1]
+        );
+    }
 }
 
 /// The caret on the branch point stays there when commits land in front of it.
@@ -2819,4 +2826,35 @@ fn point_caret_stays() {
         Some(vigia::positions::Row::Point),
         "a commit landing moved the caret off the branch point"
     );
+}
+
+/// The menu at `width`, with each commit's id swapped for a fixed stand-in so
+/// the picture holds from run to run.
+fn history_picture(width: u16) -> String {
+    let scratch = deep("standing-picture", 4);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    let view = drawn(&mut frame, Standing::Current);
+    opened(&worktree, &mut frame, &mut app, 8);
+    app.apply(Action::PositionsMove(2), &mut frame, 20)
+        .expect("move");
+    let mut picture = rows_of(&screen(&view, &app, width, 20)).join("\n");
+    for (nth, commit) in app.places().commits.iter().enumerate() {
+        let stand_in = format!("{nth:0>width$}", width = commit.named.len());
+        picture = picture.replace(&commit.named, &stand_in);
+    }
+    picture
+}
+
+/// Hung from the token, with the file list and the diff in view to its left.
+#[test]
+fn history_hung() {
+    insta::assert_snapshot!(history_picture(110));
+}
+
+/// Spanning from the left, where the wide form does not fit right of the token.
+#[test]
+fn history_spanning() {
+    insta::assert_snapshot!(history_picture(60));
 }
