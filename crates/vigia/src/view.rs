@@ -404,7 +404,7 @@ pub enum BoxPart {
     Top {
         /// `path:line`, whole; the painter elides it to the edge's room.
         label: String,
-        /// `to <who>`, when there is a choice of session.
+        /// Who the note goes to, when there is a choice of session.
         to: Option<String>,
     },
     /// One row of the reader's text, between the box's sides.

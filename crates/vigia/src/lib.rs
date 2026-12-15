@@ -73,9 +73,10 @@ pub use motion::{
     effect_interval, length,
 };
 pub use notes::{
-    Aim, Alerts, BoxRoute, Change, Committed, Ledger, NoteBox, NoteDrag, NoteEffects, Recipient,
-    SWEEP, Settled, TRANSITION, box_entrance, box_exit, box_route, commit, drag_after, edge_at,
-    ended_said, has_room, leaving, opening, press_at, resolve_arrival, withdraw, word_arrival,
+    Aim, Alerts, BoxRoute, Change, Committed, ENDED_NARROW, Ledger, NoteBox, NoteDrag, NoteEffects,
+    Recipient, SWEEP, Settled, TRANSITION, box_entrance, box_exit, box_route, commit, drag_after,
+    edge_at, ended_said, has_room, leaving, opening, press_at, resolve_arrival, withdraw,
+    word_arrival,
 };
 pub use positions::{Facts, Places, Positions, PositionsRoute, positions_route, resume_from};
 pub use post::Posted;
@@ -1833,21 +1834,28 @@ impl Shell {
 
     /// Hand the open note box the sessions working here, when they change.
     fn sync_sessions(&mut self) {
-        if !self.app.box_open() {
-            self.sessions_read = None;
-            return;
-        }
         let Some(others) = self.others.as_ref() else {
             return;
         };
+        let open = self.app.box_open();
+        let wanted = others.want_sessions(open);
+        if !open {
+            return;
+        }
         let reads = others.agent_reads();
+        if !wanted {
+            // What is held was read while the menu was last shown; the read the
+            // want asked for is the first one handed over.
+            self.sessions_read = Some(reads);
+            return;
+        }
         if self.sessions_read == Some(reads) {
             return;
         }
         self.sessions_read = Some(reads);
         let listed = others.list();
         let sessions = worktrees::own_sessions(others.own_key(), &listed, |key| others.agents(key));
-        self.app.box_sessions(sessions);
+        self.app.set_box_sessions(sessions);
     }
 
     /// Start, feed and read the commit counter while the history list is open,
@@ -2306,6 +2314,7 @@ impl Shell {
         // note beside the first.
         let existing = existing.or_else(|| self.app.box_over(&anchor).cloned());
         self.app.open_box(anchor, existing.as_ref());
+        self.sessions_read = None;
         self.box_effect = Some(Timed::armed(notes::box_entrance(&self.theme), now));
     }
 
@@ -2317,8 +2326,6 @@ impl Shell {
         if self.store.is_none() {
             return;
         }
-        // A session chosen by Tab that has since ended: the note was meant for
-        // it alone, so nothing is written or sent and the box stays.
         let live = self
             .others
             .as_ref()
@@ -2326,12 +2333,14 @@ impl Shell {
             .unwrap_or_default();
         let ended = self.app.note_box().and_then(|open| {
             open.ended(|id| live.iter().any(|agent| agent.id == id))
-                .map(|session| session.label.clone())
+                .cloned()
         });
-        if let Some(label) = ended {
-            self.app.box_step_aim();
-            let room = self.area().map_or(0, |area| usize::from(area.width));
-            self.say(notes::ended_said(&label, room), Voice::Alert, now);
+        if let Some(session) = ended {
+            self.app.box_drop_target(&session.id);
+            let said = notes::ended_said(&session.label);
+            self.app
+                .flash_narrow(said.clone(), notes::ENDED_NARROW.to_owned());
+            self.say(said, Voice::Alert, now);
             return;
         }
         let Some(store) = &self.store else {

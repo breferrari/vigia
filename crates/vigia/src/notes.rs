@@ -301,22 +301,33 @@ impl NoteBox {
         true
     }
 
-    /// The session aimed at, when it is no longer among those `live` keeps:
-    /// the note was meant for it alone.
+    /// The session aimed at, when Enter would send to it and `live` no longer
+    /// keeps it.
     #[must_use]
     pub fn ended(&self, live: impl Fn(&str) -> bool) -> Option<&Recipient> {
         match self.aim()? {
-            Aim::One(session) if !live(&session.id) => Some(session),
+            Aim::One(session) if !live(&session.id) && !self.body().is_empty() => Some(session),
             _ => None,
         }
     }
 
-    /// The words after the anchor on the top edge.
+    /// Take the session `id` out of the cycle; the aim moves to the next.
+    pub fn drop_target(&mut self, id: &str) {
+        let Some(at) = self.targets.iter().position(|target| target.id == id) else {
+            return;
+        };
+        self.targets.remove(at);
+        if at < self.aimed {
+            self.aimed -= 1;
+        }
+    }
+
+    /// Who the top edge names after the anchor.
     #[must_use]
-    pub fn aim_words(&self) -> Option<String> {
+    pub fn aim_name(&self) -> Option<String> {
         self.aim().map(|aim| match aim {
-            Aim::One(target) => format!("to {}", target.label),
-            Aim::All(count) => format!("to all {count}"),
+            Aim::One(target) => target.label.clone(),
+            Aim::All(count) => format!("all {count}"),
         })
     }
 
@@ -405,28 +416,19 @@ impl NoteBox {
             over: self.over.as_deref(),
             lines: self.editor.lines(),
             cursor: self.cursor(),
-            to: self.aim_words(),
+            to: self.aim_name(),
         }
     }
 }
 
-/// The footer when the session a note was aimed at has ended, in `room`
-/// columns of pane.
+/// The footer when the session a note was aimed at has ended.
 #[must_use]
-pub fn ended_said(label: &str, room: usize) -> String {
-    let said = format!("{label} ended; note not sent");
-    if crate::render::width_of(&said) + ENDED_MARGIN <= room {
-        said
-    } else {
-        ENDED_NARROW.to_owned()
-    }
+pub fn ended_said(label: &str) -> String {
+    format!("{label} ended; note not sent")
 }
 
-/// The ended line where the whole of it does not fit.
-const ENDED_NARROW: &str = "not sent";
-
-/// Room kept beside the ended line for the footer's own cells.
-const ENDED_MARGIN: usize = 24;
+/// [`ended_said`] where the whole of it does not fit.
+pub const ENDED_NARROW: &str = "not sent";
 
 /// What one terminal event means while the box is open.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -7032,13 +7032,13 @@ impl Painter<'_> {
                 let inner = room - 2;
                 let named = format!(" note · {label} ");
                 let bare = format!(" {label} ");
-                let aimed = to.as_deref().and_then(|to| {
+                let aimed = to.as_deref().and_then(|name| {
                     [named.trim_end(), bare.trim_end()]
                         .into_iter()
                         .find_map(|lead| {
-                            let room = inner.checked_sub(width_of(lead) + BOX_TO_GAP.len() + 1)?;
-                            (room >= BOX_TO_ROOM)
-                                .then(|| format!("{lead}{BOX_TO_GAP}{} ", cut_end(to, room)))
+                            let room = inner.checked_sub(width_of(lead) + BOX_TO.len() + 1)?;
+                            (room >= BOX_NAME_ROOM.min(width_of(name)))
+                                .then(|| format!("{lead}{BOX_TO}{} ", elide_middle(name, room)))
                         })
                 });
                 let title = if let Some(aimed) = aimed {
@@ -7129,27 +7129,33 @@ const BOX_AIM_RUNGS: [&str; 3] = [
 ];
 
 /// Between the anchor and who the note goes to.
-const BOX_TO_GAP: &str = " · ";
+const BOX_TO: &str = " · to ";
 
-/// The least room `to <who>` is drawn in, cut or whole.
-const BOX_TO_ROOM: usize = 6;
+/// The fewest columns of a name the top edge cuts it to.
+const BOX_NAME_ROOM: usize = 6;
 
-/// `text` within `room` columns, its end marked where it was cut.
-fn cut_end(text: &str, room: usize) -> String {
+/// `text` within `room` columns, its middle given up for a mark.
+fn elide_middle(text: &str, room: usize) -> String {
     if width_of(text) <= room {
         return text.to_owned();
     }
-    let mut kept = String::new();
-    for c in text.chars() {
-        let mut next = kept.clone();
-        next.push(c);
-        if width_of(&next) + 1 > room {
+    let Some(budget) = room.checked_sub(1) else {
+        return String::new();
+    };
+    let (mut head, mut used) = (0, 0);
+    for (i, c) in text.char_indices() {
+        let next = used + width_of(&text[i..i + c.len_utf8()]);
+        if next > budget.div_ceil(2) {
             break;
         }
-        kept = next;
+        used = next;
+        head = i + c.len_utf8();
     }
-    kept.push(ELIDED);
-    kept
+    format!(
+        "{}{}",
+        &text[..head],
+        elide_head(&text[head..], room - used)
+    )
 }
 
 /// What a content row's gutter draws instead of, or over, its number.

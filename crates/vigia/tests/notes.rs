@@ -7836,7 +7836,7 @@ fn box_aims() {
     let today = box_edges(&mut rig, &mut frame, wide);
 
     // One session: the box as it always was, and Tab is the editor's.
-    rig.app.box_sessions(sessions(&["mind"]));
+    rig.app.set_box_sessions(sessions(&["mind"]));
     assert_eq!(
         box_edges(&mut rig, &mut frame, wide),
         today,
@@ -7845,7 +7845,7 @@ fn box_aims() {
     assert!(!rig.app.box_step_aim(), "Tab chose with one session");
 
     rig.app
-        .box_sessions(sessions(&["mind", "review pass", "session 3f2a"]));
+        .set_box_sessions(sessions(&["mind", "review pass", "session 3f2a"]));
     let (top, bottom) = box_edges(&mut rig, &mut frame, wide);
     assert!(top.contains(" note · src/watch.rs:5 · to mind "), "{top:?}");
     assert!(
@@ -7861,17 +7861,17 @@ fn box_aims() {
     // A new listing keeps the aim on the session it was on.
     rig.app.box_step_aim();
     rig.app
-        .box_sessions(sessions(&["mind", "review pass", "session 3f2a", "late"]));
+        .set_box_sessions(sessions(&["mind", "review pass", "session 3f2a", "late"]));
     let (top, _) = box_edges(&mut rig, &mut frame, wide);
     assert!(top.contains("to review pass"), "{top:?}");
 
-    // Narrower: the path keeps its place and the name is cut at its end.
+    // Narrower: the path keeps its place and the name gives up its middle.
     let (top, bottom) = box_edges(&mut rig, &mut frame, Rect::new(0, 0, 60, 24));
     assert!(top.contains("src/watch.rs:5 · to review pass"), "{top:?}");
     assert!(bottom.contains("Tab"), "{bottom:?}");
     let (top, bottom) = box_edges(&mut rig, &mut frame, NARROW);
     assert!(
-        top.contains("src/watch.rs:5 · to r") && top.contains('…'),
+        top.contains("src/watch.rs:5 · to r") && top.contains("to revi…pass "),
         "{top:?}"
     );
     assert!(bottom.contains(" Enter · Tab who · Esc "), "{bottom:?}");
@@ -7888,13 +7888,19 @@ fn box_aim_ended() {
     let y = plain.row_of("margin.checked");
     let (left, _, _) = plain.gutter();
     assert!(rig.press_opens(&plain, left + 1, y));
-    rig.app.box_sessions(sessions(&["mind", "review pass"]));
+    rig.app.set_box_sessions(sessions(&["mind", "review pass"]));
     let ended = |rig: &Rig, live: &dyn Fn(&str) -> bool| {
         rig.app
             .note_box()
             .and_then(|open| open.ended(live))
             .map(|session| session.label.clone())
     };
+    assert_eq!(
+        ended(&rig, &|_| false),
+        None,
+        "a blank box, which sends nothing, read as ended"
+    );
+    rig.type_text("for mind");
     assert_eq!(
         ended(&rig, &|id| id != "id-0").as_deref(),
         Some("mind"),
@@ -7904,8 +7910,36 @@ fn box_aim_ended() {
     rig.app.box_step_aim();
     rig.app.box_step_aim();
     assert_eq!(ended(&rig, &|_| false), None, "all read as one session");
-    assert_eq!(vigia::ended_said("mind", 110), "mind ended; note not sent");
-    assert_eq!(vigia::ended_said("mind", 30), "not sent");
+    rig.app.box_step_aim();
+    rig.app.box_drop_target("id-0");
+    assert_eq!(
+        ended(&rig, &|_| false),
+        None,
+        "with one session left the note still chose one"
+    );
+
+    // The narrow form where the footer cannot hold the whole line.
+    assert_eq!(vigia::ended_said("mind"), "mind ended; note not sent");
+    let said = vigia::ended_said("review pass");
+    let flash = |rig: &mut Rig| {
+        rig.app.flash(
+            said.clone(),
+            Instant::now() + Duration::from_secs(5),
+            vigia::Voice::Alert,
+        );
+        rig.app
+            .flash_narrow(said.clone(), vigia::ENDED_NARROW.to_owned());
+    };
+    flash(&mut rig);
+    let wide = rig.paint(&mut frame, Rect::new(0, 0, 110, 24), Pointing::default());
+    assert!(wide.footer().contains(&said), "{:?}", wide.footer());
+    flash(&mut rig);
+    let narrow = rig.paint(&mut frame, Rect::new(0, 0, 30, 24), Pointing::default());
+    let footer = narrow.footer();
+    assert!(
+        footer.contains("not sent") && !footer.contains("ended"),
+        "{footer:?}"
+    );
 }
 
 #[test]
