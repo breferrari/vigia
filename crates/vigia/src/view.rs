@@ -404,6 +404,8 @@ pub enum BoxPart {
     Top {
         /// `path:line`, whole; the painter elides it to the edge's room.
         label: String,
+        /// Who the note goes to, when there is a choice of session.
+        to: Option<String>,
     },
     /// One row of the reader's text, between the box's sides.
     Body {
@@ -412,8 +414,11 @@ pub enum BoxPart {
         /// The column the caret stands in, on the one row that holds it.
         caret: Option<usize>,
     },
-    /// The bottom edge, carrying the two keys.
-    Bottom,
+    /// The bottom edge, carrying the keys.
+    Bottom {
+        /// Whether Tab chooses who the note goes to.
+        aimed: bool,
+    },
 }
 
 impl Row {
@@ -550,6 +555,8 @@ struct BoxPin {
     from: Option<usize>,
     /// `path:line` or `path:first-last`, for the top edge.
     label: String,
+    /// Who the note goes to, when there is a choice.
+    to: Option<String>,
     lines: Vec<String>,
     /// As a line and a character within it.
     cursor: (usize, usize),
@@ -835,6 +842,7 @@ fn box_rows(pin: &BoxPin, content: usize) -> (Vec<Row>, usize) {
     let mut rows = vec![Row::Box {
         part: BoxPart::Top {
             label: pin.label.clone(),
+            to: pin.to.clone(),
         },
     }];
     rows.extend(
@@ -846,7 +854,9 @@ fn box_rows(pin: &BoxPin, content: usize) -> (Vec<Row>, usize) {
             }),
     );
     rows.push(Row::Box {
-        part: BoxPart::Bottom,
+        part: BoxPart::Bottom {
+            aimed: pin.to.is_some(),
+        },
     });
     // The window above always holds the caret's row, since it begins at most
     // `BOX_ROWS` back from it, and the top edge stands before them all.
@@ -3503,6 +3513,7 @@ fn place_box(
         marks: landed.marks,
         from: landed.from,
         label,
+        to: stand_in.to.clone(),
         lines: stand_in.lines.to_vec(),
         cursor: stand_in.cursor,
     })
@@ -3566,6 +3577,7 @@ mod tests {
             marks: true,
             from: None,
             label: "src/watch.rs:5".to_owned(),
+            to: None,
             lines: lines.iter().map(|line| (*line).to_owned()).collect(),
             cursor,
         }

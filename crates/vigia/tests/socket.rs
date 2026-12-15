@@ -99,7 +99,7 @@ fn enter_writes_the_auth_line_then_exactly_one_user_frame() {
     let (_scratch, _root, registry) = registry("socket-one", &["aaaa-1111"]);
     let wire = Wire::default();
 
-    let posted = post_each(&registry, || "the note".to_owned(), wire.taking());
+    let posted = post_each(&registry, None, || "the note".to_owned(), wire.taking());
     assert_eq!(posted, Posted::Sent);
 
     let lines = wire.only();
@@ -121,7 +121,7 @@ fn the_frame_names_the_registered_session() {
     // has ended from delivering into whichever session next answers its socket.
     let (_scratch, _root, registry) = registry("socket-session", &["aaaa-1111"]);
     let wire = Wire::default();
-    post_each(&registry, || "the note".to_owned(), wire.taking());
+    post_each(&registry, None, || "the note".to_owned(), wire.taking());
 
     let frame: Value = serde_json::from_str(&wire.only()[1]).expect("JSON");
     assert_eq!(frame["session_id"], "aaaa-1111");
@@ -133,7 +133,7 @@ fn the_frame_offers_no_reply_address() {
     // way back is the MCP `resolve` and `reply` the pane already draws.
     let (_scratch, _root, registry) = registry("socket-from", &["aaaa-1111"]);
     let wire = Wire::default();
-    post_each(&registry, || "the note".to_owned(), wire.taking());
+    post_each(&registry, None, || "the note".to_owned(), wire.taking());
 
     let frame: Value = serde_json::from_str(&wire.only()[1]).expect("JSON");
     assert!(frame.get("from").is_none(), "frame carries a from: {frame}");
@@ -146,7 +146,7 @@ fn a_note_body_that_would_break_the_wire_is_carried_whole() {
     let (_scratch, _root, registry) = registry("socket-escape", &["aaaa-1111"]);
     let wire = Wire::default();
     let typed = "line one\nline \"two\"\\ and a tab\there";
-    post_each(&registry, || typed.to_owned(), wire.taking());
+    post_each(&registry, None, || typed.to_owned(), wire.taking());
 
     let lines = wire.only();
     assert_eq!(lines.len(), 2, "the body did not end the frame: {lines:?}");
@@ -212,7 +212,7 @@ fn no_registration_attempts_no_connection() {
     let (_scratch, _root, registry) = registry("socket-none", &[]);
     let wire = Wire::default();
 
-    let posted = post_each(&registry, || "the note".to_owned(), wire.taking());
+    let posted = post_each(&registry, None, || "the note".to_owned(), wire.taking());
     assert_eq!(posted, Posted::Unregistered);
     assert!(wire.sessions().is_empty(), "something was opened");
     assert_eq!(word(Posted::Unregistered), "noted");
@@ -232,7 +232,7 @@ fn a_dead_socket_costs_one_failed_connect_and_the_note_stays_in_the_store() {
     store.put(&note).expect("the store took it");
 
     let wire = Wire::default();
-    let posted = post_each(&registry, || "the note".to_owned(), wire.dead());
+    let posted = post_each(&registry, None, || "the note".to_owned(), wire.dead());
 
     assert_eq!(posted, Posted::Failed);
     assert_eq!(wire.sessions(), vec!["aaaa-1111"], "exactly one attempt");
@@ -254,7 +254,7 @@ fn every_registration_on_the_worktree_takes_exactly_one_message() {
     let (_scratch, _root, registry) = registry("socket-many", &["aaaa-1111", "bbbb-2222"]);
     let wire = Wire::default();
 
-    let posted = post_each(&registry, || "the note".to_owned(), wire.taking());
+    let posted = post_each(&registry, None, || "the note".to_owned(), wire.taking());
     assert_eq!(posted, Posted::Sent);
 
     let mut sessions = wire.sessions();
@@ -269,6 +269,7 @@ fn one_session_taking_it_is_sent_even_when_another_refuses() {
 
     let posted = post_each(
         &registry,
+        None,
         || "the note".to_owned(),
         |registration, _| {
             if registration.session == "aaaa-1111" {
@@ -312,7 +313,7 @@ fn the_written_time_orders_nothing_the_wire_sees() {
     // machine going to the agent.
     let (_scratch, _root, registry) = registry("socket-time", &["aaaa-1111"]);
     let wire = Wire::default();
-    post_each(&registry, || "the note".to_owned(), wire.taking());
+    post_each(&registry, None, || "the note".to_owned(), wire.taking());
 
     let frame: Value = serde_json::from_str(&wire.only()[1]).expect("JSON");
     let rendered = frame.to_string();
@@ -404,7 +405,7 @@ fn a_registry_that_cannot_be_read_is_noted_rather_than_silent() {
     std::fs::write(registry.dir(), "not a directory").expect("in the way");
 
     let wire = Wire::default();
-    let posted = post_each(&registry, || "the note".to_owned(), wire.taking());
+    let posted = post_each(&registry, None, || "the note".to_owned(), wire.taking());
     assert_eq!(posted, Posted::Failed);
     assert_eq!(word(posted), "noted");
     assert!(wire.sessions().is_empty(), "something was opened");
@@ -482,14 +483,14 @@ fn the_message_is_built_only_when_a_registration_is_in_hand() {
 
     let (_scratch, _root, none) = registry("socket-lazy-none", &[]);
     assert_eq!(
-        post_each(&none, counting(&calls), |_, _| Ok(())),
+        post_each(&none, None, counting(&calls), |_, _| Ok(())),
         Posted::Unregistered
     );
     assert_eq!(calls.get(), 0, "a message was built for nobody");
 
     let (_scratch, _root, two) = registry("socket-lazy-two", &["aaaa-1111", "bbbb-2222"]);
     assert_eq!(
-        post_each(&two, counting(&calls), |_, _| Ok(())),
+        post_each(&two, None, counting(&calls), |_, _| Ok(())),
         Posted::Sent
     );
     assert_eq!(calls.get(), 1, "two registrations built the message twice");
@@ -501,7 +502,7 @@ fn the_message_is_built_only_when_a_registration_is_in_hand() {
     std::fs::create_dir_all(broken.dir().parent().expect("a parent")).expect("parent");
     std::fs::write(broken.dir(), "not a directory").expect("in the way");
     assert_eq!(
-        post_each(&broken, counting(&calls), |_, _| Ok(())),
+        post_each(&broken, None, counting(&calls), |_, _| Ok(())),
         Posted::Failed
     );
     assert_eq!(
@@ -581,7 +582,7 @@ fn a_real_socket_receives_the_two_lines() {
     });
 
     assert_eq!(
-        post_all(&registry, || "the note".to_owned()),
+        post_all(&registry, None, || "the note".to_owned()),
         Posted::Sent,
         "the real transport refused a socket that is listening"
     );
@@ -642,6 +643,7 @@ fn a_post_takes_its_slot_before_spawning_and_gives_it_back_when_it_ends() {
     let sender = tx.clone();
     spawn(
         empty,
+        None,
         || "the note".to_owned(),
         move |posted| {
             let _ = sender.send(posted);
@@ -664,6 +666,7 @@ fn a_post_takes_its_slot_before_spawning_and_gives_it_back_when_it_ends() {
         let sender = tx.clone();
         spawn(
             registry.clone(),
+            None,
             || "the note".to_owned(),
             move |posted| {
                 let _ = sender.send(posted);
@@ -691,6 +694,7 @@ fn a_week_of_dead_registrations_still_reaches_the_one_live_session() {
     let taken = RefCell::new(Vec::new());
     let posted = post_each(
         &registry,
+        None,
         || "the note".to_owned(),
         |registration, _| {
             if registration.session.starts_with("dead-") {
@@ -711,5 +715,54 @@ fn a_week_of_dead_registrations_still_reaches_the_one_live_session() {
         registry.list().expect("list").len(),
         sessions.len(),
         "a refusal forgot a registration, which is SessionEnd's to do"
+    );
+}
+
+#[test]
+fn post_to_one() {
+    // A note aimed at one session goes to it alone; one aimed at a session no
+    // longer registered goes nowhere.
+    let (_scratch, _root, two) = registry("socket-post-one", &["aaaa-1111", "bbbb-2222"]);
+    let mut sent = Vec::new();
+    let posted = post_each(
+        &two,
+        Some("bbbb-2222"),
+        || "the note".to_owned(),
+        |to, _| {
+            sent.push(to.session.clone());
+            Ok(())
+        },
+    );
+    assert_eq!(posted, Posted::Sent);
+    assert_eq!(sent, ["bbbb-2222"], "the note reached another session");
+
+    sent.clear();
+    let posted = post_each(
+        &two,
+        None,
+        || "the note".to_owned(),
+        |to, _| {
+            sent.push(to.session.clone());
+            Ok(())
+        },
+    );
+    assert_eq!(posted, Posted::Sent);
+    sent.sort();
+    assert_eq!(sent, ["aaaa-1111", "bbbb-2222"], "all did not reach both");
+
+    sent.clear();
+    let posted = post_each(
+        &two,
+        Some("cccc-3333"),
+        || "the note".to_owned(),
+        |to, _| {
+            sent.push(to.session.clone());
+            Ok(())
+        },
+    );
+    assert_eq!(posted, Posted::Unregistered);
+    assert!(
+        sent.is_empty(),
+        "a note for an ended session reached {sent:?}"
     );
 }

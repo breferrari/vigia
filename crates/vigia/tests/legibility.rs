@@ -541,6 +541,7 @@ fn every_row_kind() -> View {
             Row::Box {
                 part: BoxPart::Top {
                     label: BOX_LABEL.to_owned(),
+                    to: None,
                 },
             },
             Row::Box {
@@ -550,7 +551,7 @@ fn every_row_kind() -> View {
                 },
             },
             Row::Box {
-                part: BoxPart::Bottom,
+                part: BoxPart::Bottom { aimed: false },
             },
         ];
         view.files = 3;

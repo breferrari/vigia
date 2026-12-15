@@ -785,6 +785,31 @@ fn shown_agents_read() {
     );
 }
 
+/// With the rows hidden and the sessions wanted, a session registered in the
+/// pane's own worktree is read and wakes the pane.
+#[test]
+fn wanted_agents_read() {
+    let scratch = three_trees("others-agents-wanted");
+    let state = scratch.path_of("state");
+    let (others, woken) = started_with(&scratch, Some(state.clone()));
+    let reads = others.agent_reads();
+    assert!(!others.want_sessions(true), "wanted before it was asked");
+    until(&others, "the wanted sessions were never read", || {
+        others.agent_reads() > reads
+    });
+    let before = woken.load(Ordering::SeqCst);
+    register(&state, scratch.root(), SESSION);
+    assert!(woke(&woken, before), "a new session did not wake the pane");
+    let key = others.own_key().to_path_buf();
+    until(&others, "the new session was never read", || {
+        others.agents(&key).iter().any(|agent| agent.id == SESSION)
+    });
+    assert!(others.want_sessions(false), "the want was not kept");
+    until(&others, "the registry watch was never dropped", || {
+        others.registry_units() == 0
+    });
+}
+
 /// A session placed in another worktree moves to that worktree's row, with
 /// only its place rewritten.
 #[test]

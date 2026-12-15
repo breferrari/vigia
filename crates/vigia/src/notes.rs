@@ -198,6 +198,28 @@ pub struct NoteBox {
     editor: TextArea<'static>,
     /// When its rows are dropped, once Esc has sent it away.
     leaving: Option<Instant>,
+    /// The sessions working in this worktree, oldest first.
+    targets: Vec<Recipient>,
+    /// The one the note goes to; one past the last is all of them.
+    aimed: usize,
+}
+
+/// A session a note can be sent to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recipient {
+    /// Its session id.
+    pub id: String,
+    /// What the worktree menu calls it.
+    pub label: String,
+}
+
+/// Who a note goes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aim<'b> {
+    /// One session.
+    One(&'b Recipient),
+    /// Every session, this many.
+    All(usize),
 }
 
 /// The box as the walk places it: an anchor in a note's shape, so it resolves
@@ -214,6 +236,8 @@ pub struct Standing<'b> {
     pub lines: &'b [String],
     /// The editor's cursor, as a line and a character within it.
     pub cursor: (usize, usize),
+    /// Who the note goes to, when there is a choice.
+    pub to: Option<String>,
 }
 
 impl NoteBox {
@@ -232,7 +256,85 @@ impl NoteBox {
             over: existing.map(|note| note.id.clone()),
             editor,
             leaving: None,
+            targets: Vec::new(),
+            aimed: 0,
         }
+    }
+
+    /// The sessions it can be sent to. The aim stays on the session it was on,
+    /// listed or not.
+    pub fn set_targets(&mut self, mut targets: Vec<Recipient>) {
+        let all = !self.targets.is_empty() && self.aimed == self.targets.len();
+        let held = self.targets.get(self.aimed);
+        self.aimed = match held {
+            Some(held) => match targets.iter().position(|target| target.id == held.id) {
+                Some(at) => at,
+                // Ended under the box: kept aimed, so Enter says so rather
+                // than send to another.
+                None => {
+                    let at = self.aimed.min(targets.len());
+                    targets.insert(at, held.clone());
+                    at
+                }
+            },
+            None if all => targets.len(),
+            None => 0,
+        };
+        self.targets = targets;
+    }
+
+    /// Who the note goes to, when there is a choice: with one session or none
+    /// it goes where it always did.
+    #[must_use]
+    pub fn aim(&self) -> Option<Aim<'_>> {
+        if self.targets.len() < 2 {
+            return None;
+        }
+        Some(
+            self.targets
+                .get(self.aimed)
+                .map_or(Aim::All(self.targets.len()), Aim::One),
+        )
+    }
+
+    /// Tab: the next session, then all of them, then the first again. `false`
+    /// when there is no choice to make.
+    pub fn step_aim(&mut self) -> bool {
+        if self.targets.len() < 2 {
+            return false;
+        }
+        self.aimed = (self.aimed + 1) % (self.targets.len() + 1);
+        true
+    }
+
+    /// The session aimed at, when Enter would send to it and `live` no longer
+    /// keeps it.
+    #[must_use]
+    pub fn ended(&self, live: impl Fn(&str) -> bool) -> Option<&Recipient> {
+        match self.aim()? {
+            Aim::One(session) if !live(&session.id) && !self.body().is_empty() => Some(session),
+            _ => None,
+        }
+    }
+
+    /// Take the session `id` out of the cycle; the aim moves to the next.
+    pub fn drop_target(&mut self, id: &str) {
+        let Some(at) = self.targets.iter().position(|target| target.id == id) else {
+            return;
+        };
+        self.targets.remove(at);
+        if at < self.aimed {
+            self.aimed -= 1;
+        }
+    }
+
+    /// Who the top edge names after the anchor.
+    #[must_use]
+    pub fn aim_name(&self) -> Option<String> {
+        self.aim().map(|aim| match aim {
+            Aim::One(target) => target.label.clone(),
+            Aim::All(count) => format!("all {count}"),
+        })
     }
 
     /// The line the box is open under.
@@ -320,9 +422,19 @@ impl NoteBox {
             over: self.over.as_deref(),
             lines: self.editor.lines(),
             cursor: self.cursor(),
+            to: self.aim_name(),
         }
     }
 }
+
+/// The footer when the session a note was aimed at has ended.
+#[must_use]
+pub fn ended_said(label: &str) -> String {
+    format!("{label} ended; note not sent")
+}
+
+/// [`ended_said`] where the whole of it does not fit.
+pub const ENDED_NARROW: &str = "not sent";
 
 /// What one terminal event means while the box is open.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -334,6 +446,9 @@ pub enum BoxRoute {
     Cancel,
     /// A key for the editor, Alt+Enter's newline included.
     Edit(Input),
+    /// Tab: the next session to send to, or the editor's when there is no
+    /// choice.
+    Aim(Input),
     /// Pasted text for the editor.
     Paste(String),
     /// A press inside the box, or a key's release: nothing.
@@ -353,6 +468,7 @@ pub fn box_route(event: &Event, over: Option<Rect>) -> BoxRoute {
         Event::Key(key) => match key.code {
             KeyCode::Enter if !key.modifiers.contains(KeyModifiers::ALT) => BoxRoute::Send,
             KeyCode::Esc => BoxRoute::Cancel,
+            KeyCode::Tab if key.modifiers.is_empty() => BoxRoute::Aim(Input::from(*key)),
             // The redraw, which keeps the box and what it holds.
             KeyCode::Char('l') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 BoxRoute::Through

@@ -263,6 +263,8 @@ struct Shared {
     rereads: u64,
     /// Whether the rows are drawn, so a change to one wakes the pane.
     showing: bool,
+    /// Whether the sessions are wanted with the rows hidden.
+    sessions: bool,
     /// Watch units the last arm left, which the registry watches may take.
     left: u64,
     /// The watch on each worktree's session registry, while the rows are shown.
@@ -329,6 +331,7 @@ impl Others {
             passes: 0,
             rereads: 0,
             showing: false,
+            sessions: false,
             left: 0,
             registry: None,
             agents: HashMap::new(),
@@ -529,6 +532,16 @@ impl Others {
         if was != showing {
             let _ = self.requests.send(Asked::Agents);
         }
+    }
+
+    /// Read and watch the sessions with the rows hidden, as while they are
+    /// shown. Returns whether they were wanted already.
+    pub fn want_sessions(&self, wanted: bool) -> bool {
+        let was = std::mem::replace(&mut lock(&self.shared).sessions, wanted);
+        if was != wanted {
+            let _ = self.requests.send(Asked::Agents);
+        }
+        was
     }
 
     /// The sessions registered against the worktree keyed `key`, as read while
@@ -1322,9 +1335,9 @@ fn arm(
     wake();
 }
 
-/// While the rows are shown, watch each worktree's session registry, the pane's
-/// own first, and the places, and read every worktree's sessions; otherwise
-/// drop the watch. A registry folder not made yet is seen through the shared
+/// While the rows are shown or the sessions wanted, watch each worktree's
+/// session registry, the pane's own first, and the places, and read every
+/// worktree's sessions; otherwise drop the watch. A registry folder not made yet is seen through the shared
 /// folder above it, so a change there is filtered to this repository's keys.
 /// Past the units the last arm left, a registry is read but not watched.
 fn read_agents(
@@ -1334,7 +1347,7 @@ fn read_agents(
     requests: &Sender<Asked>,
     wake: &(dyn Fn() + Send + Sync),
 ) {
-    let (showing, left, trees) = {
+    let (reading, left, trees) = {
         let shared = lock(shared);
         let trees: Vec<(PathBuf, PathBuf)> =
             std::iter::once((canonical(workdir), workdir.to_path_buf()))
@@ -1346,9 +1359,9 @@ fn read_agents(
                         .map(|other| (other.key.clone(), other.workdir.clone())),
                 )
                 .collect();
-        (shared.showing, shared.left, trees)
+        (shared.showing || shared.sessions, shared.left, trees)
     };
-    let registries: Vec<(PathBuf, Registry)> = match state.filter(|_| showing) {
+    let registries: Vec<(PathBuf, Registry)> = match state.filter(|_| reading) {
         Some(root) => trees
             .into_iter()
             .filter_map(|(key, tree)| Some((key, Registry::open(root, &tree).ok()?)))
@@ -1382,7 +1395,7 @@ fn read_agents(
         }
     }
     // Kept while hidden, so the menu opens on the last read rather than none.
-    if !showing {
+    if !reading {
         return;
     }
     let agents = registries

@@ -73,9 +73,10 @@ pub use motion::{
     effect_interval, length,
 };
 pub use notes::{
-    Alerts, BoxRoute, Change, Committed, Ledger, NoteBox, NoteDrag, NoteEffects, SWEEP, Settled,
-    TRANSITION, box_entrance, box_exit, box_route, commit, drag_after, edge_at, has_room, leaving,
-    opening, press_at, resolve_arrival, withdraw, word_arrival,
+    Aim, Alerts, BoxRoute, Change, Committed, ENDED_NARROW, Ledger, NoteBox, NoteDrag, NoteEffects,
+    Recipient, SWEEP, Settled, TRANSITION, box_entrance, box_exit, box_route, commit, drag_after,
+    edge_at, ended_said, has_room, leaving, opening, press_at, resolve_arrival, withdraw,
+    word_arrival,
 };
 pub use positions::{Facts, Places, Positions, PositionsRoute, positions_route, resume_from};
 pub use post::Posted;
@@ -558,6 +559,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         config_watch: None,
         others: None,
         menu_read: None,
+        sessions_read: None,
         asked_reread: None,
         counter: None,
         positions_shown: false,
@@ -914,6 +916,12 @@ fn visit<'w>(
                             }
                             BoxRoute::Edit(input) => {
                                 shell.app.box_edit(input);
+                                continue;
+                            }
+                            BoxRoute::Aim(input) => {
+                                if !shell.app.box_step_aim() {
+                                    shell.app.box_edit(input);
+                                }
                                 continue;
                             }
                             BoxRoute::Paste(text) => {
@@ -1615,6 +1623,8 @@ struct Shell {
     /// The worktree menu's rows, read from disk when it opens and when the
     /// listing changes.
     menu_read: Option<MenuRead>,
+    /// The session reads the open note box was last handed.
+    sessions_read: Option<u64>,
     /// The re-reads done when `W` found nothing listed, until the one it asked
     /// for is done.
     asked_reread: Option<u64>,
@@ -1823,6 +1833,33 @@ impl Shell {
         }
         chrome.pulse = self.beat();
         chrome
+    }
+
+    /// Hand the open note box the sessions working here, when they change.
+    fn sync_sessions(&mut self) {
+        let Some(others) = self.others.as_ref() else {
+            return;
+        };
+        let open = self.app.box_open();
+        // Before the want: a read it asks for can finish before the next line.
+        let reads = others.agent_reads();
+        let wanted = others.want_sessions(open);
+        if !open {
+            return;
+        }
+        if !wanted {
+            // What is held was read while the menu was last shown; the read the
+            // want asked for is the first one handed over.
+            self.sessions_read = Some(reads);
+            return;
+        }
+        if self.sessions_read == Some(reads) {
+            return;
+        }
+        self.sessions_read = Some(reads);
+        let listed = others.list();
+        let sessions = worktrees::own_sessions(others.own_key(), &listed, |key| others.agents(key));
+        self.app.set_box_sessions(sessions);
     }
 
     /// Start, feed and read the commit counter while the history list is open,
@@ -2289,6 +2326,7 @@ impl Shell {
         // note beside the first.
         let existing = existing.or_else(|| self.app.box_over(&anchor).cloned());
         self.app.open_box(anchor, existing.as_ref());
+        self.sessions_read = None;
         self.box_effect = Some(Timed::armed(notes::box_entrance(&self.theme), now));
     }
 
@@ -2297,11 +2335,35 @@ impl Shell {
     /// the store refuses is a footer alert and the box stays with its text,
     /// which is B7's rule for a monitor's own writes and the reader's words kept.
     fn commit_box(&mut self, tx: &Sender<Wake>, now: Instant) {
+        if self.store.is_none() {
+            return;
+        }
+        let live = self
+            .others
+            .as_ref()
+            .map(|others| others.agents(others.own_key()))
+            .unwrap_or_default();
+        let ended = self.app.note_box().and_then(|open| {
+            open.ended(|id| live.iter().any(|agent| agent.id == id))
+                .cloned()
+        });
+        if let Some(session) = ended {
+            self.app.box_drop_target(&session.id);
+            let said = notes::ended_said(&session.label);
+            self.app
+                .flash_narrow(said.clone(), notes::ENDED_NARROW.to_owned());
+            self.say(said, Voice::Alert, now);
+            return;
+        }
         let Some(store) = &self.store else {
             return;
         };
         let Some(open) = self.app.note_box() else {
             return;
+        };
+        let to = match open.aim() {
+            Some(notes::Aim::One(session)) => Some(session.id.clone()),
+            _ => None,
         };
         let arrived = match notes::commit(store, open) {
             Ok(Committed::Written(id) | Committed::Rewritten(id)) => Some(id),
@@ -2339,7 +2401,7 @@ impl Shell {
                 .arm(vec![Change::Written(id)], &self.theme, now);
         }
         if let Some(note) = posting {
-            self.post_note(tx, &note);
+            self.post_note(tx, &note, to);
         }
     }
 
@@ -2352,13 +2414,14 @@ impl Shell {
     /// never be something the pane learns about by waiting. The footer's word
     /// comes back as a wake, and the note is already drawn under its line by
     /// then, so nothing on screen is waiting for it either.
-    fn post_note(&self, tx: &Sender<Wake>, note: &Note) {
+    fn post_note(&self, tx: &Sender<Wake>, note: &Note, to: Option<String>) {
         let Some(registry) = self.registry.clone() else {
             return;
         };
         let (root, note, tx) = (self.root.clone(), note.clone(), tx.clone());
         post::spawn(
             registry,
+            to,
             move || post::content(&note, &post::context_for(Path::new(&root), &note)),
             move |posted| {
                 let _ = tx.send(Wake::Posted(posted));
@@ -3316,6 +3379,7 @@ impl Shell {
         // second line at narrow widths and `body_layout` has to know whether this frame
         // is one of those.
         self.sync_others();
+        self.sync_sessions();
         let chrome = self.chrome(frame);
         let area = self.area()?;
         let body = body_layout(

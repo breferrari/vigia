@@ -197,6 +197,8 @@ pub struct App {
     /// Shown over `notice` rather than into it: a confirmation must not be erased
     /// by the next tick, nor bury a warning with no expiry. Deadline and voice ride along.
     flash: Option<(String, Instant, Voice)>,
+    /// A flash's short form, kept by its whole form.
+    flash_narrow: Option<(String, String)>,
     /// Asked for and not sent yet.
     sending: Option<Sending>,
     /// Rows the drag has washed, as offsets into the collected rows.
@@ -356,6 +358,7 @@ impl Default for App {
             position: Position::default(),
             notice: None,
             flash: None,
+            flash_narrow: None,
             sending: None,
             selecting: None,
             resolved: false,
@@ -598,6 +601,18 @@ impl App {
         self.notice = None;
     }
 
+    /// Take the session `id` out of the open box's cycle.
+    pub fn box_drop_target(&mut self, id: &str) {
+        if let Some(open) = self.open_mut() {
+            open.drop_target(id);
+        }
+    }
+
+    /// A short form for the flash `wide`, where the footer cannot hold it.
+    pub fn flash_narrow(&mut self, wide: String, narrow: String) {
+        self.flash_narrow = Some((wide, narrow));
+    }
+
     /// Tell the menu what `auto` picked.
     pub fn detected_protocol(&mut self, picked: crate::pictures::Picked) {
         self.protocol_auto = Some(picked);
@@ -724,6 +739,18 @@ impl App {
         self.open_mut().is_some_and(|open| open.edit(input))
     }
 
+    /// The sessions the open box can send to.
+    pub fn set_box_sessions(&mut self, sessions: Vec<crate::notes::Recipient>) {
+        if let Some(open) = self.open_mut() {
+            open.set_targets(sessions);
+        }
+    }
+
+    /// Tab in the open box: `false` when there is no session to choose.
+    pub fn box_step_aim(&mut self) -> bool {
+        self.open_mut().is_some_and(crate::notes::NoteBox::step_aim)
+    }
+
     /// Insert pasted text into the open box.
     pub fn box_paste(&mut self, text: &str) -> bool {
         self.open_mut().is_some_and(|open| open.paste(text))
@@ -800,11 +827,14 @@ impl App {
             reading,
             mode: self.mode,
             notice: self.notice().map(str::to_owned),
-            notice_narrow: self
-                .notice
-                .as_ref()
-                .filter(|_| self.flash.is_none())
-                .and_then(|(_, narrow)| narrow.clone()),
+            notice_narrow: match &self.flash {
+                Some((flashed, _, _)) => self
+                    .flash_narrow
+                    .as_ref()
+                    .filter(|(wide, _)| wide == flashed)
+                    .map(|(_, narrow)| narrow.clone()),
+                None => self.notice.as_ref().and_then(|(_, narrow)| narrow.clone()),
+            },
             voice: self.voice(),
             // The flag is kept and the word is not drawn: `f` reaches nothing while
             // the pane stands at a commit, so the indicator would name a mode that is

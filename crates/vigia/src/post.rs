@@ -242,25 +242,28 @@ fn connect(socket: &str) -> io::Result<impl Write> {
 /// and most readers never install the hook: the common Enter must not spend a
 /// whole-file read on a message nobody is listening for.
 ///
-/// Every registration gets exactly one message. A registration exists only
-/// because a live session ran the hook in this tree, and a note about a line of
-/// this diff is for whoever is working it, so there is no rule here about which
-/// session wins.
+/// Each registration `to` names gets exactly one message: one session, or with
+/// `None` every one registered here. A session named that is no longer
+/// registered takes nothing, and the note is only in the store.
 ///
 /// A refusal is not a reason to forget a registration: `SessionEnd` clears it,
 /// and dropping a live session over one busy socket would cost the reader the
 /// rung entirely.
 pub fn post_each(
     registry: &Registry,
+    to: Option<&str>,
     content: impl FnOnce() -> String,
     mut send: impl FnMut(&Registration, &str) -> io::Result<()>,
 ) -> Posted {
     // A registry that cannot be read is not the same as an empty one: nothing
     // was sent and the reader should be told the note only got as far as the
     // store, which is what `Failed` says.
-    let Ok(registered) = registry.list() else {
+    let Ok(mut registered) = registry.list() else {
         return Posted::Failed;
     };
+    if let Some(to) = to {
+        registered.retain(|registration| registration.session == to);
+    }
     if registered.is_empty() {
         return Posted::Unregistered;
     }
@@ -303,6 +306,7 @@ pub fn context_for(workdir: &Path, note: &Note) -> Vec<(u32, String)> {
 /// value it touches comes off the disk and is decoded accordingly.
 pub fn spawn(
     registry: Registry,
+    to: Option<String>,
     message: impl FnOnce() -> String + Send + 'static,
     report: impl FnOnce(Posted) + Send + 'static,
 ) {
@@ -312,11 +316,11 @@ pub fn spawn(
     };
     std::thread::spawn(move || {
         let _permit = permit;
-        report(post_all(&registry, message));
+        report(post_all(&registry, to.as_deref(), message));
     });
 }
 
 /// [`post_each`] over the real transport.
-pub fn post_all(registry: &Registry, content: impl FnOnce() -> String) -> Posted {
-    post_each(registry, content, post)
+pub fn post_all(registry: &Registry, to: Option<&str>, content: impl FnOnce() -> String) -> Posted {
+    post_each(registry, to, content, post)
 }
