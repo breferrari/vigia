@@ -7753,16 +7753,10 @@ fn rows_follow_the_window() {
 /// One file carrying a note in every state, for `docs/NOTES.md`.
 #[test]
 fn note_states_frame() {
-    insta::assert_snapshot!(note_states(Glyphs::default()));
+    insta::assert_snapshot!(note_states());
 }
 
-/// [`note_states_frame`] on the braille rung, which the docs picture draws.
-#[test]
-fn note_states_frame_braille() {
-    insta::assert_snapshot!(note_states(Glyphs::Braille));
-}
-
-fn note_states(glyphs: Glyphs) -> String {
+fn note_states() -> String {
     let scratch = fixture("notes-states-frame");
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
@@ -7821,7 +7815,7 @@ fn note_states(glyphs: Glyphs) -> String {
     }];
     let entries = listing.notes.into_iter().map(entry).collect();
     rig.app.outbox_mut().fill(entries, agents);
-    rig.glyphs = glyphs;
+    rig.glyphs = Glyphs::default();
     let painted = rig.paint(&mut frame, TALL, Pointing::default());
     painted.rows().join("\n")
 }
@@ -7830,22 +7824,16 @@ fn note_states(glyphs: Glyphs) -> String {
 /// `docs/NOTES.md`.
 #[test]
 fn note_box_frame() {
-    insta::assert_snapshot!(note_box(Glyphs::default()));
+    insta::assert_snapshot!(note_box());
 }
 
-/// [`note_box_frame`] on the braille rung, which the docs picture draws.
-#[test]
-fn note_box_frame_braille() {
-    insta::assert_snapshot!(note_box(Glyphs::Braille));
-}
-
-fn note_box(glyphs: Glyphs) -> String {
+fn note_box() -> String {
     let scratch = fixture("notes-box-frame");
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
     let mut rig = Rig::open(&scratch);
-    rig.glyphs = glyphs;
+    rig.glyphs = Glyphs::default();
     let plain = rig.paint(&mut frame, PANE, Pointing::default());
     let y = plain.row_of(EDITED);
     let (left, _, _) = plain.gutter();
