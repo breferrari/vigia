@@ -906,6 +906,11 @@ impl IndexWatch {
         moved
     }
 
+    /// Whether the index could be read when it was last asked.
+    pub(crate) const fn read(&self) -> bool {
+        self.print.is_some()
+    }
+
     /// The checksum git wrote last, from the file's final bytes alone.
     fn trailer(&self) -> Option<Vec<u8>> {
         let len = self.hash.len_in_bytes();

@@ -1021,6 +1021,40 @@ fn tally_counted() {
     );
 }
 
+/// A worktree with no index is looked at every few seconds and not counted.
+#[test]
+fn no_index_quiet() {
+    let scratch = Scratch::new("others-no-index");
+    scratch.write("a.txt", "x\n");
+    scratch.commit_all("first");
+    scratch.git(&["worktree", "add", "-q", "--no-checkout", "-b", "one", "one"]);
+    let index = scratch.path_of(".git/worktrees/one/index");
+    let _ = std::fs::remove_file(&index);
+    let scratch = scratch.settled();
+    let (others, _) = started(&scratch);
+    let key = key_of(&others, "one");
+    others.show(true);
+    until(&others, "the worktree was never counted", || {
+        others.tally(&key).is_some()
+    });
+    assert!(!index.exists(), "the fixture has an index");
+    // Only a timed pass reads the sessions, and a count follows one by a step.
+    let passed = |looks: u64| {
+        let from = others.agent_reads();
+        until(&others, "no timed pass", || {
+            others.agent_reads() >= from + looks
+        });
+    };
+    passed(1);
+    let reads = others.tally_reads();
+    passed(2);
+    assert_eq!(others.tally_reads(), reads, "an idle worktree was counted");
+    scratch.git(&["-C", "one", "reset", "-q"]);
+    until(&others, "a first index was never counted", || {
+        others.tally_reads() > reads
+    });
+}
+
 /// The pane's own `HEAD` taking another worktree's commits counts it again.
 #[test]
 fn own_head_recounts() {

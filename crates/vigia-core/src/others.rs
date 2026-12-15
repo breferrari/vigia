@@ -1,7 +1,7 @@
 //! The repository's other worktrees, watched for writes off the frame path.
 
 use std::cell::Cell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::ops::{Deref, DerefMut};
 use std::path::{Component, Path, PathBuf};
@@ -180,6 +180,9 @@ pub struct Others {
 /// How many of the listing watcher's events [`Heard`] keeps.
 const HEARD_CAP: usize = 32;
 
+/// How many times one re-arm may read `worktrees`.
+const PASSES: usize = 3;
+
 /// The listing watcher's last events and failed watches, for a test that fails
 /// to say what the watcher saw. Its own lock: a frame never reads it.
 #[derive(Default)]
@@ -221,22 +224,22 @@ struct Listing {
 }
 
 impl Listing {
-    /// Unwatch `old` and watch `wanted` without recursion, in one batch, and
-    /// return what is watched.
+    /// Watch `wanted` without recursion, unwatch what of `old` is not in it, in
+    /// one batch, and return what is watched.
     fn rewatch(&mut self, old: Vec<PathBuf>, mut wanted: Vec<PathBuf>) -> Vec<PathBuf> {
         let Some(list) = self.list.as_mut() else {
             return Vec::new();
         };
-        let ops = old
-            .into_iter()
-            .map(notify::PathOp::unwatch)
-            .chain(wanted.iter().map(notify::PathOp::watch_non_recursive))
-            .collect();
+        let ops = watch_changes(&old, &wanted);
         let failed = change_paths(list, ops);
         for path in &failed {
             self.heard
                 .push(Err(format!("watch failed {}", path.display())));
         }
+        // A folder that went before it was watched again can keep its old
+        // watch, which no later change would name.
+        let left = old.into_iter().filter(|path| failed.contains(path));
+        change_paths(list, left.map(notify::PathOp::unwatch).collect());
         // A watch is down while it is changed, and FSEvents drops every event
         // while it restarts: a worktree made then is found by a refresh.
         let _ = self.requests.send(Asked::Refresh);
@@ -479,7 +482,10 @@ impl Others {
                             &*wake,
                         );
                     }
-                    counting.count(&workdir, &shared, armed, &*wake);
+                    // An index or `HEAD` event can be lost, above all to a
+                    // folder watched again, so these look without one.
+                    let look = timed || wanted == Some(Asked::Relist);
+                    counting.count(&workdir, &shared, armed, look, &*wake);
                     if asked_reread {
                         lock(&shared).rereads += 1;
                         wake();
@@ -786,6 +792,20 @@ fn watch_one(watcher: &mut impl notify::Watcher, op: notify::PathOp) -> Option<(
     change_paths(watcher, vec![op]).is_empty().then_some(())
 }
 
+/// What turns watches on `old` into watches on `wanted`.
+///
+/// A path in both is watched again and never unwatched: inotify drops the events
+/// still queued for a watch that is removed. Watching it again keeps its watch,
+/// or replaces it when the folder was deleted and made again.
+fn watch_changes(old: &[PathBuf], wanted: &[PathBuf]) -> Vec<notify::PathOp> {
+    let kept: HashSet<&PathBuf> = wanted.iter().collect();
+    old.iter()
+        .filter(|path| !kept.contains(path))
+        .map(notify::PathOp::unwatch)
+        .chain(wanted.iter().map(notify::PathOp::watch_non_recursive))
+        .collect()
+}
+
 /// Apply `ops` to `watcher` in one batch, going on past a path that fails, and
 /// return the paths that failed. Never under a lock: `FSEvents` restarts its
 /// stream for every batch, which takes milliseconds.
@@ -919,11 +939,16 @@ fn refreshes(commons: &[PathBuf], folders: &[PathBuf], path: &Path) -> bool {
 /// Watch `worktrees` and each of its folders, again on every arm: inotify drops a
 /// watch with its folder, and git deletes an empty `worktrees`.
 fn watch_listing(listing: &mut Listing, folder: &Path) {
-    let mut wanted = Vec::new();
+    watch_found(listing, || listing_folders(folder));
+}
+
+/// `worktrees` and the folders in it, or nothing while it is not there.
+fn listing_folders(folder: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
     if folder.is_dir() {
-        wanted.push(folder.to_path_buf());
+        found.push(folder.to_path_buf());
         if let Ok(entries) = std::fs::read_dir(folder) {
-            wanted.extend(
+            found.extend(
                 entries
                     .flatten()
                     .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
@@ -931,8 +956,26 @@ fn watch_listing(listing: &mut Listing, folder: &Path) {
             );
         }
     }
-    let old = std::mem::take(&mut listing.listed);
-    listing.listed = listing.rewatch(old, wanted);
+    found.sort();
+    found
+}
+
+/// Watch what `read` finds, and read again for a folder made before the watches
+/// stood. At most [`PASSES`] reads, and what the last one found is watched.
+fn watch_found(listing: &mut Listing, mut read: impl FnMut() -> Vec<PathBuf>) {
+    let mut found = read();
+    for pass in 1..=PASSES {
+        let old = std::mem::take(&mut listing.listed);
+        listing.listed = listing.rewatch(old, found.clone());
+        if pass == PASSES {
+            break;
+        }
+        let now = read();
+        if now == found {
+            break;
+        }
+        found = now;
+    }
 }
 
 /// What the arming thread keeps to count the tallies while the rows are shown.
@@ -984,13 +1027,15 @@ impl Counting {
     /// While the rows are shown, count every other worktree when they open or
     /// the worktrees are armed again, and otherwise those written whose step is
     /// over. A worktree whose index or `HEAD` was rewritten is written only
-    /// when either changed. The pane's own `HEAD` moving counts every
+    /// when either changed. With `look` every worktree's is looked at, whether
+    /// or not an event named it. The pane's own `HEAD` moving counts every
     /// worktree's commits again, and nothing else.
     fn count(
         &mut self,
         workdir: &Path,
         shared: &Mutex<Shared>,
         armed: bool,
+        look: bool,
         wake: &(dyn Fn() + Send + Sync),
     ) {
         let touched = std::mem::take(&mut *lock(&self.touched.names));
@@ -1044,7 +1089,7 @@ impl Counting {
             self.trees.clear();
             self.prints.clear();
             for tree in trees.iter().chain([&own]) {
-                self.moved(tree);
+                self.moved(tree, true);
             }
             let (counted, files) = self.count_all(&trees, hide.as_ref(), focus.as_deref());
             let mut shared = lock(shared);
@@ -1057,8 +1102,10 @@ impl Counting {
             wake();
             return;
         }
-        for tree in trees.iter().chain([&own]).filter(|_| !touched.is_empty()) {
-            if touched.contains(&self.git_name(&tree.git_dir)) && self.moved(tree) {
+        let any = look || !touched.is_empty();
+        for tree in trees.iter().chain([&own]).filter(|_| any) {
+            let named = touched.contains(&self.git_name(&tree.git_dir));
+            if (named || look) && self.moved(tree, named) {
                 stale(&mut lock(shared), &tree.key, now);
             }
         }
@@ -1128,15 +1175,19 @@ impl Counting {
         (counted, files)
     }
 
-    /// Whether the worktree's index or `HEAD` changed since it was last seen.
-    fn moved(&mut self, tree: &Tree) -> bool {
+    /// Whether the worktree's index or `HEAD` changed since it was last seen. An
+    /// index that cannot be read counts as a change only when an event `named`
+    /// it: a worktree can have none, and would count at every look.
+    fn moved(&mut self, tree: &Tree, named: bool) -> bool {
         let head = self.open(tree).and_then(Worktree::head_id);
         let hash = self.hash;
         let (index, seen) = self
             .prints
             .entry(tree.key.clone())
             .or_insert_with(|| (IndexWatch::at(tree.git_dir.join("index"), hash), None));
-        let moved = index.moved() | (*seen != head);
+        let was = index.read();
+        let rewritten = index.moved() && (named || was || index.read());
+        let moved = rewritten || *seen != head;
         *seen = head;
         moved
     }
@@ -2031,20 +2082,11 @@ mod tests {
         );
     }
 
-    /// A worktree folder made while the listing re-arms is listed, or a request
-    /// follows that reads the listing again.
-    #[test]
-    fn rewatch_blind_window() {
-        use std::time::Duration;
-        const ROUNDS: u64 = 400;
-        let base = std::env::temp_dir().join(format!("vigia-blind-{}", std::process::id()));
-        let common = base.join("common");
-        let folder = common.join("worktrees");
-        std::fs::create_dir_all(&folder).expect("mkdir");
+    fn listing_on(common: &Path) -> (Listing, mpsc::Receiver<Asked>) {
         let (requests, asked) = mpsc::channel();
-        let mut listing = Listing {
+        let listing = Listing {
             list: list_watch(
-                &common,
+                common,
                 None,
                 Arc::new(Mutex::new(Vec::new())),
                 Arc::default(),
@@ -2056,6 +2098,206 @@ mod tests {
             requests,
             heard: Arc::default(),
         };
+        (listing, asked)
+    }
+
+    /// An empty common dir of its own.
+    fn common_dir(name: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!("vigia-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("mkdir");
+        base.canonicalize().expect("canonical")
+    }
+
+    #[test]
+    fn kept_never_unwatched() {
+        let [gone, kept, new] = ["gone", "kept", "new"].map(PathBuf::from);
+        let ops: Vec<(bool, PathBuf)> =
+            watch_changes(&[gone.clone(), kept.clone()], &[kept.clone(), new.clone()])
+                .into_iter()
+                .map(|op| match op {
+                    notify::PathOp::Watch(path, _) => (true, path),
+                    notify::PathOp::Unwatch(path) => (false, path),
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+        assert_eq!(ops, [(false, gone), (true, kept), (true, new)]);
+    }
+
+    #[test]
+    fn made_after_read() {
+        // A folder made between the read and the watches is watched too, the
+        // first time `worktrees` appears as well as later.
+        let common = common_dir("after-read");
+        let folder = common.join("worktrees");
+        let (mut listing, _asked) = listing_on(&common);
+        for id in ["first", "second"] {
+            let made = folder.join(id);
+            watch_found(&mut listing, || {
+                let found = listing_folders(&folder);
+                std::fs::create_dir_all(&made).expect("mkdir");
+                found
+            });
+            assert!(
+                listing.listed.contains(&folder) && listing.listed.contains(&made),
+                "{id} went unseen: {:?}",
+                listing.listed
+            );
+        }
+        let _ = std::fs::remove_dir_all(&common);
+    }
+
+    #[test]
+    fn rereads_bounded() {
+        // New folders at every read do not keep the arming thread here.
+        let common = common_dir("bounded");
+        let folder = common.join("worktrees");
+        std::fs::create_dir(&folder).expect("mkdir");
+        let (mut listing, _asked) = listing_on(&common);
+        let (mut reads, mut last) = (0, Vec::new());
+        watch_found(&mut listing, || {
+            reads += 1;
+            assert!(reads < 50, "the reads do not end");
+            std::fs::create_dir(folder.join(format!("t{reads}"))).expect("mkdir");
+            last = listing_folders(&folder);
+            last.clone()
+        });
+        let _ = std::fs::remove_dir_all(&common);
+        assert_eq!(reads, PASSES);
+        assert_eq!(
+            listing.listed, last,
+            "what the last read found is unwatched"
+        );
+    }
+
+    #[test]
+    fn lost_event_counted() {
+        // Windows reports a commit's folder as changed, which re-arms, and can
+        // drop the index event with the old watch. Here no name is ever heard.
+        // Not canonical: git cannot run in a `\\?\` folder.
+        let base = std::env::temp_dir().join(format!("vigia-relist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let git = |dir: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .expect("git runs");
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        let (main, one) = (base.join("main"), base.join("one"));
+        std::fs::create_dir_all(&main).expect("mkdir");
+        git(&main, &["init", "-q"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&main, &["worktree", "add", "-q", "-b", "one", "../one"]);
+        let others = Others::start(&main, &main.join(".git"), None, |_| false, || {});
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let until = Instant::now() + Duration::from_secs(30);
+            while !done() {
+                assert!(Instant::now() < until, "{what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        until("never listed", &|| others.any());
+        let key = others.list()[0].key().to_path_buf();
+        let ahead = || others.tally(&key).map(|tally| tally.ahead);
+        others.show(true);
+        until("never counted", &|| ahead() == Some(0));
+        let commit = || git(&one, &["commit", "-q", "--allow-empty", "-m", "more"]);
+        others.touched.showing.store(false, Ordering::Relaxed);
+        commit();
+        until("the timed look never counted it", &|| ahead() == Some(1));
+
+        // Only a timed pass reads the sessions, so the same number of reads
+        // means the re-arm counted.
+        let counted = (2..7).any(|commits| {
+            commit();
+            let timed = others.agent_reads();
+            let _ = others.requests.send(Asked::Relist);
+            until("the commit was never counted", &|| ahead() == Some(commits));
+            others.agent_reads() == timed
+        });
+        assert!(counted, "only the timed look counted");
+
+        // Nothing moved since, so one more re-arm counts nothing.
+        let (reads, passes) = (others.tally_reads(), others.passes());
+        let _ = others.requests.send(Asked::Relist);
+        until("no pass", &|| others.passes() > passes + 1);
+        // Past the step a write waits for before it is counted.
+        std::thread::sleep(PULSE_STEP * 2);
+        assert_eq!(others.tally_reads(), reads, "an idle re-arm counted");
+        drop(others);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn gone_is_unwatched() {
+        // A folder that went after the read fails to be watched again, and its
+        // old watch goes with it.
+        let common = common_dir("gone");
+        let one = common.join("one");
+        std::fs::create_dir(&one).expect("mkdir");
+        let (mut listing, _asked) = listing_on(&common);
+        let watched = listing.rewatch(Vec::new(), vec![one.clone()]);
+        assert!(watched.contains(&one), "not watched to begin with");
+        std::fs::remove_dir(&one).expect("rmdir");
+        let watched = listing.rewatch(watched, vec![one.clone()]);
+        assert!(watched.is_empty(), "{watched:?}");
+        let held = listing.list.as_ref().expect("a watcher").watched_paths();
+        let held = held.expect("the watched paths");
+        assert!(held.iter().all(|held| held.path != one), "{held:?}");
+        let _ = std::fs::remove_dir_all(&common);
+    }
+
+    #[test]
+    fn remade_still_heard() {
+        // A folder deleted and made again under its name is another folder, and
+        // only watching it again hears what is written in it.
+        let common = common_dir("remade");
+        let folder = common.join("worktrees");
+        let one = folder.join("one");
+        std::fs::create_dir_all(&one).expect("mkdir");
+        let (mut listing, asked) = listing_on(&common);
+        watch_listing(&mut listing, &folder);
+        let quiet = || while asked.recv_timeout(Duration::from_millis(500)).is_ok() {};
+        for gone in [&one, &folder] {
+            quiet();
+            std::fs::remove_dir_all(gone).expect("remove");
+            // Windows can hold the name until the watch on it has closed.
+            let until = Instant::now() + Duration::from_secs(10);
+            while let Err(why) = std::fs::create_dir_all(&one) {
+                assert!(Instant::now() < until, "mkdir: {why}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            watch_listing(&mut listing, &folder);
+            quiet();
+            std::fs::write(one.join("gitdir"), "x").expect("write");
+            let until = Instant::now() + Duration::from_secs(10);
+            let heard = loop {
+                match asked.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                    Ok(Asked::Relist) => break true,
+                    Ok(_) => {}
+                    Err(_) => break false,
+                }
+            };
+            assert!(heard, "nothing heard once {} was remade", gone.display());
+        }
+        let _ = std::fs::remove_dir_all(&common);
+    }
+
+    /// A worktree folder made while the listing re-arms is listed, or a request
+    /// follows that reads the listing again.
+    #[test]
+    fn rewatch_blind_window() {
+        use std::time::Duration;
+        const ROUNDS: u64 = 400;
+        let base = std::env::temp_dir().join(format!("vigia-blind-{}", std::process::id()));
+        let common = base.join("common");
+        let folder = common.join("worktrees");
+        std::fs::create_dir_all(&folder).expect("mkdir");
+        let (mut listing, asked) = listing_on(&common);
         watch_listing(&mut listing, &folder);
         std::thread::sleep(Duration::from_millis(300));
         let mut lost = Vec::new();
