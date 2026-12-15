@@ -77,7 +77,9 @@ pub use others::{
 pub use picture::{Format, ImageSide, Picture, Source, Sources};
 pub use pulse::{PULSE_CELLS, PULSE_SPAN, ROW_CELLS};
 pub use rename::{Candidate, PairKey, Rest, SideSizes, candidate_score, pair_score, pairs};
-pub use session::{Directories, Place, Registration, Registry, SentFrom, Servers, Whereabouts};
+pub use session::{
+    Directories, Lineage, Place, Registration, Registry, SentFrom, Servers, Whereabouts,
+};
 pub use standing::{Reading, Standing};
 pub use timing::{FrameTiming, Samples};
 pub use watch::{Hider, Stop, Tick, WatchOptions, WatchStats, Watcher};

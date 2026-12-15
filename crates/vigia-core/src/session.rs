@@ -14,16 +14,18 @@
 //!
 //! [`Store::watch`]: crate::Store::watch
 
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::error::{Error, Result};
 use crate::git::same_dir;
-use crate::notes::{Cursor, Store, is_id, key, rename_into_place, temp_name};
+use crate::notes::{Cursor, Store, is_id, key, temp_name};
 use crate::worktree::Worktree;
 
 /// The first line of every registration file. A file whose first line differs
@@ -66,6 +68,22 @@ const SERVERS_DIR: &str = "servers";
 
 /// The first line of every file under [`SERVERS_DIR`].
 const SERVER_LINE: &str = "vigia server 1";
+
+/// The directory [`Lineage`] keeps its files in, under [`SESSIONS_DIR`].
+const LINEAGE_DIR: &str = "lineage";
+
+/// The first line of every [`Lineage`] file.
+const LINEAGE_LINE: &str = "vigia lineage 1";
+
+/// The file a [`Lineage::turn`] locks. Its name is no session's.
+const TURN_FILE: &str = "turn.lock";
+
+/// How often a file operation that fails is tried again, and how far apart.
+const STEADY_TRIES: u32 = 5;
+const STEADY_WAIT: Duration = Duration::from_millis(2);
+
+/// What a [`Lineage`] file about a socket ends in.
+const CLEARED_EXT: &str = "cleared";
 
 /// The extension of the file beside a session's place that is written when a
 /// note sent to it changes.
@@ -257,7 +275,7 @@ impl Registry {
     /// The registration `session` has here, if it has one this version reads.
     #[must_use]
     pub fn get(&self, session: &str) -> Option<Registration> {
-        let bytes = fs::read(self.path_of(session, SESSION_EXT).ok()?).ok()?;
+        let bytes = read_whole(&self.path_of(session, SESSION_EXT).ok()?)?;
         decode(&bytes).filter(|it| it.session == session)
     }
 
@@ -321,7 +339,7 @@ impl Registry {
     /// The name `session` has here, if it has one this version reads.
     #[must_use]
     pub fn title(&self, session: &str) -> Option<String> {
-        let bytes = fs::read(self.path_of(session, TITLE_EXT).ok()?).ok()?;
+        let bytes = read_whole(&self.path_of(session, TITLE_EXT).ok()?)?;
         let mut cursor = Cursor::over(&bytes);
         if cursor.line().ok()? != TITLE_LINE {
             return None;
@@ -351,7 +369,7 @@ impl Registry {
     /// When the reader last prompted `session`, if that is recorded here.
     #[must_use]
     pub fn prompted(&self, session: &str) -> Option<SystemTime> {
-        let bytes = fs::read(self.path_of(session, PROMPT_EXT).ok()?).ok()?;
+        let bytes = read_whole(&self.path_of(session, PROMPT_EXT).ok()?)?;
         let mut cursor = Cursor::over(&bytes);
         if cursor.line().ok()? != PROMPT_LINE {
             return None;
@@ -609,7 +627,7 @@ impl Whereabouts {
     /// could be read.
     #[must_use]
     pub fn process(&self, session: &str) -> Option<PathBuf> {
-        let bytes = fs::read(self.process_file(session)?).ok()?;
+        let bytes = read_whole(&self.process_file(session)?)?;
         let mut cursor = Cursor::over(&bytes);
         if cursor.line().ok()? != PROCESS_LINE {
             return None;
@@ -651,7 +669,7 @@ impl Whereabouts {
         if !is_id(session) {
             return None;
         }
-        let bytes = fs::read(self.dir.join(session)).ok()?;
+        let bytes = read_whole(&self.dir.join(session))?;
         let mut cursor = Cursor::over(&bytes);
         if cursor.line().ok()? != WHERE_LINE {
             return None;
@@ -761,10 +779,10 @@ impl SentFrom {
     /// The directory exists and cannot be read.
     pub fn stores(&self) -> Result<Vec<(PathBuf, Store)>> {
         let mut found: Vec<(PathBuf, Store)> = self
-            .keys()?
+            .records()?
             .into_iter()
-            .filter_map(|key| {
-                let bytes = fs::read(self.dir.join(&key)).ok()?;
+            .filter_map(|(dir, key)| {
+                let bytes = fs::read(dir.join(&key)).ok()?;
                 let mut cursor = Cursor::over(&bytes);
                 if cursor.line().ok()? != SENT_LINE {
                     return None;
@@ -775,6 +793,7 @@ impl SentFrom {
             })
             .collect();
         found.sort_by(|a, b| a.0.cmp(&b.0));
+        found.dedup_by(|a, b| a.0 == b.0);
         Ok(found)
     }
 
@@ -786,10 +805,11 @@ impl SentFrom {
     ///
     /// The file cannot be written and moved into place.
     pub fn ring(&self) -> Result<()> {
-        if Whereabouts::open(&self.root).get(&self.session).is_none() {
+        let now = Self::open(&self.root, &Lineage::open(&self.root).now(&self.session))?;
+        if Whereabouts::open(&self.root).get(&now.session).is_none() {
             return Ok(());
         }
-        let bell = self.bell();
+        let bell = now.bell();
         let dir = bell.parent().unwrap_or(&self.root);
         write_into(dir, &bell, SENT_LINE)
     }
@@ -809,14 +829,36 @@ impl SentFrom {
     ///
     /// The directory exists and cannot be read, or a file cannot be removed.
     pub fn prune(&self) -> Result<()> {
-        for key in self.keys()? {
-            let record = self.dir.join(&key);
-            Store::keyed(&self.root, &key)
-                .when_none_with(&self.session, || remove_if_present(&record))?;
+        let mut ended = Lineage::open(&self.root).before(&self.session);
+        ended.push(self.session.clone());
+        for session in ended {
+            let sent = Self::open(&self.root, &session)?;
+            for key in sent.keys()? {
+                let record = sent.dir.join(&key);
+                Store::keyed(&self.root, &key)
+                    .when_none_sent_to(&session, || remove_if_present(&record))?;
+            }
+            // Refused while anything is left in it.
+            let _ = fs::remove_dir(&sent.dir);
         }
-        // Refused while anything is left in it.
-        let _ = fs::remove_dir(&self.dir);
         Ok(())
+    }
+
+    /// The worktrees recorded for the session and for those that go on as it, as
+    /// the folder and the key of each.
+    fn records(&self) -> Result<Vec<(PathBuf, String)>> {
+        let mut found = Vec::new();
+        for session in Lineage::open(&self.root).before(&self.session) {
+            let before = Self::open(&self.root, &session)?;
+            found.extend(
+                before
+                    .keys()?
+                    .into_iter()
+                    .map(|key| (before.dir.clone(), key)),
+            );
+        }
+        found.extend(self.keys()?.into_iter().map(|key| (self.dir.clone(), key)));
+        Ok(found)
     }
 
     /// The worktree keys recorded.
@@ -893,12 +935,8 @@ impl Servers {
     /// `there`: one that was killed does not remove its own record, and one just
     /// started can be recorded before its session has bound the socket.
     pub fn sweep(&self, aged: Duration, mut there: impl FnMut(&str) -> bool) {
-        let old = |file: &Path| {
-            let written = fs::metadata(file).and_then(|meta| meta.modified());
-            written.is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= aged))
-        };
         for (file, socket) in self.listed() {
-            if old(&file) && !there(&socket) {
+            if is_aged(&file, aged) && !there(&socket) {
                 let _ = remove_if_present(&file);
             }
         }
@@ -934,10 +972,231 @@ impl Servers {
     }
 
     fn file(&self, socket: &str, process: u32) -> Result<PathBuf> {
-        let name = crate::git::sha1_hex(socket.as_bytes())
-            .map_err(|why| Error::session(&self.dir, io::Error::other(why)))?;
+        let name = socket_name(&self.dir, socket)?;
         Ok(self.dir.join(format!("{name}-{process}")))
     }
+}
+
+/// What a file in `dir` about `socket` is named, as a socket's own name can hold
+/// any character.
+fn socket_name(dir: &Path, socket: &str) -> Result<String> {
+    crate::git::sha1_hex(socket.as_bytes())
+        .map_err(|why| Error::session(dir, io::Error::other(why)))
+}
+
+/// Which session each one that a `/clear` ended goes on as. The same agent has a
+/// new id then, so a note with the old one is with the new one. Only this says
+/// so: no note changes, and forgetting it gives the old session its notes back.
+#[derive(Debug, Clone)]
+pub struct Lineage {
+    dir: PathBuf,
+    root: PathBuf,
+}
+
+impl Lineage {
+    /// The lineage under the state `root`. Creates nothing.
+    #[must_use]
+    pub fn open(root: &Path) -> Self {
+        Self {
+            dir: root.join(SESSIONS_DIR).join(LINEAGE_DIR),
+            root: root.to_path_buf(),
+        }
+    }
+
+    /// This process's turn at the lineage, until the value is dropped. A hook takes
+    /// one over all it does, since both hooks of a `/clear` can run at once and
+    /// each reads what the other writes. Taking a second while holding one waits
+    /// for itself. `None` goes ahead without: another kept its turn past `wait`,
+    /// the file system has no locks, or nothing was recorded yet and this does not
+    /// `create`.
+    #[must_use]
+    pub fn turn(&self, create: bool, wait: Duration) -> Option<fs::File> {
+        if create {
+            fs::create_dir_all(&self.dir).ok()?;
+        } else if !self.dir.is_dir() {
+            return None;
+        }
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.dir.join(TURN_FILE))
+            .ok()?;
+        let until = Instant::now() + wait;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Some(file),
+                Err(fs::TryLockError::WouldBlock) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
+    /// Record that `old` goes on as `new`.
+    ///
+    /// # Errors
+    ///
+    /// Either is not a session id, or the file cannot be written and moved into
+    /// place.
+    pub fn put(&self, old: &str, new: &str) -> Result<()> {
+        checked_id(&self.dir, old)?;
+        checked_id(&self.dir, new)?;
+        // `new` is the one running, so it goes on as nothing.
+        self.forget(new)?;
+        self.write(&self.dir.join(old), new)
+    }
+
+    /// Forget that `session` went on as another: it runs again as itself.
+    ///
+    /// # Errors
+    ///
+    /// The session is not a session id, or the file exists and cannot be removed.
+    pub fn forget(&self, session: &str) -> Result<()> {
+        checked_id(&self.dir, session)?;
+        remove_if_present(&self.dir.join(session))
+    }
+
+    /// Whether `session` went on as another after `then`, so that what began before
+    /// is out of date.
+    #[must_use]
+    pub fn went_on_since(&self, session: &str, then: SystemTime) -> bool {
+        let link = is_id(session).then(|| self.dir.join(session));
+        let written = link.and_then(|link| fs::metadata(link).ok()?.modified().ok());
+        written.is_some_and(|at| at > then)
+    }
+
+    /// What `session` goes on as, through every `/clear` since: itself when there
+    /// was none.
+    #[must_use]
+    pub fn now(&self, session: &str) -> String {
+        last_of(session, |session| self.next(session))
+    }
+
+    /// The sessions that go on as `session`, without itself.
+    #[must_use]
+    pub fn before(&self, session: &str) -> Vec<String> {
+        ends_at(&self.links(), session)
+    }
+
+    /// Forget each that no note needs: what it goes on as is not registered, and
+    /// neither that one nor any that goes on as it was sent one. And each `/clear` recorded longer
+    /// than `aged` ago that no session went on from.
+    pub fn sweep(&self, aged: Duration) {
+        let sent = |session: &String| {
+            SentFrom::open(&self.root, session).is_ok_and(|sent| sent.dir().exists())
+        };
+        let links = self.links();
+        for old in links.keys() {
+            let now = last_of(old, |session| links.get(session).cloned());
+            let live = Registry::of_session(&self.root, &now)
+                .is_some_and(|registry| registry.get(&now).is_some());
+            if !live && !sent(&now) && !ends_at(&links, &now).iter().any(sent) {
+                let _ = self.forget(old);
+            }
+        }
+        for entry in fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            let file = entry.path();
+            if file.extension().is_some_and(|ext| ext == CLEARED_EXT) && is_aged(&file, aged) {
+                let _ = remove_if_present(&file);
+            }
+        }
+    }
+
+    /// The session a `/clear` ended on `socket`, until the next one there is
+    /// known.
+    #[must_use]
+    pub fn cleared(&self, socket: &str) -> Option<String> {
+        self.read(&self.cleared_file(socket).ok()?)
+    }
+
+    /// Record that a `/clear` ended `session` on `socket`.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be written and moved into place.
+    pub fn put_cleared(&self, socket: &str, session: &str) -> Result<()> {
+        self.write(&self.cleared_file(socket)?, session)
+    }
+
+    /// Forget the session a `/clear` ended on `socket`.
+    ///
+    /// # Errors
+    ///
+    /// The file exists and cannot be removed.
+    pub fn forget_cleared(&self, socket: &str) -> Result<()> {
+        remove_if_present(&self.cleared_file(socket)?)
+    }
+
+    /// What `session` went on as, when a `/clear` ended it.
+    #[must_use]
+    pub fn next(&self, session: &str) -> Option<String> {
+        checked_id(&self.dir, session).ok()?;
+        self.read(&self.dir.join(session))
+    }
+
+    /// Every session recorded, and the one it goes on as.
+    fn links(&self) -> HashMap<String, String> {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return HashMap::new();
+        };
+        entries
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter_map(|name| {
+                let next = self.next(&name)?;
+                Some((name, next))
+            })
+            .collect()
+    }
+
+    /// The extension keeps it from being read as a session's.
+    fn cleared_file(&self, socket: &str) -> Result<PathBuf> {
+        let name = socket_name(&self.dir, socket)?;
+        Ok(self.dir.join(format!("{name}.{CLEARED_EXT}")))
+    }
+
+    fn read(&self, file: &Path) -> Option<String> {
+        let bytes = read_whole(file)?;
+        let mut cursor = Cursor::over(&bytes);
+        let known = cursor.line().ok()? == LINEAGE_LINE;
+        let session = cursor.block("session").ok()?;
+        (known && cursor.at_end() && is_id(&session)).then_some(session)
+    }
+
+    fn write(&self, file: &Path, session: &str) -> Result<()> {
+        let mut text = String::new();
+        let _ = writeln!(text, "{LINEAGE_LINE}");
+        block(&mut text, "session", session);
+        write_into(&self.dir, file, &text)
+    }
+}
+
+/// The last session `next` leads to from `session`.
+fn last_of(session: &str, next: impl Fn(&str) -> Option<String>) -> String {
+    let mut seen = vec![session.to_owned()];
+    while let Some(next) = seen.last().and_then(|last| next(last)) {
+        if seen.contains(&next) {
+            break;
+        }
+        seen.push(next);
+    }
+    seen.pop().unwrap_or_default()
+}
+
+/// The sessions in `links` that lead to `session`.
+fn ends_at(links: &HashMap<String, String>, session: &str) -> Vec<String> {
+    let last = |old: &String| last_of(old, |session| links.get(session).cloned());
+    let found = links
+        .keys()
+        .filter(|old| *old != session && last(old) == session);
+    found.cloned().collect()
+}
+
+/// Whether `file` was written `aged` ago or longer.
+fn is_aged(file: &Path, aged: Duration) -> bool {
+    let written = fs::metadata(file).and_then(|meta| meta.modified());
+    written.is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= aged))
 }
 
 /// Whether `name` is a worktree key: forty hex digits.
@@ -964,12 +1223,48 @@ fn write_into(dir: &Path, done: &Path, text: &str) -> Result<()> {
     let stem = done.file_name().unwrap_or_default().to_string_lossy();
     let tmp = dir.join(temp_name(&stem));
     write_private(&tmp, text).map_err(|source| Error::session(&tmp, source))?;
-    rename_into_place(&tmp, done).map_err(|source| Error::session(done, source))
+    steadily(done, || fs::rename(&tmp, done)).map_err(|source| {
+        let _ = fs::remove_file(&tmp);
+        Error::session(done, source)
+    })
+}
+
+/// What `path` holds, or `None` when it is not there or stays unreadable.
+fn read_whole(path: &Path) -> Option<Vec<u8>> {
+    steadily(path, || fs::read(path)).ok()
+}
+
+/// `work`, tried again for a moment when it fails for any reason but a missing
+/// file: Windows refuses a file that another process is replacing. Where that did
+/// not help for `path`, this thread tries it once from then on, since the pane
+/// draws on one.
+fn steadily<T>(path: &Path, mut work: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    thread_local!(static GAVE_UP: RefCell<HashSet<PathBuf>> = RefCell::default());
+    let failed = |done: &io::Result<T>| {
+        let why = done.as_ref().err();
+        why.is_some_and(|why| why.kind() != io::ErrorKind::NotFound)
+    };
+    let mut done = work();
+    if !failed(&done) {
+        return done;
+    }
+    if GAVE_UP.with_borrow(|paths| paths.contains(path)) {
+        return done;
+    }
+    for _ in 0..STEADY_TRIES {
+        std::thread::sleep(STEADY_WAIT);
+        done = work();
+        if !failed(&done) {
+            return done;
+        }
+    }
+    GAVE_UP.with_borrow_mut(|paths| paths.insert(path.to_owned()));
+    done
 }
 
 /// Remove the file at `path`. One already gone is not an error.
 fn remove_if_present(path: &Path) -> Result<()> {
-    match fs::remove_file(path) {
+    match steadily(path, || fs::remove_file(path)) {
         Ok(()) => Ok(()),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(source) => Err(Error::session(path, source)),
@@ -1072,4 +1367,25 @@ fn decode(bytes: &[u8]) -> Option<Registration> {
         // came off the disk.
         written: UNIX_EPOCH.checked_add(Duration::from_secs(secs))?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gives_up_retrying() {
+        let tries = std::cell::Cell::new(0);
+        let refused = || {
+            tries.set(tries.get() + 1);
+            Err::<(), _>(io::Error::from(io::ErrorKind::PermissionDenied))
+        };
+        let (bad, other) = (Path::new("bad"), Path::new("other"));
+        assert!(steadily(bad, refused).is_err());
+        assert_eq!(tries.replace(0), STEADY_TRIES + 1);
+        assert!(steadily(bad, refused).is_err());
+        assert_eq!(tries.replace(0), 1, "a pane would sleep for every note");
+        assert!(steadily(other, refused).is_err());
+        assert_eq!(tries.get(), STEADY_TRIES + 1, "one file is not every file");
+    }
 }

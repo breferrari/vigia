@@ -22,7 +22,7 @@ use crate::error::{Error, Result};
 use crate::filewatch::arm;
 use crate::frame::Frame;
 use crate::hunk::LineKind;
-use crate::session::SentFrom;
+use crate::session::{Lineage, SentFrom};
 use crate::watch::roots_of;
 
 /// The first line of every note file. A file whose first line differs was
@@ -820,13 +820,19 @@ impl Store {
         }
     }
 
-    /// The agent the note `id` is with, or `None` when any agent may have it.
+    /// The agent the note `id` is with, or `None` when any agent may have it: the
+    /// one it was sent to, or what that one goes on as after a `/clear`.
     ///
     /// # Errors
     ///
     /// The file exists and cannot be read or does not parse, so the note may be
     /// another agent's.
     pub fn holder(&self, id: &str) -> Result<Option<Holder>> {
+        Ok(self.sent_to_as_written(id)?.map(|it| self.as_now(it)))
+    }
+
+    /// The agent the note `id` was sent to, whatever it goes on as since.
+    fn sent_to_as_written(&self, id: &str) -> Result<Option<Holder>> {
         let Ok(path) = self.path_of(id) else {
             return Ok(None);
         };
@@ -841,6 +847,16 @@ impl Store {
             }),
             Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(source) => Err(Error::store(&path, source)),
+        }
+    }
+
+    fn as_now(&self, holder: Holder) -> Holder {
+        match self.dir.parent() {
+            Some(root) => Holder {
+                session: Lineage::open(root).now(&holder.session),
+                ..holder
+            },
+            None => holder,
         }
     }
 
@@ -891,17 +907,22 @@ impl Store {
         self.list_in_turn()
     }
 
-    /// Run `then` in one turn with finding that no note here is with `session`,
-    /// so none is sent to it in between. Not run where that cannot be told.
-    pub(crate) fn when_none_with(
+    /// Run `then` in one turn with finding that no note here was sent to
+    /// `session`, so none is in between. Not run where that cannot be told. What
+    /// it goes on as is left out: a `/clear` can change that during the reading.
+    pub(crate) fn when_none_sent_to(
         &self,
         session: &str,
         then: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         let _turn = self.turn(true);
         let none = self.list_in_turn().is_ok_and(|listing| {
-            let mut holders = listing.holders.values();
-            listing.skipped.is_empty() && !holders.any(|holder| holder.session == session)
+            let mut notes = listing.notes.iter();
+            listing.skipped.is_empty()
+                && notes.all(|note| match self.sent_to_as_written(&note.id) {
+                    Ok(holder) => holder.is_none_or(|it| it.session != session),
+                    Err(_) => false,
+                })
         });
         if none { then() } else { Ok(()) }
     }

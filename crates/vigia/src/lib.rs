@@ -1921,7 +1921,7 @@ impl Shell {
     }
 
     /// Hand the open note box the sessions working here, when they change.
-    fn sync_sessions(&mut self) {
+    fn sync_sessions(&mut self, now: Instant) {
         let Some(others) = self.others.as_ref() else {
             return;
         };
@@ -1955,6 +1955,8 @@ impl Shell {
             .collect();
         self.app.outbox_mut().set_agents(agents);
         self.app.set_box_sessions(sessions);
+        // A `/clear` changes whose a note is and writes nothing in the store.
+        self.reload_notes(now);
     }
 
     /// Start, feed and read the commit counter while the history list is open,
@@ -3661,7 +3663,7 @@ impl Shell {
         // second line at narrow widths and `body_layout` has to know whether this frame
         // is one of those.
         self.sync_others();
-        self.sync_sessions();
+        self.sync_sessions(now);
         self.send_waiting(now);
         let chrome = self.chrome(frame);
         let area = self.area()?;
