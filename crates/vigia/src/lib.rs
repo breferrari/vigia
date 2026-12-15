@@ -3088,10 +3088,11 @@ impl Shell {
         let due = self.app.outbox().due().ids;
         if due.is_empty() {
             self.say(NOTHING_DUE.to_owned(), Voice::Said, now);
-            return;
+        } else {
+            let tx = self.wakes.clone();
+            self.send_notes(&due, &tx, now);
         }
-        let tx = self.wakes.clone();
-        self.send_notes(&due, &tx, now);
+        self.app.outbox_mut().sent_waiting();
     }
 
     /// Send `ids` to the agent the list has chosen, in their order, as one

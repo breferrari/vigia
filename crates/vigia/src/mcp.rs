@@ -1521,7 +1521,12 @@ pub fn pending_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Opti
     let payload = hook_payload(payload);
     let session = payload.get("session_id").and_then(Value::as_str);
     let followed = follow(&payload, &env);
-    if let Some((session, workdir)) = session.zip(followed.as_deref()) {
+    // The hook runs for a note the pane posts too, which nobody typed.
+    let typed = !payload
+        .get("prompt")
+        .and_then(Value::as_str)
+        .is_some_and(|prompt| prompt.starts_with(post::OPENING));
+    if typed && let Some((session, workdir)) = session.zip(followed.as_deref()) {
         note_prompt(session, workdir, &env);
     }
     let workdir = followed.or_else(|| {

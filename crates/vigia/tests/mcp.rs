@@ -3380,6 +3380,21 @@ fn prompt_time_follows() {
     let at = prompted(moves.main.root()).expect("the prompt was not recorded");
     assert!(at >= before, "an old time: {at:?}");
 
+    // A note the pane posts runs the same hook, and nobody typed it.
+    let posted = vigia::post::content(&note("n1", 1, "one", "look here"), &[]);
+    let payload = json!({
+        "session_id": "s1",
+        "hook_event_name": "UserPromptSubmit",
+        "cwd": moves.main.root(),
+        "prompt": posted,
+    });
+    drop(pending_with(&payload.to_string(), moves.env()));
+    assert_eq!(
+        prompted(moves.main.root()),
+        Some(at),
+        "a posted note counts"
+    );
+
     // A move with no prompt: the time goes along.
     moves.register("CwdChanged", "s1", &moves.linked);
     assert_eq!(prompted(&moves.linked), Some(at), "a move lost the time");

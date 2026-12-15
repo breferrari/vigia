@@ -188,6 +188,9 @@ pub fn user_frame(session: &str, content: &str) -> String {
     .to_string()
 }
 
+/// How every message the pane posts begins.
+pub const OPENING: &str = "vigia note";
+
 /// What the agent reads: the anchor, the reader's words, the lines around it,
 /// and the id to resolve it by. Plain text, because plain text is all the
 /// channel carries.
@@ -197,7 +200,7 @@ pub fn content(note: &Note, context: &[(u32, String)]) -> String {
     // what `encode` does for the record one crate over.
     let mut out = String::new();
     let from = note.span().map_or(note.line, |(first, _)| first);
-    let _ = writeln!(out, "vigia note on {}:{}", note.path, note.label());
+    let _ = writeln!(out, "{OPENING} on {}:{}", note.path, note.label());
     let _ = writeln!(out, "\n{}", note.body);
     if !context.is_empty() {
         let width = context

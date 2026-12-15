@@ -251,6 +251,14 @@ impl Outbox {
         true
     }
 
+    /// The send that waited is over, whatever it came to. Its choice goes with it
+    /// unless the list is open to show it.
+    pub fn sent_waiting(&mut self) {
+        if !self.open {
+            self.to = To::Auto;
+        }
+    }
+
     /// Take the agents alone. A chosen one that is gone stays chosen, so a send
     /// says so rather than go to another.
     pub fn set_agents(&mut self, agents: Vec<Agent>) {
@@ -550,6 +558,21 @@ mod tests {
         assert_eq!(word(with("one", false)), "sent");
         assert_eq!(word(with("two", false)), "two · sent");
         assert_eq!(word(Post::Open), "saved");
+    }
+
+    #[test]
+    fn waiting_choice_ends() {
+        // Chosen in a list closed since, and gone by the time the agents are read.
+        let mut outbox = filled();
+        outbox.show(true);
+        outbox.choose(To::Named("two".to_owned()));
+        assert_eq!(outbox.press(), Press::Waits);
+        outbox.show(false);
+        outbox.set_agents(vec![agent("one", None)]);
+        assert!(outbox.take_waiting());
+        assert!(outbox.take_recipient().is_err());
+        outbox.sent_waiting();
+        assert_eq!(*outbox.to(), To::Auto, "the next send is to that agent too");
     }
 
     #[test]
