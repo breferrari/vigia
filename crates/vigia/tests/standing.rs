@@ -3129,7 +3129,7 @@ fn wide_counts_fit() {
         added: 1_234_567,
         removed: 7_654_321,
     };
-    app.set_counted(counted);
+    app.set_counted(counted.clone());
     let rows = list_rows(&screen(&view, &app, 110, 30));
     let row = rows
         .iter()
@@ -3138,5 +3138,23 @@ fn wide_counts_fit() {
     assert!(
         row.contains(" 3 ") && row.contains("-7654321"),
         "the changes ran over the files count: {row:?}"
+    );
+
+    // The same for a file of the open commit.
+    counted.get_mut(&id).expect("counted").facts.added = 1;
+    counted.get_mut(&id).expect("counted").facts.removed = 1;
+    let open = app.places().commits[0].id.to_string();
+    counted.get_mut(&open).expect("counted").rows[1].churn = Some((1_234_567, 7_654_321));
+    app.set_counted(counted);
+    app.apply(Action::PositionsMove(1), &mut frame, 20)
+        .expect("move");
+    let rows = list_rows(&screen(&view, &app, 110, 30));
+    let row = rows
+        .iter()
+        .find(|row| row.contains("+1234567"))
+        .expect("the wide file counts are drawn");
+    assert!(
+        row.contains("src/f0.rs") && row.contains("-7654321"),
+        "a file's changes ran over its name: {row:?}"
     );
 }
