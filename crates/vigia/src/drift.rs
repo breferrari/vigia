@@ -5,11 +5,11 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use vigia_core::{Drift, Worktree};
+use vigia_core::{AHEAD_CAP, Drift, Worktree};
 
 /// How long after the last write the refs are read once more. inotify watches a
 /// new folder only after it exists, so the ref written into it sends no event.
-const AGAIN: Duration = Duration::from_millis(100);
+const REREAD_AFTER: Duration = Duration::from_millis(100);
 
 /// The last count, shared with the thread that takes it.
 #[derive(Clone, Default)]
@@ -68,7 +68,7 @@ fn count_asked(workdir: PathBuf, asked: &Receiver<()>, held: &Drifts, wake: &dyn
         loop {
             while asked.try_recv().is_ok() {}
             count();
-            if asked.recv_timeout(AGAIN).is_err() {
+            if asked.recv_timeout(REREAD_AFTER).is_err() {
                 break;
             }
         }
@@ -80,5 +80,9 @@ fn count_asked(workdir: PathBuf, asked: &Receiver<()>, held: &Drifts, wake: &dyn
 fn drawn(drift: Option<&Drift>) -> Option<(&str, u32, u32)> {
     drift
         .filter(|drift| !drift.is_level())
-        .map(|drift| (drift.branch.as_str(), drift.ahead, drift.behind))
+        .map(|drift| {
+            // Every count past the cap draws alike.
+            let shown = |count: u32| count.min(AHEAD_CAP + 1);
+            (drift.branch.as_str(), shown(drift.ahead), shown(drift.behind))
+        })
 }

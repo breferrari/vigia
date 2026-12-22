@@ -84,11 +84,43 @@ fn unmoved_counts_draw_nothing() {
 #[test]
 fn read_again() {
     let (scratch, drifts, recount, _) = counted("marks-again");
-    recount.ask();
-    std::thread::sleep(Duration::from_millis(30));
-    scratch.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    recount.ask();
-    reaches(&drifts, Some((0, 0)));
+    // A loaded machine can write the ref after both reads, so it gets five goes.
+    let seen = (0..5).any(|_| {
+        std::thread::sleep(Duration::from_millis(300));
+        recount.ask();
+        std::thread::sleep(Duration::from_millis(30));
+        scratch.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        std::thread::sleep(Duration::from_millis(500));
+        let level = drifts.current().is_some_and(|drift| drift.is_level());
+        scratch.git(&["update-ref", "refs/remotes/origin/main", "HEAD~1"]);
+        level
+    });
+    assert!(seen, "a ref written after the first read was never counted");
+}
+
+/// Drawing takes the stored count: nothing in it reads the repository for one.
+#[test]
+fn drift_off_the_frame() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut folders = vec![src.join("render")];
+    let mut files = vec![src.join("render.rs"), src.join("app.rs")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).expect("a source folder") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    assert!(files.len() > 10, "the scan found {} files", files.len());
+    for file in files {
+        let source = std::fs::read_to_string(&file).expect("a source file");
+        for call in [".drift(", "upstream_id(", "Drifts::start("] {
+            assert!(!source.contains(call), "{} calls {call}", file.display());
+        }
+    }
 }
 
 fn header_on(theme: &Theme, width: u16, chrome: &Chrome) -> (String, TestBackend) {

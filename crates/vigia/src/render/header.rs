@@ -305,6 +305,11 @@ pub(super) struct Rung {
     marks: Option<usize>,
 }
 
+/// Which of `rungs` is drawn in `room` columns.
+fn drawn_rung(rungs: &[Rung], room: usize) -> usize {
+    fitting_at(rungs.len(), |at| width_of(&rungs[at].text), room)
+}
+
 /// The header's left-hand side, widest rung first.
 ///
 /// `vigia · 3 changed`, then the worktree name alone. Both rungs are facts about
@@ -508,7 +513,7 @@ pub(super) fn name_token(
         return None;
     }
     let (text, room) = left_room(area, chrome, view, margins);
-    let at = fitting_at(rungs.len(), |at| width_of(&rungs[at].text), room);
+    let at = drawn_rung(rungs, room);
     let token = name_text(chrome, &worktree_name(&chrome.worktree), at == 0)?;
     rungs[at].text.starts_with(&token).then_some(())?;
     // The notch's right corner takes the separator after the token, so a rung
@@ -537,7 +542,7 @@ fn pulse_at(
     let (text, left) = left_room(area, chrome, view, margins);
     // The pulse rides only the widest rung, which header_left puts first, and only
     // when a name led it there.
-    let at = fitting_at(rungs.len(), |at| width_of(&rungs[at].text), left);
+    let at = drawn_rung(rungs, left);
     let carried = rungs
         .first()
         .is_some_and(|rung| rung.text.starts_with(&pulsed));
@@ -686,7 +691,7 @@ fn token_of(chrome: &Chrome) -> String {
 /// [`widest_fitting_or_last`](super::text::widest_fitting_or_last) cannot hand back: two rungs can spell the same thing and
 /// only one carries the offset that applies.
 fn chosen_rung(rungs: &[Rung], room: usize) -> Option<(&str, usize)> {
-    let at = fitting_at(rungs.len(), |at| width_of(&rungs[at].text), room);
+    let at = drawn_rung(rungs, room);
     let Rung { text, token, .. } = rungs.get(at)?;
     Some((text.as_str(), (*token)?))
 }
@@ -762,7 +767,7 @@ impl Painter<'_> {
         }
         if let Some(marks) = marks_of(chrome) {
             let (text, room) = left_room(area, chrome, view, (self.inset, self.trailing));
-            let drawn = fitting_at(rungs.len(), |at| width_of(&rungs[at].text), room);
+            let drawn = drawn_rung(&rungs, room);
             if let Some(at) = rungs[drawn].marks {
                 let mut x = text.x.saturating_add(at as u16);
                 for (half, ink) in marks.parts(self.theme) {
