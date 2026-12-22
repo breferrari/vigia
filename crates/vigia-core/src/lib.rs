@@ -78,7 +78,8 @@ pub use picture::{Format, ImageSide, Picture, Source, Sources};
 pub use pulse::{PULSE_CELLS, PULSE_SPAN, ROW_CELLS};
 pub use rename::{Candidate, PairKey, Rest, SideSizes, candidate_score, pair_score, pairs};
 pub use session::{
-    Directories, Lineage, Place, Registration, Registry, SentFrom, Servers, Whereabouts,
+    Directories, Lineage, Place, Registration, Registry, SentFrom, Servers, Subagent, Subagents,
+    Whereabouts,
 };
 pub use standing::{Reading, Standing};
 pub use timing::{FrameTiming, Samples};

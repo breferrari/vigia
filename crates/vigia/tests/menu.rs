@@ -2546,3 +2546,58 @@ fn worktrees_asked() {
         );
     });
 }
+
+/// A session's agents in two worktrees, read from their records: each menu line
+/// names the session within the agent column.
+#[test]
+fn agent_label_fits() {
+    use vigia::worktrees::{MenuRow, Names, add_agents, agents_here, finished_last};
+    let scratch = Scratch::new("menu-agent-label");
+    scratch.write("a.txt", "a\n");
+    scratch.commit_all("first");
+    scratch.git(&["worktree", "add", "-q", "-b", "one", "one"]);
+    let one = scratch.path_of("one");
+    let state = support::TempDir::new("menu-agent-state");
+    let id = "3f2a9c1e-0000";
+    vigia_core::Registry::open(state.path(), scratch.root())
+        .and_then(|registry| registry.put(&support::registration(id, "s.sock")))
+        .expect("register");
+    vigia_core::Whereabouts::open(state.path())
+        .set(id, scratch.root(), "")
+        .expect("place");
+    let agents = vigia_core::Subagents::open(state.path());
+    for (agent, kind) in [
+        ("aaaa1", "Explore"),
+        ("aaaa2", "Explore"),
+        ("a3333", "Plan"),
+    ] {
+        assert!(agents.start(agent, id, kind, &one, "").expect("start"));
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+
+    let names = Names::of(Vec::new(), Vec::new());
+    let mut rows = [MenuRow {
+        key: one.clone(),
+        name: "one".to_owned(),
+        reason: None,
+        sessions: vec!["its own".to_owned()],
+        activity: None,
+        tally: None,
+        own: false,
+    }];
+    agents.finish("a3333").expect("finish");
+    add_agents(&mut rows, &names, |_| agents.shown());
+    let label = "↳ session 3f2a";
+    assert_eq!(rows[0].sessions, ["its own", label, label]);
+    assert_eq!(label.chars().count(), 14, "it does not fit the column");
+
+    let here = agents_here(&agents.shown(), &names);
+    let here: Vec<&str> = here.iter().map(|it| it.label.as_str()).collect();
+    let alike = [
+        "Explore aaaa2 of session 3f2a",
+        "Explore aaaa1 of session 3f2a",
+    ];
+    assert_eq!(here, alike, "not told apart, or not the last one first");
+    let last = agents.shown();
+    assert_eq!(finished_last(&last).map(|it| it.id.as_str()), Some("a3333"));
+}

@@ -512,6 +512,7 @@ Milestone: [Phase 14](https://github.com/breferrari/vigia/milestone/15). Interna
 | ⬜ | Return to the upstream crates when they release the forks' patches | [#758](https://github.com/breferrari/vigia/issues/758) |
 | ✅ | Require the latest stable Rust, 1.100 | [#789](https://github.com/breferrari/vigia/issues/789) |
 | ✅ | Refuse a release note that starts with a list marker. **Found in the 1.4.0 notes** | [#975](https://github.com/breferrari/vigia/issues/975) |
+| ⬜ | Read the test registry without curl. **Found on #1049** | [#1051](https://github.com/breferrari/vigia/issues/1051) |
 
 ## Phase 15 — notes for one agent
 
@@ -530,6 +531,7 @@ Milestone: [Phase 15](https://github.com/breferrari/vigia/milestone/16). Ships i
 | ✅ | Keep a sent note with its agent. **Blocks 1.5.0. Found by review on #1015** | [#1016](https://github.com/breferrari/vigia/issues/1016) |
 | ✅ | Hold notes and send them together. **Asked by the reader; the seven above are its parts** | [#999](https://github.com/breferrari/vigia/issues/999) |
 | ✅ | Decide whether a note carries its recipient. **Closes with #1007** | [#970](https://github.com/breferrari/vigia/issues/970) |
+| ✅ | Show subagents and send them notes. **Asked by the reader** | [#1049](https://github.com/breferrari/vigia/issues/1049) |
 
 ## Shelf (retired 2026-10-19)
 

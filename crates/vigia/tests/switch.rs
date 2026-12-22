@@ -1214,3 +1214,119 @@ fn small_pane_quits() {
         .expect("`q` did nothing on a small pane");
     assert!(status.success(), "the pane quit with {status}");
 }
+
+/// The session `id` working in the fixture's linked worktree, and the agents it
+/// started where the pane is.
+struct Started {
+    session: Agent,
+    agents: vigia_core::Subagents,
+    id: &'static str,
+    root: std::path::PathBuf,
+}
+
+impl Started {
+    fn new(state: &std::path::Path, scratch: &Scratch, id: &'static str) -> Self {
+        let tree = scratch.path_of("b");
+        let session = Agent::new(state, &tree, id);
+        vigia_core::Whereabouts::open(state)
+            .set(id, &tree, tree.to_str().expect("UTF-8"))
+            .expect("place");
+        vigia_core::Servers::open(state)
+            .add(session.socket.to_str().expect("UTF-8"), 1)
+            .expect("server");
+        Self {
+            session,
+            agents: vigia_core::Subagents::open(state),
+            id,
+            root: scratch.root().to_path_buf(),
+        }
+    }
+
+    fn start(&self, agent: &str, kind: &str) {
+        let cwd = self.root.to_str().expect("UTF-8");
+        let done = self.agents.start(agent, self.id, kind, &self.root, cwd);
+        assert!(done.expect("start"));
+        // Two started in one millisecond have no order.
+        std::thread::sleep(Duration::from_millis(3));
+    }
+}
+
+#[test]
+fn agent_note_footer() {
+    let scratch = fixture("agent-footer");
+    let home = TempDir::new("agent-footer-home");
+    let state = home.path().join("state/vigia");
+    let started = Started::new(&state, &scratch, "za11");
+    started.start("a1234", "general-purpose");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    let row = on_screen(&seen, "alpha_edit");
+    let click = format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m");
+    keys.write_all(click.as_bytes()).expect("click");
+    on_screen(&seen, "Enter sends");
+    std::thread::sleep(Duration::from_millis(1500));
+    keys.write_all(b"alpha_note_body\r").expect("write");
+    on_screen(&seen, "saved · general-purpose gets it at its next step");
+    let listing = Store::open(&state, scratch.root())
+        .and_then(|store| store.list())
+        .expect("list");
+    let holder = &listing.holders[&listing.notes[0].id];
+    assert_eq!(holder.session, "a1234");
+    assert_eq!(holder.name, "general-purpose of session za11");
+    assert_eq!(started.session.messages(), [""; 0], "its session was told");
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn box_names_agent_type() {
+    // Two agents where the pane is: the one started last is offered first, and
+    // the menu shows a line for each.
+    let scratch = fixture("agent-box");
+    let home = TempDir::new("agent-box-home");
+    let state = home.path().join("state/vigia");
+    let started = Started::new(&state, &scratch, "zb11");
+    started.start("a1234", "general-purpose");
+    started.start("a5678", "Explore");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    let row = on_screen(&seen, "alpha_edit");
+    let click = format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m");
+    keys.write_all(click.as_bytes()).expect("click");
+    on_screen(&seen, "to Explore of session zb11");
+    keys.write_all(b"\t").expect("next");
+    on_screen(&seen, "to general-purpose of session zb11");
+    keys.write_all(b"\x1b").expect("close");
+    std::thread::sleep(Duration::from_millis(1000));
+    keys.write_all(b"W").expect("menu");
+    on_screen(&seen, "↳ session zb11");
+    let lines = screen(&seen);
+    let count = lines.iter().filter(|row| row.contains("↳ session zb11"));
+    assert_eq!(count.count(), 2, "{}", lines.join("\n"));
+    keys.write_all(b"\x1b").expect("close");
+    std::thread::sleep(Duration::from_millis(500));
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn finished_agent_posts_to_session() {
+    let scratch = fixture("agent-done");
+    let home = TempDir::new("agent-done-home");
+    let state = home.path().join("state/vigia");
+    let started = Started::new(&state, &scratch, "zc11");
+    started.start("a1234", "general-purpose");
+    started.agents.finish("a1234").expect("finish");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    let row = on_screen(&seen, "alpha_edit");
+    let click = format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m");
+    keys.write_all(click.as_bytes()).expect("click");
+    on_screen(&seen, " to session zc11 ");
+    keys.write_all(b"alpha_note_body\r").expect("write");
+    wait_for("the session was not sent it", || {
+        started.session.messages().len() == 1
+    });
+    let said = &started.session.messages()[0];
+    let root = std::fs::canonicalize(scratch.root()).expect("canonical");
+    for part in [root.to_str().expect("UTF-8"), "a1234", "SendMessage"] {
+        assert!(said.contains(part), "{part:?} is not in {said}");
+    }
+    on_screen(&seen, "sent to session zc11");
+    quit(&mut child, &mut keys);
+}

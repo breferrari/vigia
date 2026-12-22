@@ -8352,3 +8352,30 @@ fn previous_rungs() {
         );
     }
 }
+
+/// A worktree with a session and two agents of another, wide and narrow.
+#[test]
+fn agent_menu_frames() {
+    let view = a_list_of(3, 3, 0);
+    let mut chrome = pulsed("⣤⣶⣿⣤", true);
+    let mut menu = sample_menu(2);
+    let mut rows = menu.rows.to_vec();
+    rows[2].sessions = ["checkout flow", "↳ session 3f2a", "↳ mind"]
+        .map(str::to_owned)
+        .to_vec();
+    menu.rows = rows.into();
+    chrome.worktrees = Some(menu);
+    for width in [80, 40] {
+        let backend = screen_on(Glyphs::Braille, width, 24, &view, &chrome);
+        let rows: Vec<String> = (0..14).map(|y| row_text(&backend, y)).collect();
+        insta::assert_snapshot!(format!("agent_menu_{width}"), rows.join("\n"));
+    }
+}
+
+#[test]
+fn agent_footer_short() {
+    let said = vigia::post::next_step("general-purpose");
+    assert_eq!(said, "saved · general-purpose gets it at its next step");
+    let short = vigia::post::shown(&said);
+    assert_eq!(short, Some(("saved for the agent", false)));
+}

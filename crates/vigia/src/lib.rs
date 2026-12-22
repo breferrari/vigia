@@ -1667,6 +1667,23 @@ fn advice_for(workdir: &Path, registry: &vigia_core::Registry, busy: bool) -> po
     post::Advice::of(&setup::read(&files, windows, there), there)
 }
 
+/// The agent that gets a note `posted` sent to nobody at its next step: the one it
+/// is `aimed` at, or with no session in `workdir` the one started there last.
+fn next_reader(
+    agents: &vigia_core::Subagents,
+    workdir: &Path,
+    aimed: Option<&str>,
+    posted: &Posted,
+) -> Option<vigia_core::Subagent> {
+    let runs = vigia_core::Subagent::runs;
+    match (posted, aimed) {
+        (Posted::Sent(_), _) => None,
+        (_, Some(id)) => agents.get(id).filter(runs),
+        (Posted::Unregistered, None) => agents.shown_in(workdir).into_iter().rfind(runs),
+        _ => None,
+    }
+}
+
 /// Claude Code's setup, and what a press on it came to when one asked.
 type ClaudeAnswer = (setup::Setup, Option<setup::Fixed>);
 
@@ -1967,6 +1984,10 @@ impl Shell {
             .collect();
         // The one prompted last leads. The sort keeps the menu's order on a tie.
         sessions.sort_by_key(|session| std::cmp::Reverse(active.get(&session.id).copied()));
+        let started = others.subagents(others.own_key());
+        sessions.extend(worktrees::agents_here(&started, &self.session_names()));
+        let far = worktrees::agents_away(others.away());
+        let fallback = worktrees::finished_last(&started).map(|it| it.session.clone());
         let agents = sessions
             .iter()
             .map(|session| outbox::Agent {
@@ -1975,11 +1996,21 @@ impl Shell {
                 elsewhere: None,
                 outdated: false,
             })
-            .chain(worktrees::agents_away(others.away()))
+            .chain(far)
             .collect();
-        self.app.outbox_mut().set_agents(agents);
+        let outbox = self.app.outbox_mut();
+        outbox.set_fallback(fallback);
+        outbox.set_agents(agents);
+        let far = outbox.auto().filter(|agent| agent.elsewhere.is_some());
+        let far = far.map(|agent| notes::Recipient {
+            id: agent.id.clone(),
+            label: agent.name.clone(),
+        });
         let registered = others.registered();
-        self.app.set_box_sessions(sessions);
+        match far {
+            Some(session) => self.app.set_box_elsewhere(session),
+            None => self.app.set_box_sessions(sessions),
+        }
         // Its agent was there when the sessions were read: one that a `/clear` has
         // replaced since is not among them under its new id.
         let there = registered
@@ -2104,6 +2135,9 @@ impl Shell {
                 .map(|other| (other.clone(), others.activity(other, now)))
                 .collect();
             let mut rows = worktrees::menu_rows(&own, &active, |key| others.agents(key));
+            worktrees::add_agents(&mut rows, &self.session_names(), |key| {
+                others.subagents(key)
+            });
             for row in &mut rows {
                 row.tally = others.tally(&row.key);
             }
@@ -2557,7 +2591,9 @@ impl Shell {
             let own = others.agents(others.own_key());
             let rest = others.list();
             let rest = rest.iter().flat_map(|other| others.agents(other.key()));
+            let started = others.subagents(others.own_key());
             own.into_iter().chain(rest).any(|agent| agent.id == id)
+                || started.iter().any(|agent| agent.runs() && agent.id == id)
                 || others.away().iter().any(|away| away.agent.id == id)
         })
     }
@@ -2581,6 +2617,10 @@ impl Shell {
         let away = to.clone().map(|to| (registry.clone(), to));
         let (root, tx) = (self.root.clone(), tx.clone());
         let (workdir, visit) = (PathBuf::from(&root), self.visit);
+        let started = self.store.as_ref().and_then(|it| it.dir().parent());
+        let started =
+            started.map(|root| vigia_core::Subagents::open(root).reading(process::directories()));
+        let (agents, aimed) = (started.clone(), to.clone());
         let named = self.own_sessions();
         let others = self.app.outbox().agents().to_vec();
         let name = move |id: &str| {
@@ -2601,14 +2641,26 @@ impl Shell {
                 };
                 let notes: Vec<post::Placed> = notes.into_iter().map(placed).collect();
                 let messages = post::contents(&notes);
-                if away.is_some_and(|(registry, to)| registry.away(&to).is_some()) {
-                    return messages.ending(&post::content_away(root));
-                }
-                messages
+                let Some((_, to)) = away.filter(|(registry, to)| registry.away(to).is_some())
+                else {
+                    return messages;
+                };
+                let here = agents.map(|it| it.shown_in(root)).unwrap_or_default();
+                let finished = worktrees::finished_last(&here).filter(|it| it.session == to);
+                let mut said = post::content_away(root);
+                said.extend(finished.map(post::content_finished));
+                messages.ending(&said)
             },
             move |posted| {
                 let busy = posted == Posted::Busy;
                 let say = move || {
+                    let reader = started
+                        .and_then(|it| next_reader(&it, &workdir, aimed.as_deref(), &posted));
+                    if let Some(agent) = reader {
+                        let said = post::next_step(&agent.kind);
+                        let _ = tx.send(Wake::Posted(visit, said));
+                        return;
+                    }
                     let advice = match posted {
                         Posted::Sent(_) => post::Advice::None,
                         _ => advice_for(&workdir, &asked, busy),
@@ -2623,6 +2675,23 @@ impl Shell {
                 }
             },
         );
+    }
+
+    /// What every session known here is called.
+    fn session_names(&self) -> worktrees::Names {
+        let Some(others) = &self.others else {
+            return worktrees::Names::of(Vec::new(), Vec::new());
+        };
+        let listed = others.list();
+        let (open, closed): (Vec<_>, Vec<_>) = listed
+            .iter()
+            .partition(|it| it.reach == vigia_core::Reach::Open);
+        let keys = std::iter::once(others.own_key()).chain(open.iter().map(|it| it.key()));
+        let sessions: Vec<_> = keys.flat_map(|key| others.agents(key)).collect();
+        let mut rest: Vec<_> = others.away().into_iter().map(|it| it.agent).collect();
+        rest.extend(closed.iter().flat_map(|it| others.agents(it.key())));
+        rest.retain(|it| sessions.iter().all(|listed| listed.id != it.id));
+        worktrees::Names::of(sessions, rest)
     }
 
     /// The agent sessions in the pane's own worktree, as the menus name them.

@@ -1,0 +1,18 @@
+---
+source: crates/vigia/tests/render.rs
+expression: "rows.join(\"\\n\")"
+---
+ ╭app ⣤⣶⣿⣤ ▴╮· main · current ▾ · 3 changed                           watching  
+ │          ╰─────────────────────────────────────────────────────────────────╮ 
+▸│   worktree                           agent            activity             │ 
+ │                                                                            │ 
+ │   main                               mind             you are here         │ 
+─│                                                                            │─
+ │   docs/readme                                                              │▲
+ │ ▸ feat/checkout                      checkout flow    ⣤⣶⣿⣶⣤⣤⣶⣤ now         │█
+ │                                      ↳ session 3f2a                        ││
+ │                                      ↳ mind                                ││
+ │   feat/payments-retry-with-backoff   a                ⣤⣶⣿⣶⣤⣤⣶⣤ 4s          ││
+ │                                      b                                     ││
+ │                                      c                                     ││
+ │                                      +2 more                               ││

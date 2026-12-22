@@ -8281,6 +8281,13 @@ fn edited_note_names_holder() {
     alone.set_targets(sessions(&["mind", "review pass"])[1..].to_vec());
     assert_eq!(alone.aim(), None, "the one agent here is named");
 
+    // The agent it was aimed at finished, and what is left works elsewhere.
+    alone.set_target_elsewhere(sessions(&["mind"])[0].clone());
+    alone.drop_target("id-1");
+    assert_eq!(alone.aim().map(|agent| agent.id.as_str()), Some("id-0"));
+    alone.set_targets(sessions(&["mind"]));
+    assert_eq!(alone.aim(), None, "it works here now");
+
     // Agents read again in another order: the choice and Tab's order hold.
     let mut turned = sessions(&["mind", "review pass", "late"]);
     turned.reverse();

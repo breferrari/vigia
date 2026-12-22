@@ -2,9 +2,10 @@
 # Records the session's own socket beside the note store, so that pressing Enter
 # in the pane posts the note into this session instead of leaving it to wait.
 #
-# Registered on SessionStart, SessionEnd and CwdChanged: the payload on stdin
-# carries the event name, and `vigia mcp register` branches on it to record the
-# socket, to clear it, or to move the session to the worktree it is in now.
+# Registered on SessionStart, SessionEnd, CwdChanged, SubagentStart and
+# SubagentStop: the payload on stdin carries the event name, and `vigia mcp
+# register` branches on it to record the socket, to clear it, to move the session
+# to the worktree it is in now, or to record an agent that the session started.
 # Neither stream is redirected, so that payload reaches it.
 set -uo pipefail
 trap 'exit 0' ERR

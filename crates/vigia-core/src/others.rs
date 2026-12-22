@@ -14,7 +14,9 @@ use notify::Watcher as _;
 
 use crate::git::{self, excludes_of};
 use crate::pulse::{PULSE_CELLS, PULSE_STEP, Pulse, ROW_CELLS};
-use crate::session::{Directories, Place, Registration, Registry, Servers, Whereabouts};
+use crate::session::{
+    Directories, Place, Registration, Registry, Servers, Subagent, Subagents, Whereabouts,
+};
 use crate::watch::{IndexWatch, roots_of, within};
 use crate::worktree::Worktree;
 
@@ -292,6 +294,9 @@ struct Shared {
     /// Each worktree's sessions by canonical tree, the pane's own included, as
     /// read while the rows were last shown.
     agents: HashMap<PathBuf, Vec<Agent>>,
+    /// The agents sessions started, by the worktree they work in, as read with the
+    /// sessions.
+    subagents: HashMap<PathBuf, Vec<Subagent>>,
     /// How many times the sessions have been read.
     agent_reads: u64,
     /// The running sessions outside the pane's own worktree, as last read.
@@ -376,6 +381,7 @@ impl Others {
             left: 0,
             registry: None,
             agents: HashMap::new(),
+            subagents: HashMap::new(),
             agent_reads: 0,
             away: Vec::new(),
             live: None,
@@ -611,6 +617,15 @@ impl Others {
             .get(key)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// The agents that sessions started in the worktree keyed `key`, oldest first,
+    /// as read with the sessions: those running, and the one that finished there
+    /// last.
+    #[must_use]
+    pub fn subagents(&self, key: &Path) -> Vec<Subagent> {
+        let shared = lock(&self.shared);
+        shared.subagents.get(key).cloned().unwrap_or_default()
     }
 
     /// Read the sessions outside the pane's own worktree too, anywhere on the
@@ -1506,6 +1521,7 @@ fn read_agents(
         .collect();
     if let Some(root) = state.filter(|_| !dirs.is_empty()) {
         dirs.insert(1, Whereabouts::open(root).dir().to_path_buf());
+        dirs.insert(2, Subagents::open(root).dir().to_path_buf());
     }
     let targets = registry_targets(&dirs, left);
     let kept = lock(shared)
@@ -1533,6 +1549,16 @@ fn read_agents(
         .iter()
         .map(|(key, registry)| (key.clone(), agents_of(registry, &placed)))
         .collect();
+    let started = state.map_or_else(Vec::new, |root| {
+        Subagents::open(root).reading(directories.clone()).shown()
+    });
+    let subagents: HashMap<PathBuf, Vec<Subagent>> = registries
+        .iter()
+        .map(|(key, registry)| {
+            let here = started.iter().filter(|it| registry.covers(&it.place));
+            (key.clone(), here.cloned().collect())
+        })
+        .collect();
     let live = lock(shared).live.clone().filter(|_| wanted);
     // Asked with no lock held: a frame takes it.
     let away = live
@@ -1542,9 +1568,12 @@ fn read_agents(
     let registered = state.and_then(|root| Registry::present(root).ok());
     let mut shared = lock(shared);
     // A box waits for the read it asked for, changed or not.
-    let changed =
-        asked || shared.agents != agents || away.as_ref().is_some_and(|it| *it != shared.away);
+    let changed = asked
+        || shared.agents != agents
+        || shared.subagents != subagents
+        || away.as_ref().is_some_and(|it| *it != shared.away);
     shared.agents = agents;
+    shared.subagents = subagents;
     if let Some(away) = away {
         shared.away = away;
     }
