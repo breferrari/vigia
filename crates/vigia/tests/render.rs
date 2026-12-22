@@ -8188,7 +8188,7 @@ fn worktree_marks_ladder() {
             );
             if let Some((name, _)) = text.split_once(" ⇡2⇣1") {
                 let name = name.rsplit(['│', '▸']).next().unwrap_or_default().trim();
-                assert!(width_of(name) >= 8, "`{name}` is left at {width}");
+                assert!(name.chars().count() >= 8, "`{name}` is left at {width}");
             }
             was = marks > 0;
             whole += usize::from(was);
