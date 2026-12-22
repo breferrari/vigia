@@ -241,3 +241,42 @@ fn any_worktree() {
     let side = linked.drift(None).expect("an upstream");
     assert_eq!((side.branch.as_str(), counts(&side)), ("side", (1, 0)));
 }
+
+/// A shallow clone lacks the parents of its oldest commits.
+#[test]
+fn shallow_clone() {
+    let scratch = tracked("drift-shallow");
+    for nth in 0..4 {
+        commit(&scratch, &format!("shared {nth}"));
+    }
+    let from = format!(
+        "file://{}",
+        scratch.root().display().to_string().replace('\\', "/")
+    );
+    scratch.git(&["clone", "-q", "--depth", "1", &from, "shallow"]);
+    scratch.git(&[
+        "-C",
+        "shallow",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "ours",
+    ]);
+    let worktree = Worktree::discover(scratch.path_of("shallow")).expect("discover");
+    assert_eq!(drift(&worktree), (1, 0));
+
+    commit(&scratch, "theirs");
+    commit(&scratch, "theirs again");
+    scratch.git(&["-C", "shallow", "fetch", "-q", "--depth", "1"]);
+    let said = scratch.git(&[
+        "-C",
+        "shallow",
+        "rev-list",
+        "--left-right",
+        "--count",
+        "@{upstream}...HEAD",
+    ]);
+    let (ahead, behind) = drift(&worktree);
+    assert_eq!(said.trim(), format!("{behind}\t{ahead}"));
+}

@@ -282,8 +282,8 @@ fn marks_beside_a_position() {
     );
 }
 
-/// The notes' count and both click targets land where they do without marks,
-/// or later by the marks' width, and never under them.
+/// The notes' count takes no room from the marks or the position, and both click
+/// targets sit on what they open.
 #[test]
 fn marks_beside_notes_count() {
     let mut chrome = on("main", 2, 1);
@@ -295,7 +295,11 @@ fn marks_beside_notes_count() {
     for width in 1..=120 {
         let area = Rect::new(0, 0, width, 8);
         let (with, without) = (regions(area, &chrome, &view), regions(area, &bare, &view));
-        assert_eq!(with.tray, without.tray, "the notes' count at {width}");
+        let wide = |tray: Option<vigia::Token>| tray.map_or(0, |tray| tray.width);
+        assert!(
+            wide(with.tray) <= wide(without.tray),
+            "the marks widened the notes' count at {width}"
+        );
         let row: Vec<char> = header(width, &chrome).chars().collect();
         let under = |token: vigia::Token| -> String {
             let left = usize::from(token.left);
@@ -306,6 +310,19 @@ fn marks_beside_notes_count() {
         }
         if let Some(position) = with.position {
             assert_eq!(under(position), "current ▾", "the position at {width}");
+        }
+        if with.tray.is_some() {
+            assert!(
+                row.contains(&'⇡'),
+                "the notes' count cost the marks at {width}"
+            );
+            let mut alone = chrome.clone();
+            alone.tray.total = 0;
+            let kept = regions(area, &alone, &view).position.is_some();
+            assert!(
+                with.position.is_some() || !kept,
+                "the notes' count cost the position at {width}"
+            );
         }
         both += usize::from(with.tray.is_some() && row.contains(&'⇡'));
     }

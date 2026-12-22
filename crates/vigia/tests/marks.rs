@@ -52,6 +52,7 @@ fn chrome() -> Chrome {
         links: false,
         root: String::new(),
         elsewhere: Default::default(),
+        drift: None,
         branch: None,
         mode: Mode::Watching,
         notice: None,

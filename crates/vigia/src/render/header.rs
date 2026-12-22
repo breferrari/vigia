@@ -339,9 +339,8 @@ pub(super) fn header_left(
 
     // The branch is drawn always, rather than on the empty state alone.
     let named = branch.map(str::trim).filter(|branch| !branch.is_empty());
-    // The branch with its marks, which go after the facts and before the branch.
-    let drifted = named.zip(marks_of(chrome));
-    let drifted = drifted.map(|(branch, marks)| format!("{branch} {}", marks.text()));
+    // The marks go after the facts and before the branch.
+    let drifted = marked_branch(chrome);
     let widest = drifted.as_deref().or(named);
 
     let shown = worktree_name(worktree);
@@ -459,6 +458,12 @@ fn marks_of(chrome: &Chrome) -> Option<Marks> {
     Some(drift_marks(here)).filter(|marks| marks.width() > 0)
 }
 
+/// The branch with its marks, or `None` where it has none.
+fn marked_branch(chrome: &Chrome) -> Option<String> {
+    let branch = chrome.branch.as_deref().map(str::trim)?;
+    marks_of(chrome).map(|marks| format!("{branch} {}", marks.text()))
+}
+
 /// Where the marks land on the drawn rung, when it carries them.
 fn marks_at(chrome: &Chrome, drawn: &str, left: u16) -> Option<(u16, Marks)> {
     let marks = marks_of(chrome)?;
@@ -552,7 +557,7 @@ fn left_room(area: Rect, chrome: &Chrome, view: &View, margins: (u16, u16)) -> (
 }
 
 /// The notes' count as the header draws it: whole, then short, then not at all.
-/// It takes only what the name, the branch, the position and the right side
+/// It takes only what the name, the branch, its marks, the position and the right side
 /// leave.
 fn tray_of(area: Rect, chrome: &Chrome, view: &View, margins: (u16, u16)) -> Option<String> {
     let words = chrome.tray.words()?;
@@ -562,7 +567,9 @@ fn tray_of(area: Rect, chrome: &Chrome, view: &View, margins: (u16, u16)) -> Opt
     let right = Right::of(view, chrome, room, edge).width(chrome, edge);
     let name = worktree_name(&chrome.worktree);
     let name = name_text(chrome, &name, false).unwrap_or(name);
+    let marked = marked_branch(chrome);
     let branch = chrome.branch.as_deref().map_or("", str::trim);
+    let branch = marked.as_deref().unwrap_or(branch);
     let token = token_of(chrome);
     let joined = |facts: &[&str]| {
         let widths = facts.iter().map(|fact| width_of(fact));
