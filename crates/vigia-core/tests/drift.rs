@@ -186,11 +186,8 @@ fn same_commits_not_recounted() {
     let scratch = tracked("drift-kept");
     commit(&scratch, "ours");
     let worktree = scratch.worktree();
-    let marked = Drift {
-        ahead: 41,
-        behind: 42,
-        ..worktree.drift(None).expect("an upstream")
-    };
+    let mut marked = worktree.drift(None).expect("an upstream");
+    (marked.ahead, marked.behind) = (41, 42);
     let kept = worktree.drift(Some(&marked)).expect("an upstream");
     assert_eq!(counts(&kept), (41, 42), "neither commit moved");
 
@@ -270,4 +267,27 @@ fn shallow_clone() {
     ]);
     let (ahead, behind) = drift(&worktree);
     assert_eq!(said.trim(), format!("{behind}\t{ahead}"));
+
+    // The history grows back, and neither commit moves.
+    let cut = worktree.drift(None).expect("an upstream");
+    scratch.git(&["-C", "shallow", "fetch", "-q", "--unshallow"]);
+    let whole = worktree.drift(Some(&cut)).expect("an upstream");
+    assert_eq!((whole.head, whole.upstream), (cut.head, cut.upstream));
+    assert_eq!(counts(&whole), (1, 2), "the cut history's count was kept");
+}
+
+/// `git pull` can merge several branches; git calls the first the upstream.
+#[test]
+fn first_merge_value() {
+    let scratch = tracked("drift-merges");
+    let elsewhere = apart(&scratch, "HEAD", "theirs");
+    fetched(&scratch, "dev", &elsewhere);
+    scratch.git(&["config", "--add", "branch.main.merge", "refs/heads/dev"]);
+    assert_eq!(by_git(&scratch), (0, 0), "git takes the first");
+    assert_eq!(drift(&scratch.worktree()), (0, 0));
+
+    scratch.git(&["checkout", "-q", "-b", "work", "--track", "main"]);
+    scratch.git(&["branch", "dev", &elsewhere]);
+    scratch.git(&["config", "--add", "branch.work.merge", "refs/heads/dev"]);
+    assert_eq!(drift(&scratch.worktree()), (0, 0), "a local upstream");
 }

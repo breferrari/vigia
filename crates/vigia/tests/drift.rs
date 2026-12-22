@@ -123,6 +123,16 @@ fn drift_off_the_frame() {
     }
 }
 
+/// A pane whose watch could not be armed asks once and drops the asker.
+#[test]
+fn counted_without_a_watch() {
+    let (scratch, ..) = counted("marks-unwatched");
+    let (drifts, recount) = Drifts::start(scratch.root().to_path_buf(), || {});
+    recount.ask();
+    drop(recount);
+    reaches(&drifts, Some((1, 0)));
+}
+
 fn header_on(theme: &Theme, width: u16, chrome: &Chrome) -> (String, TestBackend) {
     let mut terminal = Terminal::new(TestBackend::new(width, 8)).expect("terminal");
     let view = view();

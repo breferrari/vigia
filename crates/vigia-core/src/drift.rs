@@ -17,6 +17,7 @@ pub struct Drift {
     pub ahead: u32,
     /// Commits on the upstream and not on the branch.
     pub behind: u32,
+    shallow: bool,
 }
 
 impl Drift {
@@ -30,6 +31,7 @@ impl Drift {
             upstream: git::null_id(),
             ahead,
             behind,
+            shallow: false,
         }
     }
 
@@ -55,23 +57,27 @@ impl Worktree {
 
     /// The checked-out branch against its upstream, or `None` where
     /// [`Worktree::upstream_id`] is. `last`'s counts are used again when neither
-    /// commit moved. Can walk the whole history: not for the frame thread.
+    /// commit moved, except in a shallow clone, whose history can deepen under
+    /// them. Can walk the whole history: not for the frame thread.
     #[must_use]
     pub fn drift(&self, last: Option<&Drift>) -> Option<Drift> {
         let branch = self.branch()?;
         let head = self.head_id()?;
         let upstream = self.upstream_id()?;
-        let (ahead, behind) =
-            match last.filter(|last| last.head == head && last.upstream == upstream) {
-                Some(last) => (last.ahead, last.behind),
-                None => git::ahead_behind(&self.repo(), head, upstream)?,
-            };
+        let shallow = git::is_shallow(&self.repo());
+        let same = |last: &&Drift| last.head == head && last.upstream == upstream;
+        let whole = |last: &&Drift| !last.shallow && !shallow;
+        let (ahead, behind) = match last.filter(same).filter(whole) {
+            Some(last) => (last.ahead, last.behind),
+            None => git::ahead_behind(&self.repo(), head, upstream)?,
+        };
         Some(Drift {
             branch,
             head,
             upstream,
             ahead,
             behind,
+            shallow,
         })
     }
 }

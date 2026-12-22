@@ -531,17 +531,23 @@ impl<'repo> Watcher<'repo> {
 
     /// Call `told`, from inside [`Self::next_tick`], on each write that can change
     /// how far a branch is from its upstream: `HEAD`, a local or remote-tracking
-    /// branch of the repository, `packed-refs` or `config`. A write to a
-    /// remote-tracking branch does this and nothing else: it makes no tick. inotify
+    /// branch of the repository, `packed-refs`, `config` or `shallow`, and when the
+    /// OS dropped events. A write to a remote-tracking branch does this and nothing else: it makes no tick. inotify
     /// can miss a ref written into a folder just made, so read once more shortly after.
     pub fn on_refs(&mut self, told: impl Fn() + Send + 'static) {
         self.on_refs = Some(Box::new(told));
     }
 
+    fn told_refs(&self) {
+        if let Some(told) = &self.on_refs {
+            told();
+        }
+    }
+
     /// Say that a write at `inside` a git dir moved a ref, if it did.
     fn tell_refs(&self, inside: &Path) {
-        if let Some(told) = self.on_refs.as_ref().filter(|_| moves_refs(inside)) {
-            told();
+        if moves_refs(inside) {
+            self.told_refs();
         }
     }
 
@@ -659,6 +665,10 @@ impl<'repo> Watcher<'repo> {
                 });
             }
         };
+        // A dropped event may have been a ref's.
+        if event.need_rescan() {
+            self.told_refs();
+        }
         // Any `.gitignore` the event names, judged or not: a rename away from one
         // names the new path first, and a hidden one still shapes the rules.
         if event
@@ -1150,7 +1160,7 @@ fn moves_refs(inside: &Path) -> bool {
     {
         return false;
     }
-    ["HEAD", "packed-refs", "config"]
+    ["HEAD", "packed-refs", "config", "shallow"]
         .iter()
         .any(|file| inside == Path::new(file))
         || inside.starts_with("refs/heads")
@@ -1338,6 +1348,26 @@ mod tests {
             watcher.unentered.is_empty(),
             "the parent's change was missed"
         );
+    }
+
+    /// An event the OS dropped may have been a ref's.
+    #[test]
+    fn rescan_tells_refs() {
+        let (_base, tree) = fresh_repo("rescan-refs");
+        let repo = gix::open(&tree).expect("open");
+        let mut watcher = watch_with(&tree, &repo, |backend, path, mode| {
+            backend.watch(path, mode)
+        });
+        let (told, heard) = mpsc::channel();
+        watcher.on_refs(move || told.send(()).expect("heard"));
+        let event = || notify::Event::new(EventKind::Other);
+        let plain = Message::Event(Box::new(event()));
+        watcher.accept(plain).expect("not a stop");
+        assert!(heard.try_recv().is_err(), "an event about nothing told");
+        let dropped = event().set_flag(notify::event::Flag::Rescan);
+        let dropped = Message::Event(Box::new(dropped));
+        watcher.accept(dropped).expect("not a stop");
+        assert!(heard.try_recv().is_ok(), "dropped events told nothing");
     }
 
     /// A folder another watch skipped, outside the worktree, is not kept: the

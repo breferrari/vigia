@@ -660,6 +660,13 @@ pub(crate) fn null_id() -> gix::ObjectId {
     gix::ObjectId::null(gix::hash::Kind::Sha1)
 }
 
+/// Whether some history is missing, so counts can change with no ref moving.
+///
+/// Depends on: `is_shallow` reading the `shallow` file each time it is asked.
+pub(crate) fn is_shallow(repo: &gix::Repository) -> bool {
+    repo.is_shallow().unwrap_or(false)
+}
+
 /// Commits on `head` and not on `upstream`, and the reverse.
 ///
 /// Depends on: `ahead_behind_counts` matching `git rev-list --left-right
@@ -681,8 +688,29 @@ pub(crate) fn ahead_behind(
 /// Depends on: `remote_tracking_ref_name` reading `branch.<name>.remote` and
 /// `branch.<name>.merge` as `git rev-parse @{upstream}` does, except where the
 /// remote is `.`: then the branch tracks a local one, `gix` maps it to nothing,
-/// and `branch_remote_ref_name` names it.
+/// and `branch_remote_ref_name` names it. With several `merge` values git takes
+/// the first and `gix` the last, so the first is set over the last in a copy.
 pub(crate) fn upstream(repo: &gix::Repository) -> Option<(String, String)> {
+    let branch = repo.head_name().ok()??;
+    let mut merges =
+        repo.config_snapshot()
+            .plumbing()
+            .strings_by("branch", Some(branch.shorten()), "merge")?;
+    if merges.len() == 1 {
+        return tracked(repo);
+    }
+    let mut repo = repo.clone();
+    let mut config = repo.config_snapshot_mut();
+    let merge = &gix::config::tree::Branch::MERGE;
+    config
+        .set_subsection_value(merge, branch.shorten(), merges.swap_remove(0))
+        .ok()?;
+    config.commit().ok()?;
+    tracked(&repo)
+}
+
+/// [`upstream`] as `gix` reads it.
+fn tracked(repo: &gix::Repository) -> Option<(String, String)> {
     let fetch = gix::remote::Direction::Fetch;
     let head = repo.head_ref().ok()??;
     let local = repo

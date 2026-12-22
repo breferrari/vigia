@@ -4083,6 +4083,8 @@ fn spawn_watch(
         let mut watcher = match worktree.watch(WatchOptions::default()) {
             Ok(watcher) => watcher,
             Err(e) => {
+                // Counted once, as the diff is drawn once.
+                recount.ask();
                 tx.send(Wake::WatchLost(format!("not watching: {e}")));
                 return;
             }
