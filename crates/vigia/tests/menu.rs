@@ -2242,23 +2242,19 @@ fn worktrees_fold() {
     });
 }
 
-/// Rows with nothing changed, one per `(name, drift, uncounted)`, the first the
-/// pane's own.
-fn clean_rows(rows: &[(&str, Option<(u32, u32)>, bool)]) -> Vec<vigia::worktrees::MenuRow> {
-    let row = |(at, &(name, drift, uncounted)): (usize, &(&str, Option<(u32, u32)>, bool))| {
-        vigia::worktrees::MenuRow {
-            key: name.into(),
-            name: name.to_owned(),
-            reason: None,
-            sessions: Vec::new(),
-            activity: None,
-            tally: Some(vigia_core::Tally::default()),
-            drift: drift.map(|(ahead, behind)| vigia_core::Drift::counted(name, ahead, behind)),
-            uncounted,
-            own: at == 0,
-        }
-    };
-    rows.iter().enumerate().map(row).collect()
+/// A worktree's row with nothing changed, `ahead` and `behind` when counted.
+fn clean_row(name: &str, drift: Option<(u32, u32)>) -> vigia::worktrees::MenuRow {
+    vigia::worktrees::MenuRow {
+        key: name.into(),
+        name: name.to_owned(),
+        reason: None,
+        sessions: Vec::new(),
+        activity: None,
+        tally: Some(vigia_core::Tally::default()),
+        drift: drift.map(|(ahead, behind)| vigia_core::Drift::counted(name, ahead, behind)),
+        uncounted: false,
+        own: name == "main",
+    }
 }
 
 /// The names the open menu lists, and how many it folds.
@@ -2270,13 +2266,13 @@ fn listed(app: &App) -> (Vec<String>, usize) {
 
 #[test]
 fn marked_row_listed() {
-    let rows = clean_rows(&[
-        ("main", None, false),
-        ("ahead", Some((1, 0)), false),
-        ("behind", Some((0, 1)), false),
-        ("level", Some((0, 0)), false),
-        ("none", None, false),
-    ]);
+    let rows = vec![
+        clean_row("main", None),
+        clean_row("ahead", Some((1, 0))),
+        clean_row("behind", Some((0, 1))),
+        clean_row("level", Some((0, 0))),
+        clean_row("none", None),
+    ];
     let mut pane = Pane::open("menu-marks-fold");
     pane.with(|app, frame, _, _| {
         app.set_listable(true);
@@ -2295,8 +2291,10 @@ fn menu_opens_unmarked() {
     let mut pane = Pane::open("menu-marks-late");
     pane.with(|app, frame, highlighter, history| {
         app.set_listable(true);
-        let late = clean_rows(&[("main", None, false), ("side", None, true)]);
-        app.set_worktree_rows(late, std::time::Instant::now());
+        let mut side = clean_row("side", None);
+        side.uncounted = true;
+        let rows = vec![clean_row("main", None), side];
+        app.set_worktree_rows(rows, std::time::Instant::now());
         apply(app, frame, area(), Action::ToggleWorktrees);
         let (buf, laid) = paint(app, frame, highlighter, history, area());
         assert!(laid.worktrees.is_some(), "the menu waited for the count");

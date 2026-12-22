@@ -847,6 +847,15 @@ fn mark(glyph: char, x: f64, middle: f64, ink: &str, track: bool) -> Option<Stri
             "M{mid:.1} {:.1}v8.4m-2.4 -2.6l2.4 2.6l2.4 -2.6",
             middle - 4.2
         )),
+        // The same two with a broken stem.
+        '⇡' => line(format!(
+            "M{mid:.1} {:.1}v-1.4m0 -2.2v-4.8m-2.4 2.6l2.4 -2.6l2.4 2.6",
+            middle + 4.2
+        )),
+        '⇣' => line(format!(
+            "M{mid:.1} {:.1}v1.4m0 2.2v4.8m-2.4 -2.6l2.4 2.6l2.4 -2.6",
+            middle - 4.2
+        )),
         '←' => line(format!(
             "M{:.1} {middle:.1}h-6.4m2.4 -2.4l-2.4 2.4l2.4 2.4",
             x + 7.2

@@ -82,7 +82,8 @@
 <text x="647.9" y="131.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+8</text>
 <text x="696.5" y="131.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#f85149">-6</text>
 <text x="48.5" y="183.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">docs</text>
-<text x="89.0" y="183.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#3fb950">⇡2</text>
+<path d="M93.0 183.2v-1.4m0 -2.2v-4.8m-2.4 2.6l2.4 -2.6l2.4 2.6" fill="none" stroke="#3fb950" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="97.1" y="183.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#3fb950">2</text>
 <text x="145.7" y="183.8" textLength="64.8" lengthAdjust="spacingAndGlyphs" fill="#8b949e">session2</text>
 <text x="283.4" y="183.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#8b949e">3m</text>
 <text x="307.7" y="183.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#8b949e">ago</text>
@@ -91,8 +92,10 @@
 <text x="696.5" y="183.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#f85149">-3</text>
 <path d="M33.7 201.5v7l5.4 -3.5z" fill="#39c5cf"/>
 <text x="48.5" y="209.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">wrap</text>
-<text x="89.0" y="209.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#3fb950">⇡1</text>
-<text x="105.2" y="209.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#7d8590">⇣1</text>
+<path d="M93.0 209.2v-1.4m0 -2.2v-4.8m-2.4 2.6l2.4 -2.6l2.4 2.6" fill="none" stroke="#3fb950" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="97.1" y="209.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#3fb950">1</text>
+<path d="M109.2 200.8v1.4m0 2.2v4.8m-2.4 -2.6l2.4 2.6l2.4 -2.6" fill="none" stroke="#7d8590" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="113.3" y="209.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#7d8590">1</text>
 <text x="145.7" y="209.8" textLength="64.8" lengthAdjust="spacingAndGlyphs" fill="#8b949e">session3</text>
 <rect x="283.9" y="207.0" width="7.0" height="2.0" rx="1" fill="#a8f2f7"/>
 <rect x="292.0" y="204.4" width="7.0" height="4.6" rx="1.5" fill="#a8f2f7"/>
@@ -120,7 +123,8 @@
 <text x="647.9" y="287.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+3</text>
 <text x="696.5" y="287.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#f85149">-3</text>
 <text x="48.5" y="313.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">theme</text>
-<text x="97.1" y="313.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#7d8590">⇣4</text>
+<path d="M101.1 304.8v1.4m0 2.2v4.8m-2.4 -2.6l2.4 2.6l2.4 -2.6" fill="none" stroke="#7d8590" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="105.2" y="313.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#7d8590">4</text>
 <text x="283.4" y="313.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#8b949e">40m</text>
 <text x="315.8" y="313.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#8b949e">ago</text>
 <text x="413.0" y="313.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">3</text>
