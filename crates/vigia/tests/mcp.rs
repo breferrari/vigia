@@ -5083,8 +5083,10 @@ fn agent_hook_binary() {
 #[test]
 fn nested_worktree_agent() {
     let moves = Moves::new("agents-nested");
+    // Resolved, as a hook's folder is, but without the prefix git refuses on Windows.
     let main = fs::canonicalize(moves.main.root()).expect("canonical");
-    let main = main.as_path();
+    let main = shown(&main);
+    let main = Path::new(&main);
     let nested = main.join(".claude/worktrees/agent-a1");
     let path = nested.to_str().expect("UTF-8");
     moves
