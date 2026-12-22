@@ -1,0 +1,213 @@
+---
+source: crates/vigia/tests/render.rs
+expression: "runs.join(\"\\n\")"
+---
+name 3, agents false
+  20-20: activity 8
+  21-21: activity 9
+  22-22: activity 10
+  23-23: activity 11
+  24-24: activity 12
+  25-25: activity 13
+  26-26: activity 14
+  27-29: activity 15
+  30-51: activity 15, wide
+  52-78: activity 15, commits 31, changes, wide
+  79-120: activity 16, commits 32, changes, wide
+name 8, agents false
+  20-20: activity 8
+  21-21: activity 9
+  22-22: activity 10
+  23-23: activity 11
+  24-24: activity 12
+  25-25: activity 13
+  26-26: activity 14
+  27-29: activity 15
+  30-51: activity 15, wide
+  52-78: activity 15, commits 31, changes, wide
+  79-120: activity 16, commits 32, changes, wide
+name 12, agents false
+  20-20: activity 8
+  21-21: activity 9
+  22-22: activity 10
+  23-23: activity 11
+  24-24: activity 12
+  25-25: activity 13
+  26-26: activity 14
+  27-27: activity 15
+  28-28: activity 16
+  29-29: activity 17
+  30-30: activity 18
+  31-33: activity 19
+  34-55: activity 19, wide
+  56-78: activity 19, commits 35, changes, wide
+  79-120: activity 20, commits 36, changes, wide
+name 20, agents false
+  20-20: activity 8
+  21-21: activity 9
+  22-22: activity 10
+  23-23: activity 11
+  24-24: activity 12
+  25-25: activity 13
+  26-26: activity 14
+  27-27: activity 15
+  28-28: activity 16
+  29-29: activity 17
+  30-30: activity 18
+  31-31: activity 19
+  32-32: activity 20
+  33-33: activity 21
+  34-34: activity 22
+  35-35: activity 23
+  36-36: activity 24
+  37-37: activity 25
+  38-38: activity 26
+  39-41: activity 27
+  42-63: activity 27, wide
+  64-78: activity 27, commits 43, changes, wide
+  79-120: activity 28, commits 44, changes, wide
+name 34, agents false
+  20-20: activity 8
+  21-21: activity 9
+  22-22: activity 10
+  23-23: activity 11
+  24-24: activity 12
+  25-25: activity 13
+  26-26: activity 14
+  27-27: activity 15
+  28-28: activity 16
+  29-29: activity 17
+  30-30: activity 18
+  31-31: activity 19
+  32-32: activity 20
+  33-33: activity 21
+  34-34: activity 22
+  35-35: activity 23
+  36-36: activity 24
+  37-37: activity 25
+  38-38: activity 26
+  39-39: activity 27
+  40-40: activity 28
+  41-41: activity 29
+  42-42: activity 30
+  43-43: activity 31
+  44-44: activity 32
+  45-45: activity 33
+  46-46: activity 34
+  47-47: activity 35
+  48-48: activity 36
+  49-49: activity 37
+  50-50: activity 38
+  51-51: activity 39
+  52-52: activity 40
+  53-55: activity 41
+  56-77: activity 41, wide
+  78-78: activity 41, commits 57, changes, wide
+  79-120: activity 42, commits 58, changes, wide
+name 3, agents true
+  20-20: activity 8
+  21-21: activity 9
+  22-22: activity 10
+  23-23: activity 11
+  24-24: activity 12
+  25-25: activity 13
+  26-26: activity 14
+  27-29: activity 15
+  30-46: activity 15, wide
+  47-68: agent 15, activity 32, wide
+  69-78: agent 15, activity 32, commits 48, changes, wide
+  79-120: agent 16, activity 33, commits 49, changes, wide
+name 8, agents true
+  20-20: activity 8
+  21-21: activity 9
+  22-22: activity 10
+  23-23: activity 11
+  24-24: activity 12
+  25-25: activity 13
+  26-26: activity 14
+  27-29: activity 15
+  30-46: activity 15, wide
+  47-68: agent 15, activity 32, wide
+  69-78: agent 15, activity 32, commits 48, changes, wide
+  79-120: agent 16, activity 33, commits 49, changes, wide
+name 12, agents true
+  20-20: activity 8
+  21-21: activity 9
+  22-22: activity 10
+  23-23: activity 11
+  24-24: activity 12
+  25-25: activity 13
+  26-26: activity 14
+  27-27: activity 15
+  28-28: activity 16
+  29-29: activity 17
+  30-30: activity 18
+  31-33: activity 19
+  34-50: activity 19, wide
+  51-72: agent 19, activity 36, wide
+  73-78: agent 19, activity 36, commits 52, changes, wide
+  79-120: agent 20, activity 37, commits 53, changes, wide
+name 20, agents true
+  20-20: activity 8
+  21-21: activity 9
+  22-22: activity 10
+  23-23: activity 11
+  24-24: activity 12
+  25-25: activity 13
+  26-26: activity 14
+  27-27: activity 15
+  28-28: activity 16
+  29-29: activity 17
+  30-30: activity 18
+  31-31: activity 19
+  32-32: activity 20
+  33-33: activity 21
+  34-34: activity 22
+  35-35: activity 23
+  36-36: activity 24
+  37-37: activity 25
+  38-38: activity 26
+  39-41: activity 27
+  42-58: activity 27, wide
+  59-78: agent 27, activity 44, wide
+  79-82: agent 28, activity 45, wide
+  83-120: agent 28, activity 45, commits 61, changes, wide
+name 34, agents true
+  20-20: activity 8
+  21-21: activity 9
+  22-22: activity 10
+  23-23: activity 11
+  24-24: activity 12
+  25-25: activity 13
+  26-26: activity 14
+  27-27: activity 15
+  28-28: activity 16
+  29-29: activity 17
+  30-30: activity 18
+  31-31: activity 19
+  32-32: activity 20
+  33-33: activity 21
+  34-34: activity 22
+  35-35: activity 23
+  36-36: activity 24
+  37-37: activity 25
+  38-38: activity 26
+  39-39: activity 27
+  40-40: activity 28
+  41-41: activity 29
+  42-42: activity 30
+  43-43: activity 31
+  44-44: activity 32
+  45-45: activity 33
+  46-46: activity 34
+  47-47: activity 35
+  48-48: activity 36
+  49-49: activity 37
+  50-50: activity 38
+  51-51: activity 39
+  52-52: activity 40
+  53-55: activity 41
+  56-72: activity 41, wide
+  73-78: agent 41, activity 58, wide
+  79-96: agent 42, activity 59, wide
+  97-120: agent 42, activity 59, commits 75, changes, wide

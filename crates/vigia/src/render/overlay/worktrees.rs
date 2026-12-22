@@ -135,12 +135,15 @@ fn marks_width(marks: &Marks) -> usize {
 
 /// The columns for `rows` in `room` columns: the commits and changes columns go
 /// first, together, then the agent column, then the activity column narrows,
-/// then the name is cut. The names alone choose the columns. The marks use what
-/// room is left, and a long name is cut to keep them.
+/// then the name is cut, then the marks go. All but the last two need every name
+/// whole beside its marks, so a wider pane never hides the marks again.
 fn menu_columns(rows: &[MenuRow], room: usize) -> MenuColumns {
-    let longest = rows
-        .iter()
-        .map(|row| width_of(&row.name))
+    let named = || {
+        rows.iter()
+            .map(|row| (width_of(&row.name), marks_of(row).as_ref().map(marks_width)))
+    };
+    let longest = named()
+        .map(|(name, marks)| name + marks.unwrap_or(0))
         .chain([width_of(WORKTREES_LABELS[0])])
         .max()
         .unwrap_or(0);
@@ -149,7 +152,9 @@ fn menu_columns(rows: &[MenuRow], room: usize) -> MenuColumns {
     let sessions = rows.iter().any(|row| !row.sessions.is_empty());
     let agent = sessions && longest + gap + WORKTREES_AGENT + gap + wide <= room;
     let narrow = longest + gap + wide > room;
-    let cut = longest.min(room.saturating_sub(gap + tight));
+    let name = longest.min(room.saturating_sub(gap + tight));
+    let marks = named()
+        .all(|(whole, marks)| marks.is_none_or(|marks| marks + whole.min(MARKED_NAME) <= name));
     let changes = rows
         .iter()
         .filter_map(|row| row.tally)
@@ -157,28 +162,16 @@ fn menu_columns(rows: &[MenuRow], room: usize) -> MenuColumns {
         .chain([width_of(WORKTREES_LABELS[4])])
         .max()
         .unwrap_or(0);
-    let agents = if agent { gap + WORKTREES_AGENT } else { 0 };
-    let counts = gap + width_of(WORKTREES_LABELS[3]) + gap + changes;
-    let counted = (agent || !sessions) && cut + agents + gap + wide + counts <= room;
-    let after = agents + gap + if narrow { tight } else { wide } + if counted { counts } else { 0 };
-    let marked: Vec<(usize, usize)> = rows
-        .iter()
-        .filter_map(|row| Some((width_of(&row.name), marks_width(&marks_of(row)?))))
-        .collect();
-    let wanted = marked.iter().map(|(name, marks)| name + marks).max();
-    let widened = wanted.unwrap_or(0).min(room.saturating_sub(after)).max(cut);
-    let marks = marked
-        .iter()
-        .all(|(name, marks)| marks + (*name).min(MARKED_NAME) <= widened);
-    let name = if marks { widened } else { cut };
-    let activity = name + agents + gap;
+    let activity = name + gap + if agent { WORKTREES_AGENT + gap } else { 0 };
+    let commits = activity + wide + gap;
+    let ends = commits + width_of(WORKTREES_LABELS[3]) + gap + changes;
     MenuColumns {
         name,
         marks,
         agent: agent.then_some(name + gap),
         activity,
         narrow,
-        commits: counted.then_some(activity + wide + gap),
+        commits: ((agent || !sessions) && ends <= room).then_some(commits),
     }
 }
 
