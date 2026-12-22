@@ -107,6 +107,12 @@ const PROCESS_EXT: &str = "process";
 /// The first line of every process directory file.
 const PROCESS_LINE: &str = "vigia process 1";
 
+/// The directory under [`SESSIONS_DIR`] holding the agents that sessions started.
+const AGENTS_DIR: &str = "agents";
+
+/// The first line of every file under [`AGENTS_DIR`].
+const AGENT_LINE: &str = "vigia agent 1";
+
 /// Reads the directory of the process listening on a session's socket, or
 /// `None` where it cannot be told. Called wherever sessions are listed, so it
 /// must not wait.
@@ -305,6 +311,7 @@ impl Registry {
     pub fn prune(&self, gone: &Registration) -> Result<()> {
         if self.get(&gone.session).as_ref() == Some(gone) {
             self.remove(&gone.session)?;
+            Subagents::open(&self.root).end(&gone.session)?;
             Servers::open(&self.root).forget(&gone.socket);
             SentFrom::open(&self.root, &gone.session)?.prune()?;
         }
@@ -416,7 +423,8 @@ impl Registry {
         }
     }
 
-    /// The sessions that have not ended, anywhere on the machine: one leaves at its
+    /// The sessions that have not ended, anywhere on the machine, and the running
+    /// agents they started: a session leaves at its
     /// end, or when a sweep finds its socket gone. One that cannot be read has not
     /// ended, nor has one a `/clear` is replacing.
     ///
@@ -429,6 +437,7 @@ impl Registry {
         let mut present = Self::registered(root)?;
         present.extend(Lineage::open(root).awaited(CLEARING)?);
         present.extend(Self::registered(root)?);
+        present.extend(Subagents::open(root).running()?);
         Ok(present)
     }
 
@@ -471,7 +480,9 @@ impl Registry {
             .iter()
             .filter_map(|name| name.strip_suffix(SESSION_EXT)?.strip_suffix('.'));
         let placed = self.whereabouts.listed()?;
+        let started = Subagents::open(&self.root).shown();
         Ok(self.list()?.iter().any(|it| it.session != session)
+            || started.iter().any(|it| it.runs() && self.covers(&it.place))
             || cleared.iter().any(|it| lineage.now(it) != session)
             || files.any(|it| it != session && self.get(it).is_none())
             || placed.iter().any(|it| {
@@ -481,8 +492,13 @@ impl Registry {
             }))
     }
 
-    /// Forget `session` in every worktree: a move that was cut short leaves it
-    /// registered in the one it left.
+    /// Whether `place` is in this registry's worktree.
+    pub(crate) fn covers(&self, place: &Place) -> bool {
+        place.key == self.key
+    }
+
+    /// Forget `session` in every worktree, and the agents it started: a move that
+    /// was cut short leaves it registered in the one it left.
     ///
     /// # Errors
     ///
@@ -494,7 +510,7 @@ impl Registry {
                 remove_if_present(&dir.join(&folder).join(format!("{session}.{ext}")))?;
             }
         }
-        Ok(())
+        Subagents::open(root).end(session)
     }
 
     /// Whether `session` has a place and is registered there, or may be.
@@ -884,8 +900,22 @@ impl SentFrom {
     ///
     /// The directory exists and cannot be read.
     pub fn stores(&self) -> Result<Vec<(PathBuf, Store)>> {
-        let mut found: Vec<(PathBuf, Store)> = self
-            .records()?
+        Ok(self.stores_in(self.records()?))
+    }
+
+    /// [`SentFrom::stores`] without those of the sessions that go on as this one,
+    /// which an agent never has and which cost a read of every lineage.
+    ///
+    /// # Errors
+    ///
+    /// As [`SentFrom::stores`].
+    pub fn own_stores(&self) -> Result<Vec<(PathBuf, Store)>> {
+        let own = self.keys()?.into_iter().map(|key| (self.dir.clone(), key));
+        Ok(self.stores_in(own.collect()))
+    }
+
+    fn stores_in(&self, records: Vec<(PathBuf, String)>) -> Vec<(PathBuf, Store)> {
+        let mut found: Vec<(PathBuf, Store)> = records
             .into_iter()
             .filter_map(|(dir, key)| {
                 let bytes = fs::read(dir.join(&key)).ok()?;
@@ -900,7 +930,7 @@ impl SentFrom {
             .collect();
         found.sort_by(|a, b| a.0.cmp(&b.0));
         found.dedup_by(|a, b| a.0 == b.0);
-        Ok(found)
+        found
     }
 
     /// Tell the session's server that a note sent to it changed. Called once the
@@ -979,6 +1009,262 @@ impl SentFrom {
             .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
             .filter(|name| is_key(name))
             .collect())
+    }
+}
+
+/// An agent that a session started, in a worktree other than its session's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Subagent {
+    /// Its id, which no other agent has and a resumed one keeps.
+    pub id: String,
+    /// The session that started it, by the id that session has now.
+    pub session: String,
+    /// Its type, such as `general-purpose`.
+    pub kind: String,
+    /// Where it works.
+    pub place: Place,
+    /// When it started, or was last resumed.
+    pub started: SystemTime,
+    /// When it finished, once it has.
+    pub finished: Option<SystemTime>,
+}
+
+impl Subagent {
+    /// Whether it has not finished.
+    #[must_use]
+    pub const fn runs(&self) -> bool {
+        self.finished.is_none()
+    }
+}
+
+/// The agents that sessions started, one file each. Apart from the
+/// registrations: an agent has no socket, so nothing can be posted to it.
+///
+/// A finished one goes on as its session by its [`Lineage`], so the notes it had
+/// are read as its session's.
+#[derive(Debug, Clone)]
+pub struct Subagents {
+    dir: PathBuf,
+    root: PathBuf,
+}
+
+impl Subagents {
+    /// The agents under the state `root`. Creates nothing.
+    #[must_use]
+    pub fn open(root: &Path) -> Self {
+        Self {
+            dir: root.join(SESSIONS_DIR).join(AGENTS_DIR),
+            root: root.to_path_buf(),
+        }
+    }
+
+    /// Where the files are, whether or not it exists yet.
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Record that `session` has the agent `id` at work in `workdir`, reported
+    /// from `cwd`, and say whether it did. One beside its session is not
+    /// recorded, since the session there takes the notes, nor is one whose
+    /// session is not registered.
+    ///
+    /// # Errors
+    ///
+    /// Either id cannot name a file, `workdir` cannot be canonicalised or is not
+    /// UTF-8, or a file cannot be written, moved into place or removed.
+    pub fn start(
+        &self,
+        id: &str,
+        session: &str,
+        kind: &str,
+        workdir: &Path,
+        cwd: &str,
+    ) -> Result<bool> {
+        checked_id(&self.dir, id)?;
+        checked_id(&self.dir, session)?;
+        let lineage = Lineage::open(&self.root);
+        let session = lineage.now(session);
+        if !Registry::is_present(&self.root, &session) {
+            return Ok(false);
+        }
+        let place = Place::new(workdir, cwd)?;
+        let before = self.get(id);
+        if self.is_beside(&session, &place) {
+            if before.is_some_and(|it| it.runs()) {
+                lineage.put(id, &session)?;
+                remove_if_present(&self.dir.join(id))?;
+            }
+            return Ok(false);
+        }
+        self.tidy(None)?;
+        // One that only moved keeps its start.
+        let started = before
+            .filter(Subagent::runs)
+            .map_or_else(SystemTime::now, |it| it.started);
+        self.put(&Subagent {
+            id: id.to_owned(),
+            session,
+            kind: kind.to_owned(),
+            place,
+            started,
+            finished: None,
+        })?;
+        // After the record: until then its notes are its session's, which is there.
+        lineage.forget(id)?;
+        Ok(true)
+    }
+
+    /// Record that the agent `id` finished. One not running is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// A file cannot be written, moved into place or removed.
+    pub fn finish(&self, id: &str) -> Result<()> {
+        let Some(agent) = self.get(id).filter(Subagent::runs) else {
+            return Ok(());
+        };
+        Lineage::open(&self.root).put(id, &agent.session)?;
+        self.put(&Subagent {
+            finished: Some(SystemTime::now()),
+            ..agent.clone()
+        })?;
+        self.tidy(Some(&agent))
+    }
+
+    /// Finish the agents `session` started and forget them.
+    ///
+    /// # Errors
+    ///
+    /// The agents cannot be listed, or a file cannot be written or removed.
+    pub fn end(&self, session: &str) -> Result<()> {
+        let lineage = Lineage::open(&self.root);
+        for name in self.names()? {
+            // By the id in the file: a `/clear` can have gone on from it already.
+            let Some(agent) = self.read(&name).filter(|it| it.session == session) else {
+                continue;
+            };
+            if agent.runs() {
+                lineage.put(&agent.id, &lineage.now(session))?;
+            }
+            remove_if_present(&self.dir.join(&agent.id))?;
+        }
+        Ok(())
+    }
+
+    /// The agent `id`, if it is recorded.
+    #[must_use]
+    pub fn get(&self, id: &str) -> Option<Subagent> {
+        let agent = is_id(id).then(|| self.read(id))??;
+        let session = Lineage::open(&self.root).now(&agent.session);
+        Some(Subagent { session, ..agent })
+    }
+
+    /// Every agent recorded, oldest first.
+    #[must_use]
+    pub fn list(&self) -> Vec<Subagent> {
+        let names = self.names().unwrap_or_default();
+        let mut found: Vec<Subagent> = names.iter().filter_map(|id| self.get(id)).collect();
+        found.sort_by(|a, b| a.started.cmp(&b.started).then_with(|| a.id.cmp(&b.id)));
+        found
+    }
+
+    /// The agents a pane tells of, oldest first: each running one that works in
+    /// another worktree than its session, and each finished one still on record.
+    #[must_use]
+    pub fn shown(&self) -> Vec<Subagent> {
+        let mut found = self.list();
+        found.retain(|it| {
+            Registry::is_present(&self.root, &it.session)
+                && !(it.runs() && self.is_beside(&it.session, &it.place))
+        });
+        found
+    }
+
+    /// The ids of those running. One that cannot be read has not finished.
+    fn running(&self) -> Result<Vec<String>> {
+        let mut found = self.names()?;
+        found.retain(|id| match self.get(id) {
+            Some(agent) => agent.runs() && Registry::is_present(&self.root, &agent.session),
+            None => self.dir.join(id).try_exists().unwrap_or(true),
+        });
+        Ok(found)
+    }
+
+    /// Whether `session` works in the worktree of `place`.
+    fn is_beside(&self, session: &str, place: &Place) -> bool {
+        let session = Whereabouts::open(&self.root).get(session);
+        session.is_some_and(|it| it.key == place.key)
+    }
+
+    /// Forget the finished agents whose worktree is gone, and those that finished
+    /// where `last` did before it.
+    fn tidy(&self, last: Option<&Subagent>) -> Result<()> {
+        for agent in self.list().iter().filter(|it| !it.runs()) {
+            let older =
+                last.is_some_and(|last| last.id != agent.id && last.place.key == agent.place.key);
+            if older || !agent.place.stands() {
+                remove_if_present(&self.dir.join(&agent.id))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn names(&self) -> Result<Vec<String>> {
+        let mut found = names_in(&self.dir)?;
+        found.retain(|name| is_id(name));
+        Ok(found)
+    }
+
+    fn put(&self, agent: &Subagent) -> Result<()> {
+        let millis = |at: SystemTime| {
+            let since = at.duration_since(UNIX_EPOCH).unwrap_or_default();
+            since.as_millis().to_string()
+        };
+        let mut text = String::new();
+        let _ = writeln!(text, "{AGENT_LINE}");
+        let _ = writeln!(text, "key: {}", agent.place.key);
+        let _ = writeln!(text, "started: {}", millis(agent.started));
+        let finished = agent.finished.map_or_else(|| "no".to_owned(), millis);
+        let _ = writeln!(text, "finished: {finished}");
+        block(&mut text, "session", &agent.session);
+        block(&mut text, "kind", &agent.kind);
+        block(&mut text, "workdir", &agent.place.workdir.to_string_lossy());
+        block(&mut text, "cwd", &agent.place.cwd);
+        write_into(&self.dir, &self.dir.join(&agent.id), &text)
+    }
+
+    /// The agent in the file `id`, with the session it was started by.
+    fn read(&self, id: &str) -> Option<Subagent> {
+        let bytes = read_whole(&self.dir.join(id))?;
+        let mut cursor = Cursor::over(&bytes);
+        if cursor.line().ok()? != AGENT_LINE {
+            return None;
+        }
+        let at = |millis: &str| {
+            let since = Duration::from_millis(millis.parse().ok()?);
+            UNIX_EPOCH.checked_add(since)
+        };
+        let key = cursor.line().ok()?.strip_prefix("key: ")?.to_owned();
+        let started = at(cursor.line().ok()?.strip_prefix("started: ")?)?;
+        let finished = match cursor.line().ok()?.strip_prefix("finished: ")? {
+            "no" => None,
+            millis => Some(at(millis)?),
+        };
+        let session = cursor.block("session").ok()?;
+        let kind = cursor.block("kind").ok()?;
+        let workdir = PathBuf::from(cursor.block("workdir").ok()?);
+        let cwd = cursor.block("cwd").ok()?;
+        let known = cursor.at_end() && is_key(&key) && is_id(&session);
+        known.then(|| Subagent {
+            id: id.to_owned(),
+            session,
+            kind,
+            place: Place { workdir, cwd, key },
+            started,
+            finished,
+        })
     }
 }
 

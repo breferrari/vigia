@@ -1622,3 +1622,42 @@ fn away_agents_unasked() {
         others.away().len() == 1
     });
 }
+
+/// Each worktree's agents are read with its sessions, and one that starts while
+/// the menu is open wakes the pane.
+#[test]
+fn agents_listed_by_worktree() {
+    let scratch = three_trees("others-subagents");
+    let state = scratch.path_of("state");
+    let (one, two) = (scratch.path_of("one"), scratch.path_of("two"));
+    register(&state, scratch.root(), SESSION);
+    let main = scratch.root().to_str().expect("UTF-8");
+    vigia_core::Whereabouts::open(&state)
+        .set(SESSION, scratch.root(), main)
+        .expect("place");
+    let agents = vigia_core::Subagents::open(&state);
+    let start = |id: &str, tree: &std::path::Path| {
+        let cwd = tree.to_str().expect("UTF-8");
+        let done = agents.start(id, SESSION, "general-purpose", tree, cwd);
+        assert!(done.expect("start"));
+    };
+    start("a1", &one);
+    let (others, woken) = started_with(&scratch, Some(state));
+    others.show(true);
+    let key = |tree: &std::path::Path| vigia_core::worktree_key(tree);
+    let named = |tree: &std::path::Path| -> Vec<String> {
+        let found = others.subagents(&key(tree)).into_iter();
+        found.map(|agent| agent.id).collect()
+    };
+    until(&others, "the agent was not read", || named(&one) == ["a1"]);
+    assert!(named(&two).is_empty() && named(scratch.root()).is_empty());
+    assert_eq!(others.agents(&key(scratch.root())).len(), 1);
+    assert!(others.agents(&key(&one)).is_empty());
+
+    std::thread::sleep(IDLE);
+    let before = woken.load(Ordering::SeqCst);
+    start("a2", &two);
+    until(&others, "an agent that started was not heard", || {
+        named(&two) == ["a2"] && woken.load(Ordering::SeqCst) > before
+    });
+}

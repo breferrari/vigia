@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use support::{Scratch, TempDir, files_in, note, registration};
-use vigia_core::{Directories, Holder, Lineage, Registry, SentFrom, Servers, Store, Whereabouts};
+use vigia_core::{
+    Directories, Holder, Lineage, Registry, SentFrom, Servers, Store, Subagents, Whereabouts,
+};
 
 /// A registry on a fresh state root for a fresh repository.
 fn registry(name: &str) -> (Scratch, TempDir, Registry) {
@@ -783,4 +785,266 @@ fn record_outlives_clear() {
     store.remove("n1").expect("remove");
     sent("s2").prune().expect("prune");
     assert!(!sent("s1").dir().exists(), "left behind");
+}
+
+/// A repository with the worktrees `one` and `two`, and the session `s1`
+/// registered in the main one.
+struct Started {
+    scratch: Scratch,
+    root: TempDir,
+    agents: Subagents,
+}
+
+impl Started {
+    fn new(name: &str) -> Self {
+        let scratch = Scratch::new(name);
+        scratch.write("a.txt", "a\n");
+        scratch.commit_all("first");
+        for tree in ["one", "two"] {
+            scratch.git(&["worktree", "add", "-q", "-b", tree, tree]);
+        }
+        let root = TempDir::new("state");
+        let agents = Subagents::open(root.path());
+        let rig = Self {
+            scratch,
+            root,
+            agents,
+        };
+        rig.session("s1", rig.scratch.root());
+        rig
+    }
+
+    fn session(&self, id: &str, tree: &Path) {
+        let registry = Registry::open(self.root.path(), tree).expect("registry");
+        registry
+            .put(&registration(id, &format!("{id}.sock")))
+            .expect("register");
+        Whereabouts::open(self.root.path())
+            .set(id, tree, tree.to_str().expect("UTF-8"))
+            .expect("place");
+    }
+
+    fn tree(&self, name: &str) -> PathBuf {
+        self.scratch.path_of(name)
+    }
+
+    fn start(&self, id: &str, tree: &Path) -> bool {
+        let cwd = tree.to_str().expect("UTF-8");
+        self.agents
+            .start(id, "s1", "general-purpose", tree, cwd)
+            .expect("start")
+    }
+
+    /// The agents shown in `tree`, as id and whether each runs.
+    fn shown(&self, tree: &Path) -> Vec<(String, bool)> {
+        let tree = fs::canonicalize(tree).expect("canonical");
+        let found = self.agents.shown().into_iter();
+        found
+            .filter(|it| it.place.workdir == tree)
+            .map(|it| (it.id.clone(), it.runs()))
+            .collect()
+    }
+
+    /// A note in `tree` sent to the agent `to`, unread.
+    fn sent(&self, tree: &Path, id: &str, to: &str) -> Store {
+        let store = Store::open(self.root.path(), tree).expect("store");
+        store.hold(&note(id, 1, "a", "look")).expect("hold");
+        let holder = Holder {
+            session: to.to_owned(),
+            name: "an agent".to_owned(),
+        };
+        store.send(id, Some(&holder)).expect("send");
+        store
+    }
+
+    fn has(&self, store: &Store, id: &str) -> String {
+        store.holder(id).expect("read").expect("a holder").session
+    }
+
+    fn present(&self) -> std::collections::HashSet<String> {
+        Registry::present(self.root.path()).expect("present")
+    }
+}
+
+#[test]
+fn agent_recorded() {
+    let rig = Started::new("agent-recorded");
+    let (one, two) = (rig.tree("one"), rig.tree("two"));
+    assert!(rig.start("a1", &one) && rig.start("a2", &two));
+    assert_eq!(rig.shown(&one), [("a1".to_owned(), true)]);
+    assert_eq!(rig.shown(&two), [("a2".to_owned(), true)]);
+    let found = rig.agents.get("a1").expect("recorded");
+    assert_eq!(
+        (found.session.as_str(), found.kind.as_str()),
+        ("s1", "general-purpose")
+    );
+
+    // One that goes to another worktree is listed there alone, and keeps its start.
+    assert!(rig.start("a1", &two));
+    assert!(rig.shown(&one).is_empty());
+    assert_eq!(rig.agents.get("a1").expect("there").started, found.started);
+
+    let none = rig.agents.start("a3", "nobody", "Explore", &one, "");
+    assert!(!none.expect("no error"), "its session is not registered");
+    for bad in ["name@team", "../up", "", "nul"] {
+        assert!(
+            rig.agents.start(bad, "s1", "Explore", &one, "").is_err(),
+            "{bad:?} named a file"
+        );
+    }
+}
+
+#[test]
+fn agent_keeps_session_place() {
+    let rig = Started::new("agent-session-place");
+    let places = Whereabouts::open(rig.root.path());
+    let before = places.get("s1");
+    rig.start("a1", &rig.tree("one"));
+    rig.agents.finish("a1").expect("finish");
+    assert_eq!(places.get("s1"), before, "the agent moved its session");
+    let main = Registry::open(rig.root.path(), rig.scratch.root()).expect("registry");
+    let there = Registry::open(rig.root.path(), &rig.tree("one")).expect("registry");
+    assert_eq!(main.list().expect("list").len(), 1);
+    assert!(there.list().expect("list").is_empty());
+}
+
+#[test]
+fn agent_beside_session_unlisted() {
+    let rig = Started::new("agent-beside");
+    let one = rig.tree("one");
+    assert!(!rig.start("a1", rig.scratch.root()));
+    assert!(rig.agents.get("a1").is_none());
+
+    // The session comes to the agent's worktree, and goes again.
+    rig.start("a1", &one);
+    rig.session("s1", &one);
+    assert!(rig.shown(&one).is_empty(), "listed beside its session");
+    rig.session("s1", rig.scratch.root());
+    assert_eq!(rig.shown(&one).len(), 1);
+
+    // The agent comes to its session, which takes its notes.
+    let store = rig.sent(&one, "n1", "a1");
+    assert!(!rig.start("a1", rig.scratch.root()));
+    assert_eq!(rig.has(&store, "n1"), "s1");
+}
+
+#[test]
+fn finished_agent_passes_notes() {
+    let rig = Started::new("agent-finished");
+    let one = rig.tree("one");
+    rig.start("a1", &one);
+    let store = rig.sent(&one, "n1", "a1");
+    assert_eq!(rig.has(&store, "n1"), "a1");
+
+    rig.agents.finish("a1").expect("finish");
+    assert_eq!(rig.has(&store, "n1"), "s1");
+    let sent = SentFrom::open(rig.root.path(), "s1").expect("sent");
+    assert_eq!(
+        sent.stores().expect("stores").len(),
+        1,
+        "its session cannot find the note"
+    );
+    assert_eq!(rig.shown(&one), [("a1".to_owned(), false)]);
+
+    // Finishing it again keeps when it finished.
+    let at = rig.agents.get("a1").expect("there").finished;
+    rig.agents.finish("a1").expect("again");
+    assert_eq!(rig.agents.get("a1").expect("there").finished, at);
+
+    // The one that finished there last is the one kept.
+    rig.start("a2", &one);
+    rig.agents.finish("a2").expect("finish");
+    assert_eq!(rig.shown(&one), [("a2".to_owned(), false)]);
+    assert_eq!(rig.has(&store, "n1"), "s1");
+    rig.agents.finish("nobody").expect("an unknown one");
+}
+
+#[test]
+fn resumed_agent_takes_back() {
+    let rig = Started::new("agent-resumed");
+    let one = rig.tree("one");
+    rig.start("a1", &one);
+    let store = rig.sent(&one, "n1", "a1");
+    rig.agents.finish("a1").expect("finish");
+    rig.start("a1", &one);
+    assert_eq!(rig.has(&store, "n1"), "a1");
+    assert_eq!(rig.shown(&one), [("a1".to_owned(), true)]);
+}
+
+#[test]
+fn session_end_drops_agents() {
+    let rig = Started::new("agent-session-end");
+    let (one, two) = (rig.tree("one"), rig.tree("two"));
+    rig.session("s2", rig.scratch.root());
+    rig.start("a1", &one);
+    let kept = two.to_str().expect("UTF-8");
+    rig.agents
+        .start("b1", "s2", "Explore", &two, kept)
+        .expect("start");
+    let store = rig.sent(&one, "n1", "a1");
+
+    // Its session goes on as another, after a `/clear`.
+    let lineage = Lineage::open(rig.root.path());
+    lineage.put("s1", "s3").expect("clear");
+    Registry::remove_everywhere(rig.root.path(), "s1").expect("end");
+    assert!(rig.agents.get("a1").is_none() && rig.agents.get("b1").is_some());
+    assert_eq!(rig.has(&store, "n1"), "s3");
+    assert_eq!(lineage.now("s1"), "s3", "the end undid the `/clear`");
+
+    // One a sweep finds gone.
+    let main = Registry::open(rig.root.path(), rig.scratch.root()).expect("registry");
+    main.prune(&registration("s2", "s2.sock")).expect("prune");
+    assert!(rig.agents.get("b1").is_none());
+}
+
+#[test]
+fn running_agent_is_present() {
+    let rig = Started::new("agent-present");
+    let one = rig.tree("one");
+    rig.start("a1", &one);
+    assert!(rig.present().contains("a1"));
+    let store = rig.sent(&one, "n1", "a1");
+    let left = |store: &Store| {
+        let listing = store.list().expect("list");
+        store.left_by_ended(&listing, &rig.present())
+    };
+    assert!(left(&store).is_empty(), "a running agent's note was free");
+
+    rig.session("s9", &one);
+    let here = Registry::open(rig.root.path(), &one).expect("registry");
+    assert!(!here.is_alone("s9"), "the agent there was not counted");
+    rig.agents.finish("a1").expect("finish");
+    assert!(here.is_alone("s9"));
+    assert!(!rig.present().contains("a1"));
+
+    // Left behind by a session that is not there, it holds nothing.
+    rig.start("a2", &one);
+    let main = Registry::open(rig.root.path(), rig.scratch.root()).expect("registry");
+    main.remove("s1").expect("remove");
+    assert!(!rig.present().contains("a2") && rig.shown(&one).is_empty());
+}
+
+#[test]
+fn torn_agent_skipped() {
+    let rig = Started::new("agent-torn");
+    let one = rig.tree("one");
+    rig.start("a1", &one);
+    fs::write(rig.agents.dir().join("a2"), "vigia agent 1\nkey: x\n").expect("write");
+    fs::write(rig.agents.dir().join("a3"), "vigia agent 2\n").expect("write");
+    assert_eq!(rig.shown(&one), [("a1".to_owned(), true)]);
+    assert!(
+        rig.present().contains("a3"),
+        "one that cannot be read was taken for finished"
+    );
+}
+
+#[test]
+fn removed_worktree_agent_goes() {
+    let rig = Started::new("agent-worktree-gone");
+    let (one, two) = (rig.tree("one"), rig.tree("two"));
+    rig.start("a1", &one);
+    rig.agents.finish("a1").expect("finish");
+    rig.scratch.git(&["worktree", "remove", "--force", "one"]);
+    rig.start("a2", &two);
+    assert!(rig.agents.get("a1").is_none());
 }
