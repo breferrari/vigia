@@ -628,6 +628,35 @@ impl Store {
         })
     }
 
+    /// Give `to` the unread note `id`, seen from now on, and return it. `None` when
+    /// it is not `to`'s to read or was read already, so of several calls at once
+    /// one gets it. A note that was with nobody is with `to` afterwards.
+    ///
+    /// # Errors
+    ///
+    /// The note or its agent cannot be read, or one of them cannot be written.
+    pub fn claim(&self, id: &str, to: &Holder) -> Result<Option<Note>> {
+        let Some(_turn) = self.turn(true) else {
+            return Ok(None);
+        };
+        let note = self.get(id)?.filter(|note| note.status == Status::Open);
+        let Some(mut note) = note else {
+            return Ok(None);
+        };
+        match self.holder(id)? {
+            Some(holder) if holder.session != to.session => return Ok(None),
+            Some(_) => {}
+            None => {
+                self.sent_from(to)?;
+                let done = self.path_of(id)?;
+                let path = done.with_extension(HOLDER_EXT);
+                self.replace(id, &path, &encode_holder(to), || self.is_sent(&done))?;
+            }
+        }
+        note.status = Status::Seen;
+        Ok(self.write(&note, true)?.then_some(note))
+    }
+
     fn write(&self, note: &Note, only_present: bool) -> Result<bool> {
         let done = self.path_of(&note.id)?;
         self.replace(&note.id, &done, &encode(note), || {

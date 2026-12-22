@@ -458,6 +458,26 @@ fn process_moves_session() {
     assert_eq!(trees.listed(None), ["main"], "no answer lost the place");
 }
 
+/// A session that entered a worktree works there before its place says so, and
+/// so does an agent it starts beside itself.
+#[test]
+fn agent_beside_moved_session() {
+    let trees = Trees::new("now-agent");
+    let main = trees.main.root();
+    trees.place(main, main, Some(main));
+    let process = trees.a.clone();
+    let agents = vigia_core::Subagents::open(trees.root.path())
+        .reading(Directories::new(move |_| Some(process.clone())));
+    let start = |id: &str, tree: &Path| {
+        let cwd = tree.to_str().expect("UTF-8");
+        agents.start(id, "s1", "Explore", tree, cwd).expect("start")
+    };
+    assert!(!start("a1", &trees.a), "listed beside its session");
+    assert!(start("a2", main), "not listed where the session was");
+    assert_eq!(agents.shown_in(main).len(), 1);
+    assert_eq!(agents.shown_in(&trees.a).len(), 0);
+}
+
 /// A place written before processes were read is judged from the directory its
 /// hook reported.
 #[test]

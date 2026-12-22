@@ -4905,6 +4905,38 @@ fn task_stop_finishes() {
     assert_eq!(moves.holder(&moves.linked, "n1"), "s1");
 }
 
+/// The answer to `TaskStop` has the id of an agent the call names otherwise, and
+/// an agent can stop another.
+#[test]
+fn agent_stops_agent() {
+    let (moves, second) = two_agents("agents-stop-agent");
+    let mut stop = Moves::agent_payload("PostToolUse", "a1", "s1", &moves.linked);
+    stop["tool_name"] = json!("TaskStop");
+    stop["tool_input"] = json!({ "task_id": "fixer" });
+    stop["tool_response"] = json!({ "task_id": "a2" });
+    moves.send(&moves.linked, "n1", "a1", "for the one that stops");
+    let said = moves.agent_hook(&stop);
+    assert!(said.is_some_and(|said| said.contains("for the one that stops")));
+    assert!(!moves.agents().get("a2").expect("there").runs());
+    assert!(moves.agents().get("a1").expect("there").runs());
+    moves.send(&second, "n2", "a2", "late");
+    assert_eq!(moves.holder(&second, "n2"), "s1");
+}
+
+/// A note pinned before anybody worked there is the agent's once it is given it,
+/// so its session has it when the agent finishes without an answer.
+#[test]
+fn claimed_note_passes_on() {
+    let (moves, _) = two_agents("agents-claimed");
+    moves.pin(&moves.linked, "n1");
+    assert!(moves.agent("PostToolUse", "a1", &moves.linked).is_some());
+    assert_eq!(moves.holder(&moves.linked, "n1"), "a1");
+    assert_eq!(moves.agent("SubagentStop", "a1", &moves.linked), None);
+    assert_eq!(moves.holder(&moves.linked, "n1"), "s1");
+    let listed = document(&mut moves.server(Some("s1")), false).to_string();
+    assert!(listed.contains("n1"), "its session was not told: {listed}");
+}
+
 /// The hook missed its start, as when the hooks were added while it ran, and it
 /// goes to another worktree later.
 #[test]

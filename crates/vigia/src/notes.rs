@@ -207,6 +207,8 @@ pub struct NoteBox {
     aimed: usize,
     /// Whether that one was not listed here when the agents were last read.
     away: bool,
+    /// The id of one that works in another worktree.
+    elsewhere: Option<String>,
     /// Whether Enter keeps the note to send later.
     keeps: bool,
     /// Whether the agents were read since it opened.
@@ -284,6 +286,7 @@ impl NoteBox {
             targets: Vec::new(),
             aimed: 0,
             away: false,
+            elsewhere: None,
             keeps: false,
             read: false,
         }
@@ -312,6 +315,7 @@ impl NoteBox {
         let aimed = self.targets.get(self.aimed);
         let gone = aimed.filter(|held| targets.iter().all(|target| target.id != held.id));
         self.away = gone.is_some();
+        self.elsewhere = None;
         targets.extend(gone.cloned());
         let place = |id: &str| self.targets.iter().position(|was| was.id == id);
         targets.sort_by_key(|target| place(&target.id).unwrap_or(usize::MAX));
@@ -326,8 +330,9 @@ impl NoteBox {
     /// [`NoteBox::set_targets`] with `agent` alone, which works in another
     /// worktree, so the box names it.
     pub fn set_target_elsewhere(&mut self, agent: Recipient) {
+        let id = agent.id.clone();
         self.set_targets(vec![agent]);
-        self.away = true;
+        self.elsewhere = Some(id);
     }
 
     /// What Enter does now. Until the agents are read it is taken to send.
@@ -353,7 +358,9 @@ impl NoteBox {
     /// or it is not the one agent here.
     #[must_use]
     pub fn aim(&self) -> Option<&Recipient> {
-        self.recipient().filter(|_| self.away || self.has_choice())
+        let elsewhere = |to: &Recipient| self.elsewhere.as_ref() == Some(&to.id);
+        self.recipient()
+            .filter(|to| self.away || self.has_choice() || elsewhere(to))
     }
 
     /// Whether Tab has another agent to choose.

@@ -479,7 +479,9 @@ impl Registry {
             .iter()
             .filter_map(|name| name.strip_suffix(SESSION_EXT)?.strip_suffix('.'));
         let placed = self.whereabouts.listed()?;
-        let started = Subagents::open(&self.root).shown();
+        let mut started = Subagents::open(&self.root);
+        started.directories.clone_from(&self.directories);
+        let started = started.shown();
         Ok(self.list()?.iter().any(|it| it.session != session)
             || started.iter().any(|it| it.runs() && self.covers(&it.place))
             || cleared.iter().any(|it| lineage.now(it) != session)
@@ -1056,6 +1058,7 @@ impl Subagent {
 pub struct Subagents {
     dir: PathBuf,
     root: PathBuf,
+    directories: Option<Directories>,
 }
 
 impl Subagents {
@@ -1065,7 +1068,16 @@ impl Subagents {
         Self {
             dir: root.join(SESSIONS_DIR).join(AGENTS_DIR),
             root: root.to_path_buf(),
+            directories: None,
         }
+    }
+
+    /// These, taking each session to be where its process is now rather than
+    /// only where it was last placed.
+    #[must_use]
+    pub fn reading(mut self, directories: Directories) -> Self {
+        self.directories = Some(directories);
+        self
     }
 
     /// Where the files are, whether or not it exists yet.
@@ -1186,7 +1198,7 @@ impl Subagents {
         let mut found = self.list();
         found.retain(|it| {
             Registry::is_present(&self.root, &it.session)
-                && !(it.runs() && self.is_beside(&it.session, &it.place))
+                && !(it.runs() && self.is_beside_session(it))
         });
         found
     }
@@ -1212,10 +1224,24 @@ impl Subagents {
         Ok(found)
     }
 
-    /// Whether `session` works in the worktree of `place`.
+    /// Whether the session that started `agent` works in the same worktree.
+    #[must_use]
+    pub fn is_beside_session(&self, agent: &Subagent) -> bool {
+        self.is_beside(&agent.session, &agent.place)
+    }
+
     fn is_beside(&self, session: &str, place: &Place) -> bool {
-        let session = Whereabouts::open(&self.root).get(session);
-        session.is_some_and(|it| it.key == place.key)
+        self.session_place(session)
+            .is_some_and(|it| it.key == place.key)
+    }
+
+    /// Where `session` works, as these take it.
+    #[must_use]
+    pub fn session_place(&self, session: &str) -> Option<Place> {
+        match &self.directories {
+            Some(directories) => Registry::place_now(&self.root, session, directories),
+            None => Whereabouts::open(&self.root).get(session),
+        }
     }
 
     /// Forget the finished agents whose worktree is gone, and those that finished

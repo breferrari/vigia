@@ -1798,24 +1798,20 @@ fn agent_steps(
     began: SystemTime,
 ) -> Option<String> {
     let session = hook.get("session_id").and_then(Value::as_str)?;
+    if hook.get("tool_name").and_then(Value::as_str) == Some("TaskStop") {
+        stopped_agent(&state::state_root(cfg!(windows), env)?, hook, session);
+    }
     if !of_agent(hook) {
-        // An agent stopped by this tool reports no stop of its own.
-        if hook.get("tool_name").and_then(Value::as_str) == Some("TaskStop") {
-            let id = hook.get("tool_input")?.get("task_id")?.as_str()?;
-            let root = state::state_root(cfg!(windows), env)?;
-            let agent = Subagents::open(&root).get(id)?;
-            if agent.session == Lineage::open(&root).now(session) {
-                finish_agent(&root, id);
-            }
-        }
         return None;
     }
     let root = state::state_root(cfg!(windows), env)?;
     let id = hook.get("agent_id").and_then(Value::as_str)?;
     let cwd = hook_cwd(hook)?;
-    let agents = Subagents::open(&root);
+    let agents = Subagents::open(&root).reading(process::directories());
     let known = agents.get(id);
-    let placed = |it: &&Subagent| it.runs() && it.place.cwd == cwd && it.place.stands();
+    let placed = |it: &&Subagent| {
+        it.runs() && it.place.cwd == cwd && it.place.stands() && !agents.is_beside_session(it)
+    };
     if let Some(agent) = known.as_ref().filter(placed) {
         return handed(&root, agent, TOOL_EVENT);
     }
@@ -1825,6 +1821,18 @@ fn agent_steps(
     }
     start_agent(&root, hook);
     handed(&root, &agents.get(id).filter(Subagent::runs)?, TOOL_EVENT)
+}
+
+/// Finish the agent that the `TaskStop` call of `hook` stopped, which reports no
+/// stop of its own. The answer names it by its id, whatever the call named it by.
+fn stopped_agent(root: &Path, hook: &Value, session: &str) {
+    let named = |part: &str| hook.get(part)?.get("task_id")?.as_str();
+    let agents = Subagents::open(root);
+    let agent = named("tool_response").and_then(|id| agents.get(id));
+    let agent = agent.or_else(|| agents.get(named("tool_input")?));
+    if let Some(agent) = agent.filter(|it| it.session == Lineage::open(root).now(session)) {
+        finish_agent(root, &agent.id);
+    }
 }
 
 /// Record the agent of `hook` where it works. A failed write is tried again at
@@ -1840,10 +1848,10 @@ fn start_agent(root: &Path, hook: &Value) {
     let Some(kind) = text("agent_type").filter(|kind| !kind.is_empty()) else {
         return;
     };
-    let agents = Subagents::open(root);
+    let agents = Subagents::open(root).reading(process::directories());
     // Most agents work beside their session and are never recorded, so each of
     // their tool calls comes here. Opening the repository is the slow part.
-    let beside = Whereabouts::open(root).get(&Lineage::open(root).now(session));
+    let beside = agents.session_place(&Lineage::open(root).now(session));
     if beside.is_some_and(|it| it.cwd == cwd || holds_git(cwd) == Some(it.workdir))
         && agents.get(id).is_none()
     {
@@ -1903,6 +1911,10 @@ fn agent_stores(root: &Path, agent: &Subagent) -> Vec<(PathBuf, Store)> {
 fn unread(root: &Path, agent: &Subagent) -> String {
     let size = |text: &str| text.encode_utf16().count();
     let room = HANDED_MAX - size(TO_AGENT);
+    let reader = Holder {
+        session: agent.id.clone(),
+        name: agent.kind.clone(),
+    };
     let mut said = String::new();
     for (workdir, store) in agent_stores(root, agent) {
         let Ok(listing) = store.list() else { continue };
@@ -1930,16 +1942,7 @@ fn unread(root: &Path, agent: &Subagent) -> String {
             if !said.is_empty() && size(&said) + size(&told(&note)) > room {
                 return said;
             }
-            let mut ours = false;
-            let changed = store.change_as(&note.id, &agent.id, |note| {
-                ours = note.status == Status::Open;
-                if ours {
-                    note.status = Status::Seen;
-                }
-            });
-            if let Ok(Changed::Done(note)) = changed
-                && ours
-            {
+            if let Ok(Some(note)) = store.claim(&note.id, &reader) {
                 if !said.is_empty() {
                     said.push('\n');
                 }

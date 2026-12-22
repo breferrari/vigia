@@ -2618,7 +2618,8 @@ impl Shell {
         let (root, tx) = (self.root.clone(), tx.clone());
         let (workdir, visit) = (PathBuf::from(&root), self.visit);
         let started = self.store.as_ref().and_then(|it| it.dir().parent());
-        let started = started.map(vigia_core::Subagents::open);
+        let started =
+            started.map(|root| vigia_core::Subagents::open(root).reading(process::directories()));
         let (agents, aimed) = (started.clone(), to.clone());
         let named = self.own_sessions();
         let others = self.app.outbox().agents().to_vec();

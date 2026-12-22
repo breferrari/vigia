@@ -1549,7 +1549,9 @@ fn read_agents(
         .iter()
         .map(|(key, registry)| (key.clone(), agents_of(registry, &placed)))
         .collect();
-    let started = state.map_or_else(Vec::new, |root| Subagents::open(root).shown());
+    let started = state.map_or_else(Vec::new, |root| {
+        Subagents::open(root).reading(directories.clone()).shown()
+    });
     let subagents: HashMap<PathBuf, Vec<Subagent>> = registries
         .iter()
         .map(|(key, registry)| {
