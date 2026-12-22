@@ -4737,7 +4737,7 @@ fn two_agents(name: &str) -> (Moves, PathBuf) {
     (moves, second)
 }
 
-/// What #1049 is done at.
+/// Each agent is in its own worktree and has its own notes, and the session stays.
 #[test]
 fn two_agents_two_worktrees() {
     let (moves, second) = two_agents("agents-two");

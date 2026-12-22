@@ -34,11 +34,29 @@ const STANDARD: &str = r#"{
 }
 "#;
 
-/// [`STANDARD`] with the hook a press adds to it, everything else as it was.
-fn with_moved() -> String {
-    let moved = ",\n    \"CwdChanged\": [\n      { \"hooks\": [{ \"type\": \"command\", \
-                 \"command\": \"vigia mcp register\" }] }\n    ]\n  }\n}\n";
-    STANDARD.replace("\n  }\n}\n", moved)
+/// [`STANDARD`] with the hooks a press adds to it, everything else as it was.
+fn with_added() -> String {
+    let added = [
+        ("CwdChanged", "register"),
+        ("SubagentStart", "register"),
+        ("SubagentStop", "register"),
+        ("PostToolUse", "pending"),
+    ]
+    .map(|(event, word)| {
+        format!(
+            ",\n    \"{event}\": [\n      {{ \"hooks\": [{{ \"type\": \"command\", \
+             \"command\": \"vigia mcp {word}\" }}] }}\n    ]"
+        )
+    });
+    STANDARD.replace("\n  }\n}\n", &format!("{}\n  }}\n}}\n", added.concat()))
+}
+
+/// The hooks for the agents a session starts, in the order a press adds them.
+const AGENTS: [Hook; 3] = [Hook::AgentStart, Hook::AgentStop, Hook::AgentStep];
+
+/// `hooks`, then [`AGENTS`].
+fn and_agents(hooks: &[Hook]) -> Vec<Hook> {
+    [hooks, &AGENTS].concat()
 }
 
 /// A home, a Claude Code folder and a project, all scratch.
@@ -151,8 +169,9 @@ fn lines_by_platform() {
         ([true, true, true, false], "1 to fix".into()),
         "a `cd` into another worktree is followed only with CwdChanged"
     );
-    assert_eq!(place.fix(UNIX).hooks, [Hook::Moved]);
-    assert_eq!(place.settings(), with_moved(), "the press changed more");
+    assert!(unix.delivers(), "a session gets its notes without these");
+    assert_eq!(place.fix(UNIX).hooks, and_agents(&[Hook::Moved]));
+    assert_eq!(place.settings(), with_added(), "the press changed more");
     let unix = place.read(UNIX);
     assert_eq!((lines(&unix), unix.value()), ([true; 4], "ready".into()));
     assert!(unix.ready() && !unix.fixable());
@@ -165,7 +184,7 @@ fn lines_by_platform() {
     );
 
     let fixed = place.fix(WINDOWS);
-    assert_eq!(fixed.hooks, [Hook::Moved, Hook::Tool]);
+    assert_eq!(fixed.hooks, and_agents(&[Hook::Moved, Hook::Tool]));
     assert!(
         !fixed.needs_new_session(),
         "open sessions have this already"
@@ -314,12 +333,15 @@ fn partial_matchers() {
         ("", &["*"], [true, true]),
         ("", &[], [true, false]),
     ] {
-        let tools: Vec<Value> = tools.iter().map(|one| group(one)).collect();
+        let mut tools: Vec<Value> = tools.iter().map(|one| group(one)).collect();
+        tools.push(json!({ "hooks": [{ "type": "command", "command": "vigia mcp pending" }] }));
         let settings = json!({ "hooks": {
             "SessionStart": [group(start)],
             "SessionEnd": [group("")],
             // Claude Code ignores a matcher on these two.
             "CwdChanged": [group("x")],
+            "SubagentStart": [group("*")],
+            "SubagentStop": [group("")],
             "UserPromptSubmit": [{ "matcher": "x", "hooks": [
                 { "type": "command", "command": "vigia mcp pending" }
             ] }],
@@ -418,7 +440,7 @@ fn live_session_by_prompt() {
         place.put("claude/settings.json", &text);
         assert_eq!(read(&place.files, UNIX, true).reaches, reaches, "{present}");
         let fixed = fix(&place.files, UNIX, true, || Ok(()));
-        assert_eq!(fixed.hooks, added, "{present}");
+        assert_eq!(fixed.hooks, and_agents(added), "{present}");
         assert!(read(&place.files, UNIX, true).ready(), "{present}");
     }
 }
@@ -431,9 +453,9 @@ fn fix_from_nothing() {
     assert!(fixed.server && fixed.needs_new_session(), "{fixed:?}");
     assert_eq!(
         fixed.hooks,
-        [Hook::Start, Hook::End, Hook::Prompt, Hook::Moved]
+        and_agents(&[Hook::Start, Hook::End, Hook::Prompt, Hook::Moved])
     );
-    let wanted = with_moved();
+    let wanted = with_added();
     assert_eq!(
         place.settings(),
         wanted,
@@ -552,7 +574,7 @@ fn half_present() {
         );
         let fixed = place.fix(UNIX);
         assert!(!fixed.server);
-        assert_eq!(fixed.hooks, added, "{present}");
+        assert_eq!(fixed.hooks, and_agents(added), "{present}");
         assert!(!fixed.needs_new_session(), "{present}");
     }
 }
@@ -771,4 +793,29 @@ fn note_advice() {
     assert_eq!(Advice::of(&older, true), Advice::Prompt);
     let windows = read(&place.files, WINDOWS, false);
     assert_eq!(Advice::of(&windows, false), Advice::Connect);
+}
+
+/// A hook for agents that is kept to one type of agent, or to one tool, misses
+/// the others.
+#[test]
+fn agent_matchers() {
+    let place = Place::new("setup-agent-matchers");
+    place.served();
+    let all: Value = serde_json::from_str(&with_added()).expect("JSON");
+    for (event, matcher, wanted) in [
+        ("SubagentStart", "*", None),
+        ("SubagentStart", "Explore", Some(Hook::AgentStart)),
+        ("SubagentStop", "Explore", Some(Hook::AgentStop)),
+        ("PostToolUse", ".*", None),
+        ("PostToolUse", "Bash|Edit", Some(Hook::AgentStep)),
+    ] {
+        let mut settings = all.clone();
+        settings["hooks"][event][0]["matcher"] = json!(matcher);
+        place.put("claude/settings.json", &settings.to_string());
+        let setup = place.read(UNIX);
+        assert_eq!(setup.follows, wanted.is_none(), "{event} on {matcher}");
+        assert!(setup.delivers(), "{event} on {matcher}");
+        let added: Vec<Hook> = wanted.into_iter().collect();
+        assert_eq!(place.fix(UNIX).hooks, added, "{event} on {matcher}");
+    }
 }

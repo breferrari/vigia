@@ -101,7 +101,7 @@ The press adds vigia's MCP server and its hooks to your own Claude Code settings
 
 `vigia` calls no model, summarises nothing and judges nothing. It carries your words, and the agent answers.
 
-**How it reaches the agent.** `vigia mcp` is an MCP server with four tools: `notes`, `reply` and `resolve` for the notes, and `worktree`, with which an agent says which worktree it is working in. Hooks do the rest: `vigia mcp register` records a running Claude Code session so `Enter` can post the note straight into it, and `vigia mcp pending` puts one line in front of your next prompt when a note is waiting.
+**How it reaches the agent.** `vigia mcp` is an MCP server with four tools: `notes`, `reply` and `resolve` for the notes, and `worktree`, with which an agent says which worktree it is working in. Hooks do the rest: `vigia mcp register` records a running Claude Code session so `Enter` can post the note straight into it, and `vigia mcp pending` puts one line in front of your next prompt when a note is waiting. An agent that a session starts in a worktree of its own is listed there, and gets the notes you pin there after its next tool call.
 
 | | MCP server | Posted into a running session | Line before your next prompt |
 |---|---|---|---|

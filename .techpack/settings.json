@@ -6,6 +6,27 @@
           { "type": "command", "command": "bash ~/.claude/hooks/vigia/register.sh || exit 0" }
         ]
       }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "bash ~/.claude/hooks/vigia/register.sh || exit 0" }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "bash ~/.claude/hooks/vigia/register.sh || exit 0" }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          { "type": "command", "command": "bash ~/.claude/hooks/vigia/pending.sh || exit 0" }
+        ]
+      }
     ]
   }
 }

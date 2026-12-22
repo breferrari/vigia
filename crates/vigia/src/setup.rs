@@ -100,15 +100,27 @@ pub enum Hook {
     Moved,
     /// Moves a session that enters or leaves a worktree with a tool.
     Tool,
+    /// Records an agent that a session starts.
+    AgentStart,
+    /// Finishes one, once it has its notes.
+    AgentStop,
+    /// Gives one its notes after a tool call.
+    AgentStep,
 }
 
 impl Hook {
-    const ALL: [Self; 5] = [
+    /// Those for the agents a session starts.
+    const AGENTS: [Self; 3] = [Self::AgentStart, Self::AgentStop, Self::AgentStep];
+
+    const ALL: [Self; 8] = [
         Self::Start,
         Self::End,
         Self::Prompt,
         Self::Moved,
         Self::Tool,
+        Self::AgentStart,
+        Self::AgentStop,
+        Self::AgentStep,
     ];
 
     /// What its matcher must cover, empty where Claude Code ignores one.
@@ -118,6 +130,8 @@ impl Hook {
             Self::End => &["clear", "resume", "logout", "prompt_input_exit", "other"],
             Self::Prompt | Self::Moved => &[],
             Self::Tool => &["EnterWorktree", "ExitWorktree"],
+            // Every type of agent, and every tool.
+            Self::AgentStart | Self::AgentStop | Self::AgentStep => &["*"],
         }
     }
 
@@ -127,12 +141,14 @@ impl Hook {
             Self::End => "SessionEnd",
             Self::Prompt => "UserPromptSubmit",
             Self::Moved => "CwdChanged",
-            Self::Tool => "PostToolUse",
+            Self::Tool | Self::AgentStep => "PostToolUse",
+            Self::AgentStart => "SubagentStart",
+            Self::AgentStop => "SubagentStop",
         }
     }
 
     fn word(self) -> &'static str {
-        if self == Self::Prompt {
+        if matches!(self, Self::Prompt | Self::AgentStep) {
             "pending"
         } else {
             "register"
@@ -198,12 +214,13 @@ impl Setup {
         }
     }
 
-    /// Whether notes arrive: everything is in place, but for a `cd` that is
-    /// followed only at the next prompt.
+    /// Whether notes reach a session: everything is in place, but for a `cd` that
+    /// is followed only at the next prompt, and for the agents it starts.
     #[must_use]
     pub fn delivers(&self) -> bool {
-        self.ready()
-            || (self.reads && self.reaches && self.mentions && self.missing == [Hook::Moved])
+        let beside = |hook: &Hook| *hook == Hook::Moved || Hook::AGENTS.contains(hook);
+        let session = self.reads && self.reaches && self.mentions;
+        self.ready() || (session && self.missing.iter().all(beside))
     }
 
     /// Whether a press has anything to add.
@@ -282,10 +299,11 @@ pub fn read(files: &Files, windows: bool, registered: bool) -> Setup {
     let mentions = !lacks(Hook::Prompt);
     // Elsewhere than on Windows the pane asks a registered session's own process
     // where it is, which shows everything but a `cd`.
+    let agents = !Hook::AGENTS.into_iter().any(lacks);
     let follows = if windows {
-        !lacks(Hook::Moved) && !lacks(Hook::Tool)
+        !lacks(Hook::Moved) && !lacks(Hook::Tool) && agents
     } else {
-        reaches && (elsewhere || !lacks(Hook::Moved))
+        reaches && (elsewhere || (!lacks(Hook::Moved) && agents))
     };
 
     let mut wanted = Vec::new();
@@ -297,9 +315,11 @@ pub fn read(files: &Files, windows: bool, registered: bool) -> Setup {
     }
     if windows {
         wanted.extend([Hook::Moved, Hook::Tool]);
+        wanted.extend(Hook::AGENTS);
     } else if !elsewhere {
-        // The same place may supply this one too.
+        // The same place may supply these too.
         wanted.push(Hook::Moved);
+        wanted.extend(Hook::AGENTS);
     }
     wanted.retain(|hook| lacks(*hook));
     Setup {

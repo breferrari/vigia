@@ -60,7 +60,7 @@ When a session other than the one `auto` picks has the note, its name comes firs
 
 A note is with one session at a time. Send it to another and it moves there, and the first one no longer sees it. The first row says so before you do it: `Send 5 notes, 2 from another agent`. With two or more sessions in the worktree, the note box names the one it sends to: the one you prompted last, or for a note you are editing, the one that has it. `Tab` there picks another. If the note cannot be saved, the footer says why and the box stays open with your text.
 
-**The agent can be in another folder.** Press `N`, then `Tab`: under `Elsewhere` are the sessions running in your other worktrees and other repositories, each with its folder. Pick one and send. It gets the full path of the folder the note is about, and its answer shows in your pane, under the note. `auto` never picks one of these. If that session is not allowed to edit your folder, it is told to say so in its answer and leave the note open, so you can send it to someone else. A session started before you updated vigia says `needs a new session`: start it again to send to it.
+**The agent can be in another folder.** Press `N`, then `Tab`: under `Elsewhere` are the sessions running in your other worktrees and other repositories, each with its folder. Pick one and send. It gets the full path of the folder the note is about, and its answer shows in your pane, under the note. `auto` picks one of these only when it started the agent that finished in this worktree last and nobody else works here. If that session is not allowed to edit your folder, it is told to say so in its answer and leave the note open, so you can send it to someone else. A session started before you updated vigia says `needs a new session`: start it again to send to it.
 
 **To write several and send them together**, turn off `Send each note as I write it`, on the last row of that list or on the Notes tab of the config menu. `Enter` then keeps each note as `to send`, and `S` sends them all. Turning it on again sends nothing by itself.
 
@@ -107,7 +107,7 @@ The agent gets four tools and one resource:
 
 The resource is `vigia://notes`, and the server announces every change to the store, so an agent that subscribes hears about a note the moment you send it.
 
-**2. Reach the session already running.** With the server alone your note waits until the agent next looks. Four hooks make it arrive instead, and they go in `~/.claude/settings.json`, which is the same scope as the line above: write them once, and every repository is covered.
+**2. Reach the session already running.** With the server alone your note waits until the agent next looks. Seven hooks make it arrive instead, and they go in `~/.claude/settings.json`, which is the same scope as the line above: write them once, and every repository is covered.
 
 ```json
 {
@@ -123,10 +123,21 @@ The resource is `vigia://notes`, and the server announces every change to the st
     ],
     "CwdChanged": [
       { "hooks": [{ "type": "command", "command": "vigia mcp register" }] }
+    ],
+    "SubagentStart": [
+      { "hooks": [{ "type": "command", "command": "vigia mcp register" }] }
+    ],
+    "SubagentStop": [
+      { "hooks": [{ "type": "command", "command": "vigia mcp register" }] }
+    ],
+    "PostToolUse": [
+      { "hooks": [{ "type": "command", "command": "vigia mcp pending" }] }
     ]
   }
 }
 ```
+
+The last three are for the agents a session starts. See [Agents a session starts](#subagents).
 
 `vigia mcp register` records the session's own socket beside the store when it starts and clears it when it ends. `Enter` then posts the note into that session directly, and a session sitting idle starts a turn on it, so the answer can arrive while you are still looking at the line. The footer says who got it, such as `sent to session1`. When nothing live did, the note is waiting in the store, and the footer says what to do: `saved · start an agent to pick it up`, `saved · prompt your agent to pick it up` when one is there but did not take it, or `saved · press m to connect Claude Code` when part of the setup is missing, and `m` then opens the menu on the row that adds it. With no Claude Code here it says `saved, but no agent got it`. Nothing is written back, so *sent* is the honest word: it says the line went, never that it arrived.
 
@@ -140,15 +151,24 @@ The resource is `vigia://notes`, and the server announces every change to the st
 
 Without the hook a row asks for, the session moves at its next prompt. The server tells the agent when to call `worktree`, and to call it again after a session is resumed. What it names holds until the session itself goes to another worktree.
 
-**On Windows, add one more hook** beside the four above. `CwdChanged` does not run when the agent enters a worktree, and `vigia` cannot read where another process is there. It has not been tried on Windows yet.
+**On Windows, add one more hook** beside the seven above, in the same `PostToolUse` list. `CwdChanged` does not run when the agent enters a worktree, and `vigia` cannot read where another process is there. It has not been tried on Windows yet.
 
 ```json
-"PostToolUse": [
-  { "matcher": "EnterWorktree|ExitWorktree", "hooks": [{ "type": "command", "command": "vigia mcp register" }] }
-]
+{ "matcher": "EnterWorktree|ExitWorktree", "hooks": [{ "type": "command", "command": "vigia mcp register" }] }
 ```
 
-**Upgrading from 1.4.0 or earlier?** On macOS and Linux the new binary is enough for the first row and the last: restart the pane, and start a new agent session so it sees the `worktree` tool. The second row needs one more hook. The `Claude Code` row on the config menu's Notes tab reads `1 to fix` until it is there: press `Space` on it, or run `mcs sync --global` if you use the tech pack.
+<a id="subagents"></a>
+
+**An agent that a session starts gets the notes of its own worktree.** When a session gives an agent a worktree of its own, the worktree menu lists the agent there as `↳` and the session's name. A note you pin there is given to that agent after its next tool call, and only to it. The footer says `saved · general-purpose gets it at its next step`, because nothing is posted to an agent directly. With two agents in one worktree, `Tab` in the note box picks one.
+
+- An agent about to finish with a note unread is given the note first, and goes on.
+- When an agent has finished, the notes it had are its session's. A new note in that worktree goes to that session, with the agent's name, so the session can resume it or do the work itself.
+- An agent that works in the same worktree as its session is not listed. The session gets the notes there.
+- An agent stopped by an API error can stay listed until its session ends.
+
+`PostToolUse` runs `vigia mcp pending` after every tool call. When the call is not an agent's, it stops before reading any file. This was tried on macOS with Claude Code 2.1.355, and not yet on Windows.
+
+**Upgrading from 1.6.0 or earlier?** The three hooks for agents are new. The `Claude Code` row on the config menu's Notes tab reads `1 to fix` until they are there: press `Space` on it, or run `mcs sync --global` if you use the tech pack. The same press adds what an upgrade from 1.4.0 lacks. On macOS and Linux the new binary is enough for the first row and the last: restart the pane, and start a new agent session so it sees the `worktree` tool. The second row needs the `CwdChanged` hook.
 
 **Is a session already open?** It picks the hooks up by itself, and your notes reach it from its next prompt on. The server is different: only a session you start afterwards has it.
 

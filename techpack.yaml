@@ -36,7 +36,7 @@ components:
       args: ["mcp"]
       scope: user
 
-  # All four fail open, so they are safe to install once and forget: see the
+  # All of them fail open, so they are safe to install once and forget: see the
   # scripts. Register runs on both ends of a session, and when it changes
   # directory, because its stdin payload is what tells them apart.
   - id: hook-register-start
@@ -56,8 +56,8 @@ components:
       destination: register.sh
 
   - id: hook-register-cwd
-    displayName: Session moved when it changes directory
-    description: Moves the session to the worktree it changed directory to
+    displayName: Session moved, and its agents given their notes
+    description: Moves the session to the worktree it changed directory to, and gives the agents it starts the notes of their own worktrees
     # Not `hookEvent:`, which refuses the whole pack over an event mcs does not
     # know. It merges a settings file's events as they are.
     settingsFile: .techpack/settings.json
