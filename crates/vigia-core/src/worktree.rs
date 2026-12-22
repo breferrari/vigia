@@ -336,7 +336,7 @@ impl Worktree {
         crate::git::same_dir(&self.common_dir, &other.common_dir)
     }
 
-    fn repo(&self) -> Ref<'_, gix::Repository> {
+    pub(crate) fn repo(&self) -> Ref<'_, gix::Repository> {
         self.live.borrow()
     }
 

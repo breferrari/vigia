@@ -3,6 +3,7 @@
 use ratatui::layout::Rect;
 use vigia_core::Reading;
 
+use super::super::marks::capped;
 use super::{MENU_EDGE_RULE, overlay_target, row_ink};
 use crate::input::{Hovered, Sheet, Token};
 use crate::positions;
@@ -47,11 +48,7 @@ fn ahead_clause(named: &str, ahead: u32) -> Option<String> {
     match ahead {
         0 => None,
         1 => Some(format!(" · {named} is 1 commit ahead")),
-        _ if ahead > vigia_core::AHEAD_CAP => Some(format!(
-            " · {named} is {}+ commits ahead",
-            vigia_core::AHEAD_CAP
-        )),
-        _ => Some(format!(" · {named} is {ahead} commits ahead")),
+        _ => Some(format!(" · {named} is {} commits ahead", capped(ahead))),
     }
 }
 

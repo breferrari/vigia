@@ -336,6 +336,7 @@ fn chrome() -> Chrome {
         root: String::new(),
         elsewhere: Default::default(),
         branch: None,
+        drift: None,
         mode: Mode::Watching,
         notice: None,
         notice_narrow: None,

@@ -1352,7 +1352,7 @@ mod tests {
     }
 
     /// Every source file the crate ships, for the scans below.
-    const SOURCES: [(&str, &str); 52] = [
+    const SOURCES: [(&str, &str); 54] = [
         ("lib.rs", include_str!("lib.rs")),
         ("main.rs", include_str!("main.rs")),
         ("app.rs", include_str!("app.rs")),
@@ -1360,6 +1360,7 @@ mod tests {
         ("colour.rs", include_str!("colour.rs")),
         ("commits.rs", include_str!("commits.rs")),
         ("config.rs", include_str!("config.rs")),
+        ("drift.rs", include_str!("drift.rs")),
         ("glyphs.rs", include_str!("glyphs.rs")),
         ("icons.rs", include_str!("icons.rs")),
         ("input.rs", include_str!("input.rs")),
@@ -1394,6 +1395,7 @@ mod tests {
         ("render/header.rs", include_str!("render/header.rs")),
         ("render/layout.rs", include_str!("render/layout.rs")),
         ("render/list.rs", include_str!("render/list.rs")),
+        ("render/marks.rs", include_str!("render/marks.rs")),
         ("render/notes.rs", include_str!("render/notes.rs")),
         ("render/overlay.rs", include_str!("render/overlay.rs")),
         (

@@ -1858,3 +1858,82 @@ fn hider_unhides() {
     let tick = tick_within(&mut watcher, SETTLE).expect("a path no longer hidden must tick");
     assert_eq!(tick.paths, vec!["gen/out.txt".to_owned()]);
 }
+
+/// How many times `watcher` was told a ref may have moved.
+fn told_of_refs(watcher: &mut Watcher<'_>) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
+    let told = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let into = std::sync::Arc::clone(&told);
+    watcher.on_refs(move || {
+        into.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    });
+    told
+}
+
+/// `written` moves a ref the diff does not depend on: the watcher says so, and
+/// makes no tick of it.
+fn signals_without_tick(watcher: &mut Watcher<'_>, written: impl FnOnce()) {
+    let told = told_of_refs(watcher);
+    written();
+    assert!(
+        tick_within(watcher, IDLE).is_none(),
+        "a remote-tracking ref made a tick"
+    );
+    assert!(
+        told.load(std::sync::atomic::Ordering::Relaxed) > 0,
+        "a remote-tracking ref moved and nothing was told"
+    );
+}
+
+#[test]
+fn fetch_signals_without_tick() {
+    let scratch = committed_scratch("watch-fetch");
+    scratch.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let scratch = scratch.settled();
+    let worktree = scratch.worktree();
+    let mut watcher = linked_watcher(&worktree);
+    signals_without_tick(&mut watcher, || {
+        scratch.git(&["update-ref", "refs/remotes/origin/other", "HEAD"]);
+    });
+}
+
+#[test]
+fn linked_fetch_signals() {
+    let scratch = linked_scratch("watch-linked-fetch");
+    scratch.git(&["update-ref", "refs/remotes/origin/side", "HEAD"]);
+    let scratch = scratch.settled();
+    let worktree = linked_watch(&scratch);
+    let mut watcher = linked_watcher(&worktree);
+    signals_without_tick(&mut watcher, || {
+        scratch.git(&["update-ref", "refs/remotes/origin/side", "HEAD~1"]);
+    });
+}
+
+/// A linked worktree's `refs` holds no `remotes` before the first push.
+#[test]
+fn first_push_signals() {
+    let scratch = linked_scratch("watch-first-push");
+    assert!(!scratch.path_of(".git/refs/remotes").exists());
+    let worktree = linked_watch(&scratch);
+    let mut watcher = linked_watcher(&worktree);
+    signals_without_tick(&mut watcher, || {
+        scratch.git(&["update-ref", "refs/remotes/origin/side", "HEAD"]);
+    });
+}
+
+#[test]
+fn tags_signal_nothing() {
+    let scratch = linked_scratch("watch-tags");
+    let worktree = linked_watch(&scratch);
+    let mut watcher = linked_watcher(&worktree);
+    let told = told_of_refs(&mut watcher);
+    let before = watcher.delivered();
+    scratch.git(&["tag", "v1"]);
+    assert!(tick_within(&mut watcher, IDLE).is_none(), "a tag ticked");
+    assert!(watcher.delivered() > before, "the tag was never seen");
+    assert_eq!(told.load(std::sync::atomic::Ordering::Relaxed), 0);
+
+    // A commit in the other worktree moves a branch, which this one is told of.
+    scratch.git(&["commit", "-q", "--allow-empty", "-m", "elsewhere"]);
+    assert!(tick_within(&mut watcher, SETTLE).is_some(), "no tick");
+    assert!(told.load(std::sync::atomic::Ordering::Relaxed) > 0);
+}

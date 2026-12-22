@@ -56,6 +56,15 @@ pub fn budget(base: Duration) -> Duration {
     base.mul_f64(slack())
 }
 
+/// Wait until `done`, or fail with `what`.
+pub fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let until = Instant::now() + ceiling(Duration::from_secs(10));
+    while !done() {
+        assert!(Instant::now() < until, "{what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// How long `work` took, for a stage whose result nothing downstream needs.
 pub fn time(work: impl FnOnce()) -> Duration {
     timed(work).1
@@ -877,10 +886,16 @@ impl Scratch {
 
         let scratch = Scratch { path };
         scratch.git(&["init", "-q", "-b", "main"]);
-        for (key, value) in GIT_CONFIG {
-            scratch.git(&["config", key, value]);
-        }
+        scratch.configure(".");
         scratch
+    }
+
+    /// Give the repository at `rela` this fixture's identity and settings. A clone
+    /// made inside the scratch inherits none of them.
+    pub fn configure(&self, rela: &str) {
+        for (key, value) in GIT_CONFIG {
+            self.git(&["-C", rela, "config", key, value]);
+        }
     }
 
     /// A repository configured the way a Windows checkout is, so that git's
@@ -1076,6 +1091,18 @@ impl Scratch {
             String::from_utf8_lossy(&out.stderr)
         );
         String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// Give local `branch` the upstream `origin/<branch>`, at `HEAD`. No remote is
+    /// contacted: the ref is written as a fetch would write it.
+    pub fn track(&self, branch: &str) {
+        self.git(&["config", "remote.origin.url", "nowhere"]);
+        let fetch = "+refs/heads/*:refs/remotes/origin/*";
+        self.git(&["config", "remote.origin.fetch", fetch]);
+        let tracked = format!("refs/remotes/origin/{branch}");
+        self.git(&["update-ref", &tracked, "HEAD"]);
+        let upstream = format!("--set-upstream-to=origin/{branch}");
+        self.git(&["branch", "-q", &upstream, branch]);
     }
 
     /// Run git and hand back its output whatever it exits with, for a command

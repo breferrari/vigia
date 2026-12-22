@@ -3,6 +3,7 @@
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
+use super::super::marks::capped;
 use super::{MENU_EDGE_RULE, age, overlay_target};
 use crate::input::{Hovered, Sheet, Token};
 use crate::render::footer::Footer;
@@ -499,10 +500,8 @@ impl Painter<'_> {
     /// blank at none.
     fn menu_counts(&mut self, tally: vigia_core::Tally, (x, y, end): (u16, u16, u16), ink: Style) {
         let room = usize::from(end.saturating_sub(x));
-        if tally.ahead > vigia_core::AHEAD_CAP {
-            self.put(x, y, &format!("{}+", vigia_core::AHEAD_CAP), room, ink);
-        } else if tally.ahead > 0 {
-            self.put(x, y, &tally.ahead.to_string(), room, ink);
+        if tally.ahead > 0 {
+            self.put(x, y, &capped(tally.ahead), room, ink);
         }
         if tally.added == 0 && tally.removed == 0 {
             return;

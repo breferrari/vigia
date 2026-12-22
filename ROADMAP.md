@@ -533,6 +533,18 @@ Milestone: [Phase 15](https://github.com/breferrari/vigia/milestone/16). Ships i
 | ✅ | Decide whether a note carries its recipient. **Closes with #1007** | [#970](https://github.com/breferrari/vigia/issues/970) |
 | ✅ | Show subagents and send them notes. **Asked by the reader** | [#1049](https://github.com/breferrari/vigia/issues/1049) |
 
+## Phase 16 — where the branch stands
+
+Milestone: [Phase 16](https://github.com/breferrari/vigia/milestone/17).
+
+**Filter: does it say, without a git command, how far a branch is from its upstream?**
+
+| | Task | Issue |
+|---|---|---|
+| ✅ | Show ahead and behind marks in the header. **Asked by the reader** | [#1045](https://github.com/breferrari/vigia/issues/1045) |
+| ⬜ | Show each worktree's ahead and behind marks in the worktree menu. **Asked by the reader** | [#1046](https://github.com/breferrari/vigia/issues/1046) |
+| ⬜ | Count the menu's commits right with skewed dates. **Found on #1045** | [#1052](https://github.com/breferrari/vigia/issues/1052) |
+
 ## Shelf (retired 2026-10-19)
 
 Milestone: [Shelf](https://github.com/breferrari/vigia/milestone/5), closed.

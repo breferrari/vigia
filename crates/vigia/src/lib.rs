@@ -9,6 +9,7 @@ mod colour;
 pub mod commits;
 /// What the pane starts as, which `SPEC.md` §11.2 B6 puts in a file.
 pub mod config;
+pub mod drift;
 mod glyphs;
 /// Public where its siblings are private: I3's harness in `soak.rs` is an
 /// integration test and must measure through the same reader the shell uses.
@@ -178,6 +179,8 @@ enum Wake {
     Others,
     /// A listed commit's files and changes were counted.
     Counted,
+    /// The branch moved against its upstream.
+    Drifted,
     /// A read the history list asked for came back.
     Paged,
     /// Claude Code's setup was read for the menu, for the request numbered
@@ -576,6 +579,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         file: config::Watched::new(config.clone()),
         config_watch: None,
         others: None,
+        drifts: None,
         menu_read: None,
         sessions_read: outbox::Reads::default(),
         asked_reread: None,
@@ -1254,6 +1258,7 @@ fn visit<'w>(
                 | Wake::Cells
                 | Wake::Others
                 | Wake::Counted
+                | Wake::Drifted
                 | Wake::Paged => {}
                 Wake::OutputLost => {
                     return Err(
@@ -1744,6 +1749,8 @@ struct Shell {
     config_watch: Option<vigia_core::FileWatch>,
     /// The repository's other worktrees, watched once the tree's own watch is armed.
     others: Option<vigia_core::Others>,
+    /// The branch against its upstream, counted while the tree's watch lives.
+    drifts: Option<drift::Drifts>,
     /// The worktree menu's rows, read from disk when it opens and when the
     /// listing changes.
     menu_read: Option<MenuRead>,
@@ -1958,6 +1965,7 @@ impl Shell {
             others.show(chrome.worktrees.is_some());
         }
         chrome.pulse = self.beat();
+        chrome.drift = self.drifts.as_ref().and_then(drift::Drifts::current);
         chrome
     }
 
@@ -3543,6 +3551,7 @@ impl Shell {
             stop.stop();
         }
         self.others = None;
+        self.drifts = None;
         self.menu_read = None;
         self.asked_reread = None;
         self.counter = None;
@@ -3632,10 +3641,16 @@ impl Shell {
     /// warm what its tree is made of.
     fn arm_watches(&mut self, worktree: &Worktree, tx: &Sender<Wake>, now: Instant) {
         let wakes = TreeWakes::new(tx, self.visit);
+        let counted = wakes.clone();
+        let (drifts, recount) = drift::Drifts::start(worktree.workdir().to_path_buf(), move || {
+            counted.send(Wake::Drifted);
+        });
+        self.drifts = Some(drifts);
         spawn_watch(
             worktree.workdir().to_path_buf(),
             wakes.clone(),
             self.hide.clone(),
+            recount,
         );
         let others = watch_others(worktree, &wakes);
         others.hide(self.hide.clone());
@@ -4051,7 +4066,12 @@ fn watch_others(worktree: &Worktree, wakes: &TreeWakes) -> vigia_core::Others {
 }
 
 /// Forward coalesced working-tree changes onto the shell's channel.
-fn spawn_watch(path: PathBuf, tx: TreeWakes, hide: Option<vigia_core::Hidden>) {
+fn spawn_watch(
+    path: PathBuf,
+    tx: TreeWakes,
+    hide: Option<vigia_core::Hidden>,
+    recount: drift::Recount,
+) {
     std::thread::spawn(move || {
         let worktree = match Worktree::discover(&path) {
             Ok(worktree) => worktree,
@@ -4063,11 +4083,16 @@ fn spawn_watch(path: PathBuf, tx: TreeWakes, hide: Option<vigia_core::Hidden>) {
         let mut watcher = match worktree.watch(WatchOptions::default()) {
             Ok(watcher) => watcher,
             Err(e) => {
+                // Counted once, as the diff is drawn once.
+                recount.ask();
                 tx.send(Wake::WatchLost(format!("not watching: {e}")));
                 return;
             }
         };
         watcher.hide(hide);
+        // Once the watch is armed, so no push falls between the count and it.
+        recount.ask();
+        watcher.on_refs(move || recount.ask());
         if !tx.send(Wake::Watching(watcher.hider(), watcher.stopper())) {
             return;
         }
@@ -4539,7 +4564,8 @@ mod tests {
         git(&["add", "a.txt"]);
         git(&["commit", "-q", "-m", "initial"]);
         let (tx, rx) = mpsc::channel();
-        spawn_watch(dir.clone(), TreeWakes::new(&tx, 0), None);
+        let (_, recount) = drift::Drifts::start(dir.clone(), || {});
+        spawn_watch(dir.clone(), TreeWakes::new(&tx, 0), None, recount);
         // Written until it ticks, since the watch arms on its own thread.
         let ticked = |round: usize| {
             for attempt in 0..10 {
@@ -4875,6 +4901,8 @@ mod tests {
             "commits_from(",
             "drop_history(",
             ".branch_point()",
+            ".drift(",
+            "upstream_id(",
         ] {
             assert!(
                 !shipped

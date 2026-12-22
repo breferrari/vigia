@@ -64,7 +64,7 @@ The four state keys tell one note's state from another's at a glance, on the `�
 | `note_mark` | the `✎` marking a file whose note the agent has not answered |
 | `note_mark_reply` | the `↳` marking one the agent has answered and nobody has resolved |
 | `note_mark_resolved` | the `✓` marking one just resolved, for as long as its departure draws |
-| `kind` | the letter naming what happened to a file |
+| `kind` | the letter naming what happened to a file, and the header's `⇣` with its count |
 | `staged` | the kind letter and run label of a staged change, in git's own green |
 
 The three mark keys share a single reserved column and are told apart by their glyph before their colour, so the state survives a palette with no colour at all. They default to the inks the note surface itself uses. They are separate keys because a mark beside the pulse and a bar under a diff line are different roles on different backgrounds.
@@ -111,7 +111,7 @@ The three mark keys share a single reserved column and are told apart by their g
 |---|---|
 | `hunk` | a hunk's `@@` header |
 | `gutter` | line numbers |
-| `added` | an added line's sigil |
+| `added` | an added line's sigil, and the header's `⇡` with its count |
 | `removed` | a removed line's sigil |
 | `context` | an unchanged line shown for orientation |
 | `added_row` | the wash behind an added line, drawn only at truecolour |

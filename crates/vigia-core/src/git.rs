@@ -655,16 +655,77 @@ pub(crate) fn merge_base(
     Some(repo.merge_base(one, two).ok()??.detach())
 }
 
-/// The remote-tracking branch HEAD's branch fetches from, in full and
-/// shortened as a reader would type it (`origin/main`), or `None`.
+/// An id no object has.
+pub(crate) fn null_id() -> gix::ObjectId {
+    gix::ObjectId::null(gix::hash::Kind::Sha1)
+}
+
+/// Whether some history is missing, so counts can change with no ref moving.
+///
+/// Depends on: `is_shallow` reading the `shallow` file each time it is asked.
+pub(crate) fn is_shallow(repo: &gix::Repository) -> bool {
+    repo.is_shallow().unwrap_or(false)
+}
+
+/// Commits on `head` and not on `upstream`, and the reverse.
+///
+/// Depends on: `ahead_behind_counts` matching `git rev-list --left-right
+/// --count`, commit dates out of order included. Without a commit-graph it may
+/// visit every ancestor.
+pub(crate) fn ahead_behind(
+    repo: &gix::Repository,
+    head: gix::ObjectId,
+    upstream: gix::ObjectId,
+) -> Option<(u32, u32)> {
+    let counts = repo.ahead_behind_counts(head, upstream).ok()?;
+    let narrow = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
+    Some((narrow(counts.ahead), narrow(counts.behind)))
+}
+
+/// The branch HEAD's branch tracks, in full and shortened as a reader would
+/// type it (`origin/main`), or `None`.
 ///
 /// Depends on: `remote_tracking_ref_name` reading `branch.<name>.remote` and
-/// `branch.<name>.merge` as `git rev-parse @{upstream}` does.
+/// `branch.<name>.merge` as `git rev-parse @{upstream}` does, except where the
+/// remote is `.`: then the branch tracks a local one, `gix` maps it to nothing,
+/// and `branch_remote_ref_name` names it. With several `merge` values git takes
+/// the first and `gix` the last, so the first is set over the last in a copy.
 pub(crate) fn upstream(repo: &gix::Repository) -> Option<(String, String)> {
-    let head = repo.head_ref().ok()??;
-    let upstream = head
-        .remote_tracking_ref_name(gix::remote::Direction::Fetch)?
+    let branch = repo.head_name().ok()??;
+    let mut merges =
+        repo.config_snapshot()
+            .plumbing()
+            .strings_by("branch", Some(branch.shorten()), "merge")?;
+    if merges.len() == 1 {
+        return tracked(repo);
+    }
+    // Setting a value asks for a full name, where reading one takes `main` too.
+    let mut first = merges.swap_remove(0);
+    if !first.starts_with(b"refs/") {
+        first = format!("refs/heads/{first}").into();
+    }
+    let mut repo = repo.clone();
+    let mut config = repo.config_snapshot_mut();
+    let merge = &gix::config::tree::Branch::MERGE;
+    config
+        .set_subsection_value(merge, branch.shorten(), first)
         .ok()?;
+    config.commit().ok()?;
+    tracked(&repo)
+}
+
+/// [`upstream`] as `gix` reads it.
+fn tracked(repo: &gix::Repository) -> Option<(String, String)> {
+    let fetch = gix::remote::Direction::Fetch;
+    let head = repo.head_ref().ok()??;
+    let local = repo
+        .branch_remote_name(head.name().shorten(), fetch)
+        .is_some_and(|remote| remote.as_bstr() == ".");
+    let upstream = if local {
+        repo.branch_remote_ref_name(head.name(), fetch)?.ok()?
+    } else {
+        head.remote_tracking_ref_name(fetch)?.ok()?
+    };
     Some((
         upstream.as_bstr().to_string(),
         upstream.shorten().to_string(),

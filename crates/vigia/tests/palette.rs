@@ -50,6 +50,7 @@ fn chrome() -> Chrome {
         staged: None,
         elsewhere: Default::default(),
         branch: None,
+        drift: None,
         mode: Mode::Watching,
         notice: None,
         notice_narrow: None,

@@ -891,6 +891,7 @@ impl App {
             notes: self.note_count,
             worktree: worktree.to_owned(),
             branch: branch.map(str::to_owned),
+            drift: None,
             position: standing.label(),
             reading,
             mode: self.mode,

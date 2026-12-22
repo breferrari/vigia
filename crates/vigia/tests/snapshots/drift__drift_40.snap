@@ -1,0 +1,7 @@
+---
+source: crates/vigia/tests/drift.rs
+expression: "rows.join(\"\\n\")"
+---
+"app ▾ · main ⇡2 · 2 changed     watching"
+"app ▾ · issue-1045-ahead-behind watching"
+"app ▾ · main ⇡99+⇣99+           watching"

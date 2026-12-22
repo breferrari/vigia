@@ -293,6 +293,8 @@ pub struct Watcher<'repo> {
     hidden: Option<Hidden>,
     /// Folders the recursive watch could not enter.
     unentered: Vec<PathBuf>,
+    /// Told when a write can change where a branch stands. See [`Self::on_refs`].
+    on_refs: Option<Box<dyn Fn() + Send>>,
 }
 
 impl<'repo> Watcher<'repo> {
@@ -372,10 +374,11 @@ impl<'repo> Watcher<'repo> {
                 .watch(dir, RecursiveMode::NonRecursive)
                 .map_err(|e| Error::Watch(Box::new(e)))?;
             // A linked worktree's git dir has no refs of its own.
-            let heads = dir.join("refs").join("heads");
-            if heads.is_dir() {
+            // All of `refs`, so a `remotes` made by the first push is seen.
+            let refs = dir.join("refs");
+            if refs.is_dir() {
                 backend
-                    .watch(&heads, RecursiveMode::Recursive)
+                    .watch(&refs, RecursiveMode::Recursive)
                     .map_err(|e| Error::Watch(Box::new(e)))?;
             }
             // For `info/attributes`, which a non-recursive watch above cannot see.
@@ -420,6 +423,7 @@ impl<'repo> Watcher<'repo> {
             delivered,
             hidden: None,
             unentered: Vec::new(),
+            on_refs: None,
         };
         // Inside the worktree, the recursive watch above already covers it.
         if outside {
@@ -523,6 +527,28 @@ impl<'repo> Watcher<'repo> {
     /// Keep every path `hide` covers from waking the watch.
     pub fn hide(&mut self, hide: Option<Hidden>) {
         self.hidden = hide;
+    }
+
+    /// Call `told`, from inside [`Self::next_tick`], on each write that can change
+    /// how far a branch is from its upstream: `HEAD`, a local or remote-tracking
+    /// branch of the repository, `packed-refs`, `config` or `shallow`, and when the
+    /// OS dropped events. A write to a remote-tracking branch does this and nothing else: it makes no tick. inotify
+    /// can miss a ref written into a folder just made, so read once more shortly after.
+    pub fn on_refs(&mut self, told: impl Fn() + Send + 'static) {
+        self.on_refs = Some(Box::new(told));
+    }
+
+    fn told_refs(&self) {
+        if let Some(told) = &self.on_refs {
+            told();
+        }
+    }
+
+    /// Say that a write at `inside` a git dir moved a ref, if it did.
+    fn tell_refs(&self, inside: &Path) {
+        if moves_refs(inside) {
+            self.told_refs();
+        }
     }
 
     /// A handle that can change [`Self::hide`] from another thread.
@@ -639,6 +665,10 @@ impl<'repo> Watcher<'repo> {
                 });
             }
         };
+        // A dropped event may have been a ref's.
+        if event.need_rescan() {
+            self.told_refs();
+        }
         // Any `.gitignore` the event names, judged or not: a rename away from one
         // names the new path first, and a hidden one still shapes the rules.
         if event
@@ -723,6 +753,7 @@ impl<'repo> Watcher<'repo> {
         }
         // A git-dir event comes back as `.git`, which `followable` never follows.
         if let Some(inside) = within(&self.git_dir, path) {
+            self.tell_refs(inside);
             // A directory on the way to the store: inotify watches a new one only
             // once it exists, so files made in it first send no event.
             let toward_store = !inside.as_os_str().is_empty()
@@ -740,6 +771,9 @@ impl<'repo> Watcher<'repo> {
         if let Some(inside) = within(&self.common_dir, path) {
             // Other worktrees' index and `HEAD` live here too, so only the refs and
             // the files that shape the filter are taken.
+            if inside != Path::new("HEAD") {
+                self.tell_refs(inside);
+            }
             let shared = inside.starts_with("refs")
                 || inside.starts_with("info")
                 || inside == Path::new("packed-refs")
@@ -1116,6 +1150,23 @@ fn watched_in_git_dir(inside: &Path) -> bool {
         && inside.next().is_some()
 }
 
+/// Whether a write at `inside`, a path within a git dir, can change how far a
+/// branch is from its upstream. A folder under `refs/remotes` counts: inotify
+/// can report the first one made and not the ref written into it.
+fn moves_refs(inside: &Path) -> bool {
+    if inside
+        .extension()
+        .is_some_and(|extension| extension == "lock")
+    {
+        return false;
+    }
+    ["HEAD", "packed-refs", "config", "shallow"]
+        .iter()
+        .any(|file| inside == Path::new(file))
+        || inside.starts_with("refs/heads")
+        || inside.starts_with("refs/remotes")
+}
+
 /// Pure, and deliberately not inlined into [`Watcher::accept`], for the reason
 /// `SPEC.md` §7 gives: neither of the two things it decides has a reachable integration
 /// path on every platform.
@@ -1297,6 +1348,26 @@ mod tests {
             watcher.unentered.is_empty(),
             "the parent's change was missed"
         );
+    }
+
+    /// An event the OS dropped may have been a ref's.
+    #[test]
+    fn rescan_tells_refs() {
+        let (_base, tree) = fresh_repo("rescan-refs");
+        let repo = gix::open(&tree).expect("open");
+        let mut watcher = watch_with(&tree, &repo, |backend, path, mode| {
+            backend.watch(path, mode)
+        });
+        let (told, heard) = mpsc::channel();
+        watcher.on_refs(move || told.send(()).expect("heard"));
+        let event = || notify::Event::new(EventKind::Other);
+        let plain = Message::Event(Box::new(event()));
+        watcher.accept(plain).expect("not a stop");
+        assert!(heard.try_recv().is_err(), "an event about nothing told");
+        let dropped = event().set_flag(notify::event::Flag::Rescan);
+        let dropped = Message::Event(Box::new(dropped));
+        watcher.accept(dropped).expect("not a stop");
+        assert!(heard.try_recv().is_ok(), "dropped events told nothing");
     }
 
     /// A folder another watch skipped, outside the worktree, is not kept: the

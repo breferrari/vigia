@@ -28,6 +28,7 @@
 
 mod catch;
 mod change;
+mod drift;
 mod emphasis;
 mod error;
 mod filewatch;
@@ -50,6 +51,7 @@ mod worktree;
 
 pub use catch::{Stage, armed, catching, caught, panic_next};
 pub use change::{ChangeKind, FileChange, Origin};
+pub use drift::Drift;
 pub use emphasis::{Emphasis, mark};
 pub use error::{Error, Result};
 pub use filewatch::{FileWatch, watch_file};
