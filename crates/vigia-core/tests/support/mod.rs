@@ -886,10 +886,16 @@ impl Scratch {
 
         let scratch = Scratch { path };
         scratch.git(&["init", "-q", "-b", "main"]);
-        for (key, value) in GIT_CONFIG {
-            scratch.git(&["config", key, value]);
-        }
+        scratch.configure(".");
         scratch
+    }
+
+    /// Give the repository at `rela` this fixture's identity and settings. A clone
+    /// made inside the scratch inherits none of them.
+    pub fn configure(&self, rela: &str) {
+        for (key, value) in GIT_CONFIG {
+            self.git(&["-C", rela, "config", key, value]);
+        }
     }
 
     /// A repository configured the way a Windows checkout is, so that git's

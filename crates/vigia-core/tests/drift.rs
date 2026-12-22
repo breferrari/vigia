@@ -241,6 +241,7 @@ fn shallow_clone() {
     let root = scratch.root().display().to_string().replace('\\', "/");
     let from = format!("file:///{}", root.trim_start_matches('/'));
     scratch.git(&["clone", "-q", "--depth", "1", &from, "shallow"]);
+    scratch.configure("shallow");
     scratch.git(&[
         "-C",
         "shallow",
