@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use vigia_core::{
     CONTEXT, Changed, Directories, FileDiff, Frame, Holder, Hunk, LineKind, Lineage, Listing, Note,
     Placement, Registration, Registry, SentFrom, Servers, Side, Status, Store, StoreWatch,
-    Whereabouts, Worktree, first_of, names_a_record, resolve, run_of,
+    Subagent, Subagents, Whereabouts, Worktree, first_of, names_a_record, resolve, run_of,
 };
 
 use crate::config::{self, Config};
@@ -466,9 +466,10 @@ impl Server {
                 let stores = Stores {
                     own: site.iter().flat_map(Site::stores).collect(),
                     away: away.collect(),
+                    agents: self.agents(),
                 };
                 match site {
-                    Err(why) if stores.away.is_empty() => failed(why),
+                    Err(why) if stores.away.is_empty() && stores.agents.is_empty() => failed(why),
                     _ if name == "resolve" => resolve_note(&stores, &args, &self.session),
                     _ => reply_note(&stores, &args, &self.session),
                 }
@@ -519,6 +520,27 @@ impl Server {
     fn away(&self) -> Vec<(PathBuf, Store)> {
         let root = self.follows.as_ref().map(|follows| &follows.root);
         root.map_or_else(Vec::new, |root| away(root, &self.session, self.store()))
+    }
+
+    /// The stores the session's agents may have a note in, with the id of each.
+    fn agents(&self) -> Vec<(String, Store)> {
+        let Some(root) = self.follows.as_ref().map(|follows| &follows.root) else {
+            return Vec::new();
+        };
+        let mut agents = Subagents::open(root).list();
+        agents.retain(|agent| agent.session == self.session);
+        let mut found = Vec::new();
+        for agent in agents {
+            let sent = SentFrom::open(root, &agent.id).and_then(|sent| sent.own_stores());
+            let sent = sent.unwrap_or_default().into_iter().map(|(_, store)| store);
+            let own = Store::open(root, &agent.place.workdir).ok();
+            found.extend(
+                own.into_iter()
+                    .chain(sent)
+                    .map(|store| (agent.id.clone(), store)),
+            );
+        }
+        found
     }
 
     /// Tell the panes that the session can be sent a note from any worktree,
@@ -842,6 +864,8 @@ struct Stores<'a> {
     /// The other worktrees it was sent notes from, where a note for anybody is
     /// not this agent's.
     away: Vec<Store>,
+    /// The worktrees its agents work or finished in, with each agent's id.
+    agents: Vec<(String, Store)>,
 }
 
 fn resolve_note(stores: &Stores<'_>, args: &Value, session: &str) -> Value {
@@ -895,6 +919,10 @@ fn rewrite(
         .copied()
         .find(holds)
         .or_else(|| stores.away.iter().find(|store| holds(store) && sent(store)))
+        .or_else(|| {
+            let mut started = stores.agents.iter().map(|(_, store)| store);
+            started.find(holds)
+        })
         .or_else(|| stores.own.first().copied());
     let gone = || {
         answer(
@@ -905,8 +933,18 @@ fn rewrite(
     let Some(store) = store else {
         return gone();
     };
+    // A note with one of its agents is answered as that agent: they share this
+    // server, which cannot tell who calls.
+    let holder = store.holder(id).ok().flatten();
+    let holder = holder.filter(|it| stores.agents.iter().any(|(id, _)| *id == it.session));
+    let session = holder.as_ref().map_or(session, |it| it.session.as_str());
     let root = store.dir().parent();
-    let found = |session: &str| root.is_some_and(|root| registered(root, session).is_some());
+    let found = |session: &str| {
+        root.is_some_and(|root| {
+            let agent = || Subagents::open(root).get(session).filter(Subagent::runs);
+            registered(root, session).is_some() || agent().is_some()
+        })
+    };
     let mut said = String::new();
     match store.change_as(id, session, |note| said = change(note)) {
         Ok(Changed::Done(note)) => answer(
@@ -1296,7 +1334,7 @@ pub fn hooked(hook: &Value, env: impl Fn(&str) -> Option<String>) -> Option<Hook
         return None;
     }
     // A subagent's event carries its parent's session and its own directory.
-    if hook.get("agent_id").is_some_and(|agent| !agent.is_null()) {
+    if of_agent(hook) {
         return None;
     }
     if hook.get("hook_event_name").and_then(Value::as_str) == Some("SessionEnd") {
@@ -1309,6 +1347,16 @@ pub fn hooked(hook: &Value, env: impl Fn(&str) -> Option<String>) -> Option<Hook
         token: present(TOKEN_VAR)?,
         written: SystemTime::now(),
     }))
+}
+
+/// Whether a hook's payload is of an agent that the session started.
+fn of_agent(hook: &Value) -> bool {
+    hook.get("agent_id").is_some_and(|agent| !agent.is_null())
+}
+
+/// The event a hook's payload is of.
+fn hook_event(hook: &Value) -> Option<&str> {
+    hook.get("hook_event_name").and_then(Value::as_str)
 }
 
 /// The worktree the variable Claude Code sets for a server or a hook names, if
@@ -1616,6 +1664,12 @@ pub fn register() -> ExitCode {
 pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> ExitCode {
     let began = SystemTime::now();
     let hook = hook_payload(payload);
+    if of_agent(&hook) {
+        if let Some(said) = agent_registers(&hook, &env) {
+            println!("{said}");
+        }
+        return ExitCode::SUCCESS;
+    }
     let Some(wanted) = hooked(&hook, &env) else {
         return ExitCode::SUCCESS;
     };
@@ -1702,6 +1756,211 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
             ExitCode::FAILURE
         }
     }
+}
+
+/// The event after a tool call, in a session or in an agent it started.
+const TOOL_EVENT: &str = "PostToolUse";
+
+/// The most one hook gives an agent. Past 10,000 characters Claude Code puts the
+/// text in a file and gives the agent its first 2,000 (read 2026-12-22 in the
+/// hooks reference).
+pub const HANDED_MAX: usize = 9_000;
+
+/// The most of one note's words an agent is given, when the note alone passes
+/// [`HANDED_MAX`].
+const BODY_MAX: usize = 6_000;
+
+/// What an agent is told after its notes.
+const TO_AGENT: &str = "\nYou are an agent that another session started. Do not call vigia's notes \
+                        tool: it lists that session's notes. Without the resolve tool, give the \
+                        note's id and what you did in your final reply. You cannot ask the \
+                        reader: if a note is unclear, say so in your final reply and leave it \
+                        open.\n";
+
+/// What `register` does at an agent's start and at its stop, and what it answers.
+pub fn agent_registers(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> Option<String> {
+    let root = state::state_root(cfg!(windows), env)?;
+    let id = hook.get("agent_id").and_then(Value::as_str)?;
+    match hook_event(hook)? {
+        "SubagentStart" => {
+            start_agent(&root, hook);
+            None
+        }
+        event @ "SubagentStop" => {
+            let agents = Subagents::open(&root);
+            let agent = agents.get(id).filter(Subagent::runs)?;
+            let said = handed(&root, &agent, event);
+            if said.is_none() {
+                finish_agent(&root, id);
+            }
+            said
+        }
+        _ => None,
+    }
+}
+
+/// What `pending` does after a tool call, and what it answers. Every tool call of
+/// every session runs it, so for one that is not an agent's it reads no file.
+fn agent_steps(
+    hook: &Value,
+    env: &impl Fn(&str) -> Option<String>,
+    began: SystemTime,
+) -> Option<String> {
+    let session = hook.get("session_id").and_then(Value::as_str)?;
+    if !of_agent(hook) {
+        // An agent stopped by this tool reports no stop of its own.
+        if hook.get("tool_name").and_then(Value::as_str) == Some("TaskStop") {
+            let id = hook.get("tool_input")?.get("task_id")?.as_str()?;
+            let root = state::state_root(cfg!(windows), env)?;
+            let agent = Subagents::open(&root).get(id)?;
+            if agent.session == Lineage::open(&root).now(session) {
+                finish_agent(&root, id);
+            }
+        }
+        return None;
+    }
+    let root = state::state_root(cfg!(windows), env)?;
+    let id = hook.get("agent_id").and_then(Value::as_str)?;
+    let cwd = hook_cwd(hook)?;
+    let agents = Subagents::open(&root);
+    let known = agents.get(id);
+    let placed = known
+        .as_ref()
+        .is_some_and(|it| it.runs() && it.place.cwd == cwd && it.place.stands());
+    if placed {
+        return handed(&root, &known?, TOOL_EVENT);
+    }
+    // It finished while this hook ran, as when its session stops it.
+    if known.is_some_and(|it| it.finished.is_some_and(|at| at > began)) {
+        return None;
+    }
+    start_agent(&root, hook);
+    handed(&root, &agents.get(id).filter(Subagent::runs)?, TOOL_EVENT)
+}
+
+/// Record the agent of `hook` where it works. A failed write is tried again at
+/// its next tool call.
+fn start_agent(root: &Path, hook: &Value) {
+    let text = |name: &str| hook.get(name).and_then(Value::as_str);
+    let (Some(id), Some(session), Some(cwd)) = (text("agent_id"), text("session_id"), text("cwd"))
+    else {
+        return;
+    };
+    // Claude Code runs agents of its own, which have no type.
+    let Some(kind) = text("agent_type").filter(|kind| !kind.is_empty()) else {
+        return;
+    };
+    let agents = Subagents::open(root);
+    // Most agents work beside their session, which these reads tell alone.
+    let beside = Lineage::open(root).now(session);
+    let beside = Whereabouts::open(root).get(&beside);
+    if beside.is_some_and(|it| it.cwd == cwd || it.workdir == Path::new(cwd))
+        && agents.get(id).is_none()
+    {
+        return;
+    }
+    let Ok(worktree) = Worktree::discover(cwd) else {
+        return;
+    };
+    let _turn = Lineage::open(root).turn(true, TURN_WAIT);
+    let _ = agents.start(id, session, kind, worktree.workdir(), cwd);
+}
+
+fn finish_agent(root: &Path, id: &str) {
+    let _turn = Lineage::open(root).turn(true, TURN_WAIT);
+    let _ = Subagents::open(root).finish(id);
+}
+
+/// The answer that gives `agent` its unread notes, as the hook of `event` says it.
+fn handed(root: &Path, agent: &Subagent, event: &str) -> Option<String> {
+    let mut said = unread(root, agent);
+    if said.is_empty() {
+        return None;
+    }
+    said.push_str(TO_AGENT);
+    let answer = json!({
+        "hookSpecificOutput": { "hookEventName": event, "additionalContext": said }
+    });
+    Some(answer.to_string())
+}
+
+/// The notes `agent` has not read, as many as one hook gives, each marked seen.
+/// Only the hook that marks a note says it, so two at once say it once.
+fn unread(root: &Path, agent: &Subagent) -> String {
+    let here = agent.place.workdir.clone();
+    let mut stores: Vec<(PathBuf, Store)> = Vec::new();
+    stores.extend(Store::open(root, &here).ok().map(|store| (here, store)));
+    let sent = SentFrom::open(root, &agent.id).and_then(|sent| sent.own_stores());
+    for (workdir, store) in sent.unwrap_or_default() {
+        if stores.iter().all(|(_, known)| known.dir() != store.dir()) {
+            stores.push((workdir, store));
+        }
+    }
+    let size = |text: &str| text.encode_utf16().count();
+    let room = HANDED_MAX - size(TO_AGENT);
+    let mut said = String::new();
+    for (workdir, store) in stores {
+        let Ok(listing) = store.list() else { continue };
+        let own = workdir == agent.place.workdir;
+        let listing = if own {
+            listing.of_session(&agent.id)
+        } else {
+            listing.sent_to(&agent.id)
+        };
+        let mut notes = listing.notes;
+        notes.retain(|note| note.status == Status::Open);
+        notes.sort_by(|a, b| (&a.path, a.line, &a.id).cmp(&(&b.path, b.line, &b.id)));
+        for note in notes {
+            let told = |note: &Note| {
+                let mut told = post::content(note, &post::context_for(&workdir, note));
+                if size(&told) > room {
+                    told = cut_short(&store, note);
+                }
+                if !own {
+                    told.push_str(&post::content_away(&workdir));
+                }
+                told
+            };
+            if !said.is_empty() && size(&said) + size(&told(&note)) > room {
+                return said;
+            }
+            let mut ours = false;
+            let changed = store.change_as(&note.id, &agent.id, |note| {
+                ours = note.status == Status::Open;
+                if ours {
+                    note.status = Status::Seen;
+                }
+            });
+            if let Ok(Changed::Done(note)) = changed
+                && ours
+            {
+                if !said.is_empty() {
+                    said.push('\n');
+                }
+                said.push_str(&told(&note));
+            }
+        }
+    }
+    said
+}
+
+/// `note` with no lines around it and at most [`BODY_MAX`] of its words, for one
+/// that no hook can give whole.
+fn cut_short(store: &Store, note: &Note) -> String {
+    let mut short = note.clone();
+    let mut left = BODY_MAX;
+    let kept = note.body.chars().take_while(|letter| {
+        let fits = letter.len_utf16() <= left;
+        left = left.saturating_sub(letter.len_utf16());
+        fits
+    });
+    short.body = kept.collect();
+    if short.body.len() < note.body.len() {
+        let file = store.dir().join(format!("{}.note", note.id));
+        let rest = format!("\n[cut here; the whole note is in {}]", shown(&file));
+        short.body.push_str(&rest);
+    }
+    post::content(&short, &[])
 }
 
 /// Note what `new` is to the session that was on its socket: the same agent after
@@ -1974,6 +2233,9 @@ fn note_prompt(session: &str, workdir: &Path, env: &impl Fn(&str) -> Option<Stri
 pub fn pending_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Option<String> {
     let began = SystemTime::now();
     let payload = hook_payload(payload);
+    if hook_event(&payload) == Some(TOOL_EVENT) {
+        return agent_steps(&payload, &env, began);
+    }
     let session = payload.get("session_id").and_then(Value::as_str);
     let root = state::state_root(cfg!(windows), &env);
     let here = match hooked(&payload, &env) {

@@ -16,12 +16,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use vigia::mcp::{
     Hooked, PROJECT_VAR, PROTOCOL_VERSIONS, Pending, RESOURCE_URI, SESSION_VAR, SOCKET_VAR, Server,
-    TOKEN_VAR, hook_payload, hooked, pending_line, pending_of, pending_with, register_with, shown,
-    sweep,
+    TOKEN_VAR, agent_registers, hook_payload, hooked, pending_line, pending_of, pending_with,
+    register_with, shown, sweep,
 };
 use vigia::{VERSION, state_root};
 use vigia_core::{
-    Lineage, Listing, Note, Registry, SentFrom, Servers, Side, Status, Store, Whereabouts,
+    Lineage, Listing, Note, Registry, SentFrom, Servers, Side, Status, Store, Subagents,
+    Whereabouts,
 };
 
 use support::{
@@ -4658,4 +4659,362 @@ fn busy_turns_take_nothing() {
     assert_eq!(with(&store, "n1"), "s1");
     let _ = moves.asks();
     assert_eq!(with(&store, "n1"), "s2");
+}
+
+/// The hooks of the agents that sessions started, on [`Moves`]'s worktrees.
+impl Moves {
+    /// The payload of an agent's event, as Claude Code 2.1.355 sends it.
+    fn agent_payload(event: &str, agent: &str, session: &str, cwd: &Path) -> Value {
+        json!({
+            "hook_event_name": event,
+            "session_id": session,
+            "agent_id": agent,
+            "agent_type": "general-purpose",
+            "cwd": cwd,
+            "tool_name": "Bash",
+            "tool_input": { "command": "true" },
+        })
+    }
+
+    /// Run the hook of an agent's `event`, and return what the agent is given.
+    fn agent(&self, event: &str, agent: &str, cwd: &Path) -> Option<String> {
+        self.agent_hook(&Self::agent_payload(event, agent, "s1", cwd))
+    }
+
+    fn agent_hook(&self, payload: &Value) -> Option<String> {
+        let event = payload["hook_event_name"].as_str().expect("an event");
+        let said = if event == "PostToolUse" {
+            pending_with(&payload.to_string(), self.env())
+        } else {
+            agent_registers(payload, &self.env())
+        };
+        let said: Value = serde_json::from_str(&said?).expect("the hook answers in JSON");
+        let said = &said["hookSpecificOutput"];
+        assert_eq!(said["hookEventName"], event, "{said}");
+        let said = said["additionalContext"].as_str().expect("context");
+        assert!(said.encode_utf16().count() <= 10_000, "it would be cut off");
+        Some(said.to_owned())
+    }
+
+    fn agents(&self) -> Subagents {
+        Subagents::open(&state_of(self.root.path()))
+    }
+
+    fn store(&self, workdir: &Path) -> Store {
+        Store::open(&state_of(self.root.path()), workdir).expect("store")
+    }
+
+    /// Send the note `id` in `workdir` to `to`, saying `body`.
+    fn send(&self, workdir: &Path, id: &str, to: &str, body: &str) {
+        let store = self.store(workdir);
+        store.hold(&note(id, 1, "one", body)).expect("hold");
+        let holder = vigia_core::Holder {
+            session: to.to_owned(),
+            name: "an agent".to_owned(),
+        };
+        store.send(id, Some(&holder)).expect("send");
+    }
+
+    fn status(&self, workdir: &Path, id: &str) -> Status {
+        let note = self.store(workdir).get(id).expect("read");
+        note.expect("there").status
+    }
+
+    fn holder(&self, workdir: &Path, id: &str) -> String {
+        let holder = self.store(workdir).holder(id).expect("read");
+        holder.expect("a holder").session
+    }
+}
+
+/// A session with the agents `a1` and `a2`, each in its own worktree.
+fn two_agents(name: &str) -> (Moves, PathBuf) {
+    let moves = Moves::new(name);
+    let second = moves.second();
+    moves.register("SessionStart", "s1", moves.main.root());
+    for (agent, tree) in [("a1", &moves.linked), ("a2", &second)] {
+        assert_eq!(moves.agent("SubagentStart", agent, tree), None);
+    }
+    (moves, second)
+}
+
+/// What #1049 is done at.
+#[test]
+fn two_agents_two_worktrees() {
+    let (moves, second) = two_agents("agents-two");
+    let shown = |tree: &Path| -> Vec<String> {
+        let tree = fs::canonicalize(tree).expect("canonical");
+        let found = moves.agents().shown().into_iter();
+        let found = found.filter(|it| it.place.workdir == tree);
+        found.map(|it| it.id).collect()
+    };
+    assert_eq!(shown(&moves.linked), ["a1"]);
+    assert_eq!(shown(&second), ["a2"]);
+
+    moves.send(&moves.linked, "n1", "a1", "for the first");
+    assert_eq!(moves.agent("PostToolUse", "a2", &second), None);
+    let main = moves.main.root();
+    assert_eq!(moves.prompt("s1", main), None, "its session was told");
+    assert_eq!(moves.status(&moves.linked, "n1"), Status::Open);
+
+    let said = moves.agent("PostToolUse", "a1", &moves.linked);
+    let said = said.expect("the agent was not given its note");
+    for part in ["for the first", "resolve(id: \"n1\"", "Do not call vigia's"] {
+        assert!(said.contains(part), "{part:?} is not in {said}");
+    }
+    assert_eq!(moves.status(&moves.linked, "n1"), Status::Seen);
+    assert_eq!(moves.agent("PostToolUse", "a1", &moves.linked), None);
+
+    assert_eq!(moves.reached(main), ["s1"], "the session moved");
+    assert!(moves.reached(&moves.linked).is_empty() && moves.reached(&second).is_empty());
+}
+
+/// A note pinned with nobody there goes to the agent that comes to work there.
+#[test]
+fn waiting_note_reaches_agent() {
+    let (moves, second) = two_agents("agents-waiting");
+    moves.pin(&second, "n1");
+    assert_eq!(moves.agent("PostToolUse", "a1", &moves.linked), None);
+    assert!(moves.agent("PostToolUse", "a2", &second).is_some());
+}
+
+/// Tools called at once run their hooks at once, and one of them has the note.
+#[test]
+fn agent_note_once() {
+    let (moves, _) = two_agents("agents-once");
+    for round in 0..5 {
+        moves.send(&moves.linked, &format!("n{round}"), "a1", "once");
+        let given = thread::scope(|scope| {
+            let call = || moves.agent("PostToolUse", "a1", &moves.linked);
+            let calls: Vec<_> = (0..6).map(|_| scope.spawn(call)).collect();
+            let done = calls.into_iter().map(|call| call.join().expect("a hook"));
+            done.flatten().count()
+        });
+        assert_eq!(given, 1, "in round {round}");
+    }
+}
+
+#[test]
+fn agent_notes_batched() {
+    let (moves, _) = two_agents("agents-batched");
+    let body = "word ".repeat(500);
+    let ids: Vec<String> = (1..=7).map(|at| format!("n{at}")).collect();
+    for id in &ids {
+        moves.send(&moves.linked, id, "a1", &format!("{id}: {body}"));
+    }
+    let mut given = Vec::new();
+    let mut calls = 0;
+    while let Some(said) = moves.agent("PostToolUse", "a1", &moves.linked) {
+        calls += 1;
+        let here = ids.iter().filter(|id| said.contains(&format!("{id}: ")));
+        given.extend(here.cloned());
+    }
+    assert_eq!(given, ids, "a note was lost, repeated or out of order");
+    assert!((2..7).contains(&calls), "{calls} calls");
+}
+
+#[test]
+fn long_agent_note_cut() {
+    let (moves, _) = two_agents("agents-long");
+    let body = format!("start {}", "\u{1f980} ".repeat(8_000));
+    moves.send(&moves.linked, "n1", "a1", &body);
+    let said = moves.agent("PostToolUse", "a1", &moves.linked);
+    let said = said.expect("a long note was not given");
+    let file = moves.store(&moves.linked).dir().join("n1.note");
+    assert!(said.contains("start ") && said.contains(&shown(&file)));
+    assert!(said.contains("resolve(id: \"n1\"") && file.is_file());
+}
+
+/// The lines around a note can be longer than the note.
+#[test]
+fn long_line_note_whole() {
+    let (moves, _) = two_agents("agents-long-line");
+    let long = format!("one{}\n", "x".repeat(200_000));
+    fs::write(moves.linked.join("src/lib.rs"), long).expect("write");
+    let store = moves.store(&moves.linked);
+    let mut long = note("n1", 1, "one", "all of these words");
+    long.path = "src/lib.rs".to_owned();
+    store.put(&long).expect("put");
+    let said = moves.agent("PostToolUse", "a1", &moves.linked);
+    let said = said.expect("it was not given");
+    assert!(said.contains("all of these words") && !said.contains("cut here"));
+}
+
+#[test]
+fn stop_hands_notes() {
+    let (moves, _) = two_agents("agents-stop");
+    moves.send(&moves.linked, "n1", "a1", "before you go");
+    let said = moves.agent("SubagentStop", "a1", &moves.linked);
+    assert!(said.is_some_and(|said| said.contains("before you go")));
+    assert!(moves.agents().get("a1").expect("there").runs());
+
+    assert_eq!(moves.agent("SubagentStop", "a1", &moves.linked), None);
+    assert!(!moves.agents().get("a1").expect("there").runs());
+    assert_eq!(moves.holder(&moves.linked, "n1"), "s1");
+    let line = moves.prompt("s1", moves.main.root());
+    assert!(line.is_some_and(|line| line.contains("read and not resolved")));
+
+    // Resumed, it has the note back.
+    moves.agent("SubagentStart", "a1", &moves.linked);
+    assert_eq!(moves.holder(&moves.linked, "n1"), "a1");
+}
+
+/// Claude Code can report a stop under an id it never started, with no type.
+#[test]
+fn unknown_stop_ignored() {
+    let (moves, _) = two_agents("agents-unknown");
+    moves.pin(&moves.linked, "n1");
+    let mut payload = Moves::agent_payload("SubagentStop", "zz", "s1", &moves.linked);
+    payload["agent_type"] = json!("");
+    assert_eq!(moves.agent_hook(&payload), None);
+    assert_eq!(moves.status(&moves.linked, "n1"), Status::Open);
+    assert_eq!(moves.agents().list().len(), 2);
+
+    // Nor is one recorded that has no type, or an id that cannot name a file.
+    payload["hook_event_name"] = json!("PostToolUse");
+    assert_eq!(moves.agent_hook(&payload), None);
+    for id in ["name@team", "../../up", ""] {
+        let named = Moves::agent_payload("SubagentStart", id, "s1", &moves.linked);
+        assert_eq!(moves.agent_hook(&named), None);
+    }
+    assert_eq!(moves.agents().list().len(), 2);
+}
+
+#[test]
+fn task_stop_finishes() {
+    let (moves, _) = two_agents("agents-task-stop");
+    moves.hook("SessionStart", "s2", "other.sock", json!({}));
+    moves.send(&moves.linked, "n1", "a1", "unread");
+    let stop = |session: &str, id: &str| {
+        let payload = json!({
+            "hook_event_name": "PostToolUse",
+            "session_id": session,
+            "cwd": moves.main.root(),
+            "tool_name": "TaskStop",
+            "tool_input": { "task_id": id },
+        });
+        assert_eq!(pending_with(&payload.to_string(), moves.env()), None);
+    };
+    stop("s1", "a-shell");
+    stop("s2", "a1");
+    assert!(
+        moves.agents().get("a1").expect("there").runs(),
+        "another session's call finished it"
+    );
+    stop("s1", "a1");
+    assert!(!moves.agents().get("a1").expect("there").runs());
+    assert_eq!(moves.holder(&moves.linked, "n1"), "s1");
+}
+
+/// The hook missed its start, as when the hooks were added while it ran, and it
+/// goes to another worktree later.
+#[test]
+fn missed_start_recorded() {
+    let moves = Moves::new("agents-missed");
+    let second = moves.second();
+    moves.register("SessionStart", "s1", moves.main.root());
+    moves.pin(&moves.linked, "n1");
+    assert!(moves.agent("PostToolUse", "a1", &moves.linked).is_some());
+    moves.send(&moves.linked, "n2", "a1", "sent before it moved");
+    let said = moves.agent("PostToolUse", "a1", &second);
+    let said = said.expect("the note it left behind");
+    assert!(said.contains("sent before it moved") && said.contains("absolute paths"));
+    let second = fs::canonicalize(&second).expect("canonical");
+    let place = moves.agents().get("a1").expect("there").place;
+    assert_eq!(place.workdir, second);
+}
+
+/// A `/clear` finishes the agents, and one that runs on is there again.
+#[test]
+fn cleared_session_agent_returns() {
+    let (moves, _) = two_agents("agents-cleared");
+    moves.send(&moves.linked, "n1", "a1", "across the clear");
+    moves.clear("s1", "s2");
+    assert!(moves.agents().list().is_empty());
+    assert_eq!(moves.holder(&moves.linked, "n1"), "s2");
+    let said = moves.agent("PostToolUse", "a1", &moves.linked);
+    assert!(said.is_some_and(|said| said.contains("across the clear")));
+    assert_eq!(moves.agents().get("a1").expect("there").session, "s2");
+}
+
+/// A tool call of the session itself, or of an agent beside it, writes nothing
+/// and says nothing, whatever waits.
+#[test]
+fn session_tool_call_silent() {
+    let moves = Moves::new("agents-silent");
+    let main = moves.main.root();
+    moves.register("SessionStart", "s1", main);
+    moves.pin(main, "n1");
+    let state = state_of(moves.root.path());
+    let before = files_in(&state);
+    let mut payload = Moves::agent_payload("PostToolUse", "a1", "s1", main);
+    assert_eq!(moves.agent_hook(&payload), None);
+    payload.as_object_mut().expect("fields").remove("agent_id");
+    payload["tool_response"] = json!("x".repeat(1_000_000));
+    assert_eq!(moves.agent_hook(&payload), None);
+    assert_eq!(files_in(&state), before);
+    assert_eq!(moves.status(main, "n1"), Status::Open);
+    let registry = Registry::open(&state, main).expect("registry");
+    assert_eq!(registry.prompted("s1"), None, "it counted as a prompt");
+}
+
+/// The agents share their session's server, which answers for whoever has the
+/// note.
+#[test]
+fn agent_note_resolved() {
+    let (moves, second) = two_agents("agents-resolved");
+    let mut server = moves.server(Some("s1"));
+    moves.send(&moves.linked, "n1", "a1", "one");
+    moves.send(&second, "n2", "a2", "two");
+    moves.pin(&second, "n3");
+    moves.send(&second, "n4", "s9", "another session's");
+    moves.agent("PostToolUse", "a1", &moves.linked);
+    moves.agent("PostToolUse", "a2", &second);
+
+    let listed = document(&mut server, false).to_string();
+    assert!(
+        !listed.contains("n1") && !listed.contains("n2"),
+        "the session was shown its agents' notes: {listed}"
+    );
+    let mut resolve = |id: &str| {
+        let said = call(&mut server, "resolve", json!({ "id": id, "note": "done" }));
+        said["structuredContent"]["found"] == true
+    };
+    assert!(resolve("n1") && resolve("n2") && resolve("n3"));
+    assert!(!resolve("n4"));
+    for (tree, id) in [(&moves.linked, "n1"), (&second, "n2"), (&second, "n3")] {
+        assert_eq!(moves.status(tree, id), Status::Resolved);
+    }
+
+    // Another session is told who has it.
+    moves.send(moves.main.root(), "n5", "a1", "in the shared worktree");
+    moves.hook("SessionStart", "s2", "other.sock", json!({}));
+    let mut other = moves.server(Some("s2"));
+    let said = call(&mut other, "resolve", json!({ "id": "n5", "note": "x" }));
+    assert!(text_of(&said).contains("another session"), "{said}");
+}
+
+#[test]
+fn new_session_leaves_agent_notes() {
+    let (moves, _) = two_agents("agents-new-session");
+    moves.send(&moves.linked, "n1", "a1", "mine");
+    let cwd = json!({ "cwd": moves.linked });
+    moves.hook("SessionStart", "s5", "other.sock", cwd);
+    assert_eq!(moves.holder(&moves.linked, "n1"), "a1");
+}
+
+/// The binary answers on stdout, and ends well with no state folder to use.
+#[test]
+fn agent_hook_binary() {
+    let (moves, _) = two_agents("agents-binary");
+    let root = moves.root.path();
+    for (word, event) in [("pending", "PostToolUse"), ("register", "SubagentStop")] {
+        moves.send(&moves.linked, word, "a1", "over\r\nstdout");
+        let payload = Moves::agent_payload(event, "a1", "s1", &moves.linked).to_string();
+        let (code, said, wrong) = hook_run(word, &moves.linked, root, &payload, &[]);
+        assert_eq!((code, wrong.as_str()), (Some(0), ""));
+        let said: Value = serde_json::from_str(&said).expect("JSON");
+        assert_eq!(said["hookSpecificOutput"]["hookEventName"], event);
+    }
+    let payload = Moves::agent_payload("PostToolUse", "a1", "s1", &moves.linked);
+    assert_eq!(pending_with(&payload.to_string(), |_| None), None);
 }
