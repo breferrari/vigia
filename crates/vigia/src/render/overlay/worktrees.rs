@@ -149,9 +149,7 @@ fn menu_columns(rows: &[MenuRow], room: usize) -> MenuColumns {
     let sessions = rows.iter().any(|row| !row.sessions.is_empty());
     let agent = sessions && longest + gap + WORKTREES_AGENT + gap + wide <= room;
     let narrow = longest + gap + wide > room;
-    let mut name = longest.min(room.saturating_sub(gap + tight));
-    let mut agent = agent.then_some(name + gap);
-    let mut activity = agent.map_or(name, |agent| agent + WORKTREES_AGENT) + gap;
+    let cut = longest.min(room.saturating_sub(gap + tight));
     let changes = rows
         .iter()
         .filter_map(|row| row.tally)
@@ -159,39 +157,28 @@ fn menu_columns(rows: &[MenuRow], room: usize) -> MenuColumns {
         .chain([width_of(WORKTREES_LABELS[4])])
         .max()
         .unwrap_or(0);
-    let mut commits = activity + wide + gap;
-    let counted = commits + width_of(WORKTREES_LABELS[3]) + gap + changes;
-    let counts = (agent.is_some() || !sessions) && counted <= room;
-    let used = if counts {
-        counted
-    } else {
-        activity + if narrow { tight } else { wide }
-    };
+    let agents = if agent { gap + WORKTREES_AGENT } else { 0 };
+    let counts = gap + width_of(WORKTREES_LABELS[3]) + gap + changes;
+    let counted = (agent || !sessions) && cut + agents + gap + wide + counts <= room;
+    let after = agents + gap + if narrow { tight } else { wide } + if counted { counts } else { 0 };
     let marked: Vec<(usize, usize)> = rows
         .iter()
         .filter_map(|row| Some((width_of(&row.name), marks_width(&marks_of(row)?))))
         .collect();
     let wanted = marked.iter().map(|(name, marks)| name + marks).max();
-    let widened = wanted
-        .unwrap_or(0)
-        .clamp(name, name + room.saturating_sub(used));
+    let widened = wanted.unwrap_or(0).min(room.saturating_sub(after)).max(cut);
     let marks = marked
         .iter()
         .all(|(name, marks)| marks + (*name).min(MARKED_NAME) <= widened);
-    if marks {
-        let by = widened - name;
-        name = widened;
-        agent = agent.map(|agent| agent + by);
-        activity += by;
-        commits += by;
-    }
+    let name = if marks { widened } else { cut };
+    let activity = name + agents + gap;
     MenuColumns {
         name,
         marks,
-        agent,
+        agent: agent.then_some(name + gap),
         activity,
         narrow,
-        commits: counts.then_some(commits),
+        commits: counted.then_some(activity + wide + gap),
     }
 }
 

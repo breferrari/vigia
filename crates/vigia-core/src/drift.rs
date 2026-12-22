@@ -49,6 +49,13 @@ impl Drift {
         })
     }
 
+    /// Whether it was counted on `branch`. A checkout moves the name on screen
+    /// first, and a count taken before it is not that branch's.
+    #[must_use]
+    pub fn is_on(&self, branch: Option<&str>) -> bool {
+        branch == Some(self.branch.as_str())
+    }
+
     /// Whether neither side has a commit the other lacks.
     #[must_use]
     pub const fn is_level(&self) -> bool {

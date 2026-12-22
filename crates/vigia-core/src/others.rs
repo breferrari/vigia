@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 use notify::Watcher as _;
 
 use crate::drift::Drift;
+use crate::frame::{Fingerprint, fingerprint};
 use crate::git::{self, excludes_of};
 use crate::pulse::{PULSE_CELLS, PULSE_STEP, Pulse, ROW_CELLS};
 use crate::session::{
@@ -671,13 +672,11 @@ impl Others {
     }
 
     /// The branch of the other worktree keyed `key` against its upstream, as
-    /// counted while the rows were last shown, and whether it has been counted.
-    /// Counted with nothing to count against is `(None, true)`.
+    /// counted while the rows were last shown: `None` before that, `Some(None)`
+    /// with nothing to count against.
     #[must_use]
-    pub fn drift_of(&self, key: &Path) -> (Option<Drift>, bool) {
-        let shared = lock(&self.shared);
-        let counted = shared.drifts.get(key);
-        (counted.cloned().flatten(), counted.is_some())
+    pub fn drift_of(&self, key: &Path) -> Option<Option<Drift>> {
+        lock(&self.shared).drifts.get(key).cloned()
     }
 
     /// Keep the paths `hide` matches out of the counts, as the pane keeps them
@@ -1091,8 +1090,8 @@ struct Sides {
     branch: String,
     head: gix::ObjectId,
     upstream: gix::ObjectId,
-    /// The `shallow` file's size and time: a clone deepened moves neither commit.
-    shallow: Option<(u64, SystemTime)>,
+    /// The `shallow` file: deepening a clone moves neither commit.
+    shallow: Option<Fingerprint>,
 }
 
 impl Counting {
@@ -1131,7 +1130,7 @@ impl Counting {
         wake: &(dyn Fn() + Send + Sync),
     ) {
         if let Some(trees) = self.count_tallies(workdir, shared, armed, look, wake) {
-            self.count_drifts(&trees, shared, wake);
+            self.count_drifts(&trees, shared, look, wake);
         }
     }
 
@@ -1142,44 +1141,42 @@ impl Counting {
         &mut self,
         trees: &[Tree],
         shared: &Mutex<Shared>,
+        look: bool,
         wake: &(dyn Fn() + Send + Sync),
     ) {
         let began = Instant::now();
         let listed = |key: &PathBuf| trees.iter().any(|tree| &tree.key == key);
         self.sides.retain(|key, _| listed(key));
         self.unfinished = false;
+        let shallow = fingerprint(&self.common.join("shallow"));
         let mut counted = Vec::new();
         for tree in trees {
-            let sides = self.sides_of(tree);
-            if self.sides.get(&tree.key) == Some(&sides) {
+            let sides = self.sides_of(tree, shallow);
+            let last = lock(shared).drifts.get(&tree.key).cloned().flatten();
+            // A count that failed is taken again on a timed look and not before,
+            // or a slow one would keep the rest waiting.
+            let failed = look && sides.is_some() && last.is_none();
+            if !failed && self.sides.get(&tree.key) == Some(&sides) {
                 continue;
             }
             if began.elapsed() > PULSE_STEP {
                 self.unfinished = true;
                 break;
             }
-            let last = lock(shared).drifts.get(&tree.key).cloned().flatten();
             // Opened for one count, or the packs a long history maps stay in memory.
             let drift = sides
                 .as_ref()
                 .and_then(|_| Worktree::discover(&tree.workdir).ok())
                 .and_then(|opened| opened.drift(last.as_ref()));
-            // A count that failed is taken again at the next look.
-            if sides.is_none() || drift.is_some() {
-                self.sides.insert(tree.key.clone(), sides);
-            }
+            self.sides.insert(tree.key.clone(), sides);
             counted.push((tree.key.clone(), drift));
         }
         let mut shared = lock(shared);
         shared.drifts.retain(|key, _| listed(key));
         let mut moved = false;
         for (key, drift) in counted {
-            let was = shared.drifts.insert(key, drift.clone());
-            let drawn = |drift: &Option<Drift>| {
-                let drawn = drift.as_ref().and_then(Drift::drawn);
-                drawn.map(|(branch, ahead, behind)| (branch.to_owned(), ahead, behind))
-            };
-            moved |= was.as_ref().map(drawn) != Some(drawn(&drift));
+            moved |= redraws(shared.drifts.get(&key), drift.as_ref());
+            shared.drifts.insert(key, drift);
         }
         shared.tally_reads += u64::from(moved);
         if self.unfinished {
@@ -1193,11 +1190,7 @@ impl Counting {
 
     /// What `tree`'s drift would be counted from now, or `None` with nothing to
     /// count against.
-    fn sides_of(&mut self, tree: &Tree) -> Option<Sides> {
-        let shallow = std::fs::metadata(self.common.join("shallow"));
-        let shallow = shallow
-            .ok()
-            .and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
+    fn sides_of(&mut self, tree: &Tree, shallow: Option<Fingerprint>) -> Option<Sides> {
         let opened = self.open(tree)?;
         Some(Sides {
             branch: opened.branch()?,
@@ -1474,6 +1467,13 @@ impl Counting {
             _ => 0,
         }
     }
+}
+
+/// Whether a row that has `was`, or nothing counted yet, has to take `now`. The
+/// branch counts too, since a row drops what was counted on another one.
+fn redraws(was: Option<&Option<Drift>>, now: Option<&Drift>) -> bool {
+    let shown = |drift: &Drift| (drift.branch.clone(), drift.drawn().map(|it| (it.1, it.2)));
+    was.map(|was| was.as_ref().map(shown)) != Some(now.map(shown))
 }
 
 /// A worktree [`Counting`] reads: its key, its folder and its git dir.
@@ -2425,6 +2425,18 @@ mod tests {
             listing.listed, last,
             "what the last read found is unwatched"
         );
+    }
+
+    #[test]
+    fn drift_redraws() {
+        let on = |branch, ahead| Some(Drift::counted(branch, ahead, 0));
+        let level = on("a", 0);
+        assert!(redraws(None, None), "a first count, of nothing");
+        assert!(!redraws(Some(&level), level.as_ref()));
+        assert!(redraws(Some(&level), on("a", 1).as_ref()));
+        assert!(redraws(Some(&level), on("b", 0).as_ref()), "a checkout");
+        let past = on("a", 100);
+        assert!(!redraws(Some(&past), on("a", 101).as_ref()), "both `99+`");
     }
 
     #[test]

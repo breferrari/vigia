@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use support::Scratch;
+use support::{Scratch, apart, fetched};
 use vigia_core::{Coverage, Head, Other, Others, Reach};
 
 /// How long to insist that nothing happens.
@@ -1678,9 +1678,8 @@ fn tracked_trees(name: &str) -> Scratch {
     }
     scratch.git(&["update-ref", "-d", "refs/remotes/origin/gone"]);
     commit_in(&scratch, "up");
-    let theirs = "commit-tree HEAD^{tree} -p HEAD -m theirs";
-    let theirs = scratch.git(&theirs.split(' ').collect::<Vec<_>>());
-    scratch.git(&["update-ref", "refs/remotes/origin/down", theirs.trim()]);
+    let theirs = apart(&scratch, "HEAD", "theirs");
+    fetched(&scratch, "down", &theirs);
     scratch.settled()
 }
 
@@ -1690,8 +1689,8 @@ fn commit_in(scratch: &Scratch, tree: &str) {
 
 /// The marks `others` has for `tree`: nothing until counted, then ahead and behind.
 fn drift_in(others: &Others, tree: &str) -> Option<Option<(u32, u32)>> {
-    let (drift, counted) = others.drift_of(&key_of(others, tree));
-    counted.then(|| drift.map(|drift| (drift.ahead, drift.behind)))
+    let counted = others.drift_of(&key_of(others, tree))?;
+    Some(counted.map(|drift| (drift.ahead, drift.behind)))
 }
 
 /// `others` with the rows shown and every drift of [`tracked_trees`] counted.
@@ -1750,11 +1749,11 @@ fn marks_follow_push() {
     let (others, woken) = drifts_shown(&scratch);
     std::thread::sleep(IDLE);
     let before = woken.load(Ordering::SeqCst);
-    scratch.git(&["update-ref", "refs/remotes/origin/up", "up"]);
+    fetched(&scratch, "up", "up");
     until(&others, "a push was never counted", || {
         drift_in(&others, "up") == Some(Some((0, 0)))
     });
-    scratch.git(&["update-ref", "refs/remotes/origin/flat", "up"]);
+    fetched(&scratch, "flat", "up");
     until(&others, "a fetch was never counted", || {
         drift_in(&others, "flat") == Some(Some((0, 1)))
     });
@@ -1786,7 +1785,12 @@ fn marks_idle() {
     assert_eq!(woken.load(Ordering::SeqCst), wakes, "an idle look woke it");
 
     // An amend moves `HEAD` and leaves the marks as they were.
-    let head = |others: &Others| others.drift_of(&key_of(others, "up")).0.map(|it| it.head);
+    let head = |others: &Others| {
+        others
+            .drift_of(&key_of(others, "up"))
+            .flatten()
+            .map(|it| it.head)
+    };
     let was = head(&others);
     let amend = ["commit", "-q", "--amend", "--allow-empty", "-m", "again"];
     scratch.git(&[&["-C", "up"][..], &amend].concat());

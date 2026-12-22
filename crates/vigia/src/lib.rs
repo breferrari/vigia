@@ -2175,8 +2175,8 @@ impl Shell {
             .as_ref()
             .map(|read| read.rows.clone())
             .unwrap_or_default();
-        let named = |drift: &&vigia_core::Drift| self.branch.as_ref() == Some(&drift.branch);
-        let own_drift = self.drift.as_ref().filter(named).cloned();
+        let branch = self.branch.as_deref();
+        let own_drift = self.drift.clone().filter(|drift| drift.is_on(branch));
         for row in rows.iter_mut().filter(|row| row.own) {
             row.tally = own;
             row.drift.clone_from(&own_drift);

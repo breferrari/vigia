@@ -2,7 +2,7 @@
 
 mod support;
 
-use support::Scratch;
+use support::{Scratch, apart, fetched};
 use vigia_core::{Drift, Worktree};
 
 /// A repository on `main` whose upstream is `origin/main`, both at one commit.
@@ -16,19 +16,6 @@ fn tracked(name: &str) -> Scratch {
 
 fn commit(scratch: &Scratch, message: &str) {
     scratch.git(&["commit", "-q", "--allow-empty", "-m", message]);
-}
-
-/// Move `origin/<branch>` to `to`, as a fetch or a push does.
-fn fetched(scratch: &Scratch, branch: &str, to: &str) {
-    let name = format!("refs/remotes/origin/{branch}");
-    scratch.git(&["update-ref", &name, to]);
-}
-
-/// A commit on top of `parent` that no local branch holds.
-fn apart(scratch: &Scratch, parent: &str, message: &str) -> String {
-    let tree = scratch.git(&["rev-parse", "HEAD^{tree}"]);
-    let made = scratch.git(&["commit-tree", tree.trim(), "-p", parent, "-m", message]);
-    made.trim().to_owned()
 }
 
 /// What git counts, ahead then behind.

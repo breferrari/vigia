@@ -60,7 +60,8 @@ pub struct MenuRow {
     pub tally: Option<Tally>,
     /// Its branch against its upstream, once counted.
     pub drift: Option<Drift>,
-    /// Whether that count is still to come, so no marks does not mean level.
+    /// Whether that count is still to come, so no marks does not mean
+    /// level.
     pub uncounted: bool,
     /// Whether it is the pane's own worktree.
     pub own: bool,
@@ -78,19 +79,18 @@ impl MenuRow {
         self.opens() && self.sessions.is_empty() && quiet && level && !self.live(now)
     }
 
-    /// Take what `others` has counted of it. A checkout moves the name before the
-    /// count, so one taken on another branch is still to come.
+    /// Take what `others` has counted of it.
     pub fn count(&mut self, others: &vigia_core::Others, listed: &[Other]) {
         self.tally = others.tally(&self.key);
-        let (drift, counted) = others.drift_of(&self.key);
         let other = listed.iter().find(|other| other.key() == self.key);
         let branch = other.and_then(|other| match &other.head {
-            Head::Branch(branch) => Some(branch),
+            Head::Branch(branch) => Some(branch.as_str()),
             _ => None,
         });
-        let stale = drift.as_ref().is_some_and(|it| Some(&it.branch) != branch);
-        self.uncounted = self.reason.is_none() && (stale || !counted);
-        self.drift = drift.filter(|_| !stale && self.reason.is_none());
+        let counted = others.drift_of(&self.key);
+        let counted = counted.filter(|it| it.as_ref().is_none_or(|drift| drift.is_on(branch)));
+        self.uncounted = counted.is_none();
+        self.drift = counted.flatten();
     }
 
     /// Whether the pane can open it: another worktree it can read.
@@ -176,7 +176,7 @@ pub fn menu_rows(
                 activity: Some(*activity),
                 tally: None,
                 drift: None,
-                uncounted: reason.is_none(),
+                uncounted: true,
                 own: false,
             };
             let listed = if reason.is_none() {

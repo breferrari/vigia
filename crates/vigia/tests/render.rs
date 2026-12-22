@@ -8097,12 +8097,7 @@ fn worktree_files_narrow() {
 #[test]
 fn worktree_counts_wide() {
     // With room for every column, the commits and the changes show too.
-    let view = a_list_of(3, 3, 0);
-    let mut chrome = pulsed("⣤⣶⣿⣤", true);
-    chrome.worktrees = Some(sample_menu(2));
-    let backend = screen_on(Glyphs::Braille, 110, 24, &view, &chrome);
-    let rows: Vec<String> = (0..17).map(|y| row_text(&backend, y)).collect();
-    insta::assert_snapshot!(rows.join("\n"));
+    insta::assert_snapshot!(menu_screen(sample_menu(2), 110).join("\n"));
 }
 
 /// [`sample_menu`] with marks: the own worktree ahead, then behind, level, both
