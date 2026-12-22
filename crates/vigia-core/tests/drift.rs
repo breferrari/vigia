@@ -237,10 +237,9 @@ fn shallow_clone() {
     for nth in 0..4 {
         commit(&scratch, &format!("shared {nth}"));
     }
-    let from = format!(
-        "file://{}",
-        scratch.root().display().to_string().replace('\\', "/")
-    );
+    // `file:///C:/x` on Windows, where the path has no slash of its own.
+    let root = scratch.root().display().to_string().replace('\\', "/");
+    let from = format!("file:///{}", root.trim_start_matches('/'));
     scratch.git(&["clone", "-q", "--depth", "1", &from, "shallow"]);
     scratch.git(&[
         "-C",
