@@ -266,10 +266,20 @@ pub type Placed = (Note, Vec<(u32, String)>);
 /// channel carries.
 #[must_use]
 pub fn content(note: &Note, context: &[(u32, String)]) -> String {
+    let mut said = content_for_agent(note, context);
+    said.pop();
+    said.push_str(
+        " Ask only if the note is unclear, and ask here, with options: the pane cannot answer.\n",
+    );
+    said
+}
+
+/// [`content`] for an agent that a session started, which has nobody to ask.
+#[must_use]
+pub fn content_for_agent(note: &Note, context: &[(u32, String)]) -> String {
     format!(
         "{OPENING} on {}\nAct on it, then resolve it with the vigia MCP server: resolve(id: {:?}, \
-         note: \"<one line: what you did, or why you declined>\"). Ask only if the note is \
-         unclear, and ask here, with options: the pane cannot answer.\n",
+         note: \"<one line: what you did, or why you declined>\").\n",
         placed(note, context),
         note.id
     )

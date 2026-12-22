@@ -2567,15 +2567,15 @@ fn agent_label_fits() {
         .expect("place");
     let agents = vigia_core::Subagents::open(state.path());
     for (agent, kind) in [
-        ("a1111", "Explore"),
-        ("a2222", "Explore"),
+        ("aaaa1", "Explore"),
+        ("aaaa2", "Explore"),
         ("a3333", "Plan"),
     ] {
         assert!(agents.start(agent, id, kind, &one, "").expect("start"));
         std::thread::sleep(std::time::Duration::from_millis(3));
     }
 
-    let names = Names::of(Vec::new());
+    let names = Names::of(Vec::new(), Vec::new());
     let mut rows = [MenuRow {
         key: one.clone(),
         name: "one".to_owned(),
@@ -2594,8 +2594,8 @@ fn agent_label_fits() {
     let here = agents_here(&agents.shown(), &names);
     let here: Vec<&str> = here.iter().map(|it| it.label.as_str()).collect();
     let alike = [
-        "Explore a222 of session 3f2a",
-        "Explore a111 of session 3f2a",
+        "Explore aaaa2 of session 3f2a",
+        "Explore aaaa1 of session 3f2a",
     ];
     assert_eq!(here, alike, "not told apart, or not the last one first");
     let last = agents.shown();

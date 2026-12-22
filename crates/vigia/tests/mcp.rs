@@ -4721,8 +4721,7 @@ impl Moves {
     }
 
     fn holder(&self, workdir: &Path, id: &str) -> String {
-        let holder = self.store(workdir).holder(id).expect("read");
-        holder.expect("a holder").session
+        with(&self.store(workdir), id)
     }
 }
 
@@ -4761,6 +4760,7 @@ fn two_agents_two_worktrees() {
     for part in ["for the first", "resolve(id: \"n1\"", "Do not call vigia's"] {
         assert!(said.contains(part), "{part:?} is not in {said}");
     }
+    assert!(!said.contains("ask here"), "told to ask nobody: {said}");
     assert_eq!(moves.status(&moves.linked, "n1"), Status::Seen);
     assert_eq!(moves.agent("PostToolUse", "a1", &moves.linked), None);
 

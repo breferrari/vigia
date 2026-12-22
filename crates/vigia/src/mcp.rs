@@ -529,18 +529,11 @@ impl Server {
         };
         let mut agents = Subagents::open(root).list();
         agents.retain(|agent| agent.session == self.session);
-        let mut found = Vec::new();
-        for agent in agents {
-            let sent = SentFrom::open(root, &agent.id).and_then(|sent| sent.own_stores());
-            let sent = sent.unwrap_or_default().into_iter().map(|(_, store)| store);
-            let own = Store::open(root, &agent.place.workdir).ok();
-            found.extend(
-                own.into_iter()
-                    .chain(sent)
-                    .map(|store| (agent.id.clone(), store)),
-            );
-        }
-        found
+        let stores = agents.iter().flat_map(|agent| {
+            let stores = agent_stores(root, agent).into_iter();
+            stores.map(|(_, store)| (agent.id.clone(), store))
+        });
+        stores.collect()
     }
 
     /// Tell the panes that the session can be sent a note from any worktree,
@@ -1337,7 +1330,7 @@ pub fn hooked(hook: &Value, env: impl Fn(&str) -> Option<String>) -> Option<Hook
     if of_agent(hook) {
         return None;
     }
-    if hook.get("hook_event_name").and_then(Value::as_str) == Some("SessionEnd") {
+    if hook_event(hook) == Some("SessionEnd") {
         return Some(Hooked::Clear(session.to_owned()));
     }
     let present = |name: &str| env(name).filter(|value| !value.is_empty());
@@ -1691,8 +1684,7 @@ pub fn register_with(payload: &str, env: impl Fn(&str) -> Option<String>) -> Exi
             };
             // Only `SessionStart` of the events this runs on carries the title,
             // so a payload without one on any other keeps what the session has.
-            let starting =
-                hook.get("hook_event_name").and_then(Value::as_str) == Some("SessionStart");
+            let starting = hook_event(&hook) == Some("SessionStart");
             let opened = if starting {
                 opens(&root, registration, &hook)
             } else {
@@ -1824,11 +1816,9 @@ fn agent_steps(
     let cwd = hook_cwd(hook)?;
     let agents = Subagents::open(&root);
     let known = agents.get(id);
-    let placed = known
-        .as_ref()
-        .is_some_and(|it| it.runs() && it.place.cwd == cwd && it.place.stands());
-    if placed {
-        return handed(&root, &known?, TOOL_EVENT);
+    let placed = |it: &&Subagent| it.runs() && it.place.cwd == cwd && it.place.stands();
+    if let Some(agent) = known.as_ref().filter(placed) {
+        return handed(&root, agent, TOOL_EVENT);
     }
     // It finished while this hook ran, as when its session stops it.
     if known.is_some_and(|it| it.finished.is_some_and(|at| at > began)) {
@@ -1842,7 +1832,8 @@ fn agent_steps(
 /// its next tool call.
 fn start_agent(root: &Path, hook: &Value) {
     let text = |name: &str| hook.get(name).and_then(Value::as_str);
-    let (Some(id), Some(session), Some(cwd)) = (text("agent_id"), text("session_id"), text("cwd"))
+    let (Some(id), Some(session), Some(cwd)) =
+        (text("agent_id"), text("session_id"), hook_cwd(hook))
     else {
         return;
     };
@@ -1851,10 +1842,10 @@ fn start_agent(root: &Path, hook: &Value) {
         return;
     };
     let agents = Subagents::open(root);
-    // Most agents work beside their session, which these reads tell alone.
-    let beside = Lineage::open(root).now(session);
-    let beside = Whereabouts::open(root).get(&beside);
-    if beside.is_some_and(|it| it.cwd == cwd || it.workdir == Path::new(cwd))
+    // Most agents work beside their session and are never recorded, so each of
+    // their tool calls comes here. Opening the repository is the slow part.
+    let beside = Whereabouts::open(root).get(&Lineage::open(root).now(session));
+    if beside.is_some_and(|it| it.cwd == cwd || holds_git(cwd) == Some(it.workdir))
         && agents.get(id).is_none()
     {
         return;
@@ -1864,6 +1855,16 @@ fn start_agent(root: &Path, hook: &Value) {
     };
     let _turn = Lineage::open(root).turn(true, TURN_WAIT);
     let _ = agents.start(id, session, kind, worktree.workdir(), cwd);
+}
+
+/// The nearest folder at or above `cwd` with a `.git` in it, as a [`Place`] spells
+/// it.
+///
+/// [`Place`]: vigia_core::Place
+fn holds_git(cwd: &str) -> Option<PathBuf> {
+    let cwd = std::fs::canonicalize(cwd).ok()?;
+    let found = cwd.ancestors().find(|dir| dir.join(".git").exists())?;
+    Some(found.to_path_buf())
 }
 
 fn finish_agent(root: &Path, id: &str) {
@@ -1884,9 +1885,8 @@ fn handed(root: &Path, agent: &Subagent, event: &str) -> Option<String> {
     Some(answer.to_string())
 }
 
-/// The notes `agent` has not read, as many as one hook gives, each marked seen.
-/// Only the hook that marks a note says it, so two at once say it once.
-fn unread(root: &Path, agent: &Subagent) -> String {
+/// The stores `agent` may have a note in, its own worktree's first.
+fn agent_stores(root: &Path, agent: &Subagent) -> Vec<(PathBuf, Store)> {
     let here = agent.place.workdir.clone();
     let mut stores: Vec<(PathBuf, Store)> = Vec::new();
     stores.extend(Store::open(root, &here).ok().map(|store| (here, store)));
@@ -1896,10 +1896,16 @@ fn unread(root: &Path, agent: &Subagent) -> String {
             stores.push((workdir, store));
         }
     }
+    stores
+}
+
+/// The notes `agent` has not read, as many as one hook gives, each marked seen.
+/// Only the hook that marks a note says it, so two at once say it once.
+fn unread(root: &Path, agent: &Subagent) -> String {
     let size = |text: &str| text.encode_utf16().count();
     let room = HANDED_MAX - size(TO_AGENT);
     let mut said = String::new();
-    for (workdir, store) in stores {
+    for (workdir, store) in agent_stores(root, agent) {
         let Ok(listing) = store.list() else { continue };
         let own = workdir == agent.place.workdir;
         let listing = if own {
@@ -1911,8 +1917,9 @@ fn unread(root: &Path, agent: &Subagent) -> String {
         notes.retain(|note| note.status == Status::Open);
         notes.sort_by(|a, b| (&a.path, a.line, &a.id).cmp(&(&b.path, b.line, &b.id)));
         for note in notes {
+            let around = post::context_for(&workdir, &note);
             let told = |note: &Note| {
-                let mut told = post::content(note, &post::context_for(&workdir, note));
+                let mut told = post::content_for_agent(note, &around);
                 if size(&told) > room {
                     told = cut_short(&store, note);
                 }
@@ -1960,7 +1967,7 @@ fn cut_short(store: &Store, note: &Note) -> String {
         let rest = format!("\n[cut here; the whole note is in {}]", shown(&file));
         short.body.push_str(&rest);
     }
-    post::content(&short, &[])
+    post::content_for_agent(&short, &[])
 }
 
 /// Note what `new` is to the session that was on its socket: the same agent after

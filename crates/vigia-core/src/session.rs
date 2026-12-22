@@ -369,11 +369,11 @@ impl Registry {
     /// be written or moved into place.
     pub fn put_prompt(&self, session: &str, at: SystemTime) -> Result<()> {
         let done = self.path_of(session, PROMPT_EXT)?;
-        let millis = at
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
-        write_into(&self.dir, &done, &format!("{PROMPT_LINE}\n{millis}\n"))
+        write_into(
+            &self.dir,
+            &done,
+            &format!("{PROMPT_LINE}\n{}\n", millis_of(at)),
+        )
     }
 
     /// When the reader last prompted `session`, if that is recorded here.
@@ -384,8 +384,7 @@ impl Registry {
         if cursor.line().ok()? != PROMPT_LINE {
             return None;
         }
-        let millis = cursor.line().ok()?.parse().ok()?;
-        UNIX_EPOCH.checked_add(Duration::from_millis(millis))
+        time_of(cursor.line().ok()?)
     }
 
     /// [`Registry::prompted`], here or in the registry holding its file.
@@ -1012,6 +1011,16 @@ impl SentFrom {
     }
 }
 
+fn millis_of(at: SystemTime) -> u128 {
+    let since = at.duration_since(UNIX_EPOCH);
+    since.unwrap_or_default().as_millis()
+}
+
+fn time_of(millis: &str) -> Option<SystemTime> {
+    let since = Duration::from_millis(millis.parse().ok()?);
+    UNIX_EPOCH.checked_add(since)
+}
+
 /// An agent that a session started, in a worktree other than its session's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -1182,6 +1191,17 @@ impl Subagents {
         found
     }
 
+    /// Those of [`Subagents::shown`] in the worktree at `workdir`.
+    #[must_use]
+    pub fn shown_in(&self, workdir: &Path) -> Vec<Subagent> {
+        let Ok(place) = Place::new(workdir, "") else {
+            return Vec::new();
+        };
+        let mut found = self.shown();
+        found.retain(|it| it.place.key == place.key);
+        found
+    }
+
     /// The ids of those running. One that cannot be read has not finished.
     fn running(&self) -> Result<Vec<String>> {
         let mut found = self.names()?;
@@ -1218,15 +1238,12 @@ impl Subagents {
     }
 
     fn put(&self, agent: &Subagent) -> Result<()> {
-        let millis = |at: SystemTime| {
-            let since = at.duration_since(UNIX_EPOCH).unwrap_or_default();
-            since.as_millis().to_string()
-        };
         let mut text = String::new();
         let _ = writeln!(text, "{AGENT_LINE}");
         let _ = writeln!(text, "key: {}", agent.place.key);
-        let _ = writeln!(text, "started: {}", millis(agent.started));
-        let finished = agent.finished.map_or_else(|| "no".to_owned(), millis);
+        let _ = writeln!(text, "started: {}", millis_of(agent.started));
+        let finished = agent.finished.map(millis_of);
+        let finished = finished.map_or_else(|| "no".to_owned(), |at| at.to_string());
         let _ = writeln!(text, "finished: {finished}");
         block(&mut text, "session", &agent.session);
         block(&mut text, "kind", &agent.kind);
@@ -1242,15 +1259,11 @@ impl Subagents {
         if cursor.line().ok()? != AGENT_LINE {
             return None;
         }
-        let at = |millis: &str| {
-            let since = Duration::from_millis(millis.parse().ok()?);
-            UNIX_EPOCH.checked_add(since)
-        };
         let key = cursor.line().ok()?.strip_prefix("key: ")?.to_owned();
-        let started = at(cursor.line().ok()?.strip_prefix("started: ")?)?;
+        let started = time_of(cursor.line().ok()?.strip_prefix("started: ")?)?;
         let finished = match cursor.line().ok()?.strip_prefix("finished: ")? {
             "no" => None,
-            millis => Some(at(millis)?),
+            millis => Some(time_of(millis)?),
         };
         let session = cursor.block("session").ok()?;
         let kind = cursor.block("kind").ok()?;

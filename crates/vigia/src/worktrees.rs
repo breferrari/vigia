@@ -195,14 +195,15 @@ pub struct Names {
 }
 
 impl Names {
-    /// The names of `sessions`, as the menus give them.
+    /// The names of `listed`, the sessions the menus list, as they give them, and
+    /// of the `rest` in the same length.
     #[must_use]
-    pub fn of(sessions: Vec<Agent>) -> Self {
-        let untitled = sessions.iter().filter(|session| session.title.is_none());
+    pub fn of(listed: Vec<Agent>, rest: Vec<Agent>) -> Self {
+        let untitled = listed.iter().filter(|session| session.title.is_none());
         let ids: Vec<&str> = untitled.map(|session| session.id.as_str()).collect();
         let short = short_len(&ids);
         Self {
-            named: labelled(sessions, short),
+            named: labelled(listed.into_iter().chain(rest).collect(), short),
             short,
         }
     }
@@ -235,14 +236,14 @@ pub fn add_agents(
 pub fn agents_here(agents: &[Subagent], names: &Names) -> Vec<crate::notes::Recipient> {
     let mut running: Vec<&Subagent> = agents.iter().filter(|agent| agent.runs()).collect();
     running.sort_by_key(|agent| std::cmp::Reverse(agent.started));
-    let alike = |agent: &Subagent| {
-        let same = |it: &&&Subagent| it.kind == agent.kind && it.session == agent.session;
-        running.iter().filter(same).count() > 1
-    };
     let named = running.iter().map(|agent| {
         let session = names.session(&agent.session);
-        let label = if alike(agent) {
-            let id: String = agent.id.chars().take(SHORT_ID.0).collect();
+        let alike = running
+            .iter()
+            .filter(|it| it.kind == agent.kind && it.session == agent.session);
+        let alike: Vec<&str> = alike.map(|it| it.id.as_str()).collect();
+        let label = if alike.len() > 1 {
+            let id: String = agent.id.chars().take(short_len(&alike)).collect();
             format!("{} {id} of {session}", agent.kind)
         } else {
             format!("{} of {session}", agent.kind)
@@ -292,12 +293,7 @@ pub fn own_sessions(
 pub fn agents_away(mut away: Vec<vigia_core::Away>) -> Vec<crate::outbox::Agent> {
     away.sort_by_key(|it| (!it.answers, std::cmp::Reverse(it.agent.active)));
     let agents: Vec<Agent> = away.iter().map(|it| it.agent.clone()).collect();
-    let ids: Vec<&str> = agents
-        .iter()
-        .filter(|agent| agent.title.is_none())
-        .map(|agent| agent.id.as_str())
-        .collect();
-    let named = labelled(agents.clone(), short_len(&ids));
+    let named = Names::of(agents.clone(), Vec::new()).named;
     let last = |path: &Path| {
         let name = path.file_name().unwrap_or(path.as_os_str());
         name.to_string_lossy().into_owned()

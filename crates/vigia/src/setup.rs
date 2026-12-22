@@ -220,7 +220,7 @@ impl Setup {
     pub fn delivers(&self) -> bool {
         let beside = |hook: &Hook| *hook == Hook::Moved || Hook::AGENTS.contains(hook);
         let session = self.reads && self.reaches && self.mentions;
-        self.ready() || (session && self.missing.iter().all(beside))
+        session && self.missing.iter().all(beside)
     }
 
     /// Whether a press has anything to add.
@@ -299,11 +299,11 @@ pub fn read(files: &Files, windows: bool, registered: bool) -> Setup {
     let mentions = !lacks(Hook::Prompt);
     // Elsewhere than on Windows the pane asks a registered session's own process
     // where it is, which shows everything but a `cd`.
-    let agents = !Hook::AGENTS.into_iter().any(lacks);
+    let moves = !lacks(Hook::Moved) && !Hook::AGENTS.into_iter().any(lacks);
     let follows = if windows {
-        !lacks(Hook::Moved) && !lacks(Hook::Tool) && agents
+        moves && !lacks(Hook::Tool)
     } else {
-        reaches && (elsewhere || (!lacks(Hook::Moved) && agents))
+        reaches && (elsewhere || moves)
     };
 
     let mut wanted = Vec::new();
