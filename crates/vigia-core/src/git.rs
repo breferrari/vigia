@@ -699,11 +699,16 @@ pub(crate) fn upstream(repo: &gix::Repository) -> Option<(String, String)> {
     if merges.len() == 1 {
         return tracked(repo);
     }
+    // Setting a value asks for a full name, where reading one takes `main` too.
+    let mut first = merges.swap_remove(0);
+    if !first.starts_with(b"refs/") {
+        first = format!("refs/heads/{first}").into();
+    }
     let mut repo = repo.clone();
     let mut config = repo.config_snapshot_mut();
     let merge = &gix::config::tree::Branch::MERGE;
     config
-        .set_subsection_value(merge, branch.shorten(), merges.swap_remove(0))
+        .set_subsection_value(merge, branch.shorten(), first)
         .ok()?;
     config.commit().ok()?;
     tracked(&repo)

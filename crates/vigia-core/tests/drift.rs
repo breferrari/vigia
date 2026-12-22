@@ -289,4 +289,9 @@ fn first_merge_value() {
     scratch.git(&["branch", "dev", &elsewhere]);
     scratch.git(&["config", "--add", "branch.work.merge", "refs/heads/dev"]);
     assert_eq!(drift(&scratch.worktree()), (0, 0), "a local upstream");
+
+    scratch.git(&["config", "--replace-all", "branch.work.merge", "main"]);
+    scratch.git(&["config", "--add", "branch.work.merge", "refs/heads/dev"]);
+    assert_eq!(by_git(&scratch), (0, 0), "git takes a short name");
+    assert_eq!(drift(&scratch.worktree()), (0, 0), "a short name");
 }
