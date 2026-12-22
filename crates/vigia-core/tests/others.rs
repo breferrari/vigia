@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use support::Scratch;
+use support::{Scratch, apart, fetched};
 use vigia_core::{Coverage, Head, Other, Others, Reach};
 
 /// How long to insist that nothing happens.
@@ -1659,5 +1659,222 @@ fn agents_listed_by_worktree() {
     start("a2", &two);
     until(&others, "an agent that started was not heard", || {
         named(&two) == ["a2"] && woken.load(Ordering::SeqCst) > before
+    });
+}
+
+/// Three linked worktrees, `up` one commit ahead of its upstream, `down` one
+/// behind and `flat` level, and one more each with no upstream (`bare`), an
+/// upstream that is gone (`gone`) and no branch (`loose`).
+fn tracked_trees(name: &str) -> Scratch {
+    let scratch = Scratch::new(name);
+    scratch.write("a.txt", "x\n");
+    scratch.commit_all("first");
+    for tree in ["up", "down", "flat", "bare", "gone"] {
+        scratch.git(&["worktree", "add", "-q", "-b", tree, tree]);
+    }
+    scratch.git(&["worktree", "add", "-q", "--detach", "loose"]);
+    for branch in ["up", "down", "flat", "gone"] {
+        scratch.track(branch);
+    }
+    scratch.git(&["update-ref", "-d", "refs/remotes/origin/gone"]);
+    commit_in(&scratch, "up");
+    let theirs = apart(&scratch, "HEAD", "theirs");
+    fetched(&scratch, "down", &theirs);
+    scratch.settled()
+}
+
+fn commit_in(scratch: &Scratch, tree: &str) {
+    scratch.git(&["-C", tree, "commit", "-q", "--allow-empty", "-m", "more"]);
+}
+
+/// The marks `others` has for `tree`: nothing until counted, then ahead and behind.
+fn drift_in(others: &Others, tree: &str) -> Option<Option<(u32, u32)>> {
+    let counted = others.drift_of(&key_of(others, tree))?;
+    Some(counted.drift.map(|drift| (drift.ahead, drift.behind)))
+}
+
+/// `others` with the rows shown and every drift of [`tracked_trees`] counted.
+fn drifts_shown(scratch: &Scratch) -> (Others, Arc<AtomicU64>) {
+    let (others, woken) = started(scratch);
+    others.show(true);
+    until(&others, "the drifts were never counted", || {
+        let trees = ["up", "down", "flat", "bare", "gone", "loose"];
+        trees.iter().all(|tree| drift_in(&others, tree).is_some())
+    });
+    (others, woken)
+}
+
+/// Wait for the end of `looks` timed looks. With no session changing, nothing
+/// else moves `agent_reads`.
+fn looked(others: &Others, looks: u64) {
+    let from = others.agent_reads();
+    until(others, "no timed look", || {
+        others.agent_reads() > from + looks
+    });
+}
+
+#[test]
+fn marks_three_states() {
+    let scratch = tracked_trees("others-marks");
+    let (others, _) = drifts_shown(&scratch);
+    assert_eq!(drift_in(&others, "up"), Some(Some((1, 0))));
+    assert_eq!(drift_in(&others, "down"), Some(Some((0, 1))));
+    assert_eq!(drift_in(&others, "flat"), Some(Some((0, 0))));
+}
+
+#[test]
+fn marks_absent() {
+    let scratch = tracked_trees("others-marks-absent");
+    let (others, _) = drifts_shown(&scratch);
+    for tree in ["bare", "gone", "loose"] {
+        assert_eq!(drift_in(&others, tree), Some(None), "{tree}");
+    }
+}
+
+#[test]
+fn marks_follow_commit() {
+    let scratch = tracked_trees("others-marks-commit");
+    let (others, woken) = drifts_shown(&scratch);
+    let before = woken.load(Ordering::SeqCst);
+    commit_in(&scratch, "flat");
+    until(&others, "a commit was never counted", || {
+        drift_in(&others, "flat") == Some(Some((1, 0)))
+    });
+    assert!(woken.load(Ordering::SeqCst) > before, "it woke nothing");
+}
+
+/// A push and a fetch write only a remote-tracking ref, which no watch here sees.
+#[test]
+fn marks_follow_push() {
+    let scratch = tracked_trees("others-marks-push");
+    let (others, woken) = drifts_shown(&scratch);
+    std::thread::sleep(IDLE);
+    let before = woken.load(Ordering::SeqCst);
+    fetched(&scratch, "up", "up");
+    until(&others, "a push was never counted", || {
+        drift_in(&others, "up") == Some(Some((0, 0)))
+    });
+    fetched(&scratch, "flat", "up");
+    until(&others, "a fetch was never counted", || {
+        drift_in(&others, "flat") == Some(Some((0, 1)))
+    });
+    assert!(woken.load(Ordering::SeqCst) > before, "neither woke it");
+}
+
+/// `git push -u` writes the upstream into the config of a repository held open.
+#[test]
+fn marks_follow_config() {
+    let scratch = tracked_trees("others-marks-config");
+    let (others, _) = drifts_shown(&scratch);
+    commit_in(&scratch, "bare");
+    scratch.git(&["branch", "-q", "--set-upstream-to=origin/flat", "bare"]);
+    until(&others, "a new upstream was never counted", || {
+        drift_in(&others, "bare") == Some(Some((1, 0)))
+    });
+}
+
+/// With nothing moved a look counts nothing and wakes nothing, and with the rows
+/// hidden nothing is looked at.
+#[test]
+fn marks_idle() {
+    let scratch = tracked_trees("others-marks-idle");
+    let (others, woken) = drifts_shown(&scratch);
+    looked(&others, 1);
+    let (counts, wakes) = (others.drift_counts(), woken.load(Ordering::SeqCst));
+    looked(&others, 2);
+    assert_eq!(others.drift_counts(), counts, "an idle look counted");
+    assert_eq!(woken.load(Ordering::SeqCst), wakes, "an idle look woke it");
+
+    // An amend moves `HEAD` and leaves the marks as they were.
+    let head = |others: &Others| {
+        let counted = others.drift_of(&key_of(others, "up"))?;
+        Some(counted.drift?.head)
+    };
+    let was = head(&others);
+    let amend = ["commit", "-q", "--amend", "--allow-empty", "-m", "again"];
+    scratch.git(&[&["-C", "up"][..], &amend].concat());
+    until(&others, "the amend was never counted", || {
+        head(&others) != was
+    });
+
+    others.show(false);
+    std::thread::sleep(IDLE);
+    commit_in(&scratch, "flat");
+    std::thread::sleep(IDLE * 5);
+    assert_eq!(drift_in(&others, "flat"), Some(Some((0, 0))), "hidden");
+    others.show(true);
+    until(&others, "opening again did not count it", || {
+        drift_in(&others, "flat") == Some(Some((1, 0)))
+    });
+}
+
+/// A worktree whose status walk fails has no tally and still has its marks.
+#[test]
+fn marks_survive_failed_walk() {
+    let scratch = tracked_trees("others-marks-failed");
+    let index = scratch.path_of(".git/worktrees/up/index");
+    std::fs::write(index, [b'x'; 200]).expect("break the index");
+    let (others, _) = drifts_shown(&scratch);
+    let tally = others.tally(&key_of(&others, "up"));
+    assert!(tally.is_none(), "the walk did not fail");
+    assert_eq!(drift_in(&others, "up"), Some(Some((1, 0))));
+}
+
+/// A worktree removed and added again at its folder, on another branch, has the
+/// marks of that branch.
+#[test]
+fn marks_remade() {
+    let scratch = tracked_trees("others-marks-remade");
+    let (others, _) = drifts_shown(&scratch);
+    scratch.git(&["worktree", "remove", "--force", "up"]);
+    scratch.git(&["worktree", "remove", "--force", "down"]);
+    scratch.git(&["worktree", "add", "-q", "up", "down"]);
+    until(&others, "the new worktree was never counted", || {
+        let list = others.list();
+        list.iter().any(|other| name(other) == "up")
+            && drift_in(&others, "up") == Some(Some((0, 1)))
+    });
+}
+
+/// Deepening a shallow clone moves neither commit and changes the count.
+#[test]
+fn marks_follow_shallow() {
+    let scratch = tracked_trees("others-marks-shallow");
+    commit_in(&scratch, "up");
+    commit_in(&scratch, "up");
+    let cut = scratch.git(&["rev-parse", "up~1"]);
+    let shallow = scratch.path_of(".git/shallow");
+    std::fs::write(&shallow, &cut).expect("shallow");
+    let (others, _) = drifts_shown(&scratch);
+    assert_eq!(drift_in(&others, "up").flatten().map(|it| it.0), Some(2));
+    std::fs::remove_file(&shallow).expect("deepen");
+    until(&others, "the deeper history was never counted", || {
+        drift_in(&others, "up") == Some(Some((3, 0)))
+    });
+}
+
+/// A count that fails, here on a broken commit, reads as not counted and
+/// not as level, and is taken again once it can be.
+#[test]
+fn marks_failed_count() {
+    let scratch = tracked_trees("others-marks-missing");
+    commit_in(&scratch, "up");
+    let broken = scratch.git(&["rev-parse", "up~1"]);
+    let (folder, file) = broken.trim().split_at(2);
+    let object = scratch.path_of(&format!(".git/objects/{folder}/{file}"));
+    let aside = scratch.path_of(".git/aside");
+    std::fs::rename(&object, &aside).expect("take the commit away");
+    std::fs::write(&object, "not a commit").expect("break it");
+    let (others, _) = started(&scratch);
+    others.show(true);
+    until(&others, "the others were never counted", || {
+        drift_in(&others, "down").is_some() && drift_in(&others, "flat").is_some()
+    });
+    looked(&others, 1);
+    assert_eq!(drift_in(&others, "up"), None, "a failed count read as done");
+    std::fs::remove_file(&object).expect("clear it");
+    std::fs::rename(&aside, &object).expect("bring it back");
+    until(&others, "the failed count was never taken again", || {
+        drift_in(&others, "up") == Some(Some((2, 0)))
     });
 }

@@ -7953,6 +7953,8 @@ fn sample_menu(caret: usize) -> vigia::WorktreeMenu {
                 last: ago.map(|secs| now - Duration::from_secs(secs)),
             }),
             tally: None,
+            drift: None,
+            uncounted: false,
             own: false,
         };
     let mut rows = vec![MenuRow {
@@ -7962,6 +7964,8 @@ fn sample_menu(caret: usize) -> vigia::WorktreeMenu {
         sessions: vec!["mind".to_owned()],
         activity: None,
         tally: None,
+        drift: None,
+        uncounted: false,
         own: true,
     }];
     rows.extend([
@@ -8093,12 +8097,114 @@ fn worktree_files_narrow() {
 #[test]
 fn worktree_counts_wide() {
     // With room for every column, the commits and the changes show too.
+    insta::assert_snapshot!(menu_screen(sample_menu(2), 110).join("\n"));
+}
+
+/// [`sample_menu`] with marks: the own worktree ahead, then behind, level, both
+/// ways, past the cap and none, with a locked one ahead.
+fn marked_menu(caret: usize) -> vigia::WorktreeMenu {
+    let mut menu = sample_menu(caret);
+    let mut rows = menu.rows.to_vec();
+    let drifts = [
+        (0, 1, 0),
+        (1, 0, 4),
+        (2, 0, 0),
+        (3, 2, 1),
+        (4, 0, 120),
+        (6, 3, 0),
+    ];
+    for (at, ahead, behind) in drifts {
+        rows[at].drift = Some(vigia_core::Drift::counted(&rows[at].name, ahead, behind));
+    }
+    menu.rows = rows.into();
+    menu
+}
+
+/// The rows of `menu` on a pane `width` wide.
+fn menu_screen(menu: vigia::WorktreeMenu, width: u16) -> Vec<String> {
     let view = a_list_of(3, 3, 0);
     let mut chrome = pulsed("⣤⣶⣿⣤", true);
-    chrome.worktrees = Some(sample_menu(2));
-    let backend = screen_on(Glyphs::Braille, 110, 24, &view, &chrome);
-    let rows: Vec<String> = (0..17).map(|y| row_text(&backend, y)).collect();
-    insta::assert_snapshot!(rows.join("\n"));
+    chrome.worktrees = Some(menu);
+    let backend = screen_on(Glyphs::Braille, width, 24, &view, &chrome);
+    (0..17).map(|y| row_text(&backend, y)).collect()
+}
+
+#[test]
+fn worktree_marks_wide() {
+    insta::assert_snapshot!(menu_screen(marked_menu(2), 110).join("\n"));
+}
+
+#[test]
+fn worktree_marks_80() {
+    insta::assert_snapshot!(menu_screen(marked_menu(2), 80).join("\n"));
+}
+
+#[test]
+fn worktree_marks_narrow() {
+    insta::assert_snapshot!(menu_screen(marked_menu(2), 40).join("\n"));
+}
+
+/// At every width either every marked row draws its marks whole or none draws
+/// any, and a name cut beside them keeps eight cells.
+#[test]
+fn worktree_marks_ladder() {
+    let mut worst = marked_menu(2);
+    let mut rows = worst.rows.to_vec();
+    rows[3].drift = Some(vigia_core::Drift::counted("a", 120, 120));
+    rows[4].name = "修正/請求書の合計が丸められない問題を直すための枝".to_owned();
+    worst.rows = rows.into();
+    let sample = ["⇡1 ", "⇣4 ", "⇡2⇣1 ", "⇣99+ ", "⇡3 "];
+    let long = ["⇡1 ", "⇣4 ", "⇡99+⇣99+ ", "⇣99+ ", "⇡3 "];
+    for (kind, menu, wants) in [("sample", marked_menu(2), sample), ("worst", worst, long)] {
+        let (mut bare, mut whole) = (0, 0);
+        for width in 20..=120 {
+            let text = menu_screen(menu.clone(), width).join("\n");
+            let drawn = wants.iter().filter(|want| text.contains(*want)).count();
+            let marks = text.matches(['⇡', '⇣']).count();
+            assert!(
+                drawn == wants.len() || marks == 0,
+                "some rows lost their marks at {width}, {kind}:\n{text}"
+            );
+            if let Some((name, _)) = text.split_once(" ⇡2⇣1") {
+                let name = name.rsplit(['│', '▸']).next().unwrap_or_default().trim();
+                assert!(name.chars().count() >= 8, "`{name}` is left at {width}");
+            }
+            *(if marks > 0 { &mut whole } else { &mut bare }) += 1;
+        }
+        assert!(bare > 0 && whole > 0, "only one half was drawn, {kind}");
+    }
+}
+
+#[test]
+fn worktree_marks_ink() {
+    // On the caret's row and off it, the marks keep the header's colours.
+    let view = a_list_of(3, 3, 0);
+    let mut chrome = pulsed("⣤⣶⣿⣤", true);
+    chrome.worktrees = Some(marked_menu(3));
+    let backend = screen_on(Glyphs::Braille, 80, 24, &view, &chrome);
+    let theme = Theme::default();
+    let mut seen = 0;
+    for y in 0..17 {
+        for x in 0..80 {
+            let cell = &backend.buffer()[(x, y)];
+            let want = match cell.symbol() {
+                "⇡" => theme.added,
+                "⇣" => theme.kind,
+                _ => continue,
+            };
+            assert_eq!(Some(cell.fg), want.fg, "column {x} of row {y}");
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 6, "a mark is missing");
+}
+
+#[test]
+fn worktree_marks_locked() {
+    let rows = menu_screen(marked_menu(2), 80);
+    let row = |name: &str| rows.iter().find(|row| row.contains(name)).expect("listed");
+    assert!(row("release/1.2").contains("(locked) ⇡3 "), "{rows:?}");
+    assert!(!row("old/spike").contains(['⇡', '⇣']), "{rows:?}");
 }
 
 #[test]
@@ -8379,4 +8485,118 @@ fn agent_footer_short() {
     assert_eq!(said, "saved · general-purpose gets it at its next step");
     let short = vigia::post::shown(&said);
     assert_eq!(short, Some(("saved for the agent", false)));
+}
+
+/// A menu whose longest name takes `name` cells, on a row that is marked in
+/// [`marked_columns`].
+fn named_menu(name: usize, agents: bool) -> vigia::WorktreeMenu {
+    let mut menu = sample_menu(1);
+    let mut rows = menu.rows.to_vec();
+    for (at, row) in rows.iter_mut().enumerate().skip(1) {
+        row.name = "b".repeat(at.min(name));
+    }
+    rows[3].name = "n".repeat(name);
+    if !agents {
+        rows.iter_mut().for_each(|row| row.sessions.clear());
+    }
+    menu.rows = rows.into();
+    menu
+}
+
+/// What the menu's label row and its own row say of the columns.
+fn columns_of(rows: &[String]) -> Vec<String> {
+    let mut found = Vec::new();
+    for label in ["agent", "activity", "commits", "changes"] {
+        if let Some(at) = rows[2].find(label) {
+            let at = rows[2][..at].chars().count();
+            // The last column ends at the right edge, which moves with the pane.
+            found.push(if label == "changes" {
+                label.to_owned()
+            } else {
+                format!("{label} {at}")
+            });
+        }
+    }
+    if rows[4].contains("you are here") {
+        found.push("wide".to_owned());
+    }
+    found
+}
+
+/// With no marks the columns stand where they did before there were any.
+#[test]
+fn worktree_columns_unmarked() {
+    let mut runs: Vec<String> = Vec::new();
+    for agents in [false, true] {
+        for name in [3, 8, 12, 20, 34] {
+            runs.push(format!("name {name}, agents {agents}"));
+            let mut was = (20, Vec::new());
+            for width in 20..=121 {
+                let now = if width == 121 {
+                    Vec::new()
+                } else {
+                    columns_of(&menu_screen(named_menu(name, agents), width))
+                };
+                if now != was.1 {
+                    if width > 20 {
+                        runs.push(format!("  {}-{}: {}", was.0, width - 1, was.1.join(", ")));
+                    }
+                    was = (width, now);
+                }
+            }
+        }
+    }
+    insta::assert_snapshot!(runs.join("\n"));
+}
+
+/// Widening the pane only adds to the menu: the marks, then the agent, then the
+/// commits and changes. Only the marks may cut a name that was whole.
+#[test]
+fn worktree_columns_ladder() {
+    let mut lost = Vec::new();
+    for agents in [false, true] {
+        for name in [3, 8, 12, 20, 34] {
+            for (ahead, behind, marks) in [(1, 0, "⇡1"), (1, 1, "⇡1⇣1"), (120, 120, "⇡99+⇣99+")]
+            {
+                let mut menu = named_menu(name, agents);
+                let mut rows = menu.rows.to_vec();
+                rows[0].drift = Some(vigia_core::Drift::counted("main", 1, 0));
+                rows[3].drift = Some(vigia_core::Drift::counted("n", ahead, behind));
+                menu.rows = rows.into();
+                let whole = format!(" {} ", "n".repeat(name));
+                let mut had: Vec<&str> = Vec::new();
+                for width in 20..=120 {
+                    let screen = menu_screen(menu.clone(), width);
+                    let text = screen.join("\n");
+                    let columns = columns_of(&screen).join(" ");
+                    let shown = [
+                        ("the marks", text.contains(&format!(" {marks} "))),
+                        ("the name", text.contains(&whole)),
+                        ("wide activity", columns.contains("wide")),
+                        ("the agent", columns.contains("agent")),
+                        ("the commits", columns.contains("commits")),
+                        ("the changes", columns.contains("changes")),
+                    ];
+                    let has = shown.iter().filter(|it| it.1).map(|it| it.0);
+                    let has: Vec<&str> = has.collect();
+                    // The marks may cut a name where they first fit.
+                    let first = has.contains(&"the marks") && !had.contains(&"the marks");
+                    let lost_now = had.iter().filter(|it| !has.contains(it));
+                    for gone in lost_now.filter(|it| !(first && **it == "the name")) {
+                        lost.push(format!(
+                            "{gone} at {width}: name {name}, {marks}, agents {agents}"
+                        ));
+                    }
+                    had = has;
+                }
+                let all = if agents { 6 } else { 5 };
+                assert_eq!(had.len(), all, "missing at 120 columns: {had:?}");
+            }
+        }
+    }
+    assert!(
+        lost.is_empty(),
+        "lost as the pane widened:\n{}",
+        lost.join("\n")
+    );
 }

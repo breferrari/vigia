@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use vigia_core::{Activity, Agent, Files, Head, Other, Reach, Subagent, Tally};
+use vigia_core::{Activity, Agent, Drift, Files, Head, Other, Reach, Subagent, Tally};
 
 /// A worktree whose folder is gone. Provisional.
 const MISSING: &str = "missing";
@@ -58,19 +58,41 @@ pub struct MenuRow {
     pub activity: Option<Activity>,
     /// Its changes and commits ahead of the pane's own, once counted.
     pub tally: Option<Tally>,
+    /// Its branch against its upstream, once counted.
+    pub drift: Option<Drift>,
+    /// Whether that count is still to come, so no marks does not mean
+    /// level.
+    pub uncounted: bool,
     /// Whether it is the pane's own worktree.
     pub own: bool,
 }
 
 impl MenuRow {
     /// Whether it folds into the menu's last line: another readable worktree
-    /// with no session, no changed file and no commits, not being written.
+    /// with no session, no changed file, no commits and no marks, not being written.
     #[must_use]
     pub fn folds(&self, now: Instant) -> bool {
         let quiet = self
             .tally
             .is_some_and(|tally| tally.files == 0 && tally.ahead == 0);
-        self.opens() && self.sessions.is_empty() && quiet && !self.live(now)
+        let level = !self.uncounted && self.drift.as_ref().is_none_or(Drift::is_level);
+        self.opens() && self.sessions.is_empty() && quiet && level && !self.live(now)
+    }
+
+    /// Take what `others` has counted of it.
+    pub fn take_counts(&mut self, others: &vigia_core::Others, listed: &[Other]) {
+        self.tally = others.tally(&self.key);
+        let other = listed.iter().find(|other| other.key() == self.key);
+        let branch = other.and_then(|other| match &other.head {
+            Head::Branch(branch) => Some(branch.as_str()),
+            _ => None,
+        });
+        let counted = others.drift_of(&self.key);
+        let counted = counted.filter(|it| it.branch.as_deref() == branch);
+        self.uncounted = counted.is_none();
+        self.drift = counted
+            .and_then(|it| it.drift)
+            .filter(|_| self.reason.is_none());
     }
 
     /// Whether the pane can open it: another worktree it can read.
@@ -129,6 +151,8 @@ pub fn menu_rows(
             sessions: Vec::new(),
             activity: None,
             tally: None,
+            drift: None,
+            uncounted: false,
             own: true,
         },
         sessions(&own.key),
@@ -153,6 +177,8 @@ pub fn menu_rows(
                 sessions: Vec::new(),
                 activity: Some(*activity),
                 tally: None,
+                drift: None,
+                uncounted: true,
                 own: false,
             };
             let listed = if reason.is_none() {

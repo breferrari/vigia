@@ -370,3 +370,58 @@ fn drift_frames() {
         insta::assert_snapshot!(format!("drift_{width}"), rows.join("\n"));
     }
 }
+
+/// A menu row takes only marks counted on the branch it names, and a worktree
+/// that is gone has none.
+#[test]
+fn row_takes_counts() {
+    use vigia::worktrees::{Own, menu_rows};
+    use vigia_core::{Activity, Head, Other, Others, Reach};
+    let scratch = Scratch::new("marks-row");
+    scratch.git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    scratch.git(&["worktree", "add", "-q", "-b", "side", "side"]);
+    scratch.git(&["worktree", "add", "-q", "--detach", "loose"]);
+    scratch.track("side");
+    let ours = ["commit", "-q", "--allow-empty", "-m", "ours"];
+    scratch.git(&[&["-C", "side"][..], &ours].concat());
+    let tree = scratch.worktree();
+    let others = Others::start(tree.workdir(), tree.common_dir(), None, |_| false, || {});
+    others.show(true);
+    wait_for("the worktrees were never counted", || {
+        let list = others.list();
+        list.len() == 2 && list.iter().all(|it| others.drift_of(it.key()).is_some())
+    });
+    let own = Own {
+        key: "own".into(),
+        workdir: "own".into(),
+        branch: None,
+    };
+    let row = |folder: &str, change: &dyn Fn(&mut Other)| {
+        let mut list = others.list();
+        list.retain(|it| it.workdir.ends_with(folder));
+        change(&mut list[0]);
+        let quiet = Activity {
+            cells: [0; 8],
+            last: None,
+        };
+        let active = [(list[0].clone(), quiet)];
+        let mut row = menu_rows(&own, &active, |_| Vec::new()).remove(1);
+        row.take_counts(&others, &list);
+        (row.drift.map(|it| (it.ahead, it.behind)), row.uncounted)
+    };
+    let onto = |it: &mut Other| it.head = Head::Branch("next".to_owned());
+    assert_eq!(row("side", &|_| {}), (Some((1, 0)), false));
+    assert_eq!(row("side", &onto), (None, true), "another branch's marks");
+    assert_eq!(row("loose", &|_| {}), (None, false));
+    assert_eq!(
+        row("loose", &onto),
+        (None, true),
+        "its new branch is counted"
+    );
+    let gone = |it: &mut Other| it.reach = Reach::Missing;
+    assert_eq!(
+        row("side", &gone).0,
+        None,
+        "marks on a worktree that is gone"
+    );
+}

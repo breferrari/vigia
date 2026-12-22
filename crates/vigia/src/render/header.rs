@@ -478,7 +478,7 @@ fn name_text(chrome: &Chrome, name: &str, pulsed: bool) -> Option<String> {
 fn marks_of(chrome: &Chrome) -> Option<Marks> {
     let drift = chrome.drift.as_ref();
     drift
-        .filter(|drift| chrome.branch.as_deref() == Some(drift.branch.as_str()))
+        .filter(|drift| drift.is_on(chrome.branch.as_deref()))
         .and_then(drift_marks)
 }
 

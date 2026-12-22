@@ -56,6 +56,19 @@ pub fn budget(base: Duration) -> Duration {
     base.mul_f64(slack())
 }
 
+/// Move `origin/<branch>` to `to`, as a fetch or a push does.
+pub fn fetched(scratch: &Scratch, branch: &str, to: &str) {
+    let name = format!("refs/remotes/origin/{branch}");
+    scratch.git(&["update-ref", &name, to]);
+}
+
+/// A commit on top of `parent` that no local branch holds.
+pub fn apart(scratch: &Scratch, parent: &str, message: &str) -> String {
+    let tree = scratch.git(&["rev-parse", "HEAD^{tree}"]);
+    let made = scratch.git(&["commit-tree", tree.trim(), "-p", parent, "-m", message]);
+    made.trim().to_owned()
+}
+
 /// Wait until `done`, or fail with `what`.
 pub fn wait_for(what: &str, done: impl Fn() -> bool) {
     let until = Instant::now() + ceiling(Duration::from_secs(10));

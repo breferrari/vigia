@@ -1422,3 +1422,40 @@ fn first_push_from_linked() {
     on_screen(&seen, "side ⇡1");
     quit(&mut child, &mut keys);
 }
+
+/// The menu gives each worktree its own marks, and the pane's own row the
+/// header's, with a push in another worktree seen while the menu is open.
+#[test]
+fn own_marks_match_header() {
+    let scratch = fixture("menu-marks");
+    let commit = |tree: &str| {
+        scratch.git(&["-C", tree, "commit", "-q", "--allow-empty", "-m", "more"]);
+    };
+    scratch.track("main");
+    scratch.git(&["branch", "-q", "side"]);
+    scratch.track("side");
+    scratch.git(&["worktree", "add", "-q", "side", "side"]);
+    commit(".");
+    commit("side");
+    commit("side");
+    let home = TempDir::new("menu-marks-home");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "main ⇡1");
+    menu(&mut keys, &seen);
+    on_screen(&seen, "side ⇡2");
+    let marked = |seen: &Arc<Mutex<Vec<u8>>>, marks: &str| {
+        let rows = screen(seen);
+        let own = rows.iter().find(|row| row.contains("you are here"));
+        rows[0].contains(marks) && own.is_some_and(|row| row.contains(marks))
+    };
+    support::wait_for("the own row is not marked as the header is", || {
+        marked(&seen, "main ⇡1")
+    });
+    commit(".");
+    support::wait_for("a commit here did not reach both", || {
+        marked(&seen, "main ⇡2")
+    });
+    scratch.git(&["update-ref", "refs/remotes/origin/side", "side"]);
+    off_screen(&seen, "side ⇡");
+    quit(&mut child, &mut keys);
+}

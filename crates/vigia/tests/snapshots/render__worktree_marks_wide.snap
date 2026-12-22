@@ -1,0 +1,21 @@
+---
+source: crates/vigia/tests/render.rs
+expression: "menu_screen(marked_menu(2), 110).join(\"\\n\")"
+---
+ ╭app ⣤⣶⣿⣤ ▴╮· main · current ▾ · 3 changed                                                         watching  
+ │          ╰───────────────────────────────────────────────────────────────────────────────────────────────╮ 
+▸│   worktree                                agent            activity        commits               changes │ 
+ │                                                                                                          │ 
+ │   main ⇡1                                 mind             you are here                         +4    -0 │ 
+─│                                                                                                          │─
+ │   docs/readme ⇣4                                                           3                   +15    -0 │▲
+ │ ▸ feat/checkout                           checkout flow    ⣤⣶⣿⣶⣤⣤⣶⣤ now                         +6    -2 │█
+ │                                           cart tests                                                     ││
+ │   feat/payments-retry-with-backoff ⇡2⇣1   a                ⣤⣶⣿⣶⣤⣤⣶⣤ 4s     99+                  +2    -0 ││
+ │                                           b                                                              ││
+ │                                           c                                                              ││
+ │                                           +2 more                                                        ││
+ │   fix/invoice-pdf-footer-overflow ⇣99+    invoice pdf      22s ago         1                             ││
+ │   old/spike (detached)                                     missing                                       ││
+ │   release/1.2 (locked) ⇡3                                  3m ago                                        ││
+ ╰ ↑↓ move · space open · esc close ────────────────────────────────────────────────────────────────────────╯│

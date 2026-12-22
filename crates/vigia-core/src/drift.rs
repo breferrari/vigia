@@ -35,6 +35,27 @@ impl Drift {
         }
     }
 
+    /// What the marks draw of it, `None` when it is level: the branch, then the
+    /// commits ahead and behind, each up to one past [`crate::AHEAD_CAP`].
+    #[must_use]
+    pub fn drawn(&self) -> Option<(&str, u32, u32)> {
+        let capped = |count: u32| count.min(crate::AHEAD_CAP + 1);
+        (!self.is_level()).then(|| {
+            (
+                self.branch.as_str(),
+                capped(self.ahead),
+                capped(self.behind),
+            )
+        })
+    }
+
+    /// Whether it was counted on `branch`. A checkout moves the name on screen
+    /// first, and a count taken before it is not that branch's.
+    #[must_use]
+    pub fn is_on(&self, branch: Option<&str>) -> bool {
+        branch == Some(self.branch.as_str())
+    }
+
     /// Whether neither side has a commit the other lacks.
     #[must_use]
     pub const fn is_level(&self) -> bool {

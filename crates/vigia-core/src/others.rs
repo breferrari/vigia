@@ -12,6 +12,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use notify::Watcher as _;
 
+use crate::drift::Drift;
+use crate::frame::{Fingerprint, fingerprint};
 use crate::git::{self, excludes_of};
 use crate::pulse::{PULSE_CELLS, PULSE_STEP, Pulse, ROW_CELLS};
 use crate::session::{
@@ -116,6 +118,16 @@ pub struct Tally {
     pub ahead: u32,
     /// Files with an unstaged change, lines or not.
     pub files: u32,
+}
+
+/// What was counted of another worktree's branch against its upstream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tracked {
+    /// The branch it was counted on, `None` when detached. A checkout moves the
+    /// name on screen first, and a count from before it is not that branch's.
+    pub branch: Option<String>,
+    /// `None` with nothing to count against.
+    pub drift: Option<Drift>,
 }
 
 /// The most files [`Files::rows`] holds.
@@ -308,8 +320,13 @@ struct Shared {
     /// Each other worktree's tally by canonical tree, as counted while the rows
     /// were last shown.
     tallies: HashMap<PathBuf, Tally>,
-    /// How many times a tally has been counted.
+    /// Each other worktree's branch against its upstream, by canonical tree, as
+    /// counted while the rows were last shown. No entry is not yet counted.
+    drifts: HashMap<PathBuf, Tracked>,
+    /// How many times a tally was counted or a drift's marks changed.
     tally_reads: u64,
+    /// Drifts counted, those that changed no marks included.
+    drift_counts: u64,
     /// Worktrees to count again, each when its write's 700 ms step is over.
     stale: HashMap<PathBuf, Instant>,
     /// Raised when every worktree is to be counted again: the rows shown, or
@@ -387,7 +404,9 @@ impl Others {
             live: None,
             registered: None,
             tallies: HashMap::new(),
+            drifts: HashMap::new(),
             tally_reads: 0,
+            drift_counts: 0,
             stale: HashMap::new(),
             recounts: 0,
             hide: None,
@@ -665,6 +684,14 @@ impl Others {
         lock(&self.shared).tallies.get(key).copied()
     }
 
+    /// The branch of the other worktree keyed `key` against its upstream, as
+    /// counted while the rows were last shown. `None` when it is still to come, or
+    /// failed.
+    #[must_use]
+    pub fn drift_of(&self, key: &Path) -> Option<Tracked> {
+        lock(&self.shared).drifts.get(key).cloned()
+    }
+
     /// Keep the paths `hide` matches out of the counts, as the pane keeps them
     /// out of its own.
     pub fn hide(&self, hide: Option<crate::Hidden>) {
@@ -699,11 +726,18 @@ impl Others {
         lock(&self.shared).files.clone()
     }
 
-    /// How many times a tally has been counted, so a reader can tell new ones
-    /// from those it has.
+    /// How many times a tally was counted or a drift's marks changed, so a reader
+    /// can tell new ones from those it has.
     #[must_use]
     pub fn tally_reads(&self) -> u64 {
         lock(&self.shared).tally_reads
+    }
+
+    /// Drifts counted, those that changed no marks included.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn drift_counts(&self) -> u64 {
+        lock(&self.shared).drift_counts
     }
 
     /// Watch units the registry watch takes.
@@ -1063,6 +1097,21 @@ struct Counting {
     prints: HashMap<PathBuf, (IndexWatch, Option<gix::ObjectId>)>,
     /// The pane's own `HEAD`, which the last count measured against.
     own_head: Option<gix::ObjectId>,
+    /// What each worktree's drift was last counted from, by key. Kept while the
+    /// rows are hidden, so opening them again counts only what moved.
+    sides: HashMap<PathBuf, Sides>,
+    /// Whether the last pass ran out of time with drifts left to count.
+    unfinished: bool,
+}
+
+/// What a drift is counted from.
+#[derive(PartialEq, Eq)]
+struct Sides {
+    branch: Option<String>,
+    /// The upstream's commit and `HEAD`, or `None` with nothing to count.
+    ends: Option<(gix::ObjectId, gix::ObjectId)>,
+    /// The `shallow` file: deepening a clone moves neither commit.
+    shallow: Option<Fingerprint>,
 }
 
 impl Counting {
@@ -1085,15 +1134,13 @@ impl Counting {
             trees: HashMap::new(),
             prints: HashMap::new(),
             own_head: None,
+            sides: HashMap::new(),
+            unfinished: false,
         }
     }
 
-    /// While the rows are shown, count every other worktree when they open or
-    /// the worktrees are armed again, and otherwise those written whose step is
-    /// over. A worktree whose index or `HEAD` was rewritten is written only
-    /// when either changed. With `look` every worktree's is looked at, whether
-    /// or not an event named it. The pane's own `HEAD` moving counts every
-    /// worktree's commits again, and nothing else.
+    /// While the rows are shown, count what moved: the tallies, then the drifts,
+    /// since one of those can walk the whole history.
     fn count(
         &mut self,
         workdir: &Path,
@@ -1102,6 +1149,96 @@ impl Counting {
         look: bool,
         wake: &(dyn Fn() + Send + Sync),
     ) {
+        if let Some(trees) = self.count_tallies(workdir, shared, armed, look, wake) {
+            self.count_drifts(&trees, shared, look, wake);
+        }
+    }
+
+    /// Count the drift of each of `trees` whose branch, `HEAD` or upstream moved.
+    /// Past one step the rest wait for the next pass, behind what was asked for
+    /// meanwhile.
+    fn count_drifts(
+        &mut self,
+        trees: &[Tree],
+        shared: &Mutex<Shared>,
+        look: bool,
+        wake: &(dyn Fn() + Send + Sync),
+    ) {
+        let began = Instant::now();
+        let listed = |key: &PathBuf| trees.iter().any(|tree| &tree.key == key);
+        self.sides.retain(|key, _| listed(key));
+        self.unfinished = false;
+        let shallow = fingerprint(&self.common.join("shallow"));
+        let mut counted = Vec::new();
+        for tree in trees {
+            let sides = self.sides_of(tree, shallow);
+            let last = lock(shared).drifts.get(&tree.key).cloned();
+            // A count that failed left no entry. It is taken again on a timed look
+            // and not before, or a slow one would keep the rest waiting.
+            let failed = last.is_none();
+            if !(failed && look) && self.sides.get(&tree.key) == Some(&sides) {
+                continue;
+            }
+            if began.elapsed() > PULSE_STEP {
+                self.unfinished = true;
+                break;
+            }
+            // Opened for one count, or the packs a long history maps stay in memory.
+            let drift = sides
+                .ends
+                .and_then(|_| Worktree::discover(&tree.workdir).ok())
+                .and_then(|opened| opened.drift(last.and_then(|last| last.drift).as_ref()));
+            let now = tracked(&sides, drift);
+            self.sides.insert(tree.key.clone(), sides);
+            counted.push((tree.key.clone(), now));
+        }
+        let mut shared = lock(shared);
+        shared.drifts.retain(|key, _| listed(key));
+        shared.drift_counts += counted.len() as u64;
+        let mut moved = false;
+        for (key, now) in counted {
+            moved |= redraws(shared.drifts.get(&key), now.as_ref());
+            match now {
+                Some(now) => shared.drifts.insert(key, now),
+                None => shared.drifts.remove(&key),
+            };
+        }
+        shared.tally_reads += u64::from(moved);
+        if self.unfinished {
+            let _ = shared.requests.send(Asked::Tally);
+        }
+        drop(shared);
+        if moved {
+            wake();
+        }
+    }
+
+    /// What `tree`'s drift would be counted from now.
+    fn sides_of(&mut self, tree: &Tree, shallow: Option<Fingerprint>) -> Sides {
+        let opened = self.open(tree);
+        let upstream = opened.and_then(Worktree::upstream_id);
+        Sides {
+            branch: opened.and_then(Worktree::branch),
+            ends: upstream.zip(opened.and_then(Worktree::head_id)),
+            shallow,
+        }
+    }
+
+    /// Count every other worktree when the rows open or
+    /// the worktrees are armed again, and otherwise those written whose step is
+    /// over. A worktree whose index or `HEAD` was rewritten is written only
+    /// when either changed. With `look` every worktree's is looked at, whether
+    /// or not an event named it. The pane's own `HEAD` moving counts every
+    /// worktree's commits again, and nothing else. Hands back the worktrees when
+    /// a drift may have moved too, and `None` with the rows hidden.
+    fn count_tallies(
+        &mut self,
+        workdir: &Path,
+        shared: &Mutex<Shared>,
+        armed: bool,
+        look: bool,
+        wake: &(dyn Fn() + Send + Sync),
+    ) -> Option<Vec<Tree>> {
         let touched = std::mem::take(&mut *lock(&self.touched.names));
         let (trees, recounts, hide, focus, opening) = {
             let mut held = lock(shared);
@@ -1110,7 +1247,8 @@ impl Counting {
                 drop(held);
                 self.trees.clear();
                 self.prints.clear();
-                return;
+                self.unfinished = false;
+                return None;
             }
             let trees: Vec<Tree> = held
                 .others
@@ -1164,7 +1302,7 @@ impl Counting {
             shared.tally_reads += 1;
             drop(shared);
             wake();
-            return;
+            return Some(trees);
         }
         let any = look || !touched.is_empty();
         for tree in trees.iter().chain([&own]).filter(|_| any) {
@@ -1193,7 +1331,7 @@ impl Counting {
                 .collect()
         };
         if due.is_empty() && !rebased {
-            return;
+            return (any || self.unfinished).then_some(trees);
         }
         let (counted, files) = self.count_all(due, hide.as_ref(), focus.as_deref());
         let behind: Vec<(PathBuf, u32)> = if rebased {
@@ -1218,6 +1356,7 @@ impl Counting {
         shared.tally_reads += 1;
         drop(shared);
         wake();
+        Some(trees)
     }
 
     /// The tallies of `trees`, and the files of the one keyed `focus`.
@@ -1352,6 +1491,27 @@ impl Counting {
             _ => 0,
         }
     }
+}
+
+/// What a count from `sides` came to, or `None` when it failed. It reads `HEAD`
+/// again, so after a checkout in between it is another branch's: no answer.
+fn tracked(sides: &Sides, drift: Option<Drift>) -> Option<Tracked> {
+    let drift = drift.filter(|drift| drift.is_on(sides.branch.as_deref()));
+    let done = sides.ends.is_none() || drift.is_some();
+    done.then(|| Tracked {
+        branch: sides.branch.clone(),
+        drift,
+    })
+}
+
+/// Whether a row that has `was` draws or folds otherwise with `now`. The branch
+/// counts too, since a row drops what was counted on another one.
+fn redraws(was: Option<&Tracked>, now: Option<&Tracked>) -> bool {
+    let shown = |it: &Tracked| {
+        let marks = it.drift.as_ref().and_then(Drift::drawn);
+        (it.branch.clone(), marks.map(|(_, a, b)| (a, b)))
+    };
+    was.map(shown) != now.map(shown)
 }
 
 /// A worktree [`Counting`] reads: its key, its folder and its git dir.
@@ -2302,6 +2462,47 @@ mod tests {
         assert_eq!(
             listing.listed, last,
             "what the last read found is unwatched"
+        );
+    }
+
+    #[test]
+    fn drift_after_checkout() {
+        let id = gix::ObjectId::null(gix::hash::Kind::Sha1);
+        let on = |ends| Sides {
+            branch: Some("a".to_owned()),
+            ends,
+            shallow: None,
+        };
+        let sides = on(Some((id, id)));
+        let count = |branch| Some(Drift::counted(branch, 1, 0));
+        let told = tracked(&sides, count("a")).expect("its own branch's count");
+        assert_eq!(told.drift, count("a"));
+        assert_eq!(tracked(&sides, count("b")), None, "another branch's count");
+        assert_eq!(tracked(&sides, None), None, "a count that failed");
+        let bare = tracked(&on(None), None).expect("nothing to count is an answer");
+        assert_eq!(bare.drift, None);
+    }
+
+    #[test]
+    fn drift_redraws() {
+        let on = |branch: &str, ahead| Tracked {
+            branch: Some(branch.to_owned()),
+            drift: Some(Drift::counted(branch, ahead, 0)),
+        };
+        let loose = Tracked {
+            branch: None,
+            drift: None,
+        };
+        let level = on("a", 0);
+        assert!(redraws(None, Some(&loose)), "a first count, of nothing");
+        assert!(redraws(Some(&level), None), "a count that failed");
+        assert!(!redraws(Some(&level), Some(&level)));
+        assert!(redraws(Some(&level), Some(&on("a", 1))));
+        assert!(redraws(Some(&level), Some(&on("b", 0))), "a checkout");
+        assert!(redraws(Some(&loose), Some(&level)), "a branch at last");
+        assert!(
+            !redraws(Some(&on("a", 100)), Some(&on("a", 101))),
+            "both `99+`"
         );
     }
 
