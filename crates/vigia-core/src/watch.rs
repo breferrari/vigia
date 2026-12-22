@@ -293,6 +293,8 @@ pub struct Watcher<'repo> {
     hidden: Option<Hidden>,
     /// Folders the recursive watch could not enter.
     unentered: Vec<PathBuf>,
+    /// Told when a write can change where a branch stands. See [`Self::on_refs`].
+    on_refs: Option<Box<dyn Fn() + Send>>,
 }
 
 impl<'repo> Watcher<'repo> {
@@ -372,10 +374,11 @@ impl<'repo> Watcher<'repo> {
                 .watch(dir, RecursiveMode::NonRecursive)
                 .map_err(|e| Error::Watch(Box::new(e)))?;
             // A linked worktree's git dir has no refs of its own.
-            let heads = dir.join("refs").join("heads");
-            if heads.is_dir() {
+            // All of `refs`, so a `remotes` made by the first push is seen.
+            let refs = dir.join("refs");
+            if refs.is_dir() {
                 backend
-                    .watch(&heads, RecursiveMode::Recursive)
+                    .watch(&refs, RecursiveMode::Recursive)
                     .map_err(|e| Error::Watch(Box::new(e)))?;
             }
             // For `info/attributes`, which a non-recursive watch above cannot see.
@@ -420,6 +423,7 @@ impl<'repo> Watcher<'repo> {
             delivered,
             hidden: None,
             unentered: Vec::new(),
+            on_refs: None,
         };
         // Inside the worktree, the recursive watch above already covers it.
         if outside {
@@ -523,6 +527,21 @@ impl<'repo> Watcher<'repo> {
     /// Keep every path `hide` covers from waking the watch.
     pub fn hide(&mut self, hide: Option<Hidden>) {
         self.hidden = hide;
+    }
+
+    /// Call `told`, from inside [`Self::next_tick`], on each write that can change
+    /// how far a branch is from its upstream: `HEAD`, a local or remote-tracking
+    /// branch of the repository, `packed-refs` or `config`. A write to a
+    /// remote-tracking branch does this and nothing else: it makes no tick.
+    pub fn on_refs(&mut self, told: impl Fn() + Send + 'static) {
+        self.on_refs = Some(Box::new(told));
+    }
+
+    /// Say that a write at `inside` a git dir moved a ref, if it did.
+    fn tell_refs(&self, inside: &Path) {
+        if let Some(told) = self.on_refs.as_ref().filter(|_| moves_refs(inside)) {
+            told();
+        }
     }
 
     /// A handle that can change [`Self::hide`] from another thread.
@@ -723,6 +742,7 @@ impl<'repo> Watcher<'repo> {
         }
         // A git-dir event comes back as `.git`, which `followable` never follows.
         if let Some(inside) = within(&self.git_dir, path) {
+            self.tell_refs(inside);
             // A directory on the way to the store: inotify watches a new one only
             // once it exists, so files made in it first send no event.
             let toward_store = !inside.as_os_str().is_empty()
@@ -740,6 +760,9 @@ impl<'repo> Watcher<'repo> {
         if let Some(inside) = within(&self.common_dir, path) {
             // Other worktrees' index and `HEAD` live here too, so only the refs and
             // the files that shape the filter are taken.
+            if inside != Path::new("HEAD") {
+                self.tell_refs(inside);
+            }
             let shared = inside.starts_with("refs")
                 || inside.starts_with("info")
                 || inside == Path::new("packed-refs")
@@ -1114,6 +1137,23 @@ fn watched_in_git_dir(inside: &Path) -> bool {
     first == OsStr::new("refs")
         && inside.next().map(|c| c.as_os_str()) == Some(OsStr::new("heads"))
         && inside.next().is_some()
+}
+
+/// Whether a write at `inside`, a path within a git dir, can change how far a
+/// branch is from its upstream. A folder under `refs/remotes` counts: inotify
+/// can report the first one made and not the ref written into it.
+fn moves_refs(inside: &Path) -> bool {
+    if inside
+        .extension()
+        .is_some_and(|extension| extension == "lock")
+    {
+        return false;
+    }
+    ["HEAD", "packed-refs", "config"]
+        .iter()
+        .any(|file| inside == Path::new(file))
+        || inside.starts_with("refs/heads")
+        || inside.starts_with("refs/remotes")
 }
 
 /// Pure, and deliberately not inlined into [`Watcher::accept`], for the reason

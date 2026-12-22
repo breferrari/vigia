@@ -29,9 +29,13 @@ fn fixture(name: &str) -> Scratch {
 }
 
 fn pane(scratch: &Scratch, home: &TempDir) -> Command {
+    pane_at(scratch.root(), home)
+}
+
+fn pane_at(root: &std::path::Path, home: &TempDir) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vigia"));
     command
-        .arg(scratch.root())
+        .arg(root)
         .env("HOME", home.path())
         .env("XDG_CONFIG_HOME", home.path().join("config"))
         .env("XDG_STATE_HOME", home.path().join("state"))
@@ -113,12 +117,16 @@ fn open_other(master: &mut File, seen: &Arc<Mutex<Vec<u8>>>) {
 /// The binary on `scratch` in a fresh terminal: the child, its keys, and what
 /// it writes.
 fn launched(scratch: &Scratch, home: &TempDir) -> (pty::Reaped, File, Arc<Mutex<Vec<u8>>>) {
+    started(pane(scratch, home))
+}
+
+fn started(command: Command) -> (pty::Reaped, File, Arc<Mutex<Vec<u8>>>) {
     let script = pty::Script {
         quiet: true,
         size: Some((100, 30, 1000, 600)),
         ..pty::Script::default()
     };
-    let (child, master) = pty::start(pane(scratch, home), &script);
+    let (child, master) = pty::start(command, &script);
     let keys = master.try_clone().expect("clone");
     (child, keys, reader(master))
 }
@@ -1328,5 +1336,97 @@ fn finished_agent_posts_to_session() {
         assert!(said.contains(part), "{part:?} is not in {said}");
     }
     on_screen(&seen, "sent to session zc11");
+    quit(&mut child, &mut keys);
+}
+
+/// Wait until no row of the screen holds `needle`.
+fn off_screen(seen: &Arc<Mutex<Vec<u8>>>, needle: &str) {
+    wait_for(&format!("{needle:?} stayed on screen"), || {
+        screen(seen).iter().all(|row| !row.contains(needle))
+    });
+}
+
+/// A pane on a clone of a bare repository beside it, and the clone.
+fn cloned(name: &str) -> (Scratch, TempDir) {
+    let scratch = Scratch::new(name);
+    scratch.write("a.txt", "first\n");
+    scratch.commit_all("first");
+    scratch.git(&["branch", "-M", "main"]);
+    let bare = TempDir::new(&format!("{name}-remote"));
+    let remote = bare.path().join("remote.git");
+    let remote = remote.to_str().expect("a path in UTF-8");
+    scratch.git(&["init", "-q", "--bare", "-b", "main", remote]);
+    scratch.git(&["remote", "add", "origin", remote]);
+    scratch.git(&["push", "-q", "-u", "origin", "main"]);
+    scratch.write("a.txt", "second\n");
+    (scratch.settled(), bare)
+}
+
+#[test]
+fn commit_then_push() {
+    // No key is pressed until the end.
+    let (scratch, _bare) = cloned("drift-push");
+    let home = TempDir::new("drift-push-home");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "second");
+    assert!(!screen(&seen).join("").contains('⇡'), "level, but marked");
+
+    scratch.git(&["commit", "-q", "-a", "-m", "second"]);
+    on_screen(&seen, "main ⇡1");
+    scratch.git(&["push", "-q"]);
+    off_screen(&seen, "⇡");
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn fetch_shows_behind() {
+    let (scratch, bare) = cloned("drift-fetch");
+    let other = Scratch::new("drift-fetch-other");
+    let remote = bare.path().join("remote.git");
+    let remote = remote.to_str().expect("a path in UTF-8");
+    other.git(&["fetch", "-q", remote, "main:theirs"]);
+    other.git(&["checkout", "-q", "theirs"]);
+    other.git(&["commit", "-q", "--allow-empty", "-m", "theirs"]);
+    let home = TempDir::new("drift-fetch-home");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "second");
+
+    other.git(&["push", "-q", remote, "theirs:main"]);
+    scratch.git(&["fetch", "-q"]);
+    on_screen(&seen, "main ⇣1");
+    quit(&mut child, &mut keys);
+}
+
+/// A branch pushed for the first time from a linked worktree, whose repository
+/// had no remote-tracking ref when the pane opened.
+#[test]
+fn first_push_from_linked() {
+    let (scratch, _bare) = cloned("drift-linked");
+    scratch.git(&["worktree", "add", "-q", "-b", "side", "linked"]);
+    scratch.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    for (key, value) in [("remote", "origin"), ("merge", "refs/heads/side")] {
+        scratch.git(&["config", &format!("branch.side.{key}"), value]);
+    }
+    scratch.git(&[
+        "-C",
+        "linked",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "side",
+    ]);
+    scratch.write("linked/a.txt", "third\n");
+    let home = TempDir::new("drift-linked-home");
+    let command = pane_at(&scratch.path_of("linked"), &home);
+    let (mut child, mut keys, seen) = started(command);
+    on_screen(&seen, "third");
+    assert!(
+        !screen(&seen).join("").contains('⇡'),
+        "marks with no ref to count"
+    );
+    // One commit short of the branch, so the push leaves a mark to see.
+    scratch.git(&["push", "-q", "origin", "side~1:refs/heads/side"]);
+    on_screen(&seen, "side ⇡1");
     quit(&mut child, &mut keys);
 }

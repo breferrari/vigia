@@ -8,6 +8,7 @@ use vigia_core::{Churn, Reading};
 
 use super::layout::{flush_right, inset_of, text_within};
 use super::list::COUNT_CELL;
+use super::marks::{Marks, drift_marks};
 use super::notes::{NoteCount, count_cell};
 use super::scrollbar::planning_width;
 use super::text::{fitting_at, width_of, worktree_name};
@@ -338,6 +339,10 @@ pub(super) fn header_left(
 
     // The branch is drawn always, rather than on the empty state alone.
     let named = branch.map(str::trim).filter(|branch| !branch.is_empty());
+    // The branch with its marks, which go after the facts and before the branch.
+    let drifted = named.zip(marks_of(chrome));
+    let drifted = drifted.map(|(branch, marks)| format!("{branch} {}", marks.text()));
+    let widest = drifted.as_deref().or(named);
 
     let shown = worktree_name(worktree);
     // Measured rather than tested for emptiness: a worktree called `a zero-width
@@ -387,23 +392,29 @@ pub(super) fn header_left(
     if position == vigia_core::Standing::CURRENT {
         // One rung with it, then today's whole ladder without it. Pushed with no
         // fact to qualify too: a tree with nothing in it is still standing somewhere.
-        rungs.push(rung(&kept, named, standing));
+        rungs.push(rung(&kept, widest, standing));
         // Beside the notes' count the facts give way before the token does, so
         // the count never costs a reader the place they stand.
         if tray {
             for end in (0..kept.len()).rev() {
-                rungs.push(rung(&kept[..end], named, standing));
+                rungs.push(rung(&kept[..end], widest, standing));
             }
         }
         for end in (1..=kept.len()).rev() {
-            rungs.push(rung(&kept[..end], named, None));
+            rungs.push(rung(&kept[..end], widest, None));
+        }
+        if drifted.is_some() {
+            rungs.push(rung(&[], widest, None));
         }
         if named.is_some() {
             rungs.push(rung(&[], named, None));
         }
     } else {
         for end in (1..=kept.len()).rev() {
-            rungs.push(rung(&kept[..end], named, standing));
+            rungs.push(rung(&kept[..end], widest, standing));
+        }
+        if drifted.is_some() {
+            rungs.push(rung(&[], widest, standing));
         }
         rungs.push(rung(&[], named, standing));
         if named.is_some() {
@@ -438,6 +449,32 @@ fn name_text(chrome: &Chrome, name: &str, pulsed: bool) -> Option<String> {
     } else {
         format!("{name} {chevron}")
     })
+}
+
+/// The marks beside the branch on screen, or `None` where nothing is drawn. A
+/// count taken on another branch draws none: a checkout moves the name first.
+fn marks_of(chrome: &Chrome) -> Option<Marks> {
+    let drift = chrome.drift.as_ref();
+    let here = drift.filter(|drift| chrome.branch.as_deref() == Some(drift.branch.as_str()));
+    Some(drift_marks(here)).filter(|marks| marks.width() > 0)
+}
+
+/// Where the marks land on the drawn rung, when it carries them.
+fn marks_at(chrome: &Chrome, drawn: &str, left: u16) -> Option<(u16, Marks)> {
+    let marks = marks_of(chrome)?;
+    let branch = chrome.branch.as_deref()?.trim();
+    // The name with the pulse, without it, with no chevron, or not drawn.
+    let name = worktree_name(&chrome.worktree);
+    let leads = [true, false].map(|pulsed| name_text(chrome, &name, pulsed));
+    let leads = leads.into_iter().flatten().chain([name]);
+    let leads = leads.map(|name| format!("{name}{FACT_SEPARATOR}{branch} "));
+    let lead = leads.chain([format!("{branch} ")]).find(|lead| {
+        drawn
+            .strip_prefix(lead.as_str())
+            .is_some_and(|rest| rest.starts_with(&marks.text()))
+    })?;
+    let at = u16::try_from(width_of(&lead)).ok()?;
+    Some((left.checked_add(at)?, marks))
 }
 
 /// The chevron after the header's name, which says the worktree menu opens there.
@@ -714,6 +751,15 @@ impl Painter<'_> {
                 self.theme.chrome_dim
             };
             self.put(x, area.y, &beat.cells, width_of(&beat.cells), ink);
+        }
+        let (text, room) = left_room(area, chrome, view, (self.inset, self.trailing));
+        let drawn = fitting_at(rungs.len(), |at| width_of(&rungs[at].0), room);
+        if let Some((mut x, marks)) = marks_at(chrome, texts[drawn], text.x) {
+            for (half, ink) in marks.parts(self.theme) {
+                let width = width_of(half);
+                self.put(x, area.y, half, width, ink);
+                x = x.saturating_add(width as u16);
+            }
         }
         // Over the rung that was just drawn, so a pointer resting on the token lifts
         // the same cells the pointer was told about. B10's ladder minus its top rung,

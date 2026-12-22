@@ -5,6 +5,7 @@ mod footer;
 mod header;
 mod layout;
 mod list;
+mod marks;
 mod notes;
 mod overlay;
 mod scrollbar;
@@ -94,6 +95,9 @@ pub struct Chrome {
     pub worktree: String,
     /// The branch the empty state names, when there is one.
     pub branch: Option<String>,
+    /// The branch against its upstream, once counted. It draws only while its
+    /// branch is [`Chrome::branch`].
+    pub drift: Option<vigia_core::Drift>,
     /// Where in the history the pane is standing, as the token draws it.
     pub position: String,
     /// Which reading that word is, which the word cannot say: the empty state names
