@@ -1,6 +1,6 @@
 //! How far the pane's branch is from its upstream, counted off the loop thread.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -36,7 +36,7 @@ impl Drifts {
         let shared = held.clone();
         let _ = std::thread::Builder::new()
             .name("vigia-drift".to_owned())
-            .spawn(move || count_asked(workdir, &asked, &shared, &wake));
+            .spawn(move || count_asked(&workdir, &asked, &shared, &wake));
         (held, Recount(asks))
     }
 
@@ -51,13 +51,13 @@ impl Drifts {
     }
 }
 
-fn count_asked(workdir: PathBuf, asked: &Receiver<()>, held: &Drifts, wake: &dyn Fn()) {
-    let Ok(worktree) = Worktree::discover(workdir) else {
-        return;
-    };
+fn count_asked(workdir: &Path, asked: &Receiver<()>, held: &Drifts, wake: &dyn Fn()) {
     let count = || {
         let was = held.current();
-        let now = worktree.drift(was.as_ref());
+        // Opened for one count, or the packs a long history maps stay in memory.
+        let now = Worktree::discover(workdir)
+            .ok()
+            .and_then(|worktree| worktree.drift(was.as_ref()));
         let moved = drawn(was.as_ref()) != drawn(now.as_ref());
         *held.0.lock().unwrap_or_else(PoisonError::into_inner) = now;
         if moved {
@@ -78,11 +78,13 @@ fn count_asked(workdir: PathBuf, asked: &Receiver<()>, held: &Drifts, wake: &dyn
 
 /// What the header draws of `drift`: nothing when it is level.
 fn drawn(drift: Option<&Drift>) -> Option<(&str, u32, u32)> {
-    drift
-        .filter(|drift| !drift.is_level())
-        .map(|drift| {
-            // Every count past the cap draws alike.
-            let shown = |count: u32| count.min(AHEAD_CAP + 1);
-            (drift.branch.as_str(), shown(drift.ahead), shown(drift.behind))
-        })
+    drift.filter(|drift| !drift.is_level()).map(|drift| {
+        // Every count past the cap draws alike.
+        let shown = |count: u32| count.min(AHEAD_CAP + 1);
+        (
+            drift.branch.as_str(),
+            shown(drift.ahead),
+            shown(drift.behind),
+        )
+    })
 }
