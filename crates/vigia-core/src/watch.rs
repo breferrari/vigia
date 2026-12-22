@@ -532,7 +532,8 @@ impl<'repo> Watcher<'repo> {
     /// Call `told`, from inside [`Self::next_tick`], on each write that can change
     /// how far a branch is from its upstream: `HEAD`, a local or remote-tracking
     /// branch of the repository, `packed-refs` or `config`. A write to a
-    /// remote-tracking branch does this and nothing else: it makes no tick.
+    /// remote-tracking branch does this and nothing else: it makes no tick. inotify
+    /// can miss a ref written into a folder just made, so read once more shortly after.
     pub fn on_refs(&mut self, told: impl Fn() + Send + 'static) {
         self.on_refs = Some(Box::new(told));
     }

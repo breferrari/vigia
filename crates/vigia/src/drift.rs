@@ -1,7 +1,7 @@
 //! How far the pane's branch is from its upstream, counted off the loop thread.
 
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -68,15 +68,11 @@ fn count_asked(workdir: PathBuf, asked: &Receiver<()>, held: &Drifts, wake: &dyn
         loop {
             while asked.try_recv().is_ok() {}
             count();
-            match asked.recv_timeout(AGAIN) {
-                Ok(()) => {}
-                Err(RecvTimeoutError::Timeout) => {
-                    count();
-                    break;
-                }
-                Err(RecvTimeoutError::Disconnected) => return,
+            if asked.recv_timeout(AGAIN).is_err() {
+                break;
             }
         }
+        count();
     }
 }
 

@@ -6,20 +6,11 @@ use support::Scratch;
 use vigia_core::{Drift, Worktree};
 
 /// A repository on `main` whose upstream is `origin/main`, both at one commit.
-/// No remote is contacted: the remote-tracking ref is written as a fetch would.
 fn tracked(name: &str) -> Scratch {
     let scratch = Scratch::new(name);
     commit(&scratch, "first");
     scratch.git(&["branch", "-M", "main"]);
-    for (key, value) in [
-        ("remote.origin.url", "nowhere"),
-        ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
-        ("branch.main.remote", "origin"),
-        ("branch.main.merge", "refs/heads/main"),
-    ] {
-        scratch.git(&["config", key, value]);
-    }
-    fetched(&scratch, "main", "HEAD");
+    scratch.track("main");
     scratch
 }
 

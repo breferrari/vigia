@@ -7,9 +7,9 @@ mod support;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use core_support::{Scratch, ceiling};
+use core_support::{Scratch, wait_for};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
@@ -23,11 +23,7 @@ fn counted(name: &str) -> (Scratch, Drifts, Recount, Arc<AtomicU64>) {
     let scratch = Scratch::new(name);
     scratch.git(&["commit", "-q", "--allow-empty", "-m", "first"]);
     scratch.git(&["branch", "-M", "main"]);
-    scratch.git(&["config", "remote.origin.url", "nowhere"]);
-    let fetch = "+refs/heads/*:refs/remotes/origin/*";
-    scratch.git(&["config", "remote.origin.fetch", fetch]);
-    scratch.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    scratch.git(&["branch", "-q", "--set-upstream-to=origin/main"]);
+    scratch.track("main");
     scratch.git(&["commit", "-q", "--allow-empty", "-m", "ours"]);
     let woken = Arc::new(AtomicU64::new(0));
     let wakes = Arc::clone(&woken);
@@ -41,12 +37,9 @@ fn counted(name: &str) -> (Scratch, Drifts, Recount, Arc<AtomicU64>) {
 
 /// Wait for the count to read `want`, ahead then behind.
 fn reaches(drifts: &Drifts, want: Option<(u32, u32)>) {
-    let read = || drifts.current().map(|drift| (drift.ahead, drift.behind));
-    let until = Instant::now() + ceiling(Duration::from_secs(10));
-    while read() != want {
-        assert!(Instant::now() < until, "read {:?}, not {want:?}", read());
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for(&format!("never read {want:?}"), || {
+        drifts.current().map(|drift| (drift.ahead, drift.behind)) == want
+    });
 }
 
 #[test]
@@ -70,11 +63,9 @@ fn unmoved_counts_draw_nothing() {
         "ours, again",
     ]);
     recount.ask();
-    let until = Instant::now() + ceiling(Duration::from_secs(10));
-    while drifts.current().is_some_and(|drift| drift.head == was) {
-        assert!(Instant::now() < until, "the amend was never counted");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for("the amend was never counted", || {
+        drifts.current().is_some_and(|drift| drift.head != was)
+    });
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(
         woken.load(Ordering::Relaxed),
@@ -85,11 +76,7 @@ fn unmoved_counts_draw_nothing() {
     scratch.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
     recount.ask();
     reaches(&drifts, Some((0, 0)));
-    let until = Instant::now() + ceiling(Duration::from_secs(10));
-    while woken.load(Ordering::Relaxed) < 2 {
-        assert!(Instant::now() < until, "a push woke nothing");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for("a push woke nothing", || woken.load(Ordering::Relaxed) == 2);
 }
 
 /// A ref written just after its folder sends no event of its own on Linux, so

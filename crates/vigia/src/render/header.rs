@@ -298,6 +298,13 @@ fn facts_of(files: usize, binary: usize, hidden: usize, staged: Option<usize>) -
     facts
 }
 
+/// One spelling of the header's left-hand side, and the columns its parts start at.
+pub(super) struct Rung {
+    text: String,
+    token: Option<usize>,
+    marks: Option<usize>,
+}
+
 /// The header's left-hand side, widest rung first.
 ///
 /// `vigia · 3 changed`, then the worktree name alone. Both rungs are facts about
@@ -324,7 +331,7 @@ pub(super) fn header_left(
     chrome: &Chrome,
     view: &View,
     margins: (u16, u16),
-) -> Vec<(String, Option<usize>)> {
+) -> Vec<Rung> {
     let tray = tray_of(area, chrome, view, margins).is_some();
     let (worktree, branch, position) = (
         chrome.worktree.as_str(),
@@ -339,8 +346,9 @@ pub(super) fn header_left(
 
     // The branch is drawn always, rather than on the empty state alone.
     let named = branch.map(str::trim).filter(|branch| !branch.is_empty());
-    // The marks go after the facts and before the branch.
+    // Narrowing drops the marks after the facts and before the branch.
     let drifted = marked_branch(chrome);
+    let marks_width = marks_of(chrome).map_or(0, |marks| width_of(&marks.text()));
     let widest = drifted.as_deref().or(named);
 
     let shown = worktree_name(worktree);
@@ -365,11 +373,12 @@ pub(super) fn header_left(
             .chain(branch)
             .filter(|fact| !fact.is_empty())
             .collect();
-        let at = standing.filter(|token| !token.is_empty()).map(|_| {
-            lead.iter()
-                .map(|fact| width_of(fact) + width_of(FACT_SEPARATOR))
-                .sum()
-        });
+        let widths = lead.iter().map(|fact| width_of(fact));
+        let end: usize = widths.map(|width| width + width_of(FACT_SEPARATOR)).sum();
+        let token = standing.filter(|token| !token.is_empty()).map(|_| end);
+        // The branch ends the lead, and its marks end the branch.
+        let marks = (branch.is_some() && branch == drifted.as_deref())
+            .then(|| end - width_of(FACT_SEPARATOR) - marks_width);
         let text = lead
             .into_iter()
             .chain(standing)
@@ -377,7 +386,7 @@ pub(super) fn header_left(
             .filter(|fact| !fact.is_empty())
             .collect::<Vec<_>>()
             .join(FACT_SEPARATOR);
-        (text, at)
+        Rung { text, token, marks }
     };
 
     // The chevron travels with the word, because the thing a click opens is the
@@ -420,18 +429,27 @@ pub(super) fn header_left(
             rungs.push(rung(&[], None, standing));
         }
     }
+    let bare = |text: &str| Rung {
+        text: text.to_owned(),
+        token: None,
+        marks: None,
+    };
     if let Some(marked) = &marked {
-        rungs.push((marked.clone(), None));
+        rungs.push(bare(marked));
     }
-    rungs.push((name.unwrap_or_default().to_owned(), None));
+    rungs.push(bare(name.unwrap_or_default()));
     // The pulse drops first, ahead of every fact: its rung is the widest.
     if let (Some(name), Some(marked)) = (name, &marked)
         && let Some(pulsed) = name_text(chrome, name, true)
-        && let Some((text, at)) = rungs.first()
-        && let Some(rest) = text.strip_prefix(marked.as_str())
+        && let Some(first) = rungs.first()
+        && let Some(rest) = first.text.strip_prefix(marked.as_str())
     {
         let shift = width_of(&pulsed) - width_of(marked);
-        let rung = (format!("{pulsed}{rest}"), at.map(|at| at + shift));
+        let rung = Rung {
+            text: format!("{pulsed}{rest}"),
+            token: first.token.map(|at| at + shift),
+            marks: first.marks.map(|at| at + shift),
+        };
         rungs.insert(0, rung);
     }
     rungs
@@ -454,32 +472,15 @@ fn name_text(chrome: &Chrome, name: &str, pulsed: bool) -> Option<String> {
 /// count taken on another branch draws none: a checkout moves the name first.
 fn marks_of(chrome: &Chrome) -> Option<Marks> {
     let drift = chrome.drift.as_ref();
-    let here = drift.filter(|drift| chrome.branch.as_deref() == Some(drift.branch.as_str()));
-    Some(drift_marks(here)).filter(|marks| marks.width() > 0)
+    drift
+        .filter(|drift| chrome.branch.as_deref() == Some(drift.branch.as_str()))
+        .and_then(drift_marks)
 }
 
 /// The branch with its marks, or `None` where it has none.
 fn marked_branch(chrome: &Chrome) -> Option<String> {
     let branch = chrome.branch.as_deref().map(str::trim)?;
     marks_of(chrome).map(|marks| format!("{branch} {}", marks.text()))
-}
-
-/// Where the marks land on the drawn rung, when it carries them.
-fn marks_at(chrome: &Chrome, drawn: &str, left: u16) -> Option<(u16, Marks)> {
-    let marks = marks_of(chrome)?;
-    let branch = chrome.branch.as_deref()?.trim();
-    // The name with the pulse, without it, with no chevron, or not drawn.
-    let name = worktree_name(&chrome.worktree);
-    let leads = [true, false].map(|pulsed| name_text(chrome, &name, pulsed));
-    let leads = leads.into_iter().flatten().chain([name]);
-    let leads = leads.map(|name| format!("{name}{FACT_SEPARATOR}{branch} "));
-    let lead = leads.chain([format!("{branch} ")]).find(|lead| {
-        drawn
-            .strip_prefix(lead.as_str())
-            .is_some_and(|rest| rest.starts_with(&marks.text()))
-    })?;
-    let at = u16::try_from(width_of(&lead)).ok()?;
-    Some((left.checked_add(at)?, marks))
 }
 
 /// The chevron after the header's name, which says the worktree menu opens there.
@@ -500,19 +501,19 @@ pub(super) fn name_token(
     chrome: &Chrome,
     view: &View,
     margins: (u16, u16),
-    rungs: &[(String, Option<usize>)],
+    rungs: &[Rung],
     notched: bool,
 ) -> Option<Token> {
     if area.width == 0 || area.height == 0 {
         return None;
     }
     let (text, room) = left_room(area, chrome, view, margins);
-    let at = fitting_at(rungs.len(), |at| width_of(&rungs[at].0), room);
+    let at = fitting_at(rungs.len(), |at| width_of(&rungs[at].text), room);
     let token = name_text(chrome, &worktree_name(&chrome.worktree), at == 0)?;
-    rungs[at].0.starts_with(&token).then_some(())?;
+    rungs[at].text.starts_with(&token).then_some(())?;
     // The notch's right corner takes the separator after the token, so a rung
     // with nothing after it has no notch.
-    let after = &rungs[at].0[token.len()..];
+    let after = &rungs[at].text[token.len()..];
     (!notched || after.starts_with(FACT_SEPARATOR)).then_some(())?;
     let end = text.x.saturating_add(text.width);
     let width = u16::try_from(width_of(&token)).ok()?;
@@ -529,17 +530,17 @@ fn pulse_at(
     chrome: &Chrome,
     view: &View,
     margins: (u16, u16),
-    rungs: &[(String, Option<usize>)],
+    rungs: &[Rung],
 ) -> Option<u16> {
     let name = worktree_name(&chrome.worktree);
     let pulsed = name_text(chrome, &name, true)?;
     let (text, left) = left_room(area, chrome, view, margins);
     // The pulse rides only the widest rung, which header_left puts first, and only
     // when a name led it there.
-    let at = fitting_at(rungs.len(), |at| width_of(&rungs[at].0), left);
+    let at = fitting_at(rungs.len(), |at| width_of(&rungs[at].text), left);
     let carried = rungs
         .first()
-        .is_some_and(|(rung, _)| rung.starts_with(&pulsed));
+        .is_some_and(|rung| rung.text.starts_with(&pulsed));
     (at == 0 && carried).then(|| text.x + u16::try_from(width_of(&name)).unwrap_or(u16::MAX) + 1)
 }
 
@@ -647,7 +648,7 @@ fn token_in(
     chrome: &Chrome,
     view: &View,
     margins: (u16, u16),
-    rungs: &[(String, Option<usize>)],
+    rungs: &[Rung],
 ) -> Option<Token> {
     if area.width == 0 || area.height == 0 {
         return None;
@@ -684,9 +685,9 @@ fn token_of(chrome: &Chrome) -> String {
 /// The rung a ladder draws in `room`, and where its token sits. By index, which
 /// [`widest_fitting_or_last`](super::text::widest_fitting_or_last) cannot hand back: two rungs can spell the same thing and
 /// only one carries the offset that applies.
-fn chosen_rung(rungs: &[(String, Option<usize>)], room: usize) -> Option<(&str, usize)> {
-    let at = fitting_at(rungs.len(), |at| width_of(&rungs[at].0), room);
-    let (text, token) = rungs.get(at)?;
+fn chosen_rung(rungs: &[Rung], room: usize) -> Option<(&str, usize)> {
+    let at = fitting_at(rungs.len(), |at| width_of(&rungs[at].text), room);
+    let Rung { text, token, .. } = rungs.get(at)?;
     Some((text.as_str(), (*token)?))
 }
 
@@ -747,7 +748,7 @@ impl Painter<'_> {
         // count in the mode word's dim grey gives one clause two weights, telling the
         // reader in colour that these are separate claims.
         let rungs = header_left(area, chrome, view, (self.inset, self.trailing));
-        let texts: Vec<&str> = rungs.iter().map(|(text, _)| text.as_str()).collect();
+        let texts: Vec<&str> = rungs.iter().map(|rung| rung.text.as_str()).collect();
         self.status_line(area, &texts, self.theme.chrome, &right);
         if let Some(beat) = &chrome.pulse
             && let Some(x) = pulse_at(area, chrome, view, (self.inset, self.trailing), &rungs)
@@ -759,13 +760,16 @@ impl Painter<'_> {
             };
             self.put(x, area.y, &beat.cells, width_of(&beat.cells), ink);
         }
-        let (text, room) = left_room(area, chrome, view, (self.inset, self.trailing));
-        let drawn = fitting_at(rungs.len(), |at| width_of(&rungs[at].0), room);
-        if let Some((mut x, marks)) = marks_at(chrome, texts[drawn], text.x) {
-            for (half, ink) in marks.parts(self.theme) {
-                let width = width_of(half);
-                self.put(x, area.y, half, width, ink);
-                x = x.saturating_add(width as u16);
+        if let Some(marks) = marks_of(chrome) {
+            let (text, room) = left_room(area, chrome, view, (self.inset, self.trailing));
+            let drawn = fitting_at(rungs.len(), |at| width_of(&rungs[at].text), room);
+            if let Some(at) = rungs[drawn].marks {
+                let mut x = text.x.saturating_add(at as u16);
+                for (half, ink) in marks.parts(self.theme) {
+                    let width = width_of(half);
+                    self.put(x, area.y, half, width, ink);
+                    x = x.saturating_add(width as u16);
+                }
             }
         }
         // Over the rung that was just drawn, so a pointer resting on the token lifts

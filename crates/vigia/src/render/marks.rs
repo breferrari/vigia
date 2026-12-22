@@ -3,7 +3,6 @@
 use ratatui::style::Style;
 use vigia_core::{AHEAD_CAP, Drift};
 
-use super::text::width_of;
 use crate::theme::Theme;
 
 /// Commits the upstream does not have.
@@ -13,21 +12,15 @@ const AHEAD: char = '⇡';
 const BEHIND: char = '⇣';
 
 /// The marks for one branch. Either half is empty at none.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Marks {
     ahead: String,
     behind: String,
 }
 
 impl Marks {
-    /// Both halves as one string, empty where nothing is drawn.
+    /// Both halves as one string.
     pub(super) fn text(&self) -> String {
         format!("{}{}", self.ahead, self.behind)
-    }
-
-    /// The columns [`Self::text`] takes.
-    pub(super) fn width(&self) -> usize {
-        width_of(&self.ahead) + width_of(&self.behind)
     }
 
     /// Each half with its ink, left to right.
@@ -36,13 +29,13 @@ impl Marks {
     }
 }
 
-/// The marks for `drift`: none when it is level or there is nothing to count.
-pub(super) fn drift_marks(drift: Option<&Drift>) -> Marks {
+/// The marks for `drift`, or `None` when it is level.
+pub(super) fn drift_marks(drift: &Drift) -> Option<Marks> {
     let half = |mark: char, count: u32| match count {
         0 => String::new(),
         _ => format!("{mark}{}", capped(count)),
     };
-    drift.map_or_else(Marks::default, |drift| Marks {
+    (!drift.is_level()).then(|| Marks {
         ahead: half(AHEAD, drift.ahead),
         behind: half(BEHIND, drift.behind),
     })

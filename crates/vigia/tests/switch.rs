@@ -413,14 +413,6 @@ fn held(store: &Store, id: &str, body: &str) {
     store.hold(&note).expect("hold");
 }
 
-fn wait_for(what: &str, done: impl Fn() -> bool) {
-    let until = Instant::now() + support::ceiling(Duration::from_secs(10));
-    while !done() {
-        assert!(Instant::now() < until, "{what}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
 #[test]
 fn closed_list_sends() {
     // Two presses in one write, with the list closed: one message.
@@ -434,7 +426,7 @@ fn closed_list_sends() {
     shown_after(&seen, 0, "alpha_note_body");
 
     keys.write_all(b"SS").expect("send");
-    wait_for("one press never sent the note", || {
+    support::wait_for("one press never sent the note", || {
         !agent.messages().is_empty()
     });
     std::thread::sleep(Duration::from_millis(1000));
@@ -480,7 +472,7 @@ fn switch_drops_send() {
 
     // A later press still sends.
     keys.write_all(b"S").expect("send");
-    wait_for("the next press never sent", || main.messages().len() == 1);
+    support::wait_for("the next press never sent", || main.messages().len() == 1);
     quit(&mut child, &mut keys);
 }
 
@@ -555,7 +547,7 @@ fn kept_until_sent() {
     keys.write_all(click.as_bytes()).expect("click");
     on_screen(&seen, "Enter keeps it to send");
     keys.write_all(b"alpha_note_body\r").expect("write");
-    wait_for("the note was never kept", || {
+    support::wait_for("the note was never kept", || {
         store.list().expect("list").held.len() == 1
     });
     on_screen(&seen, "1 to send");
@@ -566,7 +558,7 @@ fn kept_until_sent() {
     keys.write_all(b"N").expect("list");
     on_screen(&seen, "auto: ");
     keys.write_all(b"\r").expect("send");
-    wait_for("Send sent nothing", || sent() > 0);
+    support::wait_for("Send sent nothing", || sent() > 0);
     std::thread::sleep(Duration::from_millis(1000));
     assert_eq!(sent(), 1, "sent more than once");
     let listing = store.list().expect("list");
@@ -593,7 +585,7 @@ fn box_sends_to_one() {
     keys.write_all(click.as_bytes()).expect("click");
     on_screen(&seen, "Enter sends · Tab changes who");
     keys.write_all(b"alpha_note_body\r").expect("write");
-    wait_for("the note was not sent", || total() == 1);
+    support::wait_for("the note was not sent", || total() == 1);
     std::thread::sleep(Duration::from_millis(1000));
     assert_eq!(total(), 1, "sent to both");
     let first = sent();
@@ -607,7 +599,7 @@ fn box_sends_to_one() {
     keys.write_all(click.as_bytes()).expect("click");
     on_screen(&seen, "Enter sends · Tab changes who");
     keys.write_all(b"_again\t\r").expect("edit");
-    wait_for("the edit was not sent", || total() == 2);
+    support::wait_for("the edit was not sent", || total() == 2);
     assert_eq!(sent(), [1, 1], "the edit went to the same agent");
     assert_eq!(with(), if first[0] == 1 { "xb" } else { "xa" });
     let at = usize::from(first[0] == 1);
@@ -636,7 +628,7 @@ fn box_agent_ended() {
         ids.iter()
             .position(|id| drawn.contains(&format!(" to session {id} ")))
     };
-    wait_for("the box named no agent", || named().is_some());
+    support::wait_for("the box named no agent", || named().is_some());
     let first = named().expect("gone again");
     registry.remove(ids[first]).expect("end");
     std::thread::sleep(Duration::from_millis(1500));
@@ -645,7 +637,7 @@ fn box_agent_ended() {
     assert!(store.list().expect("list").notes.is_empty(), "written");
 
     keys.write_all(b"\r").expect("again");
-    wait_for("the other agent was not sent it", || {
+    support::wait_for("the other agent was not sent it", || {
         agents[1 - first].messages().len() == 1
     });
     assert_eq!(agents[first].messages(), [""; 0]);
@@ -692,7 +684,7 @@ fn unsent_text_stays() {
     assert_eq!(agent.messages(), [""; 0]);
 
     keys.write_all(b"\r").expect("again");
-    wait_for("the second Enter sent nothing", || {
+    support::wait_for("the second Enter sent nothing", || {
         !agent.messages().is_empty()
     });
     std::thread::sleep(Duration::from_millis(1000));
@@ -744,7 +736,7 @@ fn failed_move_not_sent() {
 
     std::fs::remove_dir(&with).expect("unblock");
     keys.write_all(b"\r").expect("again");
-    wait_for("the second Enter sent nothing", || total() == 1);
+    support::wait_for("the second Enter sent nothing", || total() == 1);
     assert_eq!(agents[1].messages().len(), 1, "sent to the old agent");
     assert_eq!(
         store.holder("n1").expect("holder").expect("none").session,
@@ -789,7 +781,7 @@ fn box_agent_elsewhere() {
         keys.write_all(typed).expect("edit");
     };
     edit(&mut keys, b"_again\r");
-    wait_for("the edit did not reach the agent elsewhere", || {
+    support::wait_for("the edit did not reach the agent elsewhere", || {
         there.messages().len() == 1
     });
     let said = &there.messages()[0];
@@ -847,7 +839,7 @@ fn send_is_one_message() {
         on_screen(&seen, &format!("{count} to send"));
 
         keys.write_all(b"S").expect("send");
-        wait_for("nothing was sent", || !agent.messages().is_empty());
+        support::wait_for("nothing was sent", || !agent.messages().is_empty());
         on_screen(&seen, &format!("sent to session m{count}"));
         std::thread::sleep(Duration::from_millis(1000));
         let said = agent.messages();
@@ -921,7 +913,7 @@ fn sends_elsewhere_together() {
     keys.write_all(b"\x1b[B\r").expect("choose");
     on_screen(&seen, "to session fc");
     keys.write_all(b"S").expect("send");
-    wait_for("nothing was sent", || !there.messages().is_empty());
+    support::wait_for("nothing was sent", || !there.messages().is_empty());
     on_screen(&seen, "sent to session fc");
     let said = there.messages();
     assert_eq!(said.len(), 1);
@@ -996,7 +988,7 @@ fn cleared_then_ended_moves() {
         .clear("co")
         .expect("end");
     keys.write_all(b"S").expect("send");
-    wait_for("the note never moved", || there.messages().len() == 1);
+    support::wait_for("the note never moved", || there.messages().len() == 1);
     drop(first);
     quit(&mut child, &mut keys);
 }
@@ -1031,7 +1023,7 @@ fn ended_agent_note_moves() {
     keys.write_all(b"\x1b").expect("close");
     std::thread::sleep(Duration::from_millis(300));
     keys.write_all(b"S").expect("send");
-    wait_for("the note never moved", || agent.messages().len() == 1);
+    support::wait_for("the note never moved", || agent.messages().len() == 1);
     let holder = store.holder("n1").expect("holder").expect("no agent");
     assert_eq!(holder.session, "se");
     let holder = store.holder("n2").expect("holder").expect("no agent");
@@ -1054,7 +1046,7 @@ fn ended_agent_note_moves() {
         keys.write_all(b"\x1b[Bs").expect("send one");
         std::thread::sleep(Duration::from_millis(200));
     }
-    wait_for("the chosen note never moved", || {
+    support::wait_for("the chosen note never moved", || {
         agent.messages().len() == 2
     });
     let with = |id: &str| store.holder(id).expect("holder").expect("agent").session;
@@ -1102,7 +1094,7 @@ fn next_agent_sees_note() {
     // The read of the agents, which the box does not show with only one.
     std::thread::sleep(Duration::from_millis(1500));
     keys.write_all(b"alpha_note_body\r").expect("write");
-    wait_for("the note was not sent", || first.messages().len() == 1);
+    support::wait_for("the note was not sent", || first.messages().len() == 1);
     let with = || {
         let listing = store.list().expect("list");
         listing.holders[&listing.notes[0].id].session.clone()
@@ -1148,7 +1140,7 @@ fn no_notes_no_agent() {
     on_screen(&seen, "Enter saves · Esc cancels");
     // The key alone: with `q` right behind it, it reads as Alt-q.
     keys.write_all(b"\x1b").expect("escape");
-    wait_for("the box closed", || {
+    support::wait_for("the box closed", || {
         !screen(&seen).concat().contains("Enter saves")
     });
     quit(&mut child, &mut keys);
@@ -1214,7 +1206,7 @@ fn small_pane_quits() {
     let (mut child, master) = pty::start(pane(&scratch, &home), &script);
     let mut keys = master.try_clone().expect("clone");
     let seen = reader(master);
-    wait_for("nothing was drawn", || written(&seen) > 0);
+    support::wait_for("nothing was drawn", || written(&seen) > 0);
     std::thread::sleep(Duration::from_millis(700));
     keys.write_all(b"q").expect("q");
     let status = child
@@ -1327,7 +1319,7 @@ fn finished_agent_posts_to_session() {
     keys.write_all(click.as_bytes()).expect("click");
     on_screen(&seen, " to session zc11 ");
     keys.write_all(b"alpha_note_body\r").expect("write");
-    wait_for("the session was not sent it", || {
+    support::wait_for("the session was not sent it", || {
         started.session.messages().len() == 1
     });
     let said = &started.session.messages()[0];
@@ -1341,7 +1333,7 @@ fn finished_agent_posts_to_session() {
 
 /// Wait until no row of the screen holds `needle`.
 fn off_screen(seen: &Arc<Mutex<Vec<u8>>>, needle: &str) {
-    wait_for(&format!("{needle:?} stayed on screen"), || {
+    support::wait_for(&format!("{needle:?} stayed on screen"), || {
         screen(seen).iter().all(|row| !row.contains(needle))
     });
 }
