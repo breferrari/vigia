@@ -74,7 +74,7 @@ pub use notes::{
 };
 pub use others::{
     AHEAD_CAP, Activity, Agent, Away, Coverage, FILE_ROWS, FileRow, Files, Head, Other, Others,
-    Reach, Tally, canonical as worktree_key,
+    Reach, Tally, Tracked, canonical as worktree_key,
 };
 pub use picture::{Format, ImageSide, Picture, Source, Sources};
 pub use pulse::{PULSE_CELLS, PULSE_SPAN, ROW_CELLS};

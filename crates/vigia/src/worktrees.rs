@@ -80,7 +80,7 @@ impl MenuRow {
     }
 
     /// Take what `others` has counted of it.
-    pub fn count(&mut self, others: &vigia_core::Others, listed: &[Other]) {
+    pub fn take_counts(&mut self, others: &vigia_core::Others, listed: &[Other]) {
         self.tally = others.tally(&self.key);
         let other = listed.iter().find(|other| other.key() == self.key);
         let branch = other.and_then(|other| match &other.head {
@@ -88,9 +88,11 @@ impl MenuRow {
             _ => None,
         });
         let counted = others.drift_of(&self.key);
-        let counted = counted.filter(|it| it.as_ref().is_none_or(|drift| drift.is_on(branch)));
+        let counted = counted.filter(|it| it.branch.as_deref() == branch);
         self.uncounted = counted.is_none();
-        self.drift = counted.flatten();
+        self.drift = counted
+            .and_then(|it| it.drift)
+            .filter(|_| self.reason.is_none());
     }
 
     /// Whether the pane can open it: another worktree it can read.

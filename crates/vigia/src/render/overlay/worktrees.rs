@@ -135,8 +135,8 @@ fn marks_width(marks: &Marks) -> usize {
 
 /// The columns for `rows` in `room` columns: the commits and changes columns go
 /// first, together, then the agent column, then the activity column narrows,
-/// then the name is cut. That is settled by the names alone, and the marks take
-/// what is left over, then the ends of the names.
+/// then the name is cut. The names alone choose the columns. The marks use what
+/// room is left, and a long name is cut to keep them.
 fn menu_columns(rows: &[MenuRow], room: usize) -> MenuColumns {
     let longest = rows
         .iter()

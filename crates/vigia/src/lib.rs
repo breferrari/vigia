@@ -2135,7 +2135,7 @@ impl Shell {
                     row.activity = Some(others.activity(other, now));
                 }
                 if counted {
-                    row.count(others, &listed);
+                    row.take_counts(others, &listed);
                 }
             }
         } else {
@@ -2153,7 +2153,7 @@ impl Shell {
                 others.subagents(key)
             });
             for row in &mut rows {
-                row.count(others, &listed);
+                row.take_counts(others, &listed);
             }
             self.menu_read = Some(MenuRead {
                 listed,

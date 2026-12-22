@@ -1690,7 +1690,7 @@ fn commit_in(scratch: &Scratch, tree: &str) {
 /// The marks `others` has for `tree`: nothing until counted, then ahead and behind.
 fn drift_in(others: &Others, tree: &str) -> Option<Option<(u32, u32)>> {
     let counted = others.drift_of(&key_of(others, tree))?;
-    Some(counted.map(|drift| (drift.ahead, drift.behind)))
+    Some(counted.drift.map(|drift| (drift.ahead, drift.behind)))
 }
 
 /// `others` with the rows shown and every drift of [`tracked_trees`] counted.
@@ -1704,7 +1704,8 @@ fn drifts_shown(scratch: &Scratch) -> (Others, Arc<AtomicU64>) {
     (others, woken)
 }
 
-/// Wait for the end of `looks` timed looks. Only one of those reads the sessions.
+/// Wait for the end of `looks` timed looks. With no session changing, nothing
+/// else moves `agent_reads`.
 fn looked(others: &Others, looks: u64) {
     let from = others.agent_reads();
     until(others, "no timed look", || {
@@ -1786,10 +1787,8 @@ fn marks_idle() {
 
     // An amend moves `HEAD` and leaves the marks as they were.
     let head = |others: &Others| {
-        others
-            .drift_of(&key_of(others, "up"))
-            .flatten()
-            .map(|it| it.head)
+        let counted = others.drift_of(&key_of(others, "up"))?;
+        Some(counted.drift?.head)
     };
     let was = head(&others);
     let amend = ["commit", "-q", "--amend", "--allow-empty", "-m", "again"];
@@ -1851,5 +1850,31 @@ fn marks_follow_shallow() {
     std::fs::remove_file(&shallow).expect("deepen");
     until(&others, "the deeper history was never counted", || {
         drift_in(&others, "up") == Some(Some((3, 0)))
+    });
+}
+
+/// A count that fails, here on a broken commit, reads as not counted and
+/// not as level, and is taken again once it can be.
+#[test]
+fn marks_failed_count() {
+    let scratch = tracked_trees("others-marks-missing");
+    commit_in(&scratch, "up");
+    let broken = scratch.git(&["rev-parse", "up~1"]);
+    let (folder, file) = broken.trim().split_at(2);
+    let object = scratch.path_of(&format!(".git/objects/{folder}/{file}"));
+    let aside = scratch.path_of(".git/aside");
+    std::fs::rename(&object, &aside).expect("take the commit away");
+    std::fs::write(&object, "not a commit").expect("break it");
+    let (others, _) = started(&scratch);
+    others.show(true);
+    until(&others, "the others were never counted", || {
+        drift_in(&others, "down").is_some() && drift_in(&others, "flat").is_some()
+    });
+    looked(&others, 1);
+    assert_eq!(drift_in(&others, "up"), None, "a failed count read as done");
+    std::fs::remove_file(&object).expect("clear it");
+    std::fs::rename(&aside, &object).expect("bring it back");
+    until(&others, "the failed count was never taken again", || {
+        drift_in(&others, "up") == Some(Some((2, 0)))
     });
 }
