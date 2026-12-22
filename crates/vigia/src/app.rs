@@ -807,6 +807,13 @@ impl App {
         }
     }
 
+    /// The one session the open box can send to, which works elsewhere.
+    pub fn set_box_elsewhere(&mut self, session: crate::notes::Recipient) {
+        if let Some(open) = self.open_mut() {
+            open.set_target_elsewhere(session);
+        }
+    }
+
     /// Tab in the open box: `false` when there is no session to choose.
     pub fn box_step_aim(&mut self) -> bool {
         self.open_mut().is_some_and(crate::notes::NoteBox::step_aim)

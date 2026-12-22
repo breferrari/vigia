@@ -25,7 +25,7 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde_json::json;
-use vigia_core::{Note, Registration, Registry, Side};
+use vigia_core::{Note, Registration, Registry, Side, Subagent};
 
 use crate::setup::Setup;
 
@@ -193,6 +193,16 @@ pub fn words(posted: &Posted, name: impl Fn(&str) -> Option<String>, advice: Adv
     }
 }
 
+/// What [`next_step`] ends with, and what it says where it does not fit.
+const NEXT_STEP: (&str, &str) = (" gets it at its next step", "saved for the agent");
+
+/// What the footer says of a note for an agent of the type `kind`: nothing is
+/// posted to one, and its own hook gives it the note.
+#[must_use]
+pub fn next_step(kind: &str) -> String {
+    format!("saved · {kind}{}", NEXT_STEP.0)
+}
+
 /// `said` of a note in a worktree the pane has left: its advice was for there.
 #[must_use]
 pub fn after_leaving(said: String) -> String {
@@ -208,6 +218,9 @@ pub fn after_leaving(said: String) -> String {
 pub fn shown(message: &str) -> Option<(&'static str, bool)> {
     if message == "sent" || message.starts_with("sent to ") {
         return Some(("sent", false));
+    }
+    if message.ends_with(NEXT_STEP.0) {
+        return Some((NEXT_STEP.1, false));
     }
     [
         (START, false),
@@ -344,6 +357,17 @@ pub fn content_away(workdir: &Path) -> String {
         "\nThis is in {}, which is not the worktree you work in. Use absolute paths there. If you \
          cannot read or edit there, use reply(id, text) to say why, and leave the note open.\n",
         crate::mcp::shown(whole.as_deref().unwrap_or(workdir))
+    )
+}
+
+/// What is put after [`content_away`] for the session that started `agent`, which
+/// has finished in the worktree the note is in.
+#[must_use]
+pub fn content_finished(agent: &Subagent) -> String {
+    format!(
+        "\nYour {} agent {:?} worked there and has finished. Send it this with SendMessage to have \
+         it go on, or do it yourself.\n",
+        agent.kind, agent.id
     )
 }
 

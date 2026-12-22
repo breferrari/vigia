@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use vigia_core::{Activity, Agent, Files, Head, Other, Reach, Tally};
+use vigia_core::{Activity, Agent, Files, Head, Other, Reach, Subagent, Tally};
 
 /// A worktree whose folder is gone. Provisional.
 const MISSING: &str = "missing";
@@ -51,7 +51,8 @@ pub struct MenuRow {
     pub name: String,
     /// Why it cannot be read; the whole row is dim.
     pub reason: Option<&'static str>,
-    /// One label per registered session, oldest first.
+    /// One label per registered session, oldest first, then one per agent that a
+    /// session elsewhere started.
     pub sessions: Vec<String>,
     /// Its writes since the pane started. `None` for the pane's own.
     pub activity: Option<Activity>,
@@ -181,6 +182,84 @@ pub fn menu_rows(
             row
         })
         .collect()
+}
+
+/// Before the name of the session that started an agent, in the menu.
+const STARTED_BY: char = '↳';
+
+/// What each session is called, for naming the agents it started.
+#[derive(Debug, Clone)]
+pub struct Names {
+    named: Vec<crate::notes::Recipient>,
+    short: usize,
+}
+
+impl Names {
+    /// The names of `sessions`, as the menus give them.
+    #[must_use]
+    pub fn of(sessions: Vec<Agent>) -> Self {
+        let untitled = sessions.iter().filter(|session| session.title.is_none());
+        let ids: Vec<&str> = untitled.map(|session| session.id.as_str()).collect();
+        let short = short_len(&ids);
+        Self {
+            named: labelled(sessions, short),
+            short,
+        }
+    }
+
+    fn session(&self, id: &str) -> String {
+        let named = self.named.iter().find(|session| session.id == id);
+        named.map_or_else(
+            || session_name(id, self.short),
+            |session| session.label.clone(),
+        )
+    }
+}
+
+/// Add to each of `rows` a line for each agent running there, after its sessions.
+pub fn add_agents(
+    rows: &mut [MenuRow],
+    names: &Names,
+    mut agents: impl FnMut(&Path) -> Vec<Subagent>,
+) {
+    for row in rows.iter_mut().filter(|row| row.reason.is_none()) {
+        let running = agents(&row.key).into_iter().filter(Subagent::runs);
+        let labels = running.map(|agent| format!("{STARTED_BY} {}", names.session(&agent.session)));
+        row.sessions.extend(labels);
+    }
+}
+
+/// The running ones of `agents`, the one started last first, each named by its
+/// type and its session, and by its id too where two would read alike.
+#[must_use]
+pub fn agents_here(agents: &[Subagent], names: &Names) -> Vec<crate::notes::Recipient> {
+    let mut running: Vec<&Subagent> = agents.iter().filter(|agent| agent.runs()).collect();
+    running.sort_by_key(|agent| std::cmp::Reverse(agent.started));
+    let alike = |agent: &Subagent| {
+        let same = |it: &&&Subagent| it.kind == agent.kind && it.session == agent.session;
+        running.iter().filter(same).count() > 1
+    };
+    let named = running.iter().map(|agent| {
+        let session = names.session(&agent.session);
+        let label = if alike(agent) {
+            let id: String = agent.id.chars().take(SHORT_ID.0).collect();
+            format!("{} {id} of {session}", agent.kind)
+        } else {
+            format!("{} of {session}", agent.kind)
+        };
+        crate::notes::Recipient {
+            id: agent.id.clone(),
+            label,
+        }
+    });
+    named.collect()
+}
+
+/// The agent of `agents` that finished last.
+#[must_use]
+pub fn finished_last(agents: &[Subagent]) -> Option<&Subagent> {
+    let finished = agents.iter().filter(|agent| !agent.runs());
+    finished.max_by_key(|agent| agent.finished)
 }
 
 /// The sessions working in the pane's own worktree, oldest first, named as

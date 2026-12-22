@@ -323,6 +323,13 @@ impl NoteBox {
         self.read = true;
     }
 
+    /// [`NoteBox::set_targets`] with `agent` alone, which works in another
+    /// worktree, so the box names it.
+    pub fn set_target_elsewhere(&mut self, agent: Recipient) {
+        self.set_targets(vec![agent]);
+        self.away = true;
+    }
+
     /// What Enter does now. Until the agents are read it is taken to send.
     #[must_use]
     pub const fn enter(&self) -> Enter {

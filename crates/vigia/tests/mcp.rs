@@ -4988,7 +4988,11 @@ fn agent_note_resolved() {
     // Another session is told who has it.
     moves.send(moves.main.root(), "n5", "a1", "in the shared worktree");
     moves.hook("SessionStart", "s2", "other.sock", json!({}));
-    let mut other = moves.server(Some("s2"));
+    let mut other = Server::open(Some(moves.main.root()), |key: &str| match key {
+        SESSION_VAR => Some("s2".to_owned()),
+        SOCKET_VAR => Some("other.sock".to_owned()),
+        _ => moves.env()(key),
+    });
     let said = call(&mut other, "resolve", json!({ "id": "n5", "note": "x" }));
     assert!(text_of(&said).contains("another session"), "{said}");
 }

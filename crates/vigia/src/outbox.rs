@@ -56,7 +56,7 @@ pub struct Agent {
 /// Who the next send goes to.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum To {
-    /// The agent active last in this worktree.
+    /// The one [`Outbox::auto`] picks.
     #[default]
     Auto,
     /// The agent whose session id this is.
@@ -77,6 +77,8 @@ pub struct Due {
 pub struct Outbox {
     entries: Vec<Entry>,
     agents: Vec<Agent>,
+    /// The session elsewhere that Auto takes when nobody works here.
+    fallback: Option<String>,
     /// The sessions with a note here that had ended when the agents were read.
     ended: HashSet<String>,
     to: To,
@@ -353,6 +355,12 @@ impl Outbox {
         self.name_agents();
     }
 
+    /// Have Auto take the agent `session`, which works elsewhere, when nobody works
+    /// here: it started the agent that finished here last.
+    pub fn set_fallback(&mut self, session: Option<String>) {
+        self.fallback = session;
+    }
+
     /// Show each note's agent by the name it has now. A gone one keeps the last.
     fn name_agents(&mut self) {
         for entry in &mut self.entries {
@@ -426,12 +434,19 @@ impl Outbox {
         &self.agents
     }
 
-    /// The agent active last in this worktree.
+    /// The agent active last in this worktree, or with none here the session that
+    /// [`Outbox::set_fallback`] named.
     #[must_use]
     pub fn auto(&self) -> Option<&Agent> {
-        self.agents
+        let here = self
+            .agents
             .first()
-            .filter(|agent| agent.elsewhere.is_none())
+            .filter(|agent| agent.elsewhere.is_none());
+        here.or_else(|| {
+            let id = self.fallback.as_ref()?;
+            let mut pickable = self.agents.iter().filter(|agent| !agent.outdated);
+            pickable.find(|agent| agent.id == *id)
+        })
     }
 
     /// Who the next send goes to.
@@ -976,5 +991,26 @@ mod tests {
         assert_eq!(outbox.press(), Press::Nothing);
         outbox.show(false);
         assert_eq!(outbox.press(), Press::Nothing);
+    }
+
+    #[test]
+    fn auto_order() {
+        let mut outbox = Outbox::default();
+        let auto = |outbox: &Outbox| outbox.auto().map(|agent| agent.id.clone());
+        let far = agent("far", Some("web"));
+        outbox.set_fallback(Some("far".to_owned()));
+        outbox.set_agents(vec![agent("one", None), far.clone()]);
+        assert_eq!(auto(&outbox).as_deref(), Some("one"));
+        outbox.set_agents(vec![agent("other", Some("api")), far.clone()]);
+        assert_eq!(auto(&outbox).as_deref(), Some("far"));
+        assert_eq!(outbox.who(), format!("auto: {}", far.name));
+        outbox.set_agents(vec![Agent {
+            outdated: true,
+            ..far.clone()
+        }]);
+        assert_eq!(auto(&outbox), None, "Auto took one that cannot answer");
+        outbox.set_fallback(None);
+        outbox.set_agents(vec![far]);
+        assert_eq!(auto(&outbox), None);
     }
 }
