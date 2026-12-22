@@ -159,14 +159,14 @@ Without the hook a row asks for, the session moves at its next prompt. The serve
 
 <a id="subagents"></a>
 
-**An agent that a session starts gets the notes of its own worktree.** When a session gives an agent a worktree of its own, the worktree menu lists the agent there as `↳` and the session's name. A note you pin there is given to that agent after its next tool call, and only to it. The footer says `saved · general-purpose gets it at its next step`, because nothing is posted to an agent directly. With two agents in one worktree, `Tab` in the note box picks one.
+**An agent that a session starts gets the notes of its own worktree.** When a session gives an agent a worktree of its own, the worktree menu lists the agent there as `↳` and the session's name. A note you pin there is given to that agent after its next tool call, and only to it. If a session works in that worktree too, the note box offers the session first. The footer says `saved · general-purpose gets it at its next step`, because nothing is posted to an agent directly. `Tab` in the note box picks another.
 
 - An agent about to finish with a note unread is given the note first, and goes on.
 - When an agent has finished, the notes it had are its session's. A new note in that worktree goes to that session, with the agent's name, so the session can resume it or do the work itself.
 - An agent that works in the same worktree as its session is not listed. The session gets the notes there.
 - An agent stopped by an API error can stay listed until its session ends.
 
-`PostToolUse` runs `vigia mcp pending` after every tool call. When the call is not an agent's, it stops before reading any file. This was tried on macOS with Claude Code 2.1.355, and not yet on Windows.
+`PostToolUse` runs `vigia mcp pending` after every tool call. When the call is not an agent's, it stops before reading any file, unless the call stops an agent. This was tried on macOS with Claude Code 2.1.355, and not yet on Windows.
 
 **Upgrading from 1.6.0 or earlier?** The three hooks for agents are new. The `Claude Code` row on the config menu's Notes tab reads `1 to fix` until they are there: press `Space` on it, or run `mcs sync --global` if you use the tech pack. The same press adds what an upgrade from 1.4.0 lacks. On macOS and Linux the new binary is enough for the first row and the last: restart the pane, and start a new agent session so it sees the `worktree` tool. The second row needs the `CwdChanged` hook.
 

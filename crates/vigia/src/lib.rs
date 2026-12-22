@@ -2682,12 +2682,13 @@ impl Shell {
             return worktrees::Names::of(Vec::new(), Vec::new());
         };
         let listed = others.list();
-        let open = listed
+        let (open, closed): (Vec<_>, Vec<_>) = listed
             .iter()
-            .filter(|it| it.reach == vigia_core::Reach::Open);
-        let keys = std::iter::once(others.own_key()).chain(open.map(|it| it.key()));
+            .partition(|it| it.reach == vigia_core::Reach::Open);
+        let keys = std::iter::once(others.own_key()).chain(open.iter().map(|it| it.key()));
         let sessions: Vec<_> = keys.flat_map(|key| others.agents(key)).collect();
         let mut rest: Vec<_> = others.away().into_iter().map(|it| it.agent).collect();
+        rest.extend(closed.iter().flat_map(|it| others.agents(it.key())));
         rest.retain(|it| sessions.iter().all(|listed| listed.id != it.id));
         worktrees::Names::of(sessions, rest)
     }

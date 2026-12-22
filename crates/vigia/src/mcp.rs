@@ -1347,7 +1347,6 @@ fn of_agent(hook: &Value) -> bool {
     hook.get("agent_id").is_some_and(|agent| !agent.is_null())
 }
 
-/// The event a hook's payload is of.
 fn hook_event(hook: &Value) -> Option<&str> {
     hook.get("hook_event_name").and_then(Value::as_str)
 }

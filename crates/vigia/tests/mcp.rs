@@ -5022,3 +5022,26 @@ fn agent_hook_binary() {
     let payload = Moves::agent_payload("PostToolUse", "a1", "s1", &moves.linked);
     assert_eq!(pending_with(&payload.to_string(), |_| None), None);
 }
+
+/// Claude Code puts an agent's worktree inside the session's own.
+#[test]
+fn nested_worktree_agent() {
+    let moves = Moves::new("agents-nested");
+    let main = moves.main.root();
+    let nested = main.join(".claude/worktrees/agent-a1");
+    let path = nested.to_str().expect("UTF-8");
+    moves
+        .main
+        .git(&["worktree", "add", "-q", "-b", "nested", path, "HEAD"]);
+    moves.register("SessionStart", "s1", main);
+    let folder = main.join("folder");
+    fs::create_dir_all(&folder).expect("a folder");
+    assert_eq!(moves.agent("PostToolUse", "a2", &folder), None);
+    assert!(moves.agents().list().is_empty(), "one beside its session");
+
+    assert_eq!(moves.agent("SubagentStart", "a1", &nested), None);
+    moves.send(&nested, "n1", "a1", "look here");
+    let said = moves.agent("PostToolUse", "a1", &nested);
+    assert!(said.is_some_and(|said| said.contains("look here")));
+    assert_eq!(moves.reached(main), ["s1"], "the session moved");
+}
