@@ -1780,9 +1780,9 @@ fn marks_idle() {
     let scratch = tracked_trees("others-marks-idle");
     let (others, woken) = drifts_shown(&scratch);
     looked(&others, 1);
-    let (reads, wakes) = (others.tally_reads(), woken.load(Ordering::SeqCst));
+    let (counts, wakes) = (others.drift_counts(), woken.load(Ordering::SeqCst));
     looked(&others, 2);
-    assert_eq!(others.tally_reads(), reads, "an idle look counted");
+    assert_eq!(others.drift_counts(), counts, "an idle look counted");
     assert_eq!(woken.load(Ordering::SeqCst), wakes, "an idle look woke it");
 
     // An amend moves `HEAD` and leaves the marks as they were.

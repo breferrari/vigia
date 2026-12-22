@@ -8186,6 +8186,10 @@ fn worktree_marks_ladder() {
                 !was || marks > 0,
                 "the marks went as the pane widened to {width}"
             );
+            if let Some((name, _)) = text.split_once(" ⇡2⇣1") {
+                let name = name.rsplit(['│', '▸']).next().unwrap_or_default().trim();
+                assert!(width_of(name) >= 8, "`{name}` is left at {width}");
+            }
             was = marks > 0;
             whole += usize::from(was);
         }

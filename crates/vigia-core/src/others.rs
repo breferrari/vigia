@@ -323,8 +323,10 @@ struct Shared {
     /// Each other worktree's branch against its upstream, by canonical tree, as
     /// counted while the rows were last shown. No entry is not yet counted.
     drifts: HashMap<PathBuf, Tracked>,
-    /// How many times a tally or a drift has been counted.
+    /// How many times a tally was counted or a drift's marks changed.
     tally_reads: u64,
+    /// Drifts counted, those that changed no marks included.
+    drift_counts: u64,
     /// Worktrees to count again, each when its write's 700 ms step is over.
     stale: HashMap<PathBuf, Instant>,
     /// Raised when every worktree is to be counted again: the rows shown, or
@@ -404,6 +406,7 @@ impl Others {
             tallies: HashMap::new(),
             drifts: HashMap::new(),
             tally_reads: 0,
+            drift_counts: 0,
             stale: HashMap::new(),
             recounts: 0,
             hide: None,
@@ -723,11 +726,18 @@ impl Others {
         lock(&self.shared).files.clone()
     }
 
-    /// How many times a tally or a drift has been counted, so a reader can tell
-    /// new ones from those it has.
+    /// How many times a tally was counted or a drift's marks changed, so a reader
+    /// can tell new ones from those it has.
     #[must_use]
     pub fn tally_reads(&self) -> u64 {
         lock(&self.shared).tally_reads
+    }
+
+    /// Drifts counted, those that changed no marks included.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn drift_counts(&self) -> u64 {
+        lock(&self.shared).drift_counts
     }
 
     /// Watch units the registry watch takes.
@@ -1186,6 +1196,7 @@ impl Counting {
         }
         let mut shared = lock(shared);
         shared.drifts.retain(|key, _| listed(key));
+        shared.drift_counts += counted.len() as u64;
         let mut moved = false;
         for (key, now) in counted {
             moved |= redraws(shared.drifts.get(&key), now.as_ref());
