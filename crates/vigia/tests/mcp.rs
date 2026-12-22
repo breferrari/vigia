@@ -4923,6 +4923,30 @@ fn agent_stops_agent() {
     assert_eq!(moves.holder(&second, "n2"), "s1");
 }
 
+/// Of two hooks that both read a note as unread, one is given it, and a long note
+/// of another's takes no room from the agent's own.
+#[test]
+fn agent_claims_once() {
+    let (moves, _) = two_agents("agents-claims");
+    let store = moves.store(&moves.linked);
+    let holder = |session: &str| vigia_core::Holder {
+        session: session.to_owned(),
+        name: "an agent".to_owned(),
+    };
+    moves.send(&moves.linked, "n1", "a1", "one");
+    assert_eq!(store.claim("n1", &holder("a2")).expect("claim"), None);
+    let given = store.claim("n1", &holder("a1")).expect("claim");
+    assert!(given.is_some_and(|note| note.status == Status::Seen));
+    assert_eq!(store.claim("n1", &holder("a1")).expect("claim"), None);
+
+    moves.send(&moves.linked, "n2", "a1", "first of two");
+    moves.send(&moves.linked, "n3", "a2", &"long ".repeat(1_700));
+    moves.send(&moves.linked, "n4", "a1", "second of two");
+    let said = moves.agent("PostToolUse", "a1", &moves.linked);
+    let said = said.expect("its notes");
+    assert!(said.contains("first of two") && said.contains("second of two"));
+}
+
 /// A note pinned before anybody worked there is the agent's once it is given it,
 /// so its session has it when the agent finishes without an answer.
 #[test]
@@ -5059,7 +5083,8 @@ fn agent_hook_binary() {
 #[test]
 fn nested_worktree_agent() {
     let moves = Moves::new("agents-nested");
-    let main = moves.main.root();
+    let main = fs::canonicalize(moves.main.root()).expect("canonical");
+    let main = main.as_path();
     let nested = main.join(".claude/worktrees/agent-a1");
     let path = nested.to_str().expect("UTF-8");
     moves
