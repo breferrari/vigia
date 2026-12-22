@@ -1188,9 +1188,7 @@ impl Counting {
                 .ends
                 .and_then(|_| Worktree::discover(&tree.workdir).ok())
                 .and_then(|opened| opened.drift(last.and_then(|last| last.drift).as_ref()));
-            let done = sides.ends.is_none() || drift.is_some();
-            let branch = sides.branch.clone();
-            let now = done.then_some(Tracked { branch, drift });
+            let now = tracked(&sides, drift);
             self.sides.insert(tree.key.clone(), sides);
             counted.push((tree.key.clone(), now));
         }
@@ -1493,6 +1491,17 @@ impl Counting {
             _ => 0,
         }
     }
+}
+
+/// What a count from `sides` came to, or `None` when it failed. It reads `HEAD`
+/// again, so after a checkout in between it is another branch's: no answer.
+fn tracked(sides: &Sides, drift: Option<Drift>) -> Option<Tracked> {
+    let drift = drift.filter(|drift| drift.is_on(sides.branch.as_deref()));
+    let done = sides.ends.is_none() || drift.is_some();
+    done.then(|| Tracked {
+        branch: sides.branch.clone(),
+        drift,
+    })
 }
 
 /// Whether a row that has `was` draws or folds otherwise with `now`. The branch
@@ -2454,6 +2463,24 @@ mod tests {
             listing.listed, last,
             "what the last read found is unwatched"
         );
+    }
+
+    #[test]
+    fn drift_after_checkout() {
+        let id = gix::ObjectId::null(gix::hash::Kind::Sha1);
+        let on = |ends| Sides {
+            branch: Some("a".to_owned()),
+            ends,
+            shallow: None,
+        };
+        let sides = on(Some((id, id)));
+        let count = |branch| Some(Drift::counted(branch, 1, 0));
+        let told = tracked(&sides, count("a")).expect("its own branch's count");
+        assert_eq!(told.drift, count("a"));
+        assert_eq!(tracked(&sides, count("b")), None, "another branch's count");
+        assert_eq!(tracked(&sides, None), None, "a count that failed");
+        let bare = tracked(&on(None), None).expect("nothing to count is an answer");
+        assert_eq!(bare.drift, None);
     }
 
     #[test]
