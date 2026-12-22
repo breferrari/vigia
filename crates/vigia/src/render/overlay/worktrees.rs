@@ -3,7 +3,7 @@
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
-use super::super::marks::capped;
+use super::super::marks::{Marks, capped, drift_marks};
 use super::{MENU_EDGE_RULE, age, overlay_target};
 use crate::input::{Hovered, Sheet, Token};
 use crate::render::footer::Footer;
@@ -50,6 +50,9 @@ const WORKTREES_INSET: u16 = 4;
 
 /// Columns between the menu's cells.
 const WORKTREES_GAP: usize = 3;
+
+/// What a cut name keeps beside its marks. Below it no row draws marks.
+const MARKED_NAME: usize = 8;
 
 /// The narrowest menu drawn at all.
 const WORKTREES_FLOOR: u16 = 20;
@@ -107,6 +110,8 @@ impl MenuLine {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MenuColumns {
     name: usize,
+    /// Whether the marks are drawn, on every row that has some.
+    marks: bool,
     /// Where the agent column starts from the name's, when it is drawn.
     agent: Option<usize>,
     /// Where the activity column starts from the name's.
@@ -118,9 +123,20 @@ struct MenuColumns {
     commits: Option<usize>,
 }
 
+/// What `row` draws after its name.
+fn marks_of(row: &MenuRow) -> Option<Marks> {
+    row.drift.as_ref().and_then(drift_marks)
+}
+
+/// The columns `marks` take, the space before them included.
+fn marks_width(marks: &Marks) -> usize {
+    1 + width_of(&marks.text())
+}
+
 /// The columns for `rows` in `room` columns: the commits and changes columns go
 /// first, together, then the agent column, then the activity column narrows,
-/// then the name is cut.
+/// then the name is cut. That is settled by the names alone, and the marks take
+/// what is left over, then the ends of the names.
 fn menu_columns(rows: &[MenuRow], room: usize) -> MenuColumns {
     let longest = rows
         .iter()
@@ -133,9 +149,9 @@ fn menu_columns(rows: &[MenuRow], room: usize) -> MenuColumns {
     let sessions = rows.iter().any(|row| !row.sessions.is_empty());
     let agent = sessions && longest + gap + WORKTREES_AGENT + gap + wide <= room;
     let narrow = longest + gap + wide > room;
-    let name = longest.min(room.saturating_sub(gap + tight));
-    let agent = agent.then_some(name + gap);
-    let activity = agent.map_or(name, |agent| agent + WORKTREES_AGENT) + gap;
+    let mut name = longest.min(room.saturating_sub(gap + tight));
+    let mut agent = agent.then_some(name + gap);
+    let mut activity = agent.map_or(name, |agent| agent + WORKTREES_AGENT) + gap;
     let changes = rows
         .iter()
         .filter_map(|row| row.tally)
@@ -143,11 +159,35 @@ fn menu_columns(rows: &[MenuRow], room: usize) -> MenuColumns {
         .chain([width_of(WORKTREES_LABELS[4])])
         .max()
         .unwrap_or(0);
-    let commits = activity + wide + gap;
-    let counts = (agent.is_some() || !sessions)
-        && commits + width_of(WORKTREES_LABELS[3]) + gap + changes <= room;
+    let mut commits = activity + wide + gap;
+    let counted = commits + width_of(WORKTREES_LABELS[3]) + gap + changes;
+    let counts = (agent.is_some() || !sessions) && counted <= room;
+    let used = if counts {
+        counted
+    } else {
+        activity + if narrow { tight } else { wide }
+    };
+    let marked: Vec<(usize, usize)> = rows
+        .iter()
+        .filter_map(|row| Some((width_of(&row.name), marks_width(&marks_of(row)?))))
+        .collect();
+    let wanted = marked.iter().map(|(name, marks)| name + marks).max();
+    let widened = wanted
+        .unwrap_or(0)
+        .clamp(name, name + room.saturating_sub(used));
+    let marks = marked
+        .iter()
+        .all(|(name, marks)| marks + (*name).min(MARKED_NAME) <= widened);
+    if marks {
+        let by = widened - name;
+        name = widened;
+        agent = agent.map(|agent| agent + by);
+        activity += by;
+        commits += by;
+    }
     MenuColumns {
         name,
+        marks,
         agent,
         activity,
         narrow,
@@ -415,7 +455,16 @@ impl Painter<'_> {
         }
         let room = usize::from(end.saturating_sub(x));
         let named = if item.opens() { pointed(style) } else { style };
-        self.put_marked(x, y, &item.name, columns.name.min(room), named);
+        let marks = marks_of(item).filter(|_| columns.marks);
+        let taken = marks.as_ref().map_or(0, marks_width);
+        let limit = columns.name.min(room).saturating_sub(taken);
+        self.put_marked(x, y, &item.name, limit, named);
+        if let Some(marks) = marks {
+            let mut x = at(width_of(&item.name).min(limit) + 1);
+            for (half, ink) in marks.parts(self.theme) {
+                x = self.put(x, y, half, usize::from(end.saturating_sub(x)), ink);
+            }
+        }
         if let Some(label) = item.sessions.first() {
             agent(self, label);
         }
@@ -535,6 +584,8 @@ mod menu_tests {
                 last: None,
             }),
             tally: None,
+            drift: None,
+            uncounted: false,
             own,
         }
     }

@@ -1444,7 +1444,7 @@ const LABELS: &[(&str, &str)] = &[
     ),
     (
         "frame-worktrees.svg",
-        "The vigia pane with the worktree menu open from the header. It lists four worktrees with the agent in three of them, how recently each was written, its commits and its line counts. The cursor is on wrap, where an agent is writing now, with its three changed files listed under it.",
+        "The vigia pane with the worktree menu open from the header. It lists four worktrees with the agent in three of them, how recently each was written, its commits and its line counts. Marks after three of the branches say how far each is from its upstream. The cursor is on wrap, where an agent is writing now, with its three changed files listed under it.",
     ),
     (
         "preview.svg",
@@ -1593,6 +1593,8 @@ fn worktrees(app: &mut App, frame: &mut vigia_core::Frame) {
         sessions: agent.map(str::to_owned).into_iter().collect(),
         activity: None,
         tally: None,
+        drift: None,
+        uncounted: false,
         own: false,
     };
     let busy = |name, agent, cells, ago, (ahead, files, added, removed)| {
@@ -1636,7 +1638,14 @@ fn worktrees(app: &mut App, frame: &mut vigia_core::Frame) {
                 (1, 3, 42, 11),
             ),
             busy("theme", None, [0; 8], 2400, (3, 1, 4, 4)),
-        ],
+        ]
+        .into_iter()
+        .zip([(0, 0), (2, 0), (1, 1), (0, 4)])
+        .map(|(mut row, (ahead, behind))| {
+            row.drift = Some(vigia_core::Drift::counted(&row.name, ahead, behind));
+            row
+        })
+        .collect(),
         now,
     );
     app.apply(Action::ToggleWorktrees, frame, 10).expect("open");

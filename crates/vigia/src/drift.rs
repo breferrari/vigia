@@ -5,7 +5,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use vigia_core::{AHEAD_CAP, Drift, Worktree};
+use vigia_core::{Drift, Worktree};
 
 /// How long after the last write the refs are read once more. inotify watches a
 /// new folder only after it exists, so the ref written into it sends no event.
@@ -58,7 +58,7 @@ fn count_asked(workdir: &Path, asked: &Receiver<()>, held: &Drifts, wake: &dyn F
         let now = Worktree::discover(workdir)
             .ok()
             .and_then(|worktree| worktree.drift(was.as_ref()));
-        let moved = drawn(was.as_ref()) != drawn(now.as_ref());
+        let moved = was.as_ref().and_then(Drift::drawn) != now.as_ref().and_then(Drift::drawn);
         *held.0.lock().unwrap_or_else(PoisonError::into_inner) = now;
         if moved {
             wake();
@@ -74,17 +74,4 @@ fn count_asked(workdir: &Path, asked: &Receiver<()>, held: &Drifts, wake: &dyn F
         }
         count();
     }
-}
-
-/// What the header draws of `drift`: nothing when it is level.
-fn drawn(drift: Option<&Drift>) -> Option<(&str, u32, u32)> {
-    drift.filter(|drift| !drift.is_level()).map(|drift| {
-        // Every count past the cap draws alike.
-        let shown = |count: u32| count.min(AHEAD_CAP + 1);
-        (
-            drift.branch.as_str(),
-            shown(drift.ahead),
-            shown(drift.behind),
-        )
-    })
 }

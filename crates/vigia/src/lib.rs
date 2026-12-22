@@ -580,6 +580,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         config_watch: None,
         others: None,
         drifts: None,
+        drift: None,
         menu_read: None,
         sessions_read: outbox::Reads::default(),
         asked_reread: None,
@@ -1751,6 +1752,9 @@ struct Shell {
     others: Option<vigia_core::Others>,
     /// The branch against its upstream, counted while the tree's watch lives.
     drifts: Option<drift::Drifts>,
+    /// The last of those counts, read once a paint: the header and the worktree
+    /// menu both draw it.
+    drift: Option<vigia_core::Drift>,
     /// The worktree menu's rows, read from disk when it opens and when the
     /// listing changes.
     menu_read: Option<MenuRead>,
@@ -1965,7 +1969,7 @@ impl Shell {
             others.show(chrome.worktrees.is_some());
         }
         chrome.pulse = self.beat();
-        chrome.drift = self.drifts.as_ref().and_then(drift::Drifts::current);
+        chrome.drift.clone_from(&self.drift);
         chrome
     }
 
@@ -2087,8 +2091,10 @@ impl Shell {
         counter.ask(&self.app.uncounted());
     }
 
-    /// Tell the app whether there is another worktree for its menu to list.
+    /// Tell the app whether there is another worktree for its menu to list, and
+    /// fill the menu while it is open.
     fn sync_others(&mut self) {
+        self.drift = self.drifts.as_ref().and_then(drift::Drifts::current);
         let any = self.others.as_ref().is_some_and(vigia_core::Others::any);
         self.app.set_listable(any);
         if let Some(others) = self.others.as_ref() {
@@ -2129,7 +2135,7 @@ impl Shell {
                     row.activity = Some(others.activity(other, now));
                 }
                 if counted {
-                    row.tally = others.tally(&row.key);
+                    row.count(others, &listed);
                 }
             }
         } else {
@@ -2147,7 +2153,7 @@ impl Shell {
                 others.subagents(key)
             });
             for row in &mut rows {
-                row.tally = others.tally(&row.key);
+                row.count(others, &listed);
             }
             self.menu_read = Some(MenuRead {
                 listed,
@@ -2169,8 +2175,11 @@ impl Shell {
             .as_ref()
             .map(|read| read.rows.clone())
             .unwrap_or_default();
+        let named = |drift: &&vigia_core::Drift| self.branch.as_ref() == Some(&drift.branch);
+        let own_drift = self.drift.as_ref().filter(named).cloned();
         for row in rows.iter_mut().filter(|row| row.own) {
             row.tally = own;
+            row.drift.clone_from(&own_drift);
         }
         self.app.set_worktree_rows(rows, now);
         // Read after the rows are set, since they can move the cursor.
@@ -3552,6 +3561,7 @@ impl Shell {
         }
         self.others = None;
         self.drifts = None;
+        self.drift = None;
         self.menu_read = None;
         self.asked_reread = None;
         self.counter = None;

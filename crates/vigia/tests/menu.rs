@@ -2069,6 +2069,8 @@ fn cursor_held() {
                 sessions: Vec::new(),
                 activity: None,
                 tally: None,
+                drift: None,
+                uncounted: false,
                 own: false,
             })
             .collect::<Vec<_>>()
@@ -2108,6 +2110,8 @@ fn files_shape() {
             sessions: Vec::new(),
             activity: None,
             tally: None,
+            drift: None,
+            uncounted: false,
             own: false,
         })
         .collect();
@@ -2163,6 +2167,8 @@ fn worktrees_fold() {
                 ahead,
                 files,
             }),
+            drift: None,
+            uncounted: false,
             own: name == "main",
         }
     };
@@ -2236,6 +2242,69 @@ fn worktrees_fold() {
     });
 }
 
+/// Rows with nothing changed, one per `(name, drift, uncounted)`, the first the
+/// pane's own.
+fn clean_rows(rows: &[(&str, Option<(u32, u32)>, bool)]) -> Vec<vigia::worktrees::MenuRow> {
+    let row = |(at, &(name, drift, uncounted)): (usize, &(&str, Option<(u32, u32)>, bool))| {
+        vigia::worktrees::MenuRow {
+            key: name.into(),
+            name: name.to_owned(),
+            reason: None,
+            sessions: Vec::new(),
+            activity: None,
+            tally: Some(vigia_core::Tally::default()),
+            drift: drift.map(|(ahead, behind)| vigia_core::Drift::counted(name, ahead, behind)),
+            uncounted,
+            own: at == 0,
+        }
+    };
+    rows.iter().enumerate().map(row).collect()
+}
+
+/// The names the open menu lists, and how many it folds.
+fn listed(app: &App) -> (Vec<String>, usize) {
+    let menu = chrome(app).worktrees.expect("the menu is open");
+    let names = menu.rows.iter().map(|row| row.name.clone()).collect();
+    (names, menu.folded)
+}
+
+#[test]
+fn marked_row_listed() {
+    let rows = clean_rows(&[
+        ("main", None, false),
+        ("ahead", Some((1, 0)), false),
+        ("behind", Some((0, 1)), false),
+        ("level", Some((0, 0)), false),
+        ("none", None, false),
+    ]);
+    let mut pane = Pane::open("menu-marks-fold");
+    pane.with(|app, frame, _, _| {
+        app.set_listable(true);
+        app.set_worktree_rows(rows, std::time::Instant::now());
+        apply(app, frame, area(), Action::ToggleWorktrees);
+        let (names, folded) = listed(app);
+        assert_eq!(names, ["main", "ahead", "behind"], "a mark keeps its row");
+        assert_eq!(folded, 2, "a level one, and one with no upstream, fold");
+    });
+}
+
+/// The menu draws before the marks are counted, and folds nothing on their
+/// absence.
+#[test]
+fn menu_opens_unmarked() {
+    let mut pane = Pane::open("menu-marks-late");
+    pane.with(|app, frame, highlighter, history| {
+        app.set_listable(true);
+        let late = clean_rows(&[("main", None, false), ("side", None, true)]);
+        app.set_worktree_rows(late, std::time::Instant::now());
+        apply(app, frame, area(), Action::ToggleWorktrees);
+        let (buf, laid) = paint(app, frame, highlighter, history, area());
+        assert!(laid.worktrees.is_some(), "the menu waited for the count");
+        assert!(text_of(&buf, area()).contains("side"));
+        assert_eq!(listed(app).1, 0, "a row not yet counted folded");
+    });
+}
+
 #[test]
 fn wheel_moves_worktrees() {
     // The wheel takes the arrows' stops, the folded line among them.
@@ -2252,6 +2321,8 @@ fn wheel_moves_worktrees() {
             ahead: 0,
             files: u32::from(added > 0),
         }),
+        drift: None,
+        uncounted: false,
         own: name == "main",
     };
     let mut pane = Pane::open("menu-wheel-worktrees");
@@ -2305,6 +2376,8 @@ fn fold_caret_held() {
             ahead: 0,
             files: u32::from(added > 0),
         }),
+        drift: None,
+        uncounted: false,
         own: name == "main",
     };
     let mut pane = Pane::open("menu-fold-caret-held");
@@ -2365,6 +2438,8 @@ fn worktree_opens() {
                 ahead: 0,
                 files: 1,
             }),
+            drift: None,
+            uncounted: false,
             own: name == "main",
         }
     };
@@ -2583,6 +2658,8 @@ fn agent_label_fits() {
         sessions: vec!["its own".to_owned()],
         activity: None,
         tally: None,
+        drift: None,
+        uncounted: false,
         own: false,
     }];
     agents.finish("a3333").expect("finish");

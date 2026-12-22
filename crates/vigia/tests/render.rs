@@ -7953,6 +7953,8 @@ fn sample_menu(caret: usize) -> vigia::WorktreeMenu {
                 last: ago.map(|secs| now - Duration::from_secs(secs)),
             }),
             tally: None,
+            drift: None,
+            uncounted: false,
             own: false,
         };
     let mut rows = vec![MenuRow {
@@ -7962,6 +7964,8 @@ fn sample_menu(caret: usize) -> vigia::WorktreeMenu {
         sessions: vec!["mind".to_owned()],
         activity: None,
         tally: None,
+        drift: None,
+        uncounted: false,
         own: true,
     }];
     rows.extend([
@@ -8099,6 +8103,135 @@ fn worktree_counts_wide() {
     let backend = screen_on(Glyphs::Braille, 110, 24, &view, &chrome);
     let rows: Vec<String> = (0..17).map(|y| row_text(&backend, y)).collect();
     insta::assert_snapshot!(rows.join("\n"));
+}
+
+/// [`sample_menu`] with marks: the own worktree ahead, then behind, level, both
+/// ways, past the cap and none, with a locked one ahead.
+fn marked_menu(caret: usize) -> vigia::WorktreeMenu {
+    let mut menu = sample_menu(caret);
+    let mut rows = menu.rows.to_vec();
+    let drifts = [
+        (0, 1, 0),
+        (1, 0, 4),
+        (2, 0, 0),
+        (3, 2, 1),
+        (4, 0, 120),
+        (6, 3, 0),
+    ];
+    for (at, ahead, behind) in drifts {
+        rows[at].drift = Some(vigia_core::Drift::counted(&rows[at].name, ahead, behind));
+    }
+    menu.rows = rows.into();
+    menu
+}
+
+/// The rows of `menu` on a pane `width` wide.
+fn menu_screen(menu: vigia::WorktreeMenu, width: u16) -> Vec<String> {
+    let view = a_list_of(3, 3, 0);
+    let mut chrome = pulsed("⣤⣶⣿⣤", true);
+    chrome.worktrees = Some(menu);
+    let backend = screen_on(Glyphs::Braille, width, 24, &view, &chrome);
+    (0..17).map(|y| row_text(&backend, y)).collect()
+}
+
+#[test]
+fn worktree_marks_wide() {
+    insta::assert_snapshot!(menu_screen(marked_menu(2), 110).join("\n"));
+}
+
+#[test]
+fn worktree_marks_80() {
+    insta::assert_snapshot!(menu_screen(marked_menu(2), 80).join("\n"));
+}
+
+#[test]
+fn worktree_marks_narrow() {
+    insta::assert_snapshot!(menu_screen(marked_menu(2), 40).join("\n"));
+}
+
+/// At every width the marks cost no column, and either every marked row draws
+/// its marks whole or none draws any.
+#[test]
+fn worktree_marks_ladder() {
+    let mut worst = marked_menu(2);
+    let mut rows = worst.rows.to_vec();
+    rows[3].drift = Some(vigia_core::Drift::counted("a", 120, 120));
+    rows[4].name = "修正/請求書の合計が丸められない問題を直すための枝".to_owned();
+    worst.rows = rows.into();
+    let labels = ["worktree", "agent", "activity", "commits", "changes"];
+    let mut whole = 0;
+    for (kind, menu) in [("sample", marked_menu(2)), ("worst", worst)] {
+        let mut bare = menu.clone();
+        let mut rows = bare.rows.to_vec();
+        rows.iter_mut().for_each(|row| row.drift = None);
+        bare.rows = rows.into();
+        let wants: &[&str] = if kind == "worst" {
+            &["⇡1 ", "⇣4 ", "⇡99+⇣99+ ", "⇣99+ ", "⇡3 "]
+        } else {
+            &["⇡1 ", "⇣4 ", "⇡2⇣1 ", "⇣99+ ", "⇡3 "]
+        };
+        let mut was = false;
+        for width in 20..=120 {
+            let (with, without) = (
+                menu_screen(menu.clone(), width),
+                menu_screen(bare.clone(), width),
+            );
+            for label in labels {
+                let has = |rows: &[String]| rows[2].contains(label);
+                assert_eq!(has(&with), has(&without), "{label} at {width}, {kind}");
+            }
+            let text = with.join("\n");
+            let drawn = wants.iter().filter(|want| text.contains(*want)).count();
+            let marks = text.matches(['⇡', '⇣']).count();
+            assert!(
+                drawn == wants.len() || marks == 0,
+                "some rows lost their marks at {width}, {kind}:\n{text}"
+            );
+            assert!(
+                !was || marks > 0,
+                "the marks went as the pane widened to {width}"
+            );
+            was = marks > 0;
+            whole += usize::from(was);
+        }
+        assert!(was, "no marks at 120 columns, {kind}");
+    }
+    assert!(
+        whole < 202,
+        "the marks never gave way, so this tests half of it"
+    );
+}
+
+#[test]
+fn worktree_marks_ink() {
+    // On the caret's row and off it, the marks keep the header's colours.
+    let view = a_list_of(3, 3, 0);
+    let mut chrome = pulsed("⣤⣶⣿⣤", true);
+    chrome.worktrees = Some(marked_menu(3));
+    let backend = screen_on(Glyphs::Braille, 80, 24, &view, &chrome);
+    let theme = Theme::default();
+    let mut seen = 0;
+    for y in 0..17 {
+        for x in 0..80 {
+            let cell = &backend.buffer()[(x, y)];
+            let want = match cell.symbol() {
+                "⇡" => theme.added,
+                "⇣" => theme.kind,
+                _ => continue,
+            };
+            assert_eq!(Some(cell.fg), want.fg, "column {x} of row {y}");
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 6, "a mark is missing");
+}
+
+#[test]
+fn worktree_marks_locked() {
+    let rows = menu_screen(marked_menu(2), 80);
+    let row = |name: &str| rows.iter().find(|row| row.contains(name)).expect("listed");
+    assert!(row("release/1.2").contains("(locked) ⇡3 "), "{rows:?}");
+    assert!(!row("old/spike").contains(['⇡', '⇣']), "{rows:?}");
 }
 
 #[test]

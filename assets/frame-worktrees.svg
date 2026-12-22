@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 745 468" width="1012" height="636" role="img"
-     aria-label="The vigia pane with the worktree menu open from the header. It lists four worktrees with the agent in three of them, how recently each was written, its commits and its line counts. The cursor is on wrap, where an agent is writing now, with its three changed files listed under it.">
+     aria-label="The vigia pane with the worktree menu open from the header. It lists four worktrees with the agent in three of them, how recently each was written, its commits and its line counts. Marks after three of the branches say how far each is from its upstream. The cursor is on wrap, where an agent is writing now, with its three changed files listed under it.">
 <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13.5">
 <rect x="8" y="8" width="729.0" height="452.0" rx="12" fill="#0d1117"/>
 <path d="M8 54V20.0a12 12 0 0 1 12 -12H725.0a12 12 0 0 1 12 12V54z" fill="#161b22"/>
@@ -70,37 +70,40 @@
 <rect x="178.6" y="30.4" width="7.0" height="4.6" rx="1.5" fill="#a8f2f7"/>
 <path d="M195.2 33.4h6.4l-3.2 -4.6z" fill="#39c5cf"/>
 <text x="48.5" y="79.8" textLength="64.8" lengthAdjust="spacingAndGlyphs" fill="#8b949e">worktree</text>
-<text x="137.6" y="79.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#8b949e">agent</text>
-<text x="275.3" y="79.8" textLength="64.8" lengthAdjust="spacingAndGlyphs" fill="#8b949e">activity</text>
-<text x="404.9" y="79.8" textLength="56.7" lengthAdjust="spacingAndGlyphs" fill="#8b949e">commits</text>
+<text x="145.7" y="79.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#8b949e">agent</text>
+<text x="283.4" y="79.8" textLength="64.8" lengthAdjust="spacingAndGlyphs" fill="#8b949e">activity</text>
+<text x="413.0" y="79.8" textLength="56.7" lengthAdjust="spacingAndGlyphs" fill="#8b949e">commits</text>
 <text x="656.0" y="79.8" textLength="56.7" lengthAdjust="spacingAndGlyphs" fill="#8b949e">changes</text>
 <text x="48.5" y="131.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#8b949e">main</text>
-<text x="137.6" y="131.8" textLength="64.8" lengthAdjust="spacingAndGlyphs" fill="#8b949e">session1</text>
-<text x="275.3" y="131.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#8b949e">you</text>
-<text x="307.7" y="131.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#8b949e">are</text>
-<text x="340.1" y="131.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#8b949e">here</text>
+<text x="145.7" y="131.8" textLength="64.8" lengthAdjust="spacingAndGlyphs" fill="#8b949e">session1</text>
+<text x="283.4" y="131.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#8b949e">you</text>
+<text x="315.8" y="131.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#8b949e">are</text>
+<text x="348.2" y="131.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#8b949e">here</text>
 <text x="647.9" y="131.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+8</text>
 <text x="696.5" y="131.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#f85149">-6</text>
 <text x="48.5" y="183.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">docs</text>
-<text x="137.6" y="183.8" textLength="64.8" lengthAdjust="spacingAndGlyphs" fill="#8b949e">session2</text>
-<text x="275.3" y="183.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#8b949e">3m</text>
-<text x="299.6" y="183.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#8b949e">ago</text>
-<text x="404.9" y="183.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">2</text>
+<text x="89.0" y="183.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#3fb950">⇡2</text>
+<text x="145.7" y="183.8" textLength="64.8" lengthAdjust="spacingAndGlyphs" fill="#8b949e">session2</text>
+<text x="283.4" y="183.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#8b949e">3m</text>
+<text x="307.7" y="183.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#8b949e">ago</text>
+<text x="413.0" y="183.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">2</text>
 <text x="639.8" y="183.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+15</text>
 <text x="696.5" y="183.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#f85149">-3</text>
 <path d="M33.7 201.5v7l5.4 -3.5z" fill="#39c5cf"/>
 <text x="48.5" y="209.8" textLength="32.4" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">wrap</text>
-<text x="137.6" y="209.8" textLength="64.8" lengthAdjust="spacingAndGlyphs" fill="#8b949e">session3</text>
-<rect x="275.8" y="207.0" width="7.0" height="2.0" rx="1" fill="#a8f2f7"/>
-<rect x="283.9" y="204.4" width="7.0" height="4.6" rx="1.5" fill="#a8f2f7"/>
+<text x="89.0" y="209.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#3fb950">⇡1</text>
+<text x="105.2" y="209.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#7d8590">⇣1</text>
+<text x="145.7" y="209.8" textLength="64.8" lengthAdjust="spacingAndGlyphs" fill="#8b949e">session3</text>
+<rect x="283.9" y="207.0" width="7.0" height="2.0" rx="1" fill="#a8f2f7"/>
 <rect x="292.0" y="204.4" width="7.0" height="4.6" rx="1.5" fill="#a8f2f7"/>
 <rect x="300.1" y="204.4" width="7.0" height="4.6" rx="1.5" fill="#a8f2f7"/>
 <rect x="308.2" y="204.4" width="7.0" height="4.6" rx="1.5" fill="#a8f2f7"/>
-<rect x="316.3" y="199.3" width="7.0" height="9.7" rx="1.5" fill="#a8f2f7"/>
+<rect x="316.3" y="204.4" width="7.0" height="4.6" rx="1.5" fill="#a8f2f7"/>
 <rect x="324.4" y="199.3" width="7.0" height="9.7" rx="1.5" fill="#a8f2f7"/>
 <rect x="332.5" y="199.3" width="7.0" height="9.7" rx="1.5" fill="#a8f2f7"/>
-<text x="348.2" y="209.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">now</text>
-<text x="404.9" y="209.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">1</text>
+<rect x="340.6" y="199.3" width="7.0" height="9.7" rx="1.5" fill="#a8f2f7"/>
+<text x="356.3" y="209.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">now</text>
+<text x="413.0" y="209.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">1</text>
 <text x="639.8" y="209.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+42</text>
 <text x="688.4" y="209.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#f85149">-11</text>
 <circle cx="60.6" cy="231.0" r="4" fill="#39c5cf"/>
@@ -117,9 +120,10 @@
 <text x="647.9" y="287.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+3</text>
 <text x="696.5" y="287.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#f85149">-3</text>
 <text x="48.5" y="313.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">theme</text>
-<text x="275.3" y="313.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#8b949e">40m</text>
-<text x="307.7" y="313.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#8b949e">ago</text>
-<text x="404.9" y="313.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">3</text>
+<text x="97.1" y="313.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#7d8590">⇣4</text>
+<text x="283.4" y="313.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#8b949e">40m</text>
+<text x="315.8" y="313.8" textLength="24.3" lengthAdjust="spacingAndGlyphs" fill="#8b949e">ago</text>
+<text x="413.0" y="313.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">3</text>
 <text x="647.9" y="313.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+4</text>
 <text x="696.5" y="313.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#f85149">-4</text>
 <path d="M36.3 339.2v-8.4m-2.4 2.6l2.4 -2.6l2.4 2.6" fill="none" stroke="#8b949e" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
