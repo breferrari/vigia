@@ -1483,7 +1483,7 @@ impl App {
             .is_some_and(|file| file.paths().any(|path| path == note.path));
         if self.position == at && holds {
             // The answer may be in, and only an open window takes it.
-            frame.open_window();
+            frame.open_window()?;
             self.show_note(&note, frame)?;
         }
         Ok(())

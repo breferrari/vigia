@@ -53,7 +53,7 @@ fn handing<'w>(worktree: &'w Worktree) -> (Frame<'w>, Receiver<()>) {
 
 /// One paint that draws `path`: how fresh its diff was, and the added lines.
 fn paint(frame: &mut Frame, path: &str) -> (Freshness, Vec<String>) {
-    frame.open_window();
+    frame.open_window().expect("open");
     let at = index_of(frame, path);
     let (_, diff) = frame.diff(at).expect("diff");
     let drawn = (
@@ -276,6 +276,20 @@ fn attributes_keep_the_drawn_diff() {
     );
 }
 
+/// Switched between two walks, so the answer in hand is from this one.
+#[test]
+fn switched_view_is_stale() {
+    let scratch = large("rediff-switch");
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    landed(&mut frame, &wakes, "large.txt");
+    hold(&frame, true);
+    frame.draw_svg(false);
+    assert_eq!(paint(&mut frame, "large.txt").0, Freshness::Stale);
+    hold(&frame, false);
+    assert_eq!(landed(&mut frame, &wakes, "large.txt"), ["first"]);
+}
+
 #[test]
 fn queue_follows_the_window() {
     let scratch = large("rediff-window");
@@ -307,7 +321,7 @@ fn heights_come_from_the_worker() {
     let worktree = scratch.worktree();
     let (mut frame, wakes) = handing(&worktree);
     hold(&frame, true);
-    frame.open_window();
+    frame.open_window().expect("open");
     assert_eq!(frame.height(rows).expect("height"), 0);
     assert_eq!(
         frame.churn().expect("churn"),
@@ -317,7 +331,7 @@ fn heights_come_from_the_worker() {
     frame.close_window();
     hold(&frame, false);
     wakes.recv_timeout(PATIENCE).expect("the count");
-    frame.open_window();
+    frame.open_window().expect("open");
     assert_eq!(frame.churn().expect("churn").expect("a total").added, 1);
     assert_eq!(frame.height(rows).expect("height"), 4, "3 context and 1");
     frame.close_window();
@@ -335,7 +349,7 @@ fn unreadable_says_so_once() {
     let at = index_of(&frame, "large.txt");
     let handed = frame.stats().handed;
     for _ in 0..5 {
-        frame.open_window();
+        frame.open_window().expect("open");
         let (_, diff) = frame.diff(at).expect("diff");
         assert_eq!(
             diff.unreadable.as_deref(),
@@ -363,7 +377,7 @@ fn wait_is_spent_once() {
     let files = frame.files().len();
     let mut draw = || {
         let began = Instant::now();
-        frame.open_window();
+        frame.open_window().expect("open");
         for at in 0..files {
             frame.diff(at).expect("diff");
         }

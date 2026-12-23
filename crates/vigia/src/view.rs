@@ -538,6 +538,17 @@ pub struct Noted {
     pub ranged: Vec<usize>,
 }
 
+impl Noted {
+    /// The file the row at `offset` belongs to, and the run it was drawn in.
+    pub(crate) fn segment_at(&self, offset: usize) -> Option<(&str, Origin)> {
+        self.segments
+            .iter()
+            .rev()
+            .find(|(first, _, _)| *first <= offset)
+            .map(|(_, path, origin)| (path.as_str(), *origin))
+    }
+}
+
 /// Columns a note row spends before its text: the lead and its gap.
 const NOTE_LEAD: usize = 2;
 
@@ -1899,7 +1910,7 @@ impl View {
         placing: Placing<'_>,
         note_box: Option<&crate::notes::NoteBox>,
     ) -> Result<Self> {
-        frame.open_window();
+        frame.open_window()?;
         let view = Self::collect_rows(frame, highlighter, history, viewport, placing, note_box)
             .and_then(|mut view| {
                 view.churn = frame.churn()?;
@@ -2125,8 +2136,6 @@ impl View {
         // The position asked for, while its file waits for its first diff: a file
         // of one row cannot hold it, and the reader has not moved.
         let mut kept: Option<Position> = None;
-        // Whether the walk opened on a landing, served for good or not.
-        let mut landed = false;
 
         // Restarted at most once, and only from [`Self::last_screenful`] below.
         loop {
@@ -2148,7 +2157,6 @@ impl View {
                     skip = landing_of(&change.kind, diff, height, landing_content);
                     // Owed until the worker's answer says where the change is.
                     view.landed = diff.freshness == Freshness::Current;
-                    landed = true;
                 }
 
                 if !placed && pending && index == view.top.file && skip >= span {
@@ -2250,7 +2258,7 @@ impl View {
             reword(&mut walked.pins, words);
             // Two ways to finish with a body that is not full, and only one
             // of them is obvious.
-            let landed_inside = landed && view.top.row > 0;
+            let landed_inside = landing && view.top.row > 0;
             // A screen that is display-full is not short, however few of the diff's own
             // rows it holds.
             let short = (anchored || landed_inside || single)
@@ -2314,7 +2322,7 @@ impl View {
         let at_bottom = at_bottom
             || (index >= stop
                 && consumed
-                && (anchored || single || (view.top.row > 0 && !landed))
+                && (anchored || single || (view.top.row > 0 && !landing))
                 && view.top != floor);
 
         let trimmed = view.wrap_rows(
@@ -2362,13 +2370,8 @@ impl View {
         let Row::Line { kind, number, .. } = &self.rows[head] else {
             return None;
         };
-        let path = self
-            .notes
-            .segments
-            .iter()
-            .rev()
-            .find(|(at, _, _)| *at <= head)
-            .map(|(_, path, origin)| (path.clone(), *origin))?;
+        let (path, origin) = self.notes.segment_at(head)?;
+        let path = (path.to_owned(), origin);
         Some(Anchor {
             path: path.0,
             side: Side::of(*kind),

@@ -67,6 +67,19 @@ pub(crate) struct Answer {
     pub(crate) awaiting: Vec<PathBuf>,
 }
 
+/// One file of one run.
+struct FileId(Origin, PathKey);
+
+impl FileId {
+    fn of(change: &FileChange) -> Self {
+        Self(change.origin, Box::from(change.key()))
+    }
+
+    fn names(&self, change: &FileChange) -> bool {
+        self.0 == change.origin && *self.1 == *change.key()
+    }
+}
+
 /// Whether an ask was taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Asked {
@@ -81,7 +94,7 @@ pub(crate) enum Asked {
 #[derive(Default)]
 struct State {
     asks: Vec<Ask>,
-    running: Option<(Origin, PathKey, Want)>,
+    running: Option<(FileId, Want)>,
     answers: Vec<Answer>,
     /// Old diffs, freed on the worker: a million lines take tens of
     /// milliseconds to free.
@@ -94,24 +107,33 @@ struct State {
 }
 
 enum Waiting {
-    Diff(Origin, PathKey),
+    Diff(FileId),
     Spans,
 }
 
 impl State {
     fn awaited(&self, change: &FileChange, want: Want) -> bool {
         match &self.waiting {
-            Some(Waiting::Diff(origin, key)) => {
-                want == Want::Diff && *origin == change.origin && **key == *change.key()
-            }
+            Some(Waiting::Diff(file)) => want == Want::Diff && file.names(change),
             Some(Waiting::Spans) => want == Want::Span,
             None => false,
         }
     }
 
+    /// Whether `change` is being read or has been, for at least `want`.
+    fn under_way(&self, change: &FileChange, want: Want) -> bool {
+        self.answers
+            .iter()
+            .any(|held| held.want >= want && held.change.same_file(change))
+            || self
+                .running
+                .as_ref()
+                .is_some_and(|(file, held)| *held >= want && file.names(change))
+    }
+
     fn spans_owed(&self) -> bool {
         self.asks.iter().any(|ask| ask.want == Want::Span)
-            || matches!(self.running, Some((_, _, Want::Span)))
+            || matches!(self.running, Some((_, Want::Span)))
     }
 
     /// The next file to read: one the window draws before one it only counts.
@@ -141,11 +163,6 @@ impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
-
-/// Both an ask and an answer name one file of one run.
-fn same_file(a: &FileChange, b: &FileChange) -> bool {
-    a.origin == b.origin && a.key() == b.key()
 }
 
 /// A thread that diffs large files for a [`Frame`](crate::Frame), handed over
@@ -192,25 +209,36 @@ impl Rediff {
         self.shared.ready.notify_all();
     }
 
+    /// Whether `change` is already asked for as it stands, which keeps it
+    /// queued past paint `window`.
+    pub(crate) fn holds(&self, change: &FileChange, want: Want, window: u64) -> bool {
+        let mut state = self.shared.lock();
+        if state.dead {
+            return false;
+        }
+        if let Some(queued) = state.asks.iter_mut().find(|queued| {
+            queued.want >= want
+                && queued.change.same_file(change)
+                && queued.change.same_sides(change)
+        }) {
+            queued.window = window;
+            return true;
+        }
+        state.under_way(change, want)
+    }
+
     pub(crate) fn ask(&self, ask: Ask) -> Asked {
         let mut state = self.shared.lock();
         if state.dead {
             return Asked::Dead;
         }
-        let answered = state
-            .answers
-            .iter()
-            .any(|held| same_file(&held.change, &ask.change) && held.want >= ask.want);
-        let running = state.running.as_ref().is_some_and(|(origin, key, want)| {
-            *origin == ask.change.origin && **key == *ask.change.key() && *want >= ask.want
-        });
-        if answered || running {
+        if state.under_way(&ask.change, ask.want) {
             return Asked::Held;
         }
         if let Some(queued) = state
             .asks
             .iter_mut()
-            .find(|queued| same_file(&queued.change, &ask.change))
+            .find(|queued| queued.change.same_file(&ask.change))
         {
             let want = queued.want.max(ask.want);
             *queued = Ask { want, ..ask };
@@ -230,17 +258,17 @@ impl Rediff {
     /// The diff of `change`, waiting up to `left` for it and taking off `left`
     /// what the wait cost.
     pub(crate) fn wait_diff(&self, change: &FileChange, left: &mut Duration) -> Option<Answer> {
-        let waiting = Waiting::Diff(change.origin, Box::from(change.key()));
+        let waiting = Waiting::Diff(FileId::of(change));
         let mut state = self.wait(waiting, left, |state| {
             state
                 .answers
                 .iter()
-                .any(|held| held.want == Want::Diff && same_file(&held.change, change))
+                .any(|held| held.want == Want::Diff && held.change.same_file(change))
         });
         let at = state
             .answers
             .iter()
-            .position(|held| held.want == Want::Diff && same_file(&held.change, change))?;
+            .position(|held| held.want == Want::Diff && held.change.same_file(change))?;
         Some(state.answers.remove(at))
     }
 
@@ -326,9 +354,7 @@ fn serve(shared: &Shared, workdir: &std::path::Path, derive: Derive, wake: &dyn 
                 }
                 let spent = std::mem::take(&mut state.spent);
                 let ask = state.next();
-                state.running = ask
-                    .as_ref()
-                    .map(|ask| (ask.change.origin, Box::from(ask.change.key()), ask.want));
+                state.running = ask.as_ref().map(|ask| (FileId::of(&ask.change), ask.want));
                 if ask.is_some() || !spent.is_empty() {
                     break (ask, spent);
                 }

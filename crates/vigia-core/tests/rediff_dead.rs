@@ -45,7 +45,7 @@ fn dead_worker_falls_back() {
     for text in ["first", "second"] {
         write(text);
         frame.advance().expect("advance");
-        frame.open_window();
+        frame.open_window().expect("open");
         let (_, diff) = frame.diff(at).expect("diff");
         assert_eq!(diff.freshness, Freshness::Current);
         assert_eq!(diff.added, 1, "{text} was not read on the frame");

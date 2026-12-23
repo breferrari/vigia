@@ -100,6 +100,26 @@ impl FileChange {
         self.raw.as_deref().unwrap_or(self.path.as_bytes())
     }
 
+    /// Whether both are the same file of the same run.
+    pub(crate) fn same_file(&self, other: &Self) -> bool {
+        self.origin == other.origin && self.key() == other.key()
+    }
+
+    /// Whether this compares these two sides, as this kind of change.
+    pub(crate) fn is_between(
+        &self,
+        kind: &ChangeKind,
+        before: Option<gix::ObjectId>,
+        after: Option<Side>,
+    ) -> bool {
+        self.kind == *kind && self.before == before && self.after == after
+    }
+
+    /// Whether both compare the same two sides.
+    pub(crate) fn same_sides(&self, other: &Self) -> bool {
+        self.is_between(&other.kind, other.before, other.after)
+    }
+
     /// The bytes of the path a rename or a copy came from.
     pub(crate) fn source_key(&self) -> Option<&[u8]> {
         let from = self.kind.source()?;

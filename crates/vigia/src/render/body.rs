@@ -197,11 +197,8 @@ impl Painter<'_> {
             !view.stale.is_empty()
                 && view
                     .notes
-                    .segments
-                    .iter()
-                    .rev()
-                    .find(|(first, _, _)| *first <= offset)
-                    .is_some_and(|(_, path, origin)| view.is_stale(path, *origin))
+                    .segment_at(offset)
+                    .is_some_and(|(path, origin)| view.is_stale(path, origin))
         };
 
         // And the two are allowed to differ, which is the ruling rather than a gap.
