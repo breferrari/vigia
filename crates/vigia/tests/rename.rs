@@ -569,16 +569,9 @@ fn unreadable_side_quiet() {
     let mut frame = worktree.frame();
     let wakes = Arc::new(AtomicUsize::new(0));
     let woken = Arc::clone(&wakes);
-    let mut pictures = Pictures::new(
-        Inks {
-            canvas: (0, 0, 0),
-            changed: (255, 0, 0),
-        },
-        Picker::halfblocks(),
-        Box::new(move || {
-            woken.fetch_add(1, Ordering::Relaxed);
-        }),
-    );
+    let mut pictures = pictures_waking(move || {
+        woken.fetch_add(1, Ordering::Relaxed);
+    });
     frame.hand_sides(true);
     frame.advance().expect("advance");
     let walked = settle(&mut frame, &mut pictures, Duration::from_secs(60));
@@ -617,13 +610,18 @@ fn unrelated(name: &str, side: usize) -> Scratch {
 }
 
 fn pictures() -> Pictures {
+    pictures_waking(|| {})
+}
+
+/// [`pictures`], calling `wake` in place of the pane's.
+fn pictures_waking(wake: impl Fn() + Send + 'static) -> Pictures {
     Pictures::new(
         Inks {
             canvas: (0, 0, 0),
             changed: (255, 0, 0),
         },
         Picker::halfblocks(),
-        Box::new(|| {}),
+        Box::new(wake),
     )
 }
 
@@ -648,17 +646,10 @@ fn drain(pictures: &mut Pictures) -> usize {
 fn stepped() -> (Pictures, Receiver<()>, Sender<()>) {
     let (wakes, woken) = channel();
     let (go, held) = channel();
-    let pictures = Pictures::new(
-        Inks {
-            canvas: (0, 0, 0),
-            changed: (255, 0, 0),
-        },
-        Picker::halfblocks(),
-        Box::new(move || {
-            let _ = wakes.send(());
-            let _ = held.recv();
-        }),
-    );
+    let pictures = pictures_waking(move || {
+        let _ = wakes.send(());
+        let _ = held.recv();
+    });
     (pictures, woken, go)
 }
 
@@ -671,9 +662,10 @@ fn stopped(woken: &Receiver<()>) {
 
 #[test]
 fn pair_sides_read_once() {
-    // Hundreds of pairs share 80 sides. The pane walks after every batch of
-    // scores, which leaves out the pairs of files paired by then, or after the
-    // last. Both walk once the sides are sized, before any score.
+    // Hundreds of pairs share 80 sides. Two runs: the pane walks after every
+    // batch of scores, or only after the last. Both also walk when the sides
+    // are sized. A walk leaves out files already paired, so walking early
+    // scores fewer pairs.
     const SIDE: usize = 40;
     let scratch = Scratch::new("rename-sides-read");
     moved_edited(&scratch, "old", "new", SIDE, 1);

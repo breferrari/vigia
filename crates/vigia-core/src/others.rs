@@ -2636,36 +2636,20 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("vigia-committed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");
-        let git = |args: &[&str]| {
-            let done = std::process::Command::new("git")
-                .args([
-                    "-c",
-                    "user.name=t",
-                    "-c",
-                    "user.email=t@t",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
-                .args(args)
-                .current_dir(&dir)
-                .output()
-                .expect("git runs");
-            assert!(done.status.success(), "git {args:?}: {done:?}");
-        };
-        git(&["init", "-q"]);
+        git(&dir, &["init", "-q"]);
         std::fs::write(dir.join("a"), "x\n").expect("write");
-        git(&["add", "a"]);
-        git(&["commit", "-q", "-m", "a"]);
+        git(&dir, &["add", "a"]);
+        git(&dir, &["commit", "-q", "-m", "a"]);
         let paths = [dir.join(".git/index")];
         let mut index = IndexWatch::at(paths[0].clone(), gix::hash::Kind::Sha1);
         index.moved();
         // A new mtime, so the refresh rewrites the index with nothing staged.
         std::thread::sleep(std::time::Duration::from_millis(1100));
         std::fs::write(dir.join("a"), "x\n").expect("touch");
-        git(&["update-index", "--really-refresh"]);
+        git(&dir, &["update-index", "--really-refresh"]);
         assert!(!committed(&paths, &mut index), "a stat refresh pulsed");
         std::fs::write(dir.join("b"), "y\n").expect("write");
-        git(&["add", "b"]);
+        git(&dir, &["add", "b"]);
         assert!(
             committed(&paths, &mut index),
             "staging a file did not pulse"
