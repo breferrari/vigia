@@ -5452,6 +5452,15 @@ fn agent_says_worktree() {
             .is_some()
     );
     assert_eq!(moves.place_of("a1"), canonical(&second));
+    // What it did there before it said where it is now does not count.
+    let back = json!({ "path": moves.linked, "agent": true });
+    moves.step("a1", "mcp__vigia__worktree", back.clone());
+    moves.edits("a1", &second.join("a.txt"));
+    moves.edits("a1", &second.join("a.txt"));
+    assert_eq!(moves.place_of("a1"), canonical(&second));
+    moves.step("a1", "mcp__vigia__worktree", back);
+    moves.edits("a1", &second.join("a.txt"));
+    assert_eq!(moves.place_of("a1"), canonical(&moves.linked));
     moves.agent("SubagentStart", "a2", &moves.linked);
     moves.step_from(&moves.linked, "a2", "mcp__vigia__worktree", named);
     assert_eq!(moves.place_of("a2"), canonical(&second));
