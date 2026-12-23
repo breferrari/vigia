@@ -2,6 +2,11 @@
 //! rule. `gix` pairs only content it finds unchanged; everything else is
 //! scored here, as git counts shared chunks in any order.
 
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
+use std::ops::Range;
+use std::sync::Mutex;
+
 use crate::picture::Sources;
 
 /// Git's scale for a similarity score.
@@ -55,6 +60,8 @@ pub struct Rest {
     sides: Vec<Option<crate::picture::Source>>,
     /// Each pair, by its key and its two sides' places in `sides`.
     pairs: Vec<(PairKey, u32, u32)>,
+    /// Each run's pairs past `pairs`, found as they are asked for.
+    grids: Vec<HeldGrid>,
     /// Where `blobs` are read.
     git_dir: Option<std::path::PathBuf>,
     /// Blobs the walk could not afford to size.
@@ -62,6 +69,219 @@ pub struct Rest {
     /// Small worktree files git cleans through LFS, by stamp, the walk could
     /// not afford to read: whether each is a pointer.
     pointers: Vec<(u64, std::path::PathBuf)>,
+}
+
+/// One side of a held grid's pairs: its stamp, and its place in the rest's sides.
+pub(crate) type GridSide = (u64, u32);
+
+/// A grid whose pairs the worker takes, on its own thread.
+#[derive(Debug)]
+struct HeldGrid {
+    /// How many of its pairs the record has room for.
+    len: usize,
+    removed: Vec<GridSide>,
+    added: Vec<GridSide>,
+    /// The grid, and the pairs taken from it so far.
+    taken: Mutex<(Grid, Vec<(usize, usize)>)>,
+}
+
+impl HeldGrid {
+    fn pair(&self, at: usize) -> Option<(PairKey, u32, u32)> {
+        let mut taken = self
+            .taken
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (grid, pairs) = &mut *taken;
+        while pairs.len() <= at {
+            pairs.push(grid.next()?);
+        }
+        let (row, column) = pairs[at];
+        let ((from, before), (to, after)) = (self.removed[row], self.added[column]);
+        Some(((from, to), before, after))
+    }
+}
+
+/// The removals, as rows, by the additions, as columns: every pair whose sizes
+/// git would score, given out the smallest first. It finds each pair when asked
+/// for it, since listing and sorting a thousand by a thousand takes longer than
+/// a frame has.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Grid {
+    /// Each removal's size, and the columns whose size fits it.
+    rows: Vec<(u64, Range<usize>)>,
+    /// Each addition's size, ascending.
+    columns: Vec<u64>,
+    /// A bit per pair, a row after another, set once it is taken.
+    taken: Vec<u64>,
+    /// How many pairs are not taken.
+    left: usize,
+    /// Each row's smallest pair not taken, by its two sizes together, then its
+    /// row and column. Filled at the first [`Grid::next`].
+    heads: Option<BinaryHeap<Reverse<(u64, usize, usize)>>>,
+}
+
+impl Grid {
+    /// `columns` ascend.
+    pub(crate) fn new(rows: &[u64], columns: Vec<u64>) -> Self {
+        debug_assert!(columns.is_sorted());
+        let rows: Vec<(u64, Range<usize>)> = rows
+            .iter()
+            .map(|&row| {
+                let low = columns.partition_point(|&size| size < row && !sizes_fit(row, size));
+                let high = low + columns[low..].partition_point(|&size| sizes_fit(row, size));
+                (row, low..high)
+            })
+            .collect();
+        Self {
+            left: rows.iter().map(|(_, fits)| fits.len()).sum(),
+            taken: vec![0; (rows.len() * columns.len()).div_ceil(64)],
+            rows,
+            columns,
+            heads: None,
+        }
+    }
+
+    /// How many pairs are left.
+    pub(crate) fn left(&self) -> usize {
+        self.left
+    }
+
+    /// Take the pair out, if git would score its sizes; whether it does.
+    pub(crate) fn take(&mut self, row: usize, column: usize) -> bool {
+        if !self.rows[row].1.contains(&column) {
+            return false;
+        }
+        let bit = row * self.columns.len() + column;
+        let (word, mask) = (&mut self.taken[bit / 64], 1 << (bit % 64));
+        self.left -= usize::from(*word & mask == 0);
+        *word |= mask;
+        true
+    }
+
+    /// Take every pair of the columns `of` names.
+    pub(crate) fn take_columns(&mut self, of: impl Fn(usize) -> bool) {
+        for column in (0..self.columns.len()).filter(|&column| of(column)) {
+            for row in 0..self.rows.len() {
+                self.take(row, column);
+            }
+        }
+    }
+
+    /// The row's first pair not taken, from `column` on.
+    fn head(&self, row: usize, column: usize) -> Option<Reverse<(u64, usize, usize)>> {
+        let (size, fits) = &self.rows[row];
+        let start = row * self.columns.len();
+        let (mut bit, end) = (start + column.max(fits.start), start + fits.end);
+        while bit < end {
+            let free = !self.taken[bit / 64] >> (bit % 64);
+            if free != 0 {
+                bit += free.trailing_zeros() as usize;
+                let column = bit - start;
+                return (bit < end).then(|| Reverse((size + self.columns[column], row, column)));
+            }
+            bit = (bit / 64 + 1) * 64;
+        }
+        None
+    }
+
+    /// Take the smallest pair left, by its two sizes together: a tie to the
+    /// earlier row, then the earlier column.
+    pub(crate) fn next(&mut self) -> Option<(usize, usize)> {
+        let mut heads = self.heads.take().unwrap_or_else(|| {
+            (0..self.rows.len())
+                .filter_map(|row| self.head(row, 0))
+                .collect()
+        });
+        let mut found = None;
+        while found.is_none()
+            && let Some(Reverse((_, row, column))) = heads.pop()
+        {
+            // Taken since it was made a head.
+            let before = self.left;
+            self.take(row, column);
+            found = (self.left < before).then_some((row, column));
+            heads.extend(self.head(row, column + 1));
+        }
+        self.heads = Some(heads);
+        found
+    }
+}
+
+/// The best pairs of `sources` and `targets`, each a file name and its place in
+/// `scores`' rows or columns, if it has one: git's pick, by its candidate slots.
+///
+/// Each target keeps [`CANDIDATES`] slots and is offered every source in order: a
+/// source takes the first of the worst slots, and only if it ranks strictly
+/// higher, by score and then the same file name. Then the best slots pair first,
+/// a tie in slot order. A pair without a score holds a slot at 0 as git's does,
+/// which an empty slot already stands for unless the pair shares the name, so
+/// only the scored and the same-named are offered.
+pub(crate) fn best_pairs(
+    sources: &[(&str, Option<usize>)],
+    targets: &[(&str, Option<usize>)],
+    scores: &[Vec<(usize, u64)>],
+) -> Vec<(usize, usize)> {
+    let mut of_name: HashMap<&str, Vec<usize>> = HashMap::new();
+    // No more columns than targets, since each is one version of them.
+    let mut of_column: Vec<Vec<usize>> = vec![Vec::new(); targets.len()];
+    for (target, &(name, column)) in targets.iter().enumerate() {
+        of_name.entry(name).or_default().push(target);
+        if let Some(column) = column {
+            of_column[column].push(target);
+        }
+    }
+    // Each slot a rank, never 0 once taken, and a source.
+    let mut slots = vec![[(0, 0); CANDIDATES]; targets.len()];
+    let mut offer = |target: usize, rank: u64, source: usize| {
+        let slots: &mut [(u64, usize); CANDIDATES] = &mut slots[target];
+        let mut worst = 0;
+        for at in 1..CANDIDATES {
+            if slots[at].0 < slots[worst].0 {
+                worst = at;
+            }
+        }
+        if slots[worst].0 < rank {
+            slots[worst] = (rank, source);
+        }
+    };
+    let ranked = |score: u64, same_name: bool| score * 2 + u64::from(same_name) + 1;
+    // The last source of its name each target was offered, and the last scored.
+    let mut named = vec![usize::MAX; targets.len()];
+    let mut scored = vec![usize::MAX; targets.len()];
+    for (source, &(name, row)) in sources.iter().enumerate() {
+        let same = of_name.get(name).map_or(&[][..], Vec::as_slice);
+        for &target in same {
+            named[target] = source;
+        }
+        for &(column, score) in row.map_or(&[][..], |row| &scores[row]) {
+            for &target in &of_column[column] {
+                offer(target, ranked(score, named[target] == source), source);
+                scored[target] = source;
+            }
+        }
+        for &target in same {
+            if scored[target] != source {
+                offer(target, ranked(0, true), source);
+            }
+        }
+    }
+    let mut best: Vec<(u64, usize, usize)> = (0..)
+        .zip(slots)
+        .flat_map(|(target, slots)| slots.map(|(rank, source)| (rank, source, target)))
+        .filter(|&(rank, ..)| rank >= ranked(MINIMUM_SCORE, false))
+        .collect();
+    best.sort_by_key(|&(rank, ..)| Reverse(rank));
+    let mut used = (vec![false; sources.len()], vec![false; targets.len()]);
+    best.retain(|&(_, source, target)| {
+        let free = !used.0[source] && !used.1[target];
+        if free {
+            (used.0[source], used.1[target]) = (true, true);
+        }
+        free
+    });
+    best.into_iter()
+        .map(|(_, source, target)| (source, target))
+        .collect()
 }
 
 /// A side a walk could not afford to size.
@@ -89,17 +309,32 @@ impl SideSizes {
 impl Rest {
     /// How many pairs are left.
     pub fn len(&self) -> usize {
-        self.pairs.len()
+        self.pairs.len() + self.grids.iter().map(|grid| grid.len).sum::<usize>()
     }
 
     /// Whether no pair is left.
     pub fn is_empty(&self) -> bool {
-        self.pairs.is_empty()
+        self.len() == 0
+    }
+
+    /// The pair at `at`, its key and its sides' places in `sides`.
+    fn pair(&self, mut at: usize) -> Option<(PairKey, u32, u32)> {
+        if let Some(&pair) = self.pairs.get(at) {
+            return Some(pair);
+        }
+        at -= self.pairs.len();
+        for grid in &self.grids {
+            if at < grid.len {
+                return grid.pair(at);
+            }
+            at -= grid.len;
+        }
+        None
     }
 
     /// The pair at `at`, as the frame would have listed it.
     pub fn candidate(&self, at: usize) -> Option<Candidate> {
-        let &(key, before, after) = self.pairs.get(at)?;
+        let (key, before, after) = self.pair(at)?;
         Some(Candidate {
             key,
             sides: crate::picture::Sources {
@@ -118,6 +353,22 @@ impl Rest {
 
     pub(crate) fn push(&mut self, key: PairKey, before: u32, after: u32) {
         self.pairs.push((key, before, after));
+    }
+
+    /// Hold the first `len` pairs left in `grid`.
+    pub(crate) fn hold_grid(
+        &mut self,
+        grid: Grid,
+        len: usize,
+        removed: Vec<GridSide>,
+        added: Vec<GridSide>,
+    ) {
+        self.grids.push(HeldGrid {
+            len,
+            removed,
+            added,
+            taken: Mutex::new((grid, Vec::new())),
+        });
     }
 
     /// Whether the walk left sides for the worker to size.
@@ -288,4 +539,66 @@ pub fn pairs(score: u64) -> bool {
 /// Whether `score` pairs two sides by their shared file name, before the rest.
 pub(crate) fn pairs_by_name(score: u64) -> bool {
     score >= BASENAME_SCORE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Grid, sizes_fit};
+
+    /// The next of a fixed run of numbers under `below`.
+    fn draw(state: &mut u64, below: u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state % below
+    }
+
+    /// A grid gives every pair git would score, in the order of listing them
+    /// all and sorting by size, ties included, and none already taken.
+    #[test]
+    fn grid_order() {
+        let mut state = 0x9e37_79b9_7f4a_7c15;
+        for round in 0..400 {
+            let widest = [3, 20, 2_000][round % 3];
+            let mut sizes = |count: u64| -> Vec<u64> {
+                (0..draw(&mut state, count))
+                    .map(|_| draw(&mut state, widest))
+                    .collect()
+            };
+            let (rows, mut columns) = (sizes(40), sizes(90));
+            columns.sort_unstable();
+            let mut grid = Grid::new(&rows, columns.clone());
+            let mut listed: Vec<(usize, usize)> = (0..rows.len())
+                .flat_map(|row| (0..columns.len()).map(move |column| (row, column)))
+                .filter(|&(row, column)| sizes_fit(rows[row], columns[column]))
+                .collect();
+            listed.sort_by_key(|&(row, column)| rows[row] + columns[column]);
+            assert_eq!(grid.left(), listed.len(), "round {round}");
+            let mut take = |grid: &mut Grid, listed: &mut Vec<(usize, usize)>| {
+                let share = draw(&mut state, 4);
+                for (row, &size) in rows.iter().enumerate() {
+                    for (column, &other) in columns.iter().enumerate() {
+                        if draw(&mut state, 4) < share {
+                            let fits = sizes_fit(size, other);
+                            assert_eq!(grid.take(row, column), fits, "round {round}");
+                            listed.retain(|&pair| pair != (row, column));
+                        }
+                    }
+                }
+            };
+            take(&mut grid, &mut listed);
+            let some = listed.len() / 3;
+            let given: Vec<_> = std::iter::from_fn(|| grid.next()).take(some).collect();
+            assert_eq!(given, listed[..some], "round {round}");
+            listed.drain(..some);
+            // Taken after the heads were found, one a head among them.
+            take(&mut grid, &mut listed);
+            grid.take_columns(|column| column % 5 == 0);
+            listed.retain(|&(_, column)| column % 5 != 0);
+            assert_eq!(grid.left(), listed.len(), "round {round}");
+            let given: Vec<_> = std::iter::from_fn(|| grid.next()).collect();
+            assert_eq!(given, listed, "round {round}");
+            assert_eq!(grid.left(), 0, "round {round}");
+        }
+    }
 }
