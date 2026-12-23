@@ -7,7 +7,7 @@ permissions:
 jobs:
   probe:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     defaults:
       run:
         shell: bash
@@ -34,13 +34,11 @@ jobs:
               cargo nextest run -p vigia --test mcp swept_server_returns 2>&1 | grep -A1 "panicked at\|1 passed\|^error" | grep "unrecorded\|it ended\|1 passed\|^error" | sed 's/.*1 passed.*/passed/'
             done | sort | uniq -c | sed "s/^/RESULT $1:/"
           }
-          cargo nextest run -p vigia --test mcp --no-run 2>&1 | tail -1
-          for i in 1 2 3 4 5; do cargo nextest run --no-fail-fast -p vigia --test mcp 2>&1 | grep "Summary\|FAIL" | sed 's/^/RESULT full new:/'; done
-          python .github/probe-1055.py 60 0;  tally "new 60/0" 30;  git checkout -q -- crates
-          python .github/probe-1055.py 60 15; tally "new 60/15" 30; git checkout -q -- crates
-          git checkout -q origin/main -- crates/vigia-core/src/session.rs crates/vigia/src/mcp.rs; git reset -q
-          git stash -q; git stash apply -q
-          python .github/probe-1055.py 60 0;  tally "old 60/0" 30
-          git checkout -q origin/main -- crates/vigia-core/src/session.rs crates/vigia/src/mcp.rs
-          python .github/probe-1055.py 60 15; tally "old 60/15" 30
+          old() { git checkout -q origin/main -- crates/vigia-core/src/session.rs crates/vigia/src/mcp.rs; }
+          new() { git checkout -q "$GITHUB_SHA" -- crates; }
+          for delays in "60 0" "60 15"; do
+            for code in old new; do
+              $code; python .github/probe-1055.py $delays; tally "$code $delays" 20
+            done
+          done
           exit 0
