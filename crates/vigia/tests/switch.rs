@@ -1419,7 +1419,7 @@ fn task_names_narrow() {
     keys.write_all(b"\t").expect("next");
     on_screen(&seen, "to a567");
     keys.write_all(b"alpha_note\r").expect("write");
-    on_screen(&seen, "saved for the agent");
+    on_screen(&seen, "saved for a567 Review the");
     std::thread::sleep(Duration::from_millis(500));
     keys.write_all(b"N").expect("list");
     on_screen(&seen, "auto: a678");

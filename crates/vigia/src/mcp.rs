@@ -2181,7 +2181,12 @@ fn unread(root: &Path, agent: &Subagent) -> String {
 fn name_beside(root: &Path, agent: &Subagent) -> String {
     let beside = || {
         let agents = Subagents::open(root).shown_in(&agent.place.workdir);
-        let names = crate::worktrees::Names::of(Vec::new(), Vec::new());
+        let sessions = Registry::present(root).unwrap_or_default().into_iter();
+        let titled = sessions.filter_map(|id| {
+            let title = Registry::of_session(root, &id)?.title(&id)?;
+            Some((id, title))
+        });
+        let names = crate::worktrees::Names::titled(titled);
         let named = crate::worktrees::agents_here(&agents, &names);
         named.into_iter().find(|it| it.id == agent.id)
     };

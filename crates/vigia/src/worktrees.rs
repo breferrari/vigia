@@ -237,6 +237,15 @@ impl Names {
         }
     }
 
+    /// The sessions that have a title, each an id and its title.
+    pub(crate) fn titled(sessions: impl Iterator<Item = (String, String)>) -> Self {
+        let named = sessions.map(|(id, label)| crate::notes::Recipient { id, label });
+        Self {
+            named: named.collect(),
+            short: SHORT_ID.0,
+        }
+    }
+
     fn session(&self, id: &str) -> String {
         let named = self.named.iter().find(|session| session.id == id);
         named.map_or_else(
@@ -599,6 +608,9 @@ mod tests {
             started("a3333", "s1", Some("Fix the login")),
             started("a4444", "s1", Some("修正修正修正修正一")),
             started("a5555", "s1", Some("修正修正修正修正二")),
+            // Alike in 12 columns and not in 16.
+            started("a6666", "s1", Some("Take issue 19")),
+            started("a7777", "s1", Some("Take issue 1102")),
         ]);
         assert_eq!(
             boxed,
@@ -609,6 +621,8 @@ mod tests {
                 "a333 Fix the login",
                 "a444 修正修正修正修正一",
                 "a555 修正修正修正修正二",
+                "a666 Take issue 19",
+                "a777 Take issue 1102",
             ]
         );
         let marked: Vec<String> = boxed.iter().map(|name| format!("↳ {name}")).collect();

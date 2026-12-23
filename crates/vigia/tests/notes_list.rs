@@ -601,7 +601,7 @@ fn outdated_not_picked() {
 fn auto_names_agent() {
     pane!(wide, "notes-list-auto-wide");
     pane!(narrow, "notes-list-auto-narrow", 40 x 20, four());
-    let cut = ["ae81 Review the unre›", "ae81 Review t›"];
+    let cut = ["ae81 Review the unre›", "ae81 Review th›"];
     for (mut pane, cut) in [wide, narrow].into_iter().zip(cut) {
         let mut listed = agents();
         listed.truncate(1);

@@ -208,7 +208,7 @@ const SAVED_FOR: (&str, &str) = ("saved · ", "saved for ");
 
 /// The most of `message`, one of [`next_step`], that is whole in `room` columns:
 /// the sentence, a short one with the name, the same with the name cut, then one
-/// that names nobody. `None` for any other message.
+/// that names nobody, then one word. `None` for any other message.
 pub(crate) fn next_step_within(message: &str, room: usize) -> Option<String> {
     use crate::render::{clipped, width_of};
     let named = message.strip_suffix(NEXT_STEP.0)?;
@@ -217,10 +217,11 @@ pub(crate) fn next_step_within(message: &str, room: usize) -> Option<String> {
         return Some(message.to_owned());
     }
     let left = room.saturating_sub(width_of(SAVED_FOR.1));
-    if width_of(name) > left && left < crate::outbox::NAME_ROOM {
-        return Some(NEXT_STEP.1.to_owned());
+    if width_of(name) <= left || left >= crate::worktrees::NAME_LEAST {
+        return Some(format!("{}{}", SAVED_FOR.1, clipped(name, left)));
     }
-    Some(format!("{}{}", SAVED_FOR.1, clipped(name, left)))
+    let fits = width_of(NEXT_STEP.1) <= room;
+    Some(if fits { NEXT_STEP.1 } else { "saved" }.to_owned())
 }
 
 /// `said` of a note in a worktree the pane has left: its advice was for there.
