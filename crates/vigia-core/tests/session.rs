@@ -708,6 +708,30 @@ fn sent_from_rings() {
     assert!(!bell("s1").exists(), "left behind");
 }
 
+/// A record still being written is no server yet, and pruning its session leaves
+/// it to its writer.
+#[test]
+fn unfinished_record() {
+    let (_scratch, root, registry) = registry("servers-unfinished");
+    let servers = Servers::open(root.path());
+    servers.add("/tmp/one.sock", 1).expect("add");
+    let dir = root.path().join("sessions/servers");
+    let entry = fs::read_dir(&dir).expect("read").next();
+    let record = entry.expect("a record").expect("an entry").path();
+    let name = record.file_name().expect("a name").to_string_lossy();
+    let writing = dir.join(format!("{name}.1-0.tmp"));
+    fs::rename(&record, &writing).expect("rename");
+    assert!(!servers.answers("/tmp/one.sock"), "still being written");
+
+    let gone = registration("s1", "/tmp/one.sock");
+    registry.put(&gone).expect("put");
+    registry.prune(&gone).expect("prune");
+    assert!(writing.is_file(), "taken from its writer");
+
+    servers.sweep(Duration::ZERO, |_| false);
+    assert!(!writing.exists(), "a killed server's was kept");
+}
+
 /// Two servers of one session each keep their own record, and a killed one's
 /// goes once its socket has.
 #[test]
