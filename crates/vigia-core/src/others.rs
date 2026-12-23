@@ -1469,6 +1469,11 @@ impl Counting {
     fn open(&mut self, tree: &Tree) -> Option<&Worktree> {
         if !self.trees.contains_key(&tree.key) {
             let opened = Worktree::discover(&tree.workdir).ok()?;
+            // Discovery goes on upward from a folder that is no worktree yet, or
+            // no longer one, and finds the one around it.
+            if !git::same_dir(opened.workdir(), &tree.workdir) {
+                return None;
+            }
             self.trees.insert(tree.key.clone(), opened);
         }
         self.trees.get(&tree.key)
@@ -2044,10 +2049,13 @@ fn others_of(workdir: &Path) -> Vec<Found> {
     let mut found: Vec<Found> = git::worktrees_of(workdir)
         .into_iter()
         .filter(|checkout| !checkout.own)
-        .map(|checkout| {
-            let (workdir, reach) = match checkout.tree {
+        .map(|mut checkout| {
+            let (workdir, reach) = match checkout.tree.take() {
                 Some(tree) => {
-                    let reach = reach_of(&tree);
+                    let reach = match reach_of(&tree) {
+                        Reach::Open if !whole(&tree, &checkout) => Reach::Unreadable,
+                        reach => reach,
+                    };
                     (tree, reach)
                 }
                 None => (checkout.git_dir.clone(), Reach::Unreadable),
@@ -2082,6 +2090,22 @@ fn reach_of(tree: &Path) -> Reach {
         }
         Err(_) => Reach::Unreadable,
     }
+}
+
+/// Whether git has written every file that makes the folder at `tree` a worktree.
+/// `git worktree add` writes them one after another, and the listing names the
+/// worktree from the first.
+fn whole(tree: &Path, checkout: &git::Checkout) -> bool {
+    let written = |file: PathBuf| std::fs::metadata(file).is_ok_and(|meta| meta.len() > 0);
+    let git_dir = &checkout.git_dir;
+    !checkout.linked
+        || [
+            tree.join(".git"),
+            git_dir.join("commondir"),
+            git_dir.join("HEAD"),
+        ]
+        .into_iter()
+        .all(written)
 }
 
 /// `path` resolved, or for a folder that is gone its parent resolved and its
@@ -2614,6 +2638,23 @@ mod tests {
         assert!(
             !redraws(Some(&on("a", 100)), Some(&on("a", 101))),
             "both `99+`"
+        );
+    }
+
+    /// A worktree on its way out has lost its `.git` and still has its folder.
+    #[test]
+    fn open_folder_only() {
+        // This repository stands around the folder.
+        let around = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut counting = Counting::new(around, Arc::new(Touched::default()));
+        let folder = Tree {
+            key: canonical(around),
+            workdir: around.to_path_buf(),
+            git_dir: counting.own_git.clone(),
+        };
+        assert!(
+            counting.open(&folder).is_none(),
+            "opened the worktree around it"
         );
     }
 
