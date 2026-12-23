@@ -732,6 +732,9 @@ fn ceiling_wake() {
         pane.within(Duration::from_secs(10), |pane| pane.count('d') > drawn),
         "the first key's frame was never drawn"
     );
+    // Nothing more is taken, once the writer has filled the pipe.
+    pane.terminal.allow(0);
+    std::thread::sleep(Duration::from_millis(100));
     // Back over the ceiling, if the terminal took more than was asked: under
     // it, a held frame is drawn at its deadline.
     while pane.waiting() <= SKIP_CEILING {
