@@ -275,8 +275,9 @@ fn panic_child() {
         }
         "joined" => {
             let joined = std::thread::spawn(|| {
-                let failed: std::thread::Result<()> = Err(Box::new(()));
-                failed.expect("no panic");
+                // Past the hook, so only the join's own panic reaches it.
+                let failed = std::thread::spawn(|| std::panic::resume_unwind(Box::new(())));
+                failed.join().expect("no panic")
             });
             joined.join().ok();
             println!("survived");

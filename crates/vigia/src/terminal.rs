@@ -396,9 +396,8 @@ fn install_hook_in(once: &Once, restore: impl Fn() + Send + Sync + 'static) {
 
 /// The panic hook every mode starts with: report the panic, then end the
 /// process, unless a catch is waiting for it. The release build unwinds only for
-/// those catches; a thread that died quietly would leave a
-/// process that looks alive. It writes nothing to stdout, which `vigia mcp`
-/// speaks JSON on.
+/// those catches; a thread that died quietly would leave a process that looks
+/// alive. It writes nothing to stdout, which `vigia mcp` speaks JSON on.
 pub fn install_abort_hook() {
     static BASE: Once = Once::new();
     BASE.call_once(|| {
