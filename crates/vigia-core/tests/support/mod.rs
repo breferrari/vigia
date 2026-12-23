@@ -1091,6 +1091,13 @@ impl Scratch {
         );
     }
 
+    /// The repository as a URL to clone from: git ignores `--depth` on a path.
+    pub fn file_url(&self) -> String {
+        // `file:///C:/x` on Windows, where the path has no slash of its own.
+        let root = self.root().display().to_string().replace('\\', "/");
+        format!("file:///{}", root.trim_start_matches('/'))
+    }
+
     /// Seven commits on `HEAD` dated 1990, older than all under them: a walk
     /// that goes by date gives up before it reaches what they stand on.
     pub fn commit_1990(&self) {

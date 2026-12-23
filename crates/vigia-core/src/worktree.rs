@@ -1901,7 +1901,7 @@ impl Worktree {
         // Opened for one count, or the packs a long history maps stay in memory.
         let repo = git::open(self.repo().git_dir()).map_err(|e| Error::Standing(Box::new(e)))?;
         let (ahead, _) = git::ahead_behind(&repo, tip, head).map_err(Error::Standing)?;
-        Ok(ahead.min(crate::AHEAD_CAP + 1))
+        Ok(crate::others::capped(ahead))
     }
 
     /// The branch point, the ref it was found on, that ref's commit, and HEAD.

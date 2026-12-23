@@ -678,8 +678,11 @@ pub(crate) fn ahead_behind(
     upstream: gix::ObjectId,
 ) -> Gix<(u32, u32)> {
     let counts = repo.ahead_behind_counts(head, upstream)?;
-    let narrow = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
     Ok((narrow(counts.ahead), narrow(counts.behind)))
+}
+
+fn narrow(count: usize) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
 }
 
 /// Commits on each of `theirs` and not on `own`, in order, `None` where the
@@ -704,7 +707,7 @@ pub(crate) fn ahead_each(
             return Some(0);
         }
         let counts = repo.ahead_behind_counts_with_graph(theirs, own, &mut graph);
-        Some(u32::try_from(counts.ok()?.ahead).unwrap_or(u32::MAX))
+        Some(narrow(counts.ok()?.ahead))
     };
     theirs.iter().map(|&id| ahead(id)).collect()
 }

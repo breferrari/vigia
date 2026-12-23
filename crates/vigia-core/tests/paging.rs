@@ -373,18 +373,7 @@ fn history_shallow_clone() {
     for nth in 0..10 {
         dated.commit(&format!("step {nth}"));
     }
-    // A file URL, since git ignores `--depth` on a plain local path.
-    let root = dated
-        .scratch
-        .root()
-        .display()
-        .to_string()
-        .replace('\\', "/");
-    let source = if root.starts_with('/') {
-        format!("file://{root}")
-    } else {
-        format!("file:///{root}")
-    };
+    let source = dated.scratch.file_url();
     let clone = dated.scratch.root().join("shallow");
     dated.scratch.git(&[
         "clone",
