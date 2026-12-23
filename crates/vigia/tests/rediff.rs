@@ -394,8 +394,8 @@ fn climb_waits_for_the_foot() {
     }
 }
 
-/// A climb still ends in the file it reached when a file appears below that one,
-/// or the reader pins it, before it lands.
+/// A climb still ends in the file it reached when the one below it leaves the
+/// list, or the reader pins it, before it lands.
 #[test]
 fn climb_keeps_its_file() {
     for pinned in [false, true] {
@@ -411,7 +411,7 @@ fn climb_keeps_its_file() {
         if pinned {
             pane.act(Action::ToggleSingle);
         } else {
-            scratch.write("m.txt", "new\n".repeat(60));
+            scratch.write("z.txt", "one\n");
             pane.frame.advance().expect("advance");
         }
         pane.paint();
