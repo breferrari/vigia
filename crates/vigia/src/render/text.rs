@@ -313,19 +313,8 @@ fn plain(bytes: &[u8]) -> bool {
 /// How wide `text` is, which is what [`breaks_of`] breaks it by. A wide character
 /// or a tab inside the line can break it a column early, which this cannot say.
 pub(crate) fn breadth_of(text: &str) -> vigia_core::Breadth {
-    let mut indent = 0usize;
-    let mut from = text.len();
-    for (at, byte) in text.bytes().enumerate() {
-        match byte {
-            b'\t' => indent += TAB_STOP - (indent % TAB_STOP),
-            b' ' => indent += 1,
-            _ => {
-                from = at;
-                break;
-            }
-        }
-    }
-    let rest = &text[from..];
+    let indent = indent_of(text, usize::MAX);
+    let rest = text.trim_start_matches([' ', '\t']);
     let columns = if plain(rest.as_bytes()) {
         indent + rest.len()
     } else {

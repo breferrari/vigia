@@ -454,7 +454,7 @@ pub(crate) fn measure(before: &[u8], after: &[u8], diff: Text, gauge: Option<Gau
     }
     Outline {
         span,
-        breadths: breadths.map(|(_, breadths)| breadths),
+        breadths: breadths.map(|(_, breadths)| breadths.trimmed()),
         picture: None,
     }
 }

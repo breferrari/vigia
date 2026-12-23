@@ -2322,10 +2322,13 @@ impl App {
         {
             return (from, 0isize.saturating_sub_unsigned(rows));
         }
-        match self.owed.take() {
-            Some(owed) if owed.at == self.position => (owed.from, owed.rows),
-            _ => (self.position, 0),
-        }
+        self.take_owed()
+            .map_or((self.position, 0), |owed| (owed.from, owed.rows))
+    }
+
+    /// The steps owed, unless a jump replaced them.
+    fn take_owed(&mut self) -> Option<Owed> {
+        self.owed.take().filter(|owed| owed.at == self.position)
     }
 
     /// Forget what a scroll step left for the next collect, for a gesture that
@@ -2468,9 +2471,9 @@ impl App {
                 self.sheet = Some(page.min(pages - 1));
             }
         }
-        let owed_rows = self.owed.take().filter(|owed| owed.at == self.position);
-        let fall = owed_rows.map_or(0, |owed| usize::try_from(owed.rows).unwrap_or(0));
-        let rise = owed_rows
+        let owed = self.take_owed();
+        let fall = owed.map_or(0, |owed| owed.rows.max(0).unsigned_abs());
+        let rise = owed
             .filter(|owed| owed.rows < 0)
             .map(|owed| (owed.from, owed.rows.unsigned_abs()))
             .or_else(|| (self.kept == Some(self.position)).then_some((self.position, 0)));

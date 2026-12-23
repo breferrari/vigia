@@ -1366,8 +1366,8 @@ pub struct Position {
 pub struct Cut {
     /// Rows the line continued on.
     pieces: usize,
-    /// The byte of the line the top row starts at, or that a reader last
-    /// scrolled to where a later width has no row starting there.
+    /// The byte the reader last scrolled to. Kept across widths, even where no
+    /// row starts there.
     byte: usize,
 }
 
@@ -1490,15 +1490,11 @@ pub struct View {
     pub churn: Option<Churn>,
     /// Rows of the whole diff above this screen's top row.
     pub rows_above: usize,
-    /// Every changed image's picture rows, which the scrollbar counts beside
-    /// [`Self::total_rows`], so its thumb is the screen's share.
-    pub pictured_total: usize,
-    /// The picture rows above the screen, beside [`Self::rows_above`].
-    pub pictured_above: usize,
-    /// Rows wrapped lines add to [`Self::total_rows`], none with wrap off.
-    pub wrapped_total: usize,
+    /// Rows of the screen the diff takes past [`Self::total_rows`]: its pictures'
+    /// and those its wrapped lines add.
+    pub added_total: usize,
     /// The same rows above the screen, beside [`Self::rows_above`].
-    pub wrapped_above: usize,
+    pub added_above: usize,
     /// Rows the diff region has.
     pub region: usize,
     /// Whether the region holds the diff whole.
@@ -1693,24 +1689,22 @@ type Room = (u16, u16, crate::pictures::Cell);
 /// Display rows a changed image's pictures take under its size line in `room`.
 fn picture_rows(kind: &ChangeKind, diff: &FileDiff, room: Option<Room>) -> usize {
     match (room, &diff.picture) {
-        (Some((width, rows, cell)), Some(picture)) if noted(kind, diff) => {
-            crate::pictures::shape(picture, width, rows, cell, true)
-                .map_or(0, |shape| usize::from(shape.rows))
-        }
+        (Some(room), Some(picture)) if noted(kind, diff) => shape_rows(picture, room),
         _ => 0,
     }
+}
+
+fn shape_rows(picture: &Picture, (width, rows, cell): Room) -> usize {
+    crate::pictures::shape(picture, width, rows, cell, true)
+        .map_or(0, |shape| usize::from(shape.rows))
 }
 
 /// [`picture_rows`] for the file at `index`, from the diff the frame holds or
 /// from its count: none until one of them has read the image, so this reads
 /// nothing.
 fn pictured(frame: &Frame, index: usize, room: Option<Room>) -> usize {
-    let shaped = room
-        .zip(frame.picture(index))
-        .and_then(|((width, rows, cell), picture)| {
-            crate::pictures::shape(picture, width, rows, cell, true)
-        });
-    shaped.map_or(0, |shape| usize::from(shape.rows))
+    room.zip(frame.picture(index))
+        .map_or(0, |(room, picture)| shape_rows(picture, room))
 }
 
 /// Rows of the screen wrapped lines add to the file at `index`, with `content`
@@ -1720,6 +1714,12 @@ fn wrapped(frame: &mut Frame, index: usize, content: Option<usize>) -> usize {
         return 0;
     };
     breadths.total(content) - breadths.len()
+}
+
+/// Rows of the screen the file at `index` takes past its rows of the diff: its
+/// pictures' and those its wrapped lines add.
+fn added(frame: &mut Frame, index: usize, measure: Measure) -> usize {
+    pictured(frame, index, measure.room) + wrapped(frame, index, measure.content)
 }
 
 /// The largest line number in the diff, or in the `pinned` file.
@@ -1788,9 +1788,7 @@ pub(crate) fn extent(frame: &mut Frame, single: Option<usize>, measure: Measure)
     };
     Ok(rows
         + range
-            .map(|index| {
-                pictured(frame, index, measure.room) + wrapped(frame, index, measure.content)
-            })
+            .map(|index| added(frame, index, measure))
             .sum::<usize>())
 }
 
@@ -2129,6 +2127,7 @@ impl View {
         // the highlight cache bounded by the viewport. The guard rather than a pair of
         // calls is `vigia_core::Highlighter::pass`'s business and its doc says why.
         let mut original = highlighter;
+        let measured_bar = measured && original.is_some();
         let mut highlighter = original.as_deref_mut().map(Highlighter::pass);
         let files = frame.files().len();
         // Resolved from the changed set rather than from the toggle, so a reader who
@@ -2163,10 +2162,8 @@ impl View {
             total_rows: 0,
             churn: None,
             rows_above: 0,
-            pictured_total: 0,
-            pictured_above: 0,
-            wrapped_total: 0,
-            wrapped_above: 0,
+            added_total: 0,
+            added_above: 0,
             region: height,
             fits: true,
             built: 0,
@@ -2317,7 +2314,7 @@ impl View {
         let mut kept: Option<Position> = None;
 
         // Restarted at most once, and only from [`Self::last_screenful`] below.
-        let spread = loop {
+        let (spread, ends) = loop {
             let mut overshot = false;
             // Each row owed is a row of the diff at most.
             let reach = height.saturating_add(aim.owed());
@@ -2440,10 +2437,9 @@ impl View {
 
             reword(&mut walked.pins, words);
             let ends = index >= stop && consumed;
-            let pinned = single.then_some(first);
             let hangs = !walked.pins.is_empty() || walked.boxed.is_some();
             let whole = (measured && (wrap || hangs))
-                .then(|| largest_in_diff(frame, pinned))
+                .then(|| largest_in_diff(frame, single.then_some(first)))
                 .transpose()?;
             view.gutter = view.gutter_for(width, whole.filter(|_| wrap));
             let columns = [view.gutter, view.gutter_for(width, whole)].map(|gutter| {
@@ -2467,7 +2463,7 @@ impl View {
                         under: 0,
                     };
             if restarted || kept.is_some() || !(overshot || short) {
-                break spread;
+                break (spread, ends);
             }
             restarted = true;
 
@@ -2512,12 +2508,10 @@ impl View {
             under: 0,
         };
         let at_bottom = at_bottom
-            || (index >= stop
-                && consumed
+            || (ends
                 && (anchored || single || (view.top.row > 0 && !landing))
                 && view.top != floor);
 
-        let ends = index >= stop && consumed;
         let content = spread.content;
         let opens = view.wrap_rows(
             Laid {
@@ -2547,9 +2541,11 @@ impl View {
             &walked.drawn,
             &pinned,
         )?;
-        view.count(frame, measured, single, opens)?;
+        // The walk that settles steps draws nothing, so it has no bar.
+        view.count(frame, measured_bar, single, opens)?;
         if let Some(kept) = kept.or(view.late) {
             view.top = kept;
+            view.cut = Cut::default();
         }
 
         Ok(view)
@@ -2705,13 +2701,11 @@ impl View {
             }),
             _ => 0,
         };
+        self.added_above = passed + folded;
         if single {
             self.total_rows = self.current_span;
             self.rows_above = opens.row.min(self.total_rows);
-            self.pictured_total = current;
-            self.pictured_above = passed;
-            self.wrapped_total = wrapped(frame, opens.file, content);
-            self.wrapped_above = folded;
+            self.added_total = added(frame, opens.file, self.measure);
             return Ok(());
         }
         self.total_rows = diff_rows(frame)?;
@@ -2720,33 +2714,16 @@ impl View {
         // `frame.height` has already filled the span cache, so this second walk
         // reads nothing.
         let mut above = 0usize;
-        for index in 0..opens.file.min(self.files) {
-            above += block_rows(frame, index)?;
+        for index in 0..self.files {
+            let rows = added(frame, index, self.measure);
+            self.added_total += rows;
+            if index < opens.file {
+                self.added_above += rows;
+                above += block_rows(frame, index)?;
+            }
         }
         // Clamped, because a position past the end would invert the bar's travel.
         self.rows_above = (above + opens.row).min(self.total_rows);
-        if content.is_some() {
-            for index in 0..self.files {
-                let rows = wrapped(frame, index, content);
-                self.wrapped_total += rows;
-                if index < opens.file {
-                    self.wrapped_above += rows;
-                }
-            }
-            self.wrapped_above += folded;
-        }
-        let (mut pictured_above, mut pictured_total) = (0usize, 0usize);
-        if room.is_some() {
-            for index in 0..self.files {
-                let rows = pictured(frame, index, room);
-                pictured_total += rows;
-                if index < opens.file {
-                    pictured_above += rows;
-                }
-            }
-        }
-        self.pictured_total = pictured_total;
-        self.pictured_above = pictured_above + passed;
         Ok(())
     }
 
@@ -3056,7 +3033,7 @@ impl View {
         // The box's pull is for as long as it is open.
         if dropped == resolved {
             self.top = opens;
-            let stands = dropped == aim.under_in(&breaks[0], costs[0]);
+            let stands = dropped == aim.placed(aim.under, &breaks[0], costs[0]);
             let starts = above
                 .min(breaks[from].len())
                 .checked_sub(1)
@@ -3281,7 +3258,7 @@ impl View {
     /// are not counted, so a diff only they push past the screen counts as one
     /// row more than it.
     pub fn bar_total(&self) -> usize {
-        let rows = self.total_rows + self.wrapped_total + self.pictured_total;
+        let rows = self.total_rows + self.added_total;
         if self.fits {
             rows.min(self.region)
         } else {
@@ -3296,7 +3273,7 @@ impl View {
         if self.ended {
             return travel;
         }
-        (self.rows_above + self.wrapped_above + self.pictured_above).min(travel.saturating_sub(1))
+        (self.rows_above + self.added_above).min(travel.saturating_sub(1))
     }
 
     /// Rows of the diff this screen holds: §11.1's *screenful*, the line a trimmed
@@ -3631,13 +3608,8 @@ impl Aim {
         self.cut.filter(|_| self.owed() == 0).map(|cut| cut.byte)
     }
 
-    /// Where [`Self::under`] is in a row that now breaks at `breaks` and costs
-    /// `cost`: the same place in its text, or the same row hung under it, and
+    /// Where `under` is in a row that now breaks at `breaks` and costs so much: the same place in its text, or the same row hung under it, and
     /// never past its last.
-    fn under_in(&self, breaks: &[usize], cost: (usize, usize)) -> usize {
-        self.placed(self.under, breaks, cost)
-    }
-
     fn placed(&self, under: usize, breaks: &[usize], (pieces, hung): (usize, usize)) -> usize {
         let under = match self.cut {
             Some(cut) if under > cut.pieces => pieces + under - cut.pieces,
@@ -3736,7 +3708,7 @@ fn skipped(costs: &[(usize, usize)], breaks: &[Vec<usize>], blocks: &[Block], ai
             }
             (at, under)
         }
-        None => (0, aim.under_in(&breaks[0], costs[0])),
+        None => (0, aim.placed(aim.under, &breaks[0], costs[0])),
     };
     let above: usize = costs[..at]
         .iter()

@@ -89,7 +89,13 @@ impl Breadths {
                 found.line(gauge(&line.text));
             }
         }
-        found
+        found.trimmed()
+    }
+
+    /// Without the room its rows grew into: it is held as long as its file is.
+    pub(crate) fn trimmed(mut self) -> Self {
+        self.packed.shrink_to_fit();
+        self
     }
 
     /// The largest line number a row of the diff has, or zero with no line.

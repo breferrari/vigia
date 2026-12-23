@@ -526,6 +526,7 @@ impl Areas {
             scroll(
                 self.diff,
                 view.bar_above(),
+                // A view built by hand has no region of its own.
                 view.region.max(usize::from(self.diff.height)),
                 view.bar_total(),
             ),

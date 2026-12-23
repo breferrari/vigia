@@ -11,9 +11,9 @@ use ratatui::layout::Rect;
 use vigia::{
     Action, App, Glyphs, Pointing, Position, Row, Theme, View, body_layout, regions, render,
 };
-use vigia_core::{Frame, Highlighter, History, LineKind, Note, Side, Standing, Status};
+use vigia_core::{Frame, Highlighter, History, LineKind, Note, Standing};
 
-use support::{Scratch, png};
+use support::{Scratch, note, png};
 
 /// A small repeatable generator, so a seed names one diff on every platform.
 struct Dice(u64);
@@ -80,16 +80,13 @@ fn mixed(name: &str, seed: u64, pictures: bool) -> (Scratch, Vec<Note>) {
         let text = texts[n][at].clone();
         if dice.roll(2) == 0 {
             notes.push(Note {
-                id: format!("note-{n}-{at}"),
                 path: format!("src/f{n}.rs"),
-                side: Side::New,
-                line: at as u32 + 1,
-                text,
-                first: None,
-                body: "why is this line here ".repeat(1 + dice.roll(40)),
-                status: Status::Open,
-                reply: None,
-                written: std::time::SystemTime::UNIX_EPOCH,
+                ..note(
+                    &format!("note-{n}-{at}"),
+                    at as u32 + 1,
+                    &text,
+                    &"why is this line here ".repeat(1 + dice.roll(40)),
+                )
             });
         }
         scratch.write(&format!("src/f{n}.rs"), texts[n].join("\n") + "\n");
@@ -246,6 +243,15 @@ impl Pane {
             places.push(top);
         }
     }
+}
+
+/// The screen that opens on row `under` of the first line that has as many.
+fn inside(pane: &mut Pane, frame: &mut Frame, under: usize) -> View {
+    let places = pane.places(frame);
+    let place = places.iter().position(|place| place.under == under);
+    pane.act(frame, Action::Top);
+    pane.shot(frame);
+    pane.step(frame, place.expect("a long line") as isize).view
 }
 
 /// What a walked diff holds beside its lines.
@@ -553,14 +559,7 @@ fn shorter_line_keeps_the_place() {
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     let mut pane = Pane::open(&mut frame, 40, true);
-    let places = pane.places(&mut frame);
-    let inside = places.iter().position(|place| place.under == 20);
-    pane.act(&mut frame, Action::Top);
-    pane.shot(&mut frame);
-    let stood = pane
-        .step(&mut frame, inside.expect("a long line") as isize)
-        .view
-        .top;
+    let stood = inside(&mut pane, &mut frame, 20).top;
     for long in [100, 30, 3] {
         scratch.write("a.txt", lines_with(40, 90, long));
         frame.advance().expect("advance");
@@ -605,14 +604,7 @@ fn wider_numbers_keep_the_place() {
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     let mut pane = Pane::open(&mut frame, 40, true);
-    let places = pane.places(&mut frame);
-    let inside = places
-        .iter()
-        .position(|place| place.under == 9)
-        .expect("a long line");
-    pane.act(&mut frame, Action::Top);
-    pane.shot(&mut frame);
-    let was = pane.step(&mut frame, inside as isize).view;
+    let was = inside(&mut pane, &mut frame, 9);
     scratch.write(
         "b.txt",
         lines_with(0, 998, 0)
@@ -624,15 +616,13 @@ more
     let now = pane.shot(&mut frame).view;
     assert_eq!((was.gutter, now.gutter), (Some(3), Some(4)));
     assert_eq!((now.top.file, now.top.row), (was.top.file, was.top.row));
-    let first = |view: &View| match &view.rows[0] {
-        Row::Wrap { text, .. } => text.trim().chars().take(6).collect::<String>(),
-        row => panic!("not inside the line: {row:?}"),
-    };
-    let top = match &now.rows[0] {
+    let text = |view: &View| match &view.rows[0] {
         Row::Wrap { text, .. } => text.clone(),
         row => panic!("not inside the line: {row:?}"),
     };
-    assert!(top.contains(&first(&was)), "{top:?} lost {:?}", first(&was));
+    let (was, now_text) = (text(&was), text(&now));
+    let start: String = was.trim().chars().take(6).collect();
+    assert!(now_text.contains(&start), "{now_text:?} lost {start:?}");
     let (total, top) = (now.bar_total(), now.top);
     let still = pane.shot(&mut frame).view;
     assert_eq!(
@@ -762,13 +752,7 @@ fn anchor_inside_a_line() {
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     let mut pane = Pane::open(&mut frame, 40, true);
-    let places = pane.places(&mut frame);
-    let inside = places.iter().position(|place| place.under == 5);
-    pane.act(&mut frame, Action::Top);
-    pane.shot(&mut frame);
-    let view = pane
-        .step(&mut frame, inside.expect("a long line") as isize)
-        .view;
+    let view = inside(&mut pane, &mut frame, 5);
     let anchor = view.anchor_at(0).expect("no note can be written here");
     let whole = format!("long {}", words(200, " word"));
     assert_eq!((anchor.line, anchor.path.as_str()), (41, "a.txt"));
