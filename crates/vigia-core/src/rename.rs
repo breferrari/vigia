@@ -222,6 +222,29 @@ impl Grid {
     }
 }
 
+/// Places by stamp. A stamp is a hash already, and a full record is looked up in
+/// here on every walk, so hashing it again would be most of the walk.
+pub(crate) type Places = HashMap<u64, usize, std::hash::BuildHasherDefault<StampHasher>>;
+
+#[derive(Default)]
+pub(crate) struct StampHasher(u64);
+
+impl std::hash::Hasher for StampHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = self.0.rotate_left(8) ^ u64::from(byte);
+        }
+    }
+
+    fn write_u64(&mut self, stamp: u64) {
+        self.0 = stamp;
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
 /// The best pairs of `sources` and `targets`, each a file name and its place in
 /// `scores`' rows or columns, if it has one: git's pick, by its candidate slots.
 ///

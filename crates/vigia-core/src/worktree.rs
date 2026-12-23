@@ -135,6 +135,8 @@ pub struct Worktree {
     stale_keys: RefCell<Option<Vec<rename::PairKey>>>,
     /// Frames walked, which dates each score.
     pair_frame: Cell<u64>,
+    /// How many of `pair_scores` carry this frame, so none is counted to know.
+    pairs_asked: Cell<usize>,
     /// Whether the walk has no worker, the notes listing's or a library
     /// caller's, and reads up to [`rename::LISTING_BUDGET`] in place of a
     /// frame's budgets.
@@ -323,6 +325,7 @@ impl Worktree {
             pairs_kept: Cell::new(PAIRS_KEPT),
             stale_keys: RefCell::new(None),
             pair_frame: Cell::new(0),
+            pairs_asked: Cell::new(0),
             listing: Cell::new(false),
             pair_bytes: Cell::new(0),
             pairs_scored: Cell::new(0),
@@ -1589,7 +1592,7 @@ impl Worktree {
                 .borrow_mut()
                 .get_mut(&pair.key)
                 .map(|kept| {
-                    kept.frame = self.pair_frame.get();
+                    self.ask(kept);
                     kept.score
                 });
             let score = match known {
@@ -1687,7 +1690,7 @@ impl Worktree {
                     .filter(|&(_, _, stamp)| seen.insert(stamp))
                     .collect()
             };
-            let places = |versions: &[Measured]| -> HashMap<u64, usize> {
+            let places = |versions: &[Measured]| -> rename::Places {
                 (0..).zip(versions).map(|(at, side)| (side.2, at)).collect()
             };
             let rows = versions(&left_removed);
@@ -1702,14 +1705,14 @@ impl Worktree {
             // Each row's scores, by column.
             let mut scores: Vec<Vec<(usize, u64)>> = Vec::with_capacity(rows.len());
             {
-                let (mut kept, frame) = (self.pair_scores.borrow_mut(), self.pair_frame.get());
+                let mut kept = self.pair_scores.borrow_mut();
                 for (row, &(_, _, stamp)) in rows.iter().enumerate() {
                     let mut known = Vec::new();
                     for (&(_, added), dated) in kept.range_mut((stamp, 0)..=(stamp, u64::MAX)) {
                         if let Some(&column) = column_of.get(&added)
                             && grid.take(row, column)
                         {
-                            dated.frame = frame;
+                            self.ask(dated);
                             known.push((column, dated.score));
                         }
                     }
@@ -1784,7 +1787,7 @@ impl Worktree {
 
             // Each side's file name, and its version's place in the grid. A side
             // git does not score was not measured, and has none.
-            let place = |at: usize, of: &HashMap<u64, usize>| {
+            let place = |at: usize, of: &rename::Places| {
                 let (_, _, stamp) = measured.borrow().get(&at).copied().flatten()?;
                 of.get(&stamp).copied()
             };
@@ -1863,12 +1866,14 @@ impl Worktree {
         self.pair_frame.set(last + 1);
         self.stale_keys.borrow_mut().take();
         let mut scores = self.pair_scores.borrow_mut();
-        if scores.len() >= self.pairs_kept.get() {
-            let before = scores.len();
+        let asked = self.pairs_asked.take();
+        debug_assert_eq!(
+            asked,
+            scores.values().filter(|dated| dated.frame == last).count()
+        );
+        if scores.len() >= self.pairs_kept.get() && asked < scores.len() {
             scores.retain(|_, kept| kept.frame == last);
-            if scores.len() < before {
-                self.pair_epoch.update(|v| v + 1);
-            }
+            self.pair_epoch.update(|v| v + 1);
         }
         // A score made without its object goes once the object lands, or once
         // no walk asks for it. Each object is looked for once.
@@ -1897,11 +1902,18 @@ impl Worktree {
     /// a score this frame did not ask for. Short of full, the room comes with
     /// the worker's answers instead.
     pub(crate) fn room_coming(&self) -> bool {
-        let frame = self.pair_frame.get();
         let scores = self.pair_scores.borrow();
         self.walked.room_wanted.get()
             && scores.len() >= self.pairs_kept.get()
-            && scores.values().any(|dated| dated.frame < frame)
+            && self.pairs_asked.get() < scores.len()
+    }
+
+    /// Date a score by the frame that asks for it.
+    fn ask(&self, dated: &mut DatedScore) {
+        if dated.frame != self.pair_frame.get() {
+            dated.frame = self.pair_frame.get();
+            self.pairs_asked.update(|v| v + 1);
+        }
     }
 
     /// Whether this frame's walks had more pairs for the worker than they listed.
@@ -1960,7 +1972,10 @@ impl Worktree {
             // The worker asks again for the pair it dropped, should it return.
             self.pair_epoch.update(|v| v + 1);
         }
-        scores.insert(key, DatedScore { score, frame });
+        let known = scores.insert(key, DatedScore { score, frame });
+        if known.is_none_or(|dated| dated.frame != frame) {
+            self.pairs_asked.update(|v| v + 1);
+        }
     }
 
     /// Hold at most `kept` rename scores, so a test can fill the record with
