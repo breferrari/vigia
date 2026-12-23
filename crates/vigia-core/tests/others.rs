@@ -2264,7 +2264,9 @@ fn agent_back_not_ended() {
     });
     assert_eq!(others.ended(), ids(["a2"]));
     assert_eq!(others.went_on("a2"), None);
-    // The next to finish there takes the record of the one before.
+    // The next to finish there takes the record of the one before. Asked after too,
+    // or its mark would hang on whether a read came between its start and its end.
+    others.seek(ids(["a1", "a2", "a3"]));
     assert!(start("a3", scratch.root()).expect("start"));
     agents.finish("a3").expect("finish");
     assert!(agents.get("a2").is_none(), "still on record");
@@ -2272,12 +2274,12 @@ fn agent_back_not_ended() {
         let here = others.subagents(others.own_key());
         here.iter().any(|it| it.id == "a3" && !it.runs())
     });
-    assert_eq!(others.ended(), ids(["a2"]));
+    assert_eq!(others.ended(), ids(["a2", "a3"]));
     assert_eq!(others.went_on("a2"), None, "it finished");
     // Marked as ended before what it went on as was known.
-    others.seek(ids(["a1", "a2", "old"]));
+    others.seek(ids(["a1", "a2", "a3", "old"]));
     until(&others, "one never registered did not end", || {
-        others.ended() == ids(["a2", "old"])
+        others.ended() == ids(["a2", "a3", "old"])
     });
     let lineage = vigia_core::Lineage::open(&scratch.path_of("state"));
     lineage.put("old", "live").expect("lineage");
@@ -2286,7 +2288,7 @@ fn agent_back_not_ended() {
     until(&others, "the mark stuck", || {
         others.went_on("old").as_deref() == Some("live")
     });
-    assert_eq!(others.ended(), ids(["a2"]));
+    assert_eq!(others.ended(), ids(["a2", "a3"]));
 }
 
 /// An agent that ended with its session stays ended when that is resumed.
@@ -2314,8 +2316,9 @@ fn agent_ends_with_session() {
     until(&others, "it did not end", || others.ended().contains("a1"));
     at_work(&state, &one, "live");
     let key = key_of(&others, "one");
+    // A read under way when it ended can still list it, and marks it as ended.
     until(&others, "the session was not resumed", || {
-        others.agents(&key).len() == 1
+        !others.ended().contains("live") && others.agents(&key).len() == 1
     });
     assert_eq!(
         others.went_on("a1"),
