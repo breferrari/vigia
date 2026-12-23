@@ -40,7 +40,7 @@ pub const GONE: &str = "gone.txt";
 const SETTLE_FRAMES: usize = 8;
 
 /// How long to wait for a fixture's own writes to become provably old.
-const SETTLE_WAIT: Duration = Duration::from_millis(2_500);
+pub const SETTLE_WAIT: Duration = Duration::from_millis(2_500);
 
 /// Multiplier applied to absolute wall-clock bounds, and to nothing else.
 pub fn slack() -> f64 {

@@ -1822,6 +1822,10 @@ fn unpaired_frame(scratch: &Scratch, binary: bool) {
 fn unpaired_text_budget() {
     let scratch = Scratch::new("budget-unpaired-limit");
     unpaired_frame(&scratch, false);
+    // A file written inside the settle margin is hashed on every walk, whatever
+    // its pairs cost.
+    std::thread::sleep(support::SETTLE_WAIT);
+    let _timed = support::exclusively_timed();
     for full in [false, true] {
         let tree = scratch.worktree();
         let mut frame = tree.frame();

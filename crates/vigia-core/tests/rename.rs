@@ -1139,7 +1139,9 @@ fn random_moves() {
                 .into_iter()
                 .chain((0..rest.len()).map(|at| rest.candidate(at).expect("a pair")))
                 .collect();
+            let mut keys = std::collections::HashSet::new();
             for candidate in &asked {
+                assert!(keys.insert(candidate.key), "seed {seed}: a pair sent twice");
                 frame.learn_pair(candidate.key, vigia_core::candidate_score(candidate));
             }
             if asked.is_empty() && !rest.has_sides() {
@@ -1931,6 +1933,63 @@ fn listing_ends() {
 }
 
 #[cfg(unix)]
+/// The listing full of large files that share a name: the frame still scores a
+/// small move itself, and hands the thread the other pairs without the LFS
+/// ones, which only a frame weighs.
+#[test]
+fn listing_full_of_large() {
+    let large = noise(140, 140_000);
+    let body = |n: usize| [format!("{n}\n").as_bytes(), &large].concat();
+    let mut files: Files = (0..257)
+        .map(|n| (format!("old/{n:03}.bin"), body(n)))
+        .collect();
+    let mut written: Files = (0..257)
+        .map(|n| {
+            (
+                format!("new/{n:03}.bin"),
+                [&body(n)[..], b"edited"].concat(),
+            )
+        })
+        .collect();
+    // More of these than one frame affords.
+    for n in 0..12 {
+        files.push((format!("old/i{n}.png"), noise(200 + n, 3_000)));
+        written.push((format!("new/j{n}.png"), noise(300 + n, 3_000)));
+    }
+    // Smaller than two LFS pointers, so the first the frame weighs.
+    let small: String = (0..10).map(|n| format!("ln {n}\n")).collect();
+    files.push(("small.txt".to_owned(), small.clone().into_bytes()));
+    written.push(("tiny.txt".to_owned(), small.replace('4', "x").into_bytes()));
+    files.push(("one.bin".to_owned(), body(900)));
+    written.push(("other.bin".to_owned(), [&body(900)[..], b"edited"].concat()));
+    let Some(scratch) = lfs_moved("rename-listing-full", &refs(&files), &refs(&written)) else {
+        return;
+    };
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.hand_sides(true);
+    frame.advance().expect("advance");
+    let sizes = frame.take_rest().expect("a rest").size_sides();
+    frame.learn_sides(sizes);
+    frame.advance().expect("advance");
+    assert_eq!(frame.unscored_pairs().len(), 256, "the fixture is wrong");
+    assert_eq!(
+        kind_of(frame.files(), "tiny.txt"),
+        &renamed("small.txt"),
+        "a small move waits behind the large ones"
+    );
+    let rest = frame.take_rest().expect("a rest");
+    assert!(!rest.is_empty(), "nothing was handed on");
+    for at in 0..rest.len() {
+        let candidate = rest.candidate(at).expect("a pair short of the length");
+        let after = format!("{:?}", candidate.sides.after);
+        assert!(
+            !after.contains(".png"),
+            "an LFS pair was handed on: {after}"
+        );
+    }
+}
+
 #[test]
 fn lfs_unreadable_quiet() {
     // An LFS-cleaned file the pane can stat but not read, beside a removal: a
