@@ -91,6 +91,8 @@ struct Simple {
     instead: bool,
     /// Whether it reads what the one before it says, in a shell of its own.
     piped: bool,
+    /// Whether the line it is on goes on from the one before.
+    joined: bool,
 }
 
 struct Shell<'a> {
@@ -139,7 +141,9 @@ impl<'a> Shell<'a> {
                 '\n' => {
                     self.done(&mut now);
                     self.skip_documents();
-                    self.began.clone_from(&self.dir);
+                    if !now.joined {
+                        self.began.clone_from(&self.dir);
+                    }
                 }
                 ';' => {
                     self.done(&mut now);
@@ -148,6 +152,7 @@ impl<'a> Shell<'a> {
                 '|' if self.text.next_if_eq(&'|').is_some() => {
                     self.done(&mut now);
                     now.instead = true;
+                    now.joined = true;
                 }
                 '|' => {
                     // A `cd` before or after it moves only a shell of its own.
@@ -155,9 +160,13 @@ impl<'a> Shell<'a> {
                     self.done(&mut now);
                     self.dir = dir;
                     now.piped = true;
+                    now.joined = true;
                 }
                 '&' if self.text.next_if_eq(&'>').is_some() => self.redirect(&mut now),
-                '&' if self.text.next_if_eq(&'&').is_some() => self.done(&mut now),
+                '&' if self.text.next_if_eq(&'&').is_some() => {
+                    self.done(&mut now);
+                    now.joined = true;
+                }
                 '&' => {
                     // What ran in the background had a shell of its own too.
                     self.done(&mut now);
@@ -377,6 +386,7 @@ impl<'a> Shell<'a> {
             writes,
             instead,
             piped,
+            ..
         } = std::mem::take(now);
         let Some(words) = self.command(&words) else {
             return;
@@ -544,6 +554,12 @@ impl<'a> Shell<'a> {
             Some((_, path)) => self.touches(path),
             None => self.found.extend(self.dir.clone()),
         }
+        // One inside can be in a worktree of its own, and then neither counts.
+        for path in words.iter().flat_map(|it| values(it)) {
+            if path.contains('/') {
+                self.touches(Some(path));
+            }
+        }
     }
 }
 
@@ -558,27 +574,29 @@ fn own_args(args: &[Word]) -> &[Word] {
 fn folder_in(args: &[Word]) -> Option<(std::ops::Range<usize>, Option<&str>)> {
     args.iter().enumerate().find_map(|(at, word)| {
         let word = word.as_deref()?;
-        let rest = BUILD_FOLDER.iter().find_map(|it| word.strip_prefix(it))?;
-        match rest.strip_prefix('=') {
-            Some(path) => Some((at..at + 1, Some(path))),
-            None if rest.is_empty() => {
-                let path = args.get(at + 1).and_then(|word| word.as_deref());
-                Some((at..at + 2, path))
-            }
-            None => None,
+        if BUILD_FOLDER.contains(&word) {
+            let path = args.get(at + 1).and_then(|word| word.as_deref());
+            return Some((at..at + 2, path));
         }
+        let (option, path) = word.split_once('=')?;
+        let known = BUILD_FOLDER.contains(&option);
+        known.then_some((at..at + 1, Some(path)))
     })
 }
 
 /// Whether the word of a build tool has a path outside the folder it runs in.
 fn names_elsewhere(word: &str) -> bool {
+    let outside = |it: &str| {
+        it.starts_with(['/', '~']) || it.starts_with("..") || it.get(1..3) == Some(":\\")
+    };
+    values(word).any(outside)
+}
+
+/// What can be a path in the word of a build tool, as in `--file=x` and `-Cx`.
+fn values(word: &str) -> impl Iterator<Item = &str> {
     let value = word.split_once('=').map_or(word, |(_, value)| value);
-    // As in `-C/folder`.
     let joined = value.strip_prefix('-').and_then(|it| it.get(1..));
-    [Some(value), joined]
-        .into_iter()
-        .flatten()
-        .any(|it| it.starts_with(['/', '~']) || it.starts_with("..") || it.get(1..3) == Some(":\\"))
+    [Some(value), joined].into_iter().flatten()
 }
 
 /// An option or a length of time, such as `timeout`'s.
@@ -769,6 +787,8 @@ mod tests {
             ("cd -- ../repo.1 2>&1 && make &", &["/dev/repo.1"]),
             // Each of these has a shell of its own.
             ("cd ../a && make & make", &["/dev/a", "/dev/repo"]),
+            ("cd ../a &&\n make &\n make", &["/dev/a", "/dev/repo"]),
+            ("cd ../a &&\n make\n make & make", &["/dev/a"]),
             ("cd ../a | cat; make", &["/dev/repo"]),
             ("cat x | cd ../a; make", &["/dev/repo"]),
             ("cd ../a; make | tail; make", &["/dev/a"]),
@@ -864,6 +884,13 @@ mod tests {
             ("command -v npm; npm -v; just --list; make -n", &[]),
             ("npm --prefix ../a ls; go doc fmt; npm outdated", &[]),
             ("npm --prefix ../a test", &["/dev/a"]),
+            (
+                "make --directory ../a; make --directory=../b",
+                &["/dev/a", "/dev/b"],
+            ),
+            // The hook makes nothing of two worktrees.
+            ("pytest a/b", &["/dev/repo", "/dev/repo/a/b"]),
+            ("make --file=c/d", &["/dev/repo", "/dev/repo/c/d"]),
             // What it builds is not its own folder.
             ("cmake -S /a -B /a/b; cmake --build ../b; make -C/a", &[]),
             ("mvn -f ../a/pom.xml test; pytest ~/a", &[]),

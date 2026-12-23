@@ -5286,8 +5286,10 @@ fn single_call_elsewhere() {
     let folder = moves.main.root().join("folder");
     fs::create_dir_all(&folder).expect("a folder");
     let input = json!({ "file_path": other });
-    moves.step_from(&folder, "a1", "Edit", input);
+    moves.step_from(&folder, "a1", "Edit", input.clone());
     assert_eq!(moves.place_of("a1"), canonical(&moves.linked));
+    moves.step_from(&folder, "a1", "Edit", input);
+    assert_eq!(moves.place_of("a1"), canonical(&second));
 }
 
 /// The second call there moves it, and its notes go along.
@@ -5340,6 +5342,10 @@ fn nested_worktree_by_path() {
     let gone = "cd .claude/worktrees/gone && cargo build; git worktree remove .";
     for _ in 0..3 {
         moves.runs("a2", gone);
+    }
+    // Nor is it clear which of the two this builds.
+    for _ in 0..3 {
+        moves.runs("a2", "gradle -p .claude/worktrees/one test");
     }
     assert_eq!(moves.place_of("a2"), canonical(&moves.linked));
     moves.agent("SubagentStop", "a2", moves.main.root());

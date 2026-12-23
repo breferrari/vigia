@@ -1123,6 +1123,8 @@ impl Subagents {
             return Ok(false);
         }
         self.tidy(None)?;
+        // Work elsewhere before this counts on while it stays.
+        let stayed = before.as_ref().is_some_and(|it| it.place.key == place.key);
         // One that only moved keeps its start.
         let started = before
             .filter(Subagent::runs)
@@ -1137,7 +1139,9 @@ impl Subagents {
         })?;
         // After the record: until then its notes are its session's, which is there.
         lineage.forget(id)?;
-        self.stays(id)?;
+        if !stayed {
+            self.stays(id)?;
+        }
         Ok(true)
     }
 
