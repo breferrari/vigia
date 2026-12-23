@@ -1990,6 +1990,21 @@ mod tests {
         SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
     }
 
+    /// Without a change time the walk keeps a print only while nothing moved.
+    #[test]
+    fn undated_walk_confirms() {
+        let held = print(5, epoch(10));
+        let walked = |len, mtime| WalkStat::new(len, mtime, epoch(1));
+        assert_eq!(walked(5, epoch(10)).confirms(held), Some(held));
+        assert_eq!(walked(6, epoch(10)).confirms(held), None, "another length");
+        assert_eq!(walked(5, epoch(11)).confirms(held), None, "another time");
+        let linked = Fingerprint {
+            linked: true,
+            ..held
+        };
+        assert_eq!(walked(5, epoch(10)).confirms(linked), None, "a second name");
+    }
+
     fn change(kind: ChangeKind, index_blob: Option<gix::ObjectId>) -> FileChange {
         let after = crate::worktree::reads_side(&kind);
         FileChange {
