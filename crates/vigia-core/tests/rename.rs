@@ -2135,6 +2135,28 @@ fn renamed_to(scratch: &Scratch, frame: &mut Frame, to: &str, when: &str) {
     assert_eq!(kind_of(frame.files(), to), &renamed("a.txt"), "{when}");
 }
 
+#[cfg(unix)]
+#[test]
+fn link_and_file_same_bytes() {
+    // A link is stored as its target's name, and a file holding just that name
+    // has the same id. Git makes neither a rename of the other.
+    let scratch = Scratch::new("rename-link-file");
+    std::os::unix::fs::symlink("target.txt", scratch.path_of("link")).expect("link");
+    scratch.commit_all("initial");
+    scratch.remove("link");
+    scratch.write("file", "target.txt");
+    let worktree = scratch.worktree();
+    let kinds = || -> Vec<ChangeKind> {
+        changes_sorted(&worktree)
+            .into_iter()
+            .map(|change| change.kind)
+            .collect()
+    };
+    assert_eq!(kinds(), [ChangeKind::Added, ChangeKind::Removed]);
+    std::os::unix::fs::symlink("target.txt", scratch.path_of("moved")).expect("link");
+    assert_eq!(kinds(), [ChangeKind::Added, renamed("link")]);
+}
+
 #[test]
 fn hash_attributes_changed() {
     let scratch = crlf_or_near("rename-hash-attributes");
