@@ -593,11 +593,9 @@ pub struct Frame<'w> {
     /// Which comparison the caches describe, for telling an answer to an older
     /// one.
     epoch: u64,
-    /// What the watcher named since the last walk that ended, all of it while
-    /// no watcher reports here.
-    named: Named,
-    /// Whether a watcher reports here.
-    watched: bool,
+    /// What the watcher named since the last walk that ended, or `None` while no
+    /// watcher reports here.
+    named: Option<Named>,
     /// Whether the walk's `stat` has the change time.
     dated: bool,
     /// The paint under way, and how long it may still wait for the worker.
@@ -653,8 +651,7 @@ impl<'w> Frame<'w> {
             settles_at: None,
             rediff: None,
             epoch: 0,
-            named: Named::all(),
-            watched: false,
+            named: None,
             dated: cfg!(unix),
             window: 0,
             open: false,
@@ -671,15 +668,15 @@ impl<'w> Frame<'w> {
     /// walk's own `stat` has no change time, and so does the first walk after this
     /// is first called: a write before the watch was armed was never named.
     pub fn watcher_named(&mut self, named: Named) {
-        if std::mem::replace(&mut self.watched, true) {
-            self.named.merge(named);
+        match &mut self.named {
+            Some(kept) => kept.merge(named),
+            None => self.named = Some(Named::all()),
         }
     }
 
     /// Nothing names what moves any more.
     pub fn watch_lost(&mut self) {
-        self.watched = false;
-        self.named = Named::all();
+        self.named = None;
     }
 
     /// Diff files past [`HANDED_BYTES`] on `worker`, and any file read before once a
@@ -1232,10 +1229,7 @@ impl<'w> Frame<'w> {
         let mut previous_spans = std::mem::take(&mut self.spans);
         self.spans.reserve(staged_at, files.len() - staged_at);
         let dated = self.dated;
-        let named = std::mem::take(&mut self.named);
-        if !self.watched {
-            self.named = Named::all();
-        }
+        let named = self.named.as_mut().map_or_else(Named::all, std::mem::take);
         for change in &files {
             // `Cache::migrate` moves the key the old map owns rather than cloning
             // it. With two maps that is up to 2N needless `String` allocations a
@@ -1675,8 +1669,8 @@ impl<'w> Frame<'w> {
             });
             let what = match walked.map(|print| verdict(taken, change, now, || Some(print))) {
                 Some(what) if what != Verdict::Remeasure => what,
-                // Asked again before a read, since the walk's times are cut to 32
-                // bits and a file outside them never matches.
+                // Asked again before a read, since the walk's length and times are
+                // cut to 32 bits and a file outside them never matches.
                 _ => verdict(taken, change, now, &mut fresh),
             };
             if what != Verdict::Remeasure {

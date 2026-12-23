@@ -813,28 +813,34 @@ impl<'repo> Watcher<'repo> {
             self.arm_store();
         }
 
-        let mut folder = false;
-        let mut accepted = accept_paths(&event.paths, |path| {
-            let found = self.relative(path);
-            folder |= found.is_some_and(|(_, dir)| dir);
-            found
-        });
+        let mut accepted = accept_paths(&event.paths, |path| self.relative(path));
         self.entries_moved |= moved && accepted.in_tree;
         if NAMES {
-            // An ignored file too: a tracked one can match an ignore rule.
+            // Ignored paths too: a tracked file can match an ignore rule.
             for path in &event.paths {
-                if let Some(path) = within(&self.roots, path).and_then(followable) {
-                    self.named.add(&path);
+                if self.named.all {
+                    break;
+                }
+                let Some(rela) = within(&self.roots, path).and_then(followable) else {
+                    continue;
+                };
+                // A folder moved into place brings files no event names. Windows also
+                // reports a folder modified after any save inside it, which moves none.
+                if moved && !metadata && path.is_dir() {
+                    self.named = Named::all();
+                } else {
+                    self.named.add(&rela);
                 }
             }
-            // A folder moved into place brings files no event names. Windows also
-            // reports a folder modified after any save inside it, which moves none.
-            if folder && moved && !metadata {
-                self.named = Named::all();
-            }
         }
-        // With no path to judge, the walk is what finds the lost change.
-        if lost && event.paths.is_empty() {
+        // No path, or only a folder above the worktree, says nothing to judge, so
+        // the walk is what finds the lost change.
+        if lost
+            && event
+                .paths
+                .iter()
+                .all(|path| self.roots.iter().any(|root| root.starts_with(path)))
+        {
             accepted.relevant = true;
             self.entries_moved = true;
         }
@@ -1459,7 +1465,8 @@ mod tests {
     fn named_by(kind: EventKind, paths: &[&str]) -> Named {
         let (_base, tree) = fresh_repo("named");
         std::fs::create_dir_all(tree.join("made")).expect("mkdir");
-        std::fs::write(tree.join(".gitignore"), "*.log\n").expect("write");
+        std::fs::create_dir_all(tree.join("built")).expect("mkdir");
+        std::fs::write(tree.join(".gitignore"), "*.log\nbuilt/\n").expect("write");
         let repo = gix::open(&tree).expect("open");
         let mut watcher = watch_with(&tree, &repo, |backend, path, mode| {
             backend.watch(path, mode)
@@ -1502,10 +1509,12 @@ mod tests {
             EventKind::Create(CreateKind::Any),
             EventKind::Modify(ModifyKind::Name(RenameMode::To)),
         ] {
-            assert!(
-                named_by(kind, &["made"]).holds(any),
-                "{kind:?} of a folder did not say its files moved"
-            );
+            for folder in ["made", "built"] {
+                assert!(
+                    named_by(kind, &[folder]).holds(any),
+                    "{kind:?} of {folder} did not say its files moved"
+                );
+            }
         }
         assert!(
             !named_by(modify, &["made"]).holds(any),
@@ -1548,13 +1557,20 @@ mod tests {
         let mut watcher = watch_with(&tree, &repo, |backend, path, mode| {
             backend.watch(path, mode)
         });
-        let dropped = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
-        let accepted = watcher
-            .accept(Message::Event(Box::new(dropped)))
-            .expect("not a stop");
-        assert!(accepted.relevant, "dropped events brought no tick");
-        assert!(watcher.entries_moved, "a dropped event moved no entry");
-        assert_eq!(watcher.take_named(), Some(Named::all()));
+        let above = tree.parent().expect("a parent").to_owned();
+        for path in [None, Some(above)] {
+            let mut dropped =
+                notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+            dropped.paths.extend(path);
+            let what = format!("dropped events at {:?}", dropped.paths);
+            watcher.entries_moved = false;
+            let accepted = watcher
+                .accept(Message::Event(Box::new(dropped)))
+                .expect("not a stop");
+            assert!(accepted.relevant, "{what} brought no tick");
+            assert!(watcher.entries_moved, "{what} moved no entry");
+            assert_eq!(watcher.take_named(), Some(Named::all()), "{what}");
+        }
     }
 
     /// An event the OS dropped may have been a ref's.

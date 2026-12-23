@@ -4847,6 +4847,28 @@ mod tests {
         );
     }
 
+    /// The names must reach the frame before the walk their tick brings.
+    #[test]
+    fn names_before_tick() {
+        let source = include_str!("lib.rs");
+        let shipped = source.split("#[cfg(test)]").next().expect("split");
+        let at = |what: &str| {
+            shipped
+                .find(what)
+                .unwrap_or_else(|| panic!("`{what}` is gone"))
+        };
+        assert!(
+            at("tx.send(Wake::Named(named))") < at("tx.send(Wake::Tick(tick.paths))"),
+            "a tick is sent before the names that go with it"
+        );
+        for told in [
+            "Wake::Named(named) => frame.watcher_named(named)",
+            "frame.watch_lost()",
+        ] {
+            at(told);
+        }
+    }
+
     #[test]
     fn aside_armed_like_pane() {
         let facts = include_str!("pager.rs")

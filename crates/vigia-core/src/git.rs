@@ -358,10 +358,10 @@ impl Drop for LiveGuard {
 struct Collect(Sender<Sent>);
 
 impl<'index> VisitEntry<'index> for Collect {
-    type ContentChange = Compared;
+    type ContentChange = ();
     type SubmoduleStatus = gix::submodule::Status;
 
-    fn visit_entry(&mut self, entry: Entry<'index, Compared, gix::submodule::Status>) {
+    fn visit_entry(&mut self, entry: Entry<'index, (), gix::submodule::Status>) {
         if let Some(found) = found(entry) {
             // A closed receiver has set the stop flag, which ends the walk.
             self.0.send(Sent::Item(found)).ok();
@@ -375,82 +375,31 @@ impl<'index> VisitEntry<'index> for Collect {
 /// Depends on: `NeedsUpdate` coming only from a comparison that answered
 /// `None`, which [`Aliased`] gives for a changed file, and holding the `stat`
 /// that comparison was made under.
-fn found(entry: Entry<'_, Compared, gix::submodule::Status>) -> Option<Found> {
-    let (entry, entry_index, rela_path, status) = match entry {
-        Entry::Modification {
-            entry,
-            entry_index,
-            rela_path,
-            status,
-            ..
-        } => (entry, entry_index, rela_path, status),
-        Entry::DirectoryContents {
-            entry,
-            collapsed_directory_status,
-        } => {
-            let item = Item::DirectoryContents {
-                entry,
-                collapsed_directory_status,
-            };
-            return Some((item, None));
-        }
-        // The walk tracks no renames.
-        Entry::Rewrite { .. } => return None,
-    };
-    let modified = |executable_bit_changed, content| {
-        EntryStatus::Change(Change::Modification {
-            executable_bit_changed,
-            content_change: content,
-            set_entry_stat_size_zero: false,
-        })
-    };
+fn found(mut entry: Entry<'_, (), gix::submodule::Status>) -> Option<Found> {
     let mut walked = None;
-    let status = match status {
-        EntryStatus::NeedsUpdate(stat) => {
-            walked = Some(WalkStat::new(
-                stat.size,
-                stat.mtime.into(),
-                stat.ctime.into(),
-            ));
-            modified(false, Some(()))
+    if let Entry::Modification { status, .. } = &mut entry {
+        match status {
+            EntryStatus::NeedsUpdate(stat) => {
+                let (mtime, ctime) = (stat.mtime.into(), stat.ctime.into());
+                walked = Some(WalkStat::new(stat.size, mtime, ctime));
+                *status = EntryStatus::Change(Change::Modification {
+                    executable_bit_changed: false,
+                    content_change: Some(()),
+                    set_entry_stat_size_zero: false,
+                });
+            }
+            EntryStatus::Change(Change::Modification {
+                executable_bit_changed: false,
+                content_change: Some(()),
+                ..
+            }) => return None,
+            EntryStatus::Change(Change::Modification { content_change, .. }) => {
+                *content_change = content_change.is_none().then_some(());
+            }
+            _ => {}
         }
-        EntryStatus::Change(Change::Modification {
-            executable_bit_changed,
-            content_change,
-            ..
-        }) => match content_change {
-            Some(Compared::Same) if executable_bit_changed => modified(true, None),
-            Some(Compared::Same) => return None,
-            Some(Compared::Long) | None => modified(executable_bit_changed, Some(())),
-        },
-        EntryStatus::Change(Change::Removed) => EntryStatus::Change(Change::Removed),
-        EntryStatus::Change(Change::Type { worktree_mode }) => {
-            EntryStatus::Change(Change::Type { worktree_mode })
-        }
-        EntryStatus::Change(Change::SubmoduleModification(status)) => {
-            EntryStatus::Change(Change::SubmoduleModification(status))
-        }
-        EntryStatus::Conflict { summary, entries } => EntryStatus::Conflict { summary, entries },
-        EntryStatus::IntentToAdd => EntryStatus::IntentToAdd,
-    };
-    let item = Item::Modification {
-        entry: entry.clone(),
-        entry_index,
-        rela_path: rela_path.to_owned(),
-        status,
-    };
-    Some((item, walked))
-}
-
-/// What [`Aliased`] tells `gix` of a file it compared. `gix` hands on its `stat`
-/// only for a comparison that found nothing, so a changed file is the one it
-/// says nothing about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Compared {
-    /// The file holds what the index does.
-    Same,
-    /// It changed, and is too long for the 32 bits a `stat` gives its length.
-    Long,
+    }
+    Some((entry.into(), walked))
 }
 
 /// `gix`'s own comparison, except for a file whose `working-tree-encoding`
@@ -477,21 +426,20 @@ impl Clone for Aliased {
 }
 
 impl CompareBlobs for Aliased {
-    type Output = Compared;
+    type Output = ();
 
+    /// Answers the other way round: `Some` for a file that holds what the index
+    /// does and `None` for one that changed, since `gix` hands on its `stat` only
+    /// with a `None`.
     fn compare_blobs<'a, 'b>(
         &mut self,
         entry: &gix::index::Entry,
         worktree_blob_size: u64,
         data: impl ReadData<'a>,
         buf: &mut Vec<u8>,
-    ) -> gix::Result<Option<Compared>> {
+    ) -> gix::Result<Option<()>> {
         let changed = self.changed(entry, worktree_blob_size, data, buf)?;
-        Ok(match changed {
-            None => Some(Compared::Same),
-            Some(()) if u32::try_from(worktree_blob_size).is_err() => Some(Compared::Long),
-            Some(()) => None,
-        })
+        Ok(changed.is_none().then_some(()))
     }
 }
 
@@ -1324,48 +1272,6 @@ mod tests {
     use gix::error::ErrorExt;
 
     use super::unread;
-
-    /// A `stat` counts a length in 32 bits, so a longer file keeps none, or it
-    /// would never match the length its reader found.
-    #[cfg(unix)]
-    #[test]
-    fn long_file_has_no_stat() {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_nanos());
-        let dir = std::env::temp_dir().join(format!("vigia-long-{}-{stamp}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("mkdir");
-        let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&dir)
-                .args(args)
-                .output()
-                .expect("run git");
-            assert!(out.status.success(), "git {args:?}");
-        };
-        git(&["init", "-q"]);
-        for name in ["long", "short"] {
-            std::fs::write(dir.join(name), "one\n").expect("write");
-        }
-        git(&["add", "-A"]);
-        for (name, len) in [("long", (1 << 32) + 9), ("short", 9)] {
-            // Sparse, and listed by its length alone, so no byte is read.
-            std::fs::File::create(dir.join(name))
-                .and_then(|file| file.set_len(len))
-                .expect("grow");
-        }
-        let worktree = crate::Worktree::discover(&dir).expect("open");
-        let found: Vec<(String, bool)> = worktree
-            .changes()
-            .expect("walk")
-            .map(|change| change.expect("change"))
-            .map(|change| (change.path.clone(), change.walked.is_some()))
-            .collect();
-        let expected = [("long".to_owned(), false), ("short".to_owned(), true)];
-        std::fs::remove_dir_all(&dir).expect("remove");
-        assert_eq!(found, expected);
-    }
 
     #[test]
     fn read_errors() {
