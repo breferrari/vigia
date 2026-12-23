@@ -2943,12 +2943,12 @@ mod tests {
         for name in ["one", "two"] {
             std::fs::write(base.join(name).join("new.txt"), "n\n").expect("write");
         }
-        // Each worktree whose files the pane could draw at a wake, with the one
-        // under the cursor then.
-        let drawn: Arc<Mutex<Vec<(PathBuf, Option<PathBuf>)>>> = Arc::default();
+        // The files a wake could draw under another worktree's cursor. Asked at
+        // each wake, since the next count puts them right.
+        let wrong: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
         let seen: Arc<std::sync::OnceLock<Arc<Mutex<Shared>>>> = Arc::default();
         let others = {
-            let (drawn, seen) = (Arc::clone(&drawn), Arc::clone(&seen));
+            let (wrong, seen) = (Arc::clone(&wrong), Arc::clone(&seen));
             Others::start(
                 &main,
                 &main.join(".git"),
@@ -2956,13 +2956,11 @@ mod tests {
                 |_| false,
                 move || {
                     let Some(shared) = seen.get() else { return };
-                    let (files, focus) = {
-                        let shared = lock(shared);
-                        (shared.files.clone(), shared.focus.clone())
-                    };
-                    if let Some(files) = files {
-                        lock(&drawn).push((files.key, focus));
-                    }
+                    let shared = lock(shared);
+                    let drawn = shared.files.as_ref().map(|files| files.key.clone());
+                    let drawn = drawn.filter(|key| shared.focus.as_ref() != Some(key));
+                    drop(shared);
+                    lock(&wrong).extend(drawn);
                 },
             )
         };
@@ -2990,11 +2988,7 @@ mod tests {
                 others.files().is_some_and(|files| files.key == *to)
             });
         }
-        let wrong: Vec<_> = lock(&drawn)
-            .iter()
-            .filter(|(files, focus)| Some(files) != focus.as_ref())
-            .cloned()
-            .collect();
+        let wrong = std::mem::take(&mut *lock(&wrong));
         assert!(wrong.is_empty(), "drawn under another's cursor: {wrong:?}");
         drop(others);
         let _ = std::fs::remove_dir_all(&base);

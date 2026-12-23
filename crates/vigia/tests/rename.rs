@@ -671,9 +671,9 @@ fn stopped(woken: &Receiver<()>) {
 
 #[test]
 fn pair_sides_read_once() {
-    // Over a thousand pairs share 80 sides. The pane walks after every batch of scores,
-    // which leaves out the pairs of files paired by then, or after the last.
-    // Both walk once the sides are sized, which comes before any score.
+    // Hundreds of pairs share 80 sides. The pane walks after every batch of
+    // scores, which leaves out the pairs of files paired by then, or after the
+    // last. Both walk once the sides are sized, before any score.
     const SIDE: usize = 40;
     let scratch = Scratch::new("rename-sides-read");
     moved_edited(&scratch, "old", "new", SIDE, 1);
