@@ -469,6 +469,8 @@ pub struct Frame<'w> {
     failure: Option<FileDiff>,
     /// Whether the staged run is drawn beside the unstaged one.
     staged: bool,
+    /// Whether the walks pair moved files.
+    renames: bool,
     /// Whether a changed SVG is drawn as pictures rather than diffed as text.
     svg: bool,
     /// The sizes the worker found for sides the frame path left unsized, by
@@ -518,6 +520,7 @@ impl<'w> Frame<'w> {
             reloads: worktree.reloads(),
             failure: None,
             staged: false,
+            renames: true,
             svg: true,
             sizes: HashMap::new(),
             standing: Standing::default(),
@@ -552,7 +555,7 @@ impl<'w> Frame<'w> {
 
         let options = ChangeOptions {
             hide: self.hide.as_ref(),
-            ..ChangeOptions::default()
+            track_renames: self.renames,
         };
         let mut files = Vec::with_capacity(self.files.len());
         // Bound rather than consumed in place: what a walk hid is only knowable
@@ -717,6 +720,12 @@ impl<'w> Frame<'w> {
         self.cached.clear();
         self.spans.clear();
         self.settles_at = None;
+    }
+
+    /// Pair moved files, or list each as removed and added. A test seam.
+    #[doc(hidden)]
+    pub fn track_renames(&mut self, renames: bool) {
+        self.renames = renames;
     }
 
     /// Give an unsized picture side the size the worker found for it, by its
