@@ -498,12 +498,14 @@ fn unreadable_says_so_once() {
     assert_eq!(frame.stats().handed, handed, "each paint asked again");
     // A blob can arrive, so a settled failure is still asked again each walk.
     scratch.wait_settled();
-    frame.advance().expect("advance");
-    landed(&mut frame, &wakes, "large.txt");
-    let settled = frame.stats().handed;
-    frame.advance().expect("advance");
-    paint(&mut frame, "large.txt");
-    assert_eq!(frame.stats().handed, settled + 1);
+    while wakes.try_recv().is_ok() {}
+    let handed = frame.stats().handed;
+    for walks in 1..=2 {
+        frame.advance().expect("advance");
+        paint(&mut frame, "large.txt");
+        assert_eq!(frame.stats().handed, handed + walks);
+        wakes.recv_timeout(PATIENCE).expect("the failure again");
+    }
     hold(&frame, true);
     edit(&scratch, "second");
     frame.advance().expect("advance");
