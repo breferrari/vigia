@@ -418,12 +418,21 @@ fn steps_between_paints() {
 /// under the pointer.
 #[test]
 fn pages_and_drags() {
-    for (wrap, hung) in [(true, false), (true, true), (false, false)] {
-        let (scratch, _) = mixed(&format!("walk-jump-{wrap}-{hung}"), 5, hung);
+    for (wrap, hung, noted) in [
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+        (false, false, false),
+        (false, true, true),
+    ] {
+        let (scratch, notes) = mixed(&format!("walk-jump-{wrap}-{hung}-{noted}"), 5, hung);
         let worktree = scratch.worktree();
         let mut frame = worktree.frame();
         let mut pane = Pane::open(&mut frame, 60, wrap);
         pane.app.draw_pictures(hung);
+        if noted {
+            pane.app.set_notes(notes);
+        }
         let places = pane.places(&mut frame);
         let last = places.len() - 1;
         let height = pane.body(&frame).diff;
@@ -444,13 +453,20 @@ fn pages_and_drags() {
             let place = places.iter().position(|place| *place == shot.view.top);
             let place = place.expect("a drag landed on no step's place");
             assert!(place >= before, "wrap {wrap}: a drag down went up");
-            // The lines whose rows are counted a row off move it by those rows.
+            // The lines whose rows are counted a row off move it by those rows,
+            // and a note's rows are not counted at all.
             let wanted = last * tenth as usize / 40;
             assert!(
-                place.abs_diff(wanted) <= last / 50 + 1,
+                noted || place.abs_diff(wanted) <= last / 50 + 1,
                 "wrap {wrap}: {tenth}/40 of the track is row {wanted}, and the drag is at {place}"
             );
             assert_eq!(shot.view.rows.len(), height, "wrap {wrap}: a short screen");
+            let (thumb, length) = shot.thumb.expect("a bar");
+            let under = (shot.track - length) * tenth as usize / 40;
+            assert!(
+                thumb.abs_diff(under) <= 1,
+                "wrap {wrap}: {tenth}/40 of the track drew the thumb at {thumb}, not {under}"
+            );
             before = place;
         }
         assert_eq!(
@@ -466,7 +482,7 @@ fn pages_and_drags() {
     }
 }
 
-/// Every line has a place, so a resize or `w` moves no text off the top.
+/// The top row's file, its row in it, and the text of the first two rows.
 fn standing(pane: &mut Pane, frame: &mut Frame) -> (usize, usize, [String; 2]) {
     let shot = pane.shot(frame);
     let text = |at: usize| match &shot.view.rows[at] {
@@ -476,8 +492,9 @@ fn standing(pane: &mut Pane, frame: &mut Frame) -> (usize, usize, [String; 2]) {
     (shot.view.top.file, shot.view.top.row, [text(0), text(1)])
 }
 
+/// A resize or `w` moves no text off the top.
 #[test]
-fn width_keeps_the_place() {
+fn width_keeps_place() {
     let (scratch, _) = mixed("walk-width", 2, false);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
@@ -530,7 +547,7 @@ fn width_keeps_the_place() {
     assert!(inside > 10, "no place inside a wrapped line was tried");
 }
 
-/// `at` lines of `body`, with one long line that `long` words make.
+/// `count` lines, line `at` being one of `long` words.
 fn lines_with(at: usize, count: usize, long: usize) -> String {
     (0..count)
         .map(|n| {
@@ -551,7 +568,7 @@ fn lines_with(at: usize, count: usize, long: usize) -> String {
 }
 
 #[test]
-fn shorter_line_keeps_the_place() {
+fn shorter_line_keeps_place() {
     let scratch = Scratch::new("walk-shorter");
     scratch.write("a.txt", lines_with(500, 45, 0));
     scratch.commit_all("base");
@@ -560,10 +577,18 @@ fn shorter_line_keeps_the_place() {
     let mut frame = worktree.frame();
     let mut pane = Pane::open(&mut frame, 40, true);
     let stood = inside(&mut pane, &mut frame, 20).top;
-    for long in [100, 30, 3] {
+    let text = |row: &Row| match row {
+        Row::Line { text, .. } | Row::Wrap { text, .. } => text.clone(),
+        row => panic!("not a line: {row:?}"),
+    };
+    let was = text(&pane.shot(&mut frame).view.rows[0]);
+    for long in [190, 100, 30, 3] {
         scratch.write("a.txt", lines_with(40, 90, long));
         frame.advance().expect("advance");
         let view = pane.shot(&mut frame).view;
+        if long == 190 {
+            assert_eq!((text(&view.rows[0]), view.top), (was.clone(), stood));
+        }
         assert_eq!(
             (view.top.file, view.top.row),
             (stood.file, stood.row),
@@ -573,10 +598,7 @@ fn shorter_line_keeps_the_place() {
             view.top.under <= stood.under,
             "{long} words: past the line's end"
         );
-        assert!(
-            matches!(&view.rows[0], Row::Line { text, .. } | Row::Wrap { text, .. } if !text.is_empty()),
-            "{long} words: the top row is not the line's"
-        );
+        assert!(!text(&view.rows[0]).is_empty(), "{long} words: a blank top");
     }
     let row = |place: &Position| (place.row, place.under);
     let here = pane.shot(&mut frame).view.top;
@@ -589,7 +611,7 @@ fn shorter_line_keeps_the_place() {
 
 /// A thousandth line written off the screen widens the number column once.
 #[test]
-fn wider_numbers_keep_the_place() {
+fn wider_numbers_keep_place() {
     let scratch = Scratch::new("walk-digits");
     scratch.write("a.txt", lines_with(20, 60, 150));
     scratch.write("b.txt", lines_with(0, 999, 0));
@@ -685,7 +707,7 @@ fn breaks(view: &View) -> std::collections::HashMap<(u32, bool, String), Vec<usi
 /// Steps taken while the worker reads the files they land in are kept, and the
 /// thumb moves for its answer and not for the steps.
 #[test]
-fn late_worker_keeps_the_steps() {
+fn late_worker_keeps_steps() {
     let (scratch, _) = mixed("walk-late", 4, false);
     let worktree = scratch.worktree();
     // Unwrapped, a row of an unread file is a row of the screen.
@@ -716,8 +738,9 @@ fn late_worker_keeps_the_steps() {
 /// Step down `places` while the worker holds an edit's answer, and count how
 /// often the bar changed once it lands.
 fn thumb_waits(scratch: &Scratch, pane: &mut Pane, frame: &mut Frame, places: &[Position]) {
-    // An edit off the screen, with its answer held.
-    scratch.write("src/f4.rs", words(400, "a line\n"));
+    // An edit off the screen, large enough for the worker, with its answer held.
+    scratch.write("src/f4.rs", words(4000, "a line\n"));
+    scratch.wait_settled();
     frame.worker().expect("a worker").hold(true);
     frame.advance().expect("advance");
     let was = pane.shot(frame);
@@ -736,7 +759,7 @@ fn thumb_waits(scratch: &Scratch, pane: &mut Pane, frame: &mut Frame, places: &[
     }
     totals.dedup();
     assert!(
-        totals.len() <= 2,
+        totals.len() == 2,
         "the thumb did not settle once: {totals:?}"
     );
 }

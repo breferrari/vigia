@@ -314,8 +314,8 @@ pub enum Row {
         /// The pictures, once the shell has them built.
         ready: Option<crate::pictures::Ready>,
     },
-    /// One display row of a changed image's pictures, under its size line. A
-    /// display row the bar does not count, as [`Row::Note`] is.
+    /// One display row of a changed image's pictures, under its size line. The
+    /// scrollbar counts it.
     Picture {
         /// The file's index in the frame, for reading its sides when the line
         /// above is off screen.
@@ -331,7 +331,7 @@ pub enum Row {
     },
     /// One display row of a reader's note, under the line it is pinned to or
     /// under the file's heading once that line is gone (`SPEC.md` §11.2 B21).
-    /// A display row the bar does not count, exactly as [`Row::Wrap`] is.
+    /// A display row the scrollbar does not count.
     Note {
         /// The note this row belongs to, by id.
         id: String,
@@ -435,9 +435,8 @@ impl Row {
         matches!(self, Self::Wrap { .. })
     }
 
-    /// Whether this is a display row the bar does not count: a continuation, a
-    /// note row, a row of the box or a picture's. The bar's question and not the copy's: a
-    /// `Wrap` is the line above it cut, and a `Note` is not that line at all.
+    /// Whether this is no row of the diff's own: a continuation, a note row, a
+    /// row of the box or a picture's.
     pub fn is_display(&self) -> bool {
         matches!(
             self,
@@ -3030,7 +3029,7 @@ impl View {
             under: above,
             ..position_of(blocks, from)
         };
-        // The box's pull is for as long as it is open.
+        // Not stored while the note box pulls the screen, so closing it returns.
         if dropped == resolved {
             self.top = opens;
             let stands = dropped == aim.placed(aim.under, &breaks[0], costs[0]);
@@ -3255,8 +3254,8 @@ impl View {
 
     /// The rows of the screen the whole diff takes, which the scrollbar measures:
     /// its own, those its wrapped lines add and its pictures'. The rows of a note
-    /// are not counted, so a diff only they push past the screen counts as one
-    /// row more than it.
+    /// are not counted, so where only they push the diff past the screen, the
+    /// total is the region plus one.
     pub fn bar_total(&self) -> usize {
         let rows = self.total_rows + self.added_total;
         if self.fits {
@@ -3266,8 +3265,8 @@ impl View {
         }
     }
 
-    /// The same rows above the screen. The end of the bar is the end of the diff
-    /// and nowhere above it, whatever the rows on this screen are.
+    /// [`Self::bar_total`]'s rows above the screen. The bar reaches its end only
+    /// where the diff does.
     pub fn bar_above(&self) -> usize {
         let travel = self.bar_total().saturating_sub(self.region);
         if self.ended {
@@ -3276,9 +3275,9 @@ impl View {
         (self.rows_above + self.added_above).min(travel.saturating_sub(1))
     }
 
-    /// Rows of the diff this screen holds: §11.1's *screenful*, the line a trimmed
-    /// bottom opens inside counted so this is the trim's exact complement. Only a
-    /// continuation counts: a note over the top edge leaves its line wholly above.
+    /// Rows of the diff this screen holds, the one it opens inside counted. A
+    /// test seam.
+    #[doc(hidden)]
     pub fn shown(&self) -> usize {
         let opens_inside = self.rows.first().is_some_and(Row::is_wrap);
         self.rows.iter().filter(|row| !row.is_display()).count() + usize::from(opens_inside)

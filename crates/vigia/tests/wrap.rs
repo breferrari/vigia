@@ -527,10 +527,7 @@ fn the_bottom_of_the_diff_is_reachable_when_lines_wrap() {
 }
 
 #[test]
-fn w_toggles_wrapping_and_leaves_what_the_bar_counts_where_it_was() {
-    // B19's surviving claim about the scrollbar: what it *counts* does not move.
-    // The thumb's height does, because a screenful is fewer rows of the diff when
-    // they wrap, and that is the half of B19 the same ruling amended.
+fn w_keeps_diff_rows() {
     let (scratch, mut highlighter, history) = open("shell-wrap-thumb");
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
@@ -555,7 +552,7 @@ fn w_toggles_wrapping_and_leaves_what_the_bar_counts_where_it_was() {
     assert_eq!(
         (before.total_rows, before.rows_above, before.top),
         (after.total_rows, after.rows_above, after.top),
-        "pressing `w` moved the scrollbar, so the bar is counting display rows"
+        "pressing `w` moved the diff's own rows"
     );
 }
 
@@ -1748,7 +1745,7 @@ fn a_drag_to_the_end_of_the_bar_reaches_the_end_when_the_density_varies() {
 }
 
 #[test]
-fn wrapped_line_row_by_row() {
+fn wrapped_line_rows() {
     let scratch = tall("shell-wrap-one-step", 40);
     let (mut highlighter, history) = (Highlighter::eager(), History::new());
     let worktree = scratch.worktree();

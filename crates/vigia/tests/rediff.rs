@@ -557,3 +557,37 @@ fn answer_mid_paint() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// A climb from inside a wrapped line ends where it would have, though a file
+/// arrives between the two before the one above is read.
+#[test]
+fn climb_past_an_arrival() {
+    let climb = |arrives: bool| {
+        let scratch = fixture(&format!("pane-climb-arrival-{arrives}"));
+        scratch.write(
+            "z.txt",
+            "a long new line ".repeat(60) + "\n" + &"two\n".repeat(60),
+        );
+        let worktree = scratch.worktree();
+        let mut pane = Pane::new(&worktree);
+        pane.act(Action::ToggleWrap);
+        pane.hold(true);
+        pane.act(Action::File(2));
+        pane.paint();
+        pane.act(Action::Scroll(9));
+        let from = pane.paint().top;
+        assert!(from.under > 3, "not inside the line: {from:?}");
+        pane.act(Action::Scroll(-14));
+        if arrives {
+            pane.paint();
+            scratch.write("m.txt", "new\n");
+            pane.frame.advance().expect("advance");
+        }
+        pane.paint();
+        pane.hold(false);
+        let top = pane.land().top;
+        assert_eq!(pane.frame.files()[top.file].path, "large.txt");
+        (top.row, top.under)
+    };
+    assert_eq!(climb(true), climb(false));
+}

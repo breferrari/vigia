@@ -92,7 +92,7 @@ impl Breadths {
         found.trimmed()
     }
 
-    /// Without the room its rows grew into: it is held as long as its file is.
+    /// Shrunk to fit, since it is held as long as its file is.
     pub(crate) fn trimmed(mut self) -> Self {
         self.packed.shrink_to_fit();
         self

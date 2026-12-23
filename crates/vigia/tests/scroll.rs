@@ -1098,7 +1098,7 @@ fn the_counting_twins_agree_with_the_rows_drawn() {
         "the fixture is one file, so there is no inter-file blank for the two          counts to disagree about"
     );
 
-    // The total the bar is scaled against, blanks included.
+    // The diff's rows, blanks included.
     let total = vigia::diff_rows(&mut frame).expect("total");
 
     // In both modes since `SPEC.md` §11.2 B19, and the claim is the same claim in the
@@ -1143,7 +1143,7 @@ fn the_counting_twins_agree_with_the_rows_drawn() {
         let logical = view.rows.len() - wrapped;
         assert_eq!(
             total, logical,
-            "the scrollbar is scaled against {total} rows and the walk drew \
+            "the diff counts {total} rows and the walk drew \
              {logical} of the diff's own, so the bar cannot reach its own bottom"
         );
     }

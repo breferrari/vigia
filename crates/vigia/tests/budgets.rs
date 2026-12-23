@@ -4351,7 +4351,9 @@ fn wrapped_scroll_budget() {
     let lines: String = (0..WRAPPED_LINES)
         .map(|n| format!("let v{n} = \"{}\";\n", if n % 7 == 3 { &long } else { "" }))
         .collect();
-    scratch.write("src/huge.rs", lines);
+    // Plain text: a jump into the middle of a hunk colours it from its first line,
+    // which is not what this times.
+    scratch.write("src/huge.txt", lines);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     vigia::arm_frame(&mut frame, &vigia::Config::default());

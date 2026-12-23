@@ -457,7 +457,7 @@ The tidiness argument points the same way and is the weaker one: a file called `
 
 ---
 
-## B19 — the neighbour that already solved this, and the unit split the total could not survive
+## B19 — the neighbour that already solved this, and the scrollbar's total
 
 `SPEC.md` §11.2 B19 is the ruling and §11.1 is the behaviour. This entry is the trail.
 
@@ -472,9 +472,9 @@ The tidiness argument points the same way and is the weaker one: a file called `
 
 **The neighbour that had to build wrapping says why it is cheaper here.** [dandavison/delta#657](https://github.com/dandavison/delta/issues/657) is the request that produced delta's wrapping. Its problem statement is that the pager is the wrong layer: *"delta uses one of many various pagers, usually some form of less, which supports line-wrapping, but this breaks lots of things (like delta's line numbers)"*. This tool owns its painter and its gutter, so the hard part delta built around does not exist here. The same thread calls the horizontal-scroll alternative *"tedious"* and says it *"disrupts the viewing experience"*. That is second-hand evidence for wrapping over the pan that §11.1 named as the rejected alternative.
 
-**The bar counted rows of the diff until 2026-12-23, on an argument that was true of one column.** A wrapped total was called circular: the number column was sized from the numbers on screen, so the text width depended on the rows drawn, and those on the total. Sized from the largest number in the diff, the column depends on nothing the reader scrolls, and the circle is gone. The cost objection went to a measurement, in [#1083](https://github.com/breferrari/vigia/issues/1083).
+**The bar counted rows of the diff until 2026-12-23, because the number column then changed with the screen.** A wrapped total was called circular: the number column was sized from the numbers on screen, so the text width depended on the rows drawn, and those on the total. Sized from the largest number in the diff, the column depends on nothing the reader scrolls, and the circle is gone. Its cost was measured: at 10,000 changed files a wrapped frame takes 3.4 ms at the median against 1.7 ms before, of the 16 ms I9 allows ([#1083](https://github.com/breferrari/vigia/issues/1083)).
 
-**A step of one line was the same mistake seen from the keyboard.** Traced over generated diffs at 40 to 120 columns, a quarter to a third of the steps moved the text by more than one row, up to 21, and the thumb changed length 8 to 102 times a walk. Four fixes before that one changed what the thumb counted and left the step alone.
+**A step of one line also moved more than one row.** Traced over generated diffs at 40 to 120 columns, a quarter to a third of the steps moved the text by more than one row, up to 21, and the thumb changed length 8 to 102 times a walk.
 
 ---
 

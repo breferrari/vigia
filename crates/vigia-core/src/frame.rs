@@ -778,8 +778,8 @@ impl<'w> Frame<'w> {
     }
 
     /// The picture the last count of `change` left.
-    fn picture_held(&self, change: &FileChange) -> Option<&crate::Picture> {
-        self.spans.get(change)?.picture.as_ref()
+    fn picture_held(&self, change: &FileChange) -> Option<crate::Picture> {
+        self.spans.get(change)?.picture
     }
 
     /// Whether the file's height was ever read, however old it is now.
@@ -884,7 +884,7 @@ impl<'w> Frame<'w> {
                 self.stats.measured_bytes += outline.span.bytes;
                 self.pictures_due |= outline.unsized_image;
                 let held = self.picture_held(&change).filter(|_| outline.unsized_image);
-                let picture = outline.picture.or_else(|| held.cloned());
+                let picture = outline.picture.or(held);
                 self.spans.put(
                     &change,
                     Measured {
@@ -948,7 +948,7 @@ impl<'w> Frame<'w> {
                 taken: diff.unreadable.is_none().then(|| taken.clone()),
                 span: FileSpan::from(&diff),
                 breadths,
-                picture: diff.picture.clone().filter(|_| !aside),
+                picture: diff.picture.filter(|_| !aside),
                 picture_due: aside.then_some(self.stats.walks),
                 answered: true,
             },
@@ -1665,15 +1665,12 @@ impl<'w> Frame<'w> {
             ),
         };
         self.pictures_due |= outline.unsized_image;
+        let held = self.picture_held(change).filter(|_| outline.unsized_image);
         let measured = Measured {
             taken,
             span: outline.span,
             breadths: outline.breadths,
-            picture: outline.picture.or_else(|| {
-                self.picture_held(change)
-                    .filter(|_| outline.unsized_image)
-                    .cloned()
-            }),
+            picture: outline.picture.or(held),
             picture_due: outline.unsized_image.then_some(self.stats.walks),
             answered: true,
         };

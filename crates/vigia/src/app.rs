@@ -1536,9 +1536,19 @@ impl App {
                 } else {
                     // Pinned, or another file came between: counted up from
                     // the foot of the file it reached.
-                    let above = rows.saturating_sub(from.row).max(1);
-                    let foot = rows_in(frame, sought.at.file)?;
-                    self.position.row = foot.saturating_sub(above);
+                    let above = rows.saturating_sub(from.row + from.under).max(1);
+                    let next = sought.at.file + 1;
+                    if self.single || next >= frame.files().len() {
+                        let foot = rows_in(frame, sought.at.file)?;
+                        self.position.row = foot.saturating_sub(above);
+                    } else {
+                        self.position = Position {
+                            file: next,
+                            ..Position::default()
+                        };
+                        self.rise(above, frame)?;
+                        self.kept = Some(self.position);
+                    }
                 }
             }
         }
@@ -1897,7 +1907,7 @@ impl App {
             // and is deliberate.
             Action::ToggleSingle => self.single = !self.single,
             Action::ToggleOverview => self.overview = !self.overview,
-            // The reflow changes what a screenful is; see [`Self::screenful`].
+            // The next frame finds the place in the line at the new width.
             Action::ToggleWrap => self.wrap = !self.wrap,
             // Display rows too, and the marks stay: a hidden note is still on its
             // line, and a click there still withdraws it.
