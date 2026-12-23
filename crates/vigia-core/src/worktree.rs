@@ -94,6 +94,10 @@ pub struct Worktree {
     lfs_compares: Cell<u64>,
     /// Stored blobs read to learn whether they are LFS pointers.
     lfs_blob_reads: Cell<u64>,
+    /// Stored blobs whose size was read for the same.
+    lfs_size_reads: Cell<u64>,
+    /// Paths asked whether LFS cleans them.
+    lfs_asks: Cell<u64>,
     /// Whether the configuration names Git LFS, read with it.
     lfs: Cell<bool>,
     /// Whether each LFS file's bytes equal its object, by its fingerprint and its
@@ -295,6 +299,8 @@ impl Worktree {
             history: RefCell::new(None),
             lfs_compares: Cell::new(0),
             lfs_blob_reads: Cell::new(0),
+            lfs_size_reads: Cell::new(0),
+            lfs_asks: Cell::new(0),
             lfs_verdicts: RefCell::new(HashMap::new()),
             lfs_missing: RefCell::new(Vec::new()),
             lfs_pointers: RefCell::new(HashMap::new()),
@@ -455,6 +461,13 @@ impl Worktree {
         let Some(id) = change.before else {
             return false;
         };
+        // A blob already known to be no pointer needs no attribute. Any other is
+        // asked for its attribute before it is opened, and on every walk: the
+        // caches hold only what the bytes say.
+        let plain = matches!(self.lfs_pointers.borrow().get(&id), Some(None));
+        if plain || !self.lfs_cleaned(&change.path) {
+            return false;
+        }
         let Some((oid, size)) = self.stored_pointer(id, &change.path) else {
             return false;
         };
@@ -463,11 +476,6 @@ impl Worktree {
         let Some(print) = followed_print(&path) else {
             return false;
         };
-        // The attribute is asked fresh, and before a compare, so a file it no
-        // longer names spends nothing; the cache holds only what the bytes say.
-        if !self.lfs_cleaned(&change.path) {
-            return false;
-        }
         let key = (print, id);
         let cached = self
             .lfs_verdicts
@@ -545,6 +553,7 @@ impl Worktree {
 
     /// Whether git cleans `path` through LFS.
     fn lfs_cleaned(&self, path: &str) -> bool {
+        self.lfs_asks.update(|v| v + 1);
         self.with_filter(|filter| filter.diff_attribute(path))
             .is_ok_and(|(_, lfs)| lfs)
     }
@@ -555,6 +564,7 @@ impl Worktree {
         if let Some(found) = self.lfs_pointers.borrow().get(&id) {
             return found.clone();
         }
+        self.lfs_size_reads.update(|v| v + 1);
         let small = git::object_size(&self.repo(), id)
             .is_some_and(|size| size < picture::POINTER_MAX as u64);
         let found = small
@@ -563,7 +573,7 @@ impl Worktree {
                 self.blob(id, path).ok()
             })
             .flatten()
-            .and_then(|blob| picture::lfs_pointer(&blob).map(|(oid, size)| (oid.to_owned(), size)));
+            .and_then(|blob| owned_pointer(&blob));
         self.lfs_pointers.borrow_mut().insert(id, found.clone());
         found
     }
@@ -2730,7 +2740,18 @@ impl Worktree {
     /// Both sides of one change's diff, in the bytes git would compare.
     fn sides(&self, change: &FileChange, probes: &mut u64) -> Result<(Vec<u8>, Vec<u8>)> {
         let before = match change.before {
-            Some(id) => self.blob(id, &change.path)?,
+            Some(id) => {
+                let blob = self.blob(id, &change.path)?;
+                // Already read: one that is no pointer spares later walks the
+                // attribute. Only a walk prunes the record, so a worktree that
+                // takes none, the worker's, keeps nothing.
+                let walks = self.status_walks.get() > 0;
+                if walks && self.lfs.get() && change.after == Some(Side::Worktree) {
+                    let found = owned_pointer(&blob);
+                    self.lfs_pointers.borrow_mut().insert(id, found);
+                }
+                blob
+            }
             None => Vec::new(),
         };
         let after = match change.after {
@@ -2850,6 +2871,19 @@ impl Worktree {
     /// LFS pointers.
     pub fn lfs_blob_reads(&self) -> u64 {
         self.lfs_blob_reads.get()
+    }
+
+    /// How many stored blobs had their size read to learn whether they could be.
+    /// A test seam.
+    #[doc(hidden)]
+    pub fn lfs_size_reads(&self) -> u64 {
+        self.lfs_size_reads.get()
+    }
+
+    /// How many times a path was asked whether LFS cleans it. A test seam.
+    #[doc(hidden)]
+    pub fn lfs_asks(&self) -> u64 {
+        self.lfs_asks.get()
     }
 
     /// How many LFS verdicts this worktree holds.
@@ -4347,6 +4381,11 @@ pub fn listing_walks(files: usize, kept: usize) -> (u64, u64) {
     // scores are full. The last finds the record full.
     let pairs = kept.div_ceil(rename::LISTED_MAX) as u64 + 1;
     (sides, pairs)
+}
+
+/// The object and size `blob` names when it is an LFS pointer.
+fn owned_pointer(blob: &[u8]) -> Option<(String, u64)> {
+    picture::lfs_pointer(blob).map(|(oid, size)| (oid.to_owned(), size))
 }
 
 /// Whether the configuration names Git LFS as a filter.

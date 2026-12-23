@@ -720,8 +720,8 @@ fn many_start(scratch: &Scratch, renames: bool, staged: bool) -> ManyStart {
 /// First paint at ten thousand changed files, with rename tracking and the
 /// staged run each on and off. `SPEC.md` §10 holds the numbers.
 ///
-/// The walk also reads each edited file's blob where git-lfs is configured, so run
-/// it with `GIT_CONFIG_GLOBAL` naming an empty file, then one that sets
+/// The walk also asks each edited file's attributes where git-lfs is configured, so
+/// run it with `GIT_CONFIG_GLOBAL` naming an empty file, then one that sets
 /// `filter.lfs.clean`.
 #[test]
 #[ignore = "a measurement for the record, not a gate"]
