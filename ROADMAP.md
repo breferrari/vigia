@@ -434,6 +434,7 @@ Milestone: [Phase 11](https://github.com/breferrari/vigia/milestone/12). Ships i
 | ⬜ | Keep an edit above a long fence off the paint | [#729](https://github.com/breferrari/vigia/issues/729) |
 | ⬜ | Rename candidate matrix per walk | [#736](https://github.com/breferrari/vigia/issues/736) |
 | ⬜ | Paint before counting every changed file **Found by [#48](https://github.com/breferrari/vigia/issues/48)** | [#1059](https://github.com/breferrari/vigia/issues/1059) |
+| ⬜ | Bound the first diff of a screenful of new files **Found by [#73](https://github.com/breferrari/vigia/issues/73)** | [#1079](https://github.com/breferrari/vigia/issues/1079) |
 | ✅ | Hash rename candidates once, not on every walk **Found by [#48](https://github.com/breferrari/vigia/issues/48)** | [#1063](https://github.com/breferrari/vigia/issues/1063) |
 | ✅ | Ask the LFS attribute before reading the blob **Found by [#48](https://github.com/breferrari/vigia/issues/48)** | [#1060](https://github.com/breferrari/vigia/issues/1060) |
 | ⬜ | Tell the worker which pairs a full record dropped **Approved by the PO, 2026-10-21** | [#740](https://github.com/breferrari/vigia/issues/740) |
@@ -481,7 +482,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ✅ | Find why a swept server stays unrecorded on Windows. **Found in CI on `main` after #1053** | [#1055](https://github.com/breferrari/vigia/issues/1055) |
 | ⬜ | Move SVG drawing to resvg 0.51. **Waits for the reader to see the drawing changes** | [#977](https://github.com/breferrari/vigia/issues/977) |
 | 🔨 | Survive a worktree removed during its status walk. **Found on #1052**. The pane survives; the report to gitoxide is left | [#1058](https://github.com/breferrari/vigia/issues/1058) |
-| ⬜ | Find why a remade worktree keeps no marks. **Found in CI on #1058** | [#1068](https://github.com/breferrari/vigia/issues/1068) |
+| ✅ | Find why a remade worktree keeps no marks. **Found in CI on #1058** | [#1068](https://github.com/breferrari/vigia/issues/1068) |
 | ✅ | Follow a removed folder on a busy Windows machine. **Found in CI on #1066** | [#1074](https://github.com/breferrari/vigia/issues/1074) |
 
 ## Phase 13 — testable by construction
