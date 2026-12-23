@@ -1226,6 +1226,22 @@ fn unconvertible_beside_move() {
     );
 }
 
+/// A `filter` section git cannot read leaves a file moved unchanged paired: the
+/// walk runs no filter, so it needs none of them.
+#[test]
+fn broken_filter_beside_move() {
+    let scratch = Scratch::new("normalise-broken-filter-move");
+    scratch.write("a.rs", "one\ntwo\n");
+    scratch.commit_all("initial");
+    scratch.write("moved/b.rs", "one\ntwo\n");
+    scratch.remove("a.rs");
+    scratch.git(&["config", "filter.odd.required", "maybe"]);
+    let changes = changes_sorted(&scratch.worktree());
+    let from = "a.rs".to_owned();
+    assert_eq!(changes.len(), 1, "the move is not one rename: {changes:?}");
+    assert_eq!(changes[0].kind, ChangeKind::Renamed { from });
+}
+
 /// A file with an unresolved label replaced by a fifo is never opened.
 #[cfg(unix)]
 #[test]

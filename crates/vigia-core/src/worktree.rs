@@ -627,7 +627,7 @@ impl Worktree {
             .chain(hashed.into_iter().filter(|(_, id)| removed.contains(id)))
             .map(|(at, id)| git::ExactSide::new(at, id, &changes[at]));
         // The pairs are lost with the pairing alone; the changes still list.
-        let pairs = git::exact_pairs(&self.repo(), sides).unwrap_or_default();
+        let pairs = git::exact_pairs(&self.status.borrow(), sides).unwrap_or_default();
         renamed(changes, &pairs)
     }
 
@@ -636,6 +636,11 @@ impl Worktree {
     /// git would store it, changes. One that cannot be read has none.
     fn hash_added(&self, changes: &[FileChange]) -> Vec<(usize, gix::ObjectId)> {
         let mut kept = self.hashes.take();
+        // Its own, so the buffers a large file fills are freed with the walk,
+        // and over the walk's repository, so a broken `filter` section pairs.
+        let Ok(mut filter) = Filter::new(&self.status.borrow()) else {
+            return Vec::new();
+        };
         // Built afresh from this walk's files, so one no longer listed is dropped.
         let mut held = HashMap::with_capacity(kept.len());
         let mut ids = Vec::new();
@@ -653,7 +658,7 @@ impl Worktree {
             };
             // Nothing converts a link.
             let stored = if change.regular {
-                match self.with_filter(|filter| filter.storing(rela)) {
+                match filter.storing(rela) {
                     Ok(stored) => stored,
                     Err(_) => continue,
                 }
@@ -669,9 +674,7 @@ impl Worktree {
             }
             self.files_hashed.update(|v| v + 1);
             let id = if change.regular {
-                self.with_filter(|filter| Ok(filter.object_id(rela, &path)))
-                    .ok()
-                    .flatten()
+                filter.object_id(rela, &path)
             } else {
                 Self::link_target(&path, &change.path)
                     .ok()
@@ -1775,9 +1778,6 @@ impl Worktree {
 
     /// `walk` on the listing's budgets, for a caller with no worker.
     pub(crate) fn whole<T>(&self, walk: impl FnOnce() -> T) -> T {
-        // No frame renews it for such a caller, and the attributes may have
-        // moved since its last walk.
-        self.invalidate_filter();
         let listing = self.listing.replace(true);
         let walked = walk();
         self.listing.set(listing);
