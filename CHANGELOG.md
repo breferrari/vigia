@@ -4,6 +4,12 @@ Every released version of `vigia`, newest first. The date is the day the release
 
 Each version lists the pull requests labelled `release`, one line each: what the pane shows or does, a key or gesture, a theme, installation, or the MCP tools. Internal work such as CI, tests and documentation is not listed.
 
+## [1.7.0] - 2026-12-23
+
+- The worktree menu shows how many commits each branch is ahead of and behind its upstream, as `⇡2` and `⇣1`.
+- The header shows how many commits your branch is ahead of and behind its upstream, as `⇡2` and `⇣1`.
+- Agents that a Claude Code session starts in their own worktrees show in the worktree menu, and get the notes you pin there. To turn it on after an upgrade, press `m`, open the Notes tab and press `Space` on the `Claude Code` row.
+
 ## [1.6.0] - 2026-12-15
 
 - In the history menu, `since` a commit now includes that commit's own changes.
