@@ -1784,6 +1784,8 @@ fn fenced_markdown_budget() {
 /// Removals and additions with nothing in common, as many as git's rename
 /// limit allows on each side.
 const UNPAIRED: usize = 1_000;
+/// Frames timed in each state of the budget.
+const LIMIT_FRAMES: usize = 40;
 /// Frames timed on each side of the ratchet.
 const UNPAIRED_FRAMES: usize = 15;
 
@@ -1810,8 +1812,8 @@ fn unpaired_frame(scratch: &Scratch, binary: bool) {
     }
 }
 
-/// I9 over a frame at git's rename limit where nothing pairs, with no pair
-/// scored yet and then with as many scored as the record holds, which is the
+/// I9 over a frame at git's rename limit where nothing pairs, before the worker
+/// has answered and then with as many scores as the record holds, which is the
 /// frame an agent's move leaves for as long as the files stand.
 ///
 /// Of `gix`: a status walk of two thousand changed files fits in the frame
@@ -1862,8 +1864,8 @@ fn unpaired_text_budget() {
             drop(frame.take_rest());
             took
         };
-        let mut samples = Samples::new(LFS_FRAMES);
-        for _ in 0..LFS_FRAMES {
+        let mut samples = Samples::new(LIMIT_FRAMES);
+        for _ in 0..LIMIT_FRAMES {
             samples.push(next().0);
         }
         holds_p99(
@@ -1872,7 +1874,7 @@ fn unpaired_text_budget() {
                 if full {
                     "the record full"
                 } else {
-                    "none scored"
+                    "no answer yet"
                 }
             ),
             budget(I9_FRAME),

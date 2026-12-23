@@ -1080,7 +1080,7 @@ fn random_moves() {
         let even = seed % 2 == 0;
         let (lines, names) = (3 + draw(state, 8), 4 + draw(state, 60));
         let mut side = |folder: &str, last: &str| -> Files {
-            (0..12 + draw(state, 28))
+            let mut files: Files = (0..12 + draw(state, 28))
                 .map(|n| {
                     let count = if even {
                         8 + draw(state, 6)
@@ -1095,7 +1095,13 @@ fn random_moves() {
                     let path = format!("{folder}{n:02}/f{}.txt", draw(state, names));
                     (path, body.into_bytes())
                 })
-                .collect()
+                .collect();
+            // A fifth of them hold another's bytes.
+            for _ in 0..files.len() / 5 {
+                let (from, to) = (draw(state, files.len()), draw(state, files.len()));
+                files[to].1 = files[from].1.clone();
+            }
+            files
         };
         let (removed, added) = (side("a", "old\n"), side("b", "new\n"));
         let scratch = moved(

@@ -1277,7 +1277,7 @@ impl Worktree {
     /// to score is left unpaired and listed for the picture worker.
     fn paired(&self, changes: Vec<FileChange>) -> Vec<FileChange> {
         /// A side's place in `changes`, its size and its stamp.
-        type Sized = (usize, u64, u64);
+        type Measured = (usize, u64, u64);
         /// A removal and an addition weighed as one rename.
         struct Pair {
             from: usize,
@@ -1286,7 +1286,7 @@ impl Worktree {
             sizes: (u64, u64),
         }
         impl Pair {
-            fn of(from: Sized, to: Sized) -> Self {
+            fn of(from: Measured, to: Measured) -> Self {
                 Self {
                     from: from.0,
                     to: to.0,
@@ -1297,12 +1297,10 @@ impl Worktree {
         }
         enum Weighed {
             Scored(u64),
-            /// Left for the worker.
-            Listed,
+            /// Left for the worker, or for room in the record.
+            Unscored,
             /// Left for the next frame.
             Later,
-            /// The record has no room, for this pair or any after it.
-            Full,
         }
         let of_kind = |kinds: &[ChangeKind]| -> Vec<usize> {
             (0..changes.len())
@@ -1383,7 +1381,7 @@ impl Worktree {
         let lfs_sizes: RefCell<HashMap<usize, u64>> = RefCell::default();
         let lfs_size = |at: usize| lfs_sizes.borrow().get(&at).copied();
         // Each side's size and stamp, from a header or a `stat`, before a byte.
-        let measure = |at: usize| -> Option<Sized> {
+        let measure = |at: usize| -> Option<Measured> {
             let change = &changes[at];
             let side = match change.kind {
                 ChangeKind::Removed => Side::Blob(change.before?),
@@ -1460,8 +1458,8 @@ impl Worktree {
             }
         };
         // Both passes ask, and an answer holds for the walk.
-        let measured: RefCell<HashMap<usize, Option<Sized>>> = RefCell::default();
-        let sized = |at: usize| -> Option<Sized> {
+        let measured: RefCell<HashMap<usize, Option<Measured>>> = RefCell::default();
+        let sized = |at: usize| -> Option<Measured> {
             let known = measured.borrow().get(&at).copied();
             known.unwrap_or_else(|| {
                 let side = measure(at);
@@ -1529,14 +1527,30 @@ impl Worktree {
         let homes: std::cell::OnceCell<(PathBuf, PathBuf)> = std::cell::OnceCell::new();
         let homes = || homes.get_or_init(|| (self.repo().git_dir().to_owned(), self.lfs_store()));
         // How many more scores the record takes, with those listed counted in.
-        let room = || {
+        let score_room = || {
             let asked = self.pair_scores.borrow().len() + self.walked.unscored.borrow().len();
             self.pairs_kept.get().saturating_sub(asked)
         };
-        // The same, with those the worker was handed counted in too.
+        let no_score_room = || {
+            self.walked.room_wanted.set(true);
+            self.walked.pairs_unlisted.set(true);
+        };
+        // The same room, with those the worker was handed counted in too.
         let rest_room = || {
             let rest = self.walked.rest.borrow();
-            room().saturating_sub(rest.as_ref().map_or(0, rename::Rest::len))
+            score_room().saturating_sub(rest.as_ref().map_or(0, rename::Rest::len))
+        };
+        // Whether the budget covers what is left to read of the two sides.
+        let affordable = |pair: &Pair| -> bool {
+            let unread = |at: usize, size: u64| {
+                if charged.borrow().contains(&at) {
+                    0
+                } else {
+                    size.max(rename::READ_COST)
+                }
+            };
+            let cost = unread(pair.from, pair.sizes.0) + unread(pair.to, pair.sizes.1);
+            cost + rename::PAIR_COST <= self.walked.pair_budget.get()
         };
         // A pair's score, where it is known or affordable; the rest go to the
         // worker.
@@ -1578,25 +1592,15 @@ impl Worktree {
                     kept.frame = self.pair_frame.get();
                     kept.score
                 });
-            // What is left to read of the two sides.
-            let unread = |at: usize, size: u64| {
-                if charged.borrow().contains(&at) {
-                    0
-                } else {
-                    size.max(rename::READ_COST)
-                }
-            };
-            let cost = unread(pair.from, pair.sizes.0) + unread(pair.to, pair.sizes.1);
             let score = match known {
                 Some(score) => score,
                 // Past what the scores hold with those listed, a new score
                 // would evict another.
-                None if room() == 0 => {
-                    self.walked.room_wanted.set(true);
-                    self.walked.pairs_unlisted.set(true);
-                    return Weighed::Full;
+                None if score_room() == 0 => {
+                    no_score_room();
+                    return Weighed::Unscored;
                 }
-                None if cost + rename::PAIR_COST <= self.walked.pair_budget.get() => {
+                None if affordable(pair) => {
                     charge(pair.from, pair.sizes.0.max(rename::READ_COST));
                     charge(pair.to, pair.sizes.1.max(rename::READ_COST));
                     let lfs = lfs_size(pair.to).map(|raw| {
@@ -1605,7 +1609,7 @@ impl Worktree {
                     });
                     if let Some(LfsScore::Worker(differ)) = lfs {
                         list(Some(differ));
-                        return Weighed::Listed;
+                        return Weighed::Unscored;
                     }
                     self.walked.pair_budget.update(|v| v - rename::PAIR_COST);
                     self.pairs_scored.update(|v| v + 1);
@@ -1630,7 +1634,7 @@ impl Worktree {
                 }
                 None => {
                     list(None);
-                    return Weighed::Listed;
+                    return Weighed::Unscored;
                 }
             };
             Weighed::Scored(score)
@@ -1638,7 +1642,7 @@ impl Worktree {
         let mut used = std::collections::HashSet::new();
         let mut renames = Vec::new();
         // Git pairs a shared file name first, when it clears the higher bar.
-        let named = |side: &[usize]| -> Vec<Sized> {
+        let named = |side: &[usize]| -> Vec<Measured> {
             side.iter()
                 .copied()
                 .filter(|&at| shared(at))
@@ -1646,7 +1650,7 @@ impl Worktree {
                 .collect()
         };
         let (named_removed, named_added) = (named(&removed), named(&added));
-        let by_name: HashMap<&str, Sized> = named_added
+        let by_name: HashMap<&str, Measured> = named_added
             .into_iter()
             .map(|side| (name(side.0), side))
             .collect();
@@ -1675,25 +1679,19 @@ impl Worktree {
             let (left_removed, left_added) = (left(&removed), left(&added));
             // One row a removed version and one column an added one: sides of one
             // stamp share their scores.
-            let versions = |side: &[usize]| -> (Vec<Sized>, HashMap<usize, u64>) {
-                let mut stamps = HashMap::new();
+            let versions = |side: &[usize]| -> Vec<Measured> {
                 let mut seen = std::collections::HashSet::new();
-                let versions = side
-                    .iter()
+                side.iter()
                     .copied()
                     .filter_map(sized)
-                    .inspect(|&(at, _, stamp)| {
-                        stamps.insert(at, stamp);
-                    })
                     .filter(|&(_, _, stamp)| seen.insert(stamp))
-                    .collect();
-                (versions, stamps)
+                    .collect()
             };
-            let places = |versions: &[Sized]| -> HashMap<u64, usize> {
+            let places = |versions: &[Measured]| -> HashMap<u64, usize> {
                 (0..).zip(versions).map(|(at, side)| (side.2, at)).collect()
             };
-            let (rows, row_stamps) = versions(&left_removed);
-            let (mut columns, column_stamps) = versions(&left_added);
+            let rows = versions(&left_removed);
+            let mut columns = versions(&left_added);
             // Stable, so a tie stays in the walk's order.
             columns.sort_by_key(|&(_, size, _)| size);
             let (row_of, column_of) = (places(&rows), places(&columns));
@@ -1730,11 +1728,18 @@ impl Worktree {
                 .collect();
             let (mut handed, mut later) = (false, 0);
             while grid.left() > 0 {
+                // With no room left, none of the pairs is looked for.
+                let next = if score_room() > 0 { grid.peek() } else { None };
+                let Some((row, column)) = next else {
+                    no_score_room();
+                    break;
+                };
+                let pair = Pair::of(rows[row], columns[column]);
                 let full = self.walked.unscored.borrow().len() >= rename::LISTED_MAX;
-                if full && room() > 0 && !handed && !self.listing.get() {
+                if full && !handed && !self.listing.get() && !lfs[column] && !affordable(&pair) {
                     handed = true;
-                    // The worker finds the pairs past the listing itself. Only a
-                    // frame weighs an LFS pair, so those stay here.
+                    // Every pair after it is as large, so the worker finds them
+                    // itself. Only a frame weighs an LFS pair, so those stay.
                     let mut held = std::mem::take(&mut grid);
                     if lfs.contains(&true) {
                         grid = held.clone();
@@ -1764,40 +1769,33 @@ impl Worktree {
                     }
                     continue;
                 }
-                // With no room left, none of the pairs is looked for.
-                let next = if room() > 0 { grid.next() } else { None };
-                let Some((row, column)) = next else {
-                    self.walked.room_wanted.set(true);
-                    self.walked.pairs_unlisted.set(true);
-                    break;
-                };
-                match weigh(&Pair::of(rows[row], columns[column])) {
+                grid.take(row, column);
+                match weigh(&pair) {
                     Weighed::Scored(score) => scores[row].push((column, score)),
                     Weighed::Later => {
                         later += 1;
-                        // Few of the rest would fit what is left of the budget.
-                        if later == rename::LISTED_MAX {
+                        if later == rename::LATER_MAX {
                             grid.take_columns(|column| lfs[column]);
                         }
                     }
-                    Weighed::Listed | Weighed::Full => {}
+                    Weighed::Unscored => {}
                 }
             }
 
-            // Each side's file name, and its version's place in the grid.
+            // Each side's file name, and its version's place in the grid. A side
+            // git does not score was not measured, and has none.
+            let place = |at: usize, of: &HashMap<u64, usize>| {
+                let (_, _, stamp) = measured.borrow().get(&at).copied().flatten()?;
+                of.get(&stamp).copied()
+            };
             let (from, to) = (left(&every_removed), left(&added));
             let sources: Vec<_> = from
                 .iter()
-                .map(|&at| (name(at), row_stamps.get(&at).map(|stamp| row_of[stamp])))
+                .map(|&at| (name(at), place(at, &row_of)))
                 .collect();
             let targets: Vec<_> = to
                 .iter()
-                .map(|&at| {
-                    (
-                        name(at),
-                        column_stamps.get(&at).map(|stamp| column_of[stamp]),
-                    )
-                })
+                .map(|&at| (name(at), place(at, &column_of)))
                 .collect();
             renames.extend(
                 rename::best_pairs(&sources, &targets, &scores)

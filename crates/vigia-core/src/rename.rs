@@ -35,6 +35,9 @@ pub(crate) const PAIR_COST: u64 = 1024;
 pub(crate) const READ_COST: u64 = crate::hunk::BINARY_SNIFF_LEN as u64;
 /// The most pairs one frame lists for the worker.
 pub(crate) const LISTED_MAX: usize = (FRAME_BUDGET / PAIR_COST) as usize;
+/// The most LFS pairs one frame leaves for the next before it stops looking at
+/// them. One it could still afford after that many waits with them.
+pub(crate) const LATER_MAX: usize = LISTED_MAX;
 
 /// One pair of versions: the removal's blob stamp and the addition's stamp.
 pub type PairKey = (u64, u64);
@@ -51,14 +54,15 @@ pub struct Candidate {
     pub differ_score: Option<u64>,
 }
 
-/// The pairs a walk had room for past what it listed, cheapest first, for the
-/// worker to score without another walk, and the sides it could not afford to
-/// size. Each side's source is held once.
+/// The pairs a walk had room for past what it listed, for the worker to score
+/// without another walk, and the sides it could not afford to size. The pairs
+/// of a shared file name come first, then each run's others, cheapest first.
 #[derive(Debug, Default)]
 pub struct Rest {
     /// Each side the pairs name.
     sides: Vec<Option<crate::picture::Source>>,
-    /// Each pair, by its key and its two sides' places in `sides`.
+    /// Each pair of a shared file name, by its key and its two sides' places in
+    /// `sides`. No side is in two of them.
     pairs: Vec<(PairKey, u32, u32)>,
     /// Each run's pairs past `pairs`, found as they are asked for.
     grids: Vec<HeldGrid>,
@@ -81,7 +85,8 @@ struct HeldGrid {
     len: usize,
     removed: Vec<GridSide>,
     added: Vec<GridSide>,
-    /// The grid, and the pairs taken from it so far.
+    /// The grid, and the pairs taken from it so far. In a `Mutex` so [`Rest`]
+    /// stays `Sync`.
     taken: Mutex<(Grid, Vec<(usize, usize)>)>,
 }
 
@@ -146,16 +151,17 @@ impl Grid {
         self.left
     }
 
-    /// Take the pair out, if git would score its sizes; whether it does.
+    /// Take the pair out; whether it was there to take.
     pub(crate) fn take(&mut self, row: usize, column: usize) -> bool {
         if !self.rows[row].1.contains(&column) {
             return false;
         }
         let bit = row * self.columns.len() + column;
         let (word, mask) = (&mut self.taken[bit / 64], 1 << (bit % 64));
-        self.left -= usize::from(*word & mask == 0);
+        let free = *word & mask == 0;
         *word |= mask;
-        true
+        self.left -= usize::from(free);
+        free
     }
 
     /// Take every pair of the columns `of` names.
@@ -184,26 +190,35 @@ impl Grid {
         None
     }
 
-    /// Take the smallest pair left, by its two sizes together: a tie to the
-    /// earlier row, then the earlier column.
-    pub(crate) fn next(&mut self) -> Option<(usize, usize)> {
+    /// The smallest pair left, by its two sizes together: a tie to the earlier
+    /// row, then the earlier column.
+    pub(crate) fn peek(&mut self) -> Option<(usize, usize)> {
         let mut heads = self.heads.take().unwrap_or_else(|| {
             (0..self.rows.len())
                 .filter_map(|row| self.head(row, 0))
                 .collect()
         });
         let mut found = None;
-        while found.is_none()
-            && let Some(Reverse((_, row, column))) = heads.pop()
-        {
+        while let Some(&Reverse(head)) = heads.peek() {
+            let (_, row, column) = head;
+            let now = self.head(row, column);
+            if now == Some(Reverse(head)) {
+                found = Some((row, column));
+                break;
+            }
             // Taken since it was made a head.
-            let before = self.left;
-            self.take(row, column);
-            found = (self.left < before).then_some((row, column));
-            heads.extend(self.head(row, column + 1));
+            heads.pop();
+            heads.extend(now);
         }
         self.heads = Some(heads);
         found
+    }
+
+    /// Take the pair [`Grid::peek`] finds.
+    pub(crate) fn next(&mut self) -> Option<(usize, usize)> {
+        let (row, column) = self.peek()?;
+        self.take(row, column);
+        Some((row, column))
     }
 }
 
@@ -345,7 +360,7 @@ impl Rest {
         })
     }
 
-    /// Hold `source`, once, and say where.
+    /// Hold `source`, and say where.
     pub(crate) fn side(&mut self, source: Option<crate::picture::Source>) -> u32 {
         self.sides.push(source);
         u32::try_from(self.sides.len() - 1).expect("at most git's limit of sides")
@@ -576,11 +591,11 @@ mod tests {
             assert_eq!(grid.left(), listed.len(), "round {round}");
             let mut take = |grid: &mut Grid, listed: &mut Vec<(usize, usize)>| {
                 let share = draw(&mut state, 4);
-                for (row, &size) in rows.iter().enumerate() {
-                    for (column, &other) in columns.iter().enumerate() {
+                for row in 0..rows.len() {
+                    for column in 0..columns.len() {
                         if draw(&mut state, 4) < share {
-                            let fits = sizes_fit(size, other);
-                            assert_eq!(grid.take(row, column), fits, "round {round}");
+                            let there = listed.contains(&(row, column));
+                            assert_eq!(grid.take(row, column), there, "round {round}");
                             listed.retain(|&pair| pair != (row, column));
                         }
                     }
