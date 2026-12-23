@@ -997,11 +997,11 @@ fn unresolved_encoding_walk() {
         ],
         "not what git lists: kept.txt holds what was committed"
     );
-    // The plain walk found a removal, so the rename walk runs too.
+    // A removal takes no second walk to pair.
     assert_eq!(
         worktree.status_walks() - walks,
-        2,
-        "the walk walks other than twice"
+        1,
+        "the walk walks other than once"
     );
 
     for path in ["koi8.txt", "ks.txt"] {
@@ -1138,9 +1138,8 @@ fn unresolved_encoding_kinds() {
     );
 }
 
-/// Pairing renames converts every untracked file, so an untracked file in an
-/// encoding `gix` cannot resolve fails the rename walk. The walk is taken without
-/// pairing, and the untracked files still list.
+/// Pairing renames converts every untracked file, and one in an encoding `gix`
+/// cannot resolve still lists, with every other untracked file.
 #[test]
 fn unresolved_untracked() {
     let scratch = Scratch::new("normalise-unresolved-untracked");
@@ -1183,7 +1182,47 @@ fn unresolved_untracked() {
     assert_eq!(
         worktree.status_walks() - walks,
         1,
-        "the next walk tries pairing renames again"
+        "the next walk walks other than once"
+    );
+}
+
+/// An untracked file nothing can convert leaves a file moved beside it paired
+/// by its bytes, with nothing scored.
+#[test]
+fn unconvertible_beside_move() {
+    let scratch = Scratch::new("normalise-unconvertible-move");
+    scratch.write("a.rs", "one\ntwo\n");
+    scratch.commit_all("initial");
+    scratch.write(
+        ".gitattributes",
+        "*.txt working-tree-encoding=x-no-such-encoding\n",
+    );
+    scratch.write("new.txt", "ab\n");
+    scratch.write("moved/b.rs", "one\ntwo\n");
+    scratch.remove("a.rs");
+
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let listed: Vec<(&str, &ChangeKind)> = frame
+        .files()
+        .iter()
+        .map(|c| (c.path.as_str(), &c.kind))
+        .collect();
+    let from = "a.rs".to_owned();
+    assert_eq!(
+        listed,
+        [
+            (".gitattributes", &ChangeKind::Added),
+            ("moved/b.rs", &ChangeKind::Renamed { from }),
+            ("new.txt", &ChangeKind::Added),
+        ],
+        "one file nothing converts undid the other's rename"
+    );
+    assert_eq!(
+        frame.stats().pairs_scored,
+        0,
+        "an unchanged move was scored rather than paired by its bytes"
     );
 }
 

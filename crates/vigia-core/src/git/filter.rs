@@ -175,33 +175,79 @@ impl Filter {
         })
     }
 
+    /// What decides how git stores `path`, as one number: two that are equal
+    /// store the same bytes the same way under one configuration.
+    pub(crate) fn storing(&mut self, path: &Path) -> Result<u64> {
+        use std::hash::{Hash, Hasher};
+        let mut outcome = self.stack.selected_attribute_matches(CONVERTING);
+        self.stack
+            .at_path(path, None, &self.objects)
+            .map_err(|source| Error::filter(&path.to_string_lossy(), source))?
+            .matching_attributes(&mut outcome);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for found in outcome.iter_selected() {
+            found.assignment.name.as_str().hash(&mut hasher);
+            match found.assignment.state {
+                StateRef::Set => 0u8.hash(&mut hasher),
+                StateRef::Unset => 1u8.hash(&mut hasher),
+                StateRef::Unspecified => 2u8.hash(&mut hasher),
+                StateRef::Value(value) => {
+                    3u8.hash(&mut hasher);
+                    value.as_bstr().hash(&mut hasher);
+                }
+            }
+        }
+        Ok(hasher.finish())
+    }
+
+    /// The id git would store the file at `full`, named `path` in the tree,
+    /// under, or `None` when it cannot be read or converted. A file nothing
+    /// converts is hashed as it is read, so its size costs no memory.
+    ///
+    /// Depends on: `convert_to_git` handing back a reader it has not read from
+    /// when nothing applies.
+    pub(crate) fn object_id(&mut self, path: &Path, full: &Path) -> Option<gix::ObjectId> {
+        let hash = self.index.object_hash();
+        let open = || std::fs::File::open(full).ok();
+        if let Ok(converted) = self.convert_once(path, open()?, None) {
+            return converted_id(hash, converted);
+        }
+        let aliased = self.aliased(path).ok()??;
+        let converted = self.convert_once(path, open()?, Some(&aliased)).ok()?;
+        converted_id(hash, converted)
+    }
+
     /// `content`, as git would store it for `rela_path`.
     ///
     /// Depends on: the pipeline's `convert_to_git` applying the attributes in
     /// [`CONVERTING`] as git's clean side does, and that list matching the one
     /// `gix-filter` keeps private.
     pub(crate) fn convert_to_git(&mut self, rela_path: &str, content: Vec<u8>) -> Result<Vec<u8>> {
-        let refused = match self.convert_once(rela_path, &content, None) {
-            Ok(converted) => return Ok(converted.unwrap_or(content)),
+        let path = Path::new(rela_path);
+        let refused = match self.convert_once(path, content.as_slice(), None) {
+            Ok(converted) => {
+                let converted = read_converted(rela_path, converted)?;
+                return Ok(converted.unwrap_or(content));
+            }
             Err(refused) => refused,
         };
         // `gix` refuses the label, so the same attributes are given again
         // under the name of the table v1.2.3 decoded it with.
-        let Some(aliased) = self.aliased(rela_path)? else {
+        let Some(aliased) = self.aliased(path)? else {
             return Err(refused);
         };
-        Ok(self
-            .convert_once(rela_path, &content, Some(&aliased))?
-            .unwrap_or(content))
+        let converted = self.convert_once(path, content.as_slice(), Some(&aliased))?;
+        Ok(read_converted(rela_path, converted)?.unwrap_or(content))
     }
 
-    /// `rela_path`'s attributes as one line for every path, with its label
+    /// `path`'s attributes as one line for every path, with its label
     /// swapped, or `None` when its label is not one of [`ALIASES`].
-    fn aliased(&mut self, rela_path: &str) -> Result<Option<gix::attrs::Search>> {
+    fn aliased(&mut self, path: &Path) -> Result<Option<gix::attrs::Search>> {
+        let failed = |source| Error::filter(&path.to_string_lossy(), source);
         let mut outcome = self.stack.selected_attribute_matches(CONVERTING);
         self.stack
-            .at_path(Path::new(rela_path), None, &self.objects)
-            .map_err(|source| Error::filter(rela_path, source))?
+            .at_path(path, None, &self.objects)
+            .map_err(failed)?
             .matching_attributes(&mut outcome);
         let Some(line) = rewritten(&outcome) else {
             return Ok(None);
@@ -210,20 +256,17 @@ impl Filter {
         let mut search = gix::attrs::Search::default();
         search
             .add_patterns_buffer(&line, "aliased".into(), None, &mut collection, false)
-            .map_err(|source| Error::filter(rela_path, source))?;
+            .map_err(failed)?;
         Ok(Some(search))
     }
 
-    /// One pass through the pipeline, `None` when nothing applied. With
-    /// `aliased`, the path's attributes are taken from it instead.
-    fn convert_once(
+    /// One pass through the pipeline. With `aliased`, the path's attributes are taken from it instead.
+    fn convert_once<R: std::io::Read>(
         &mut self,
-        rela_path: &str,
-        content: &[u8],
+        path: &Path,
+        content: R,
         aliased: Option<&gix::attrs::Search>,
-    ) -> Result<Option<Vec<u8>>> {
-        let path = Path::new(rela_path);
-
+    ) -> Result<ToGitOutcome<'_, R>> {
         // Destructured so the three fields borrow separately: the stack is
         // mutated by the lookup, the pipeline by the conversion, and the closure
         // below reads the other two.
@@ -237,9 +280,9 @@ impl Filter {
 
         let entry = stack
             .at_path(path, None, &*objects)
-            .map_err(|source| Error::filter(rela_path, source))?;
+            .map_err(|source| Error::filter(&path.to_string_lossy(), source))?;
 
-        let outcome = pipeline
+        pipeline
             .convert_to_git(
                 content,
                 path,
@@ -260,7 +303,7 @@ impl Filter {
                     // leaves an untracked one alone, so the rule needs to know
                     // whether the index names this path.
                     //
-                    // `path` came from a `&str`, so this cannot fail.
+                    // `path` came from git's own bytes, so this cannot fail.
                     let Ok(path) = gix::path::into_bstr(path) else {
                         return Ok(None);
                     };
@@ -275,19 +318,51 @@ impl Filter {
                         .map(|_| ()))
                 },
             )
-            .map_err(|source| Error::filter(rela_path, source))?;
+            .map_err(|source| Error::filter(&path.to_string_lossy(), source))
+    }
+}
 
-        match outcome {
-            ToGitOutcome::Unchanged(_) => Ok(None),
-            other => {
-                use std::io::Read;
-                let mut converted = Vec::with_capacity(content.len());
-                let mut reader = other;
-                reader
-                    .read_to_end(&mut converted)
-                    .map_err(|source| Error::filter(rela_path, source))?;
-                Ok(Some(converted))
-            }
+/// The blob id of what the pipeline made of a file, or `None` when it cannot be
+/// read.
+fn converted_id(
+    hash: gix::hash::Kind,
+    outcome: ToGitOutcome<'_, std::fs::File>,
+) -> Option<gix::ObjectId> {
+    let blob = gix::object::Kind::Blob;
+    match outcome {
+        ToGitOutcome::Unchanged(mut file) => {
+            let len = file.metadata().ok()?.len();
+            gix::objs::compute_stream_hash(
+                hash,
+                blob,
+                &mut file,
+                len,
+                &mut gix::progress::Discard,
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+            .ok()
+        }
+        ToGitOutcome::Buffer(bytes) => gix::objs::compute_hash(hash, blob, bytes).ok(),
+        // A driver's, and the pipeline has none.
+        ToGitOutcome::Process(_) => None,
+    }
+}
+
+/// What the pipeline made of `rela_path`, or `None` when nothing applied.
+fn read_converted<R: std::io::Read>(
+    rela_path: &str,
+    outcome: ToGitOutcome<'_, R>,
+) -> Result<Option<Vec<u8>>> {
+    match outcome {
+        ToGitOutcome::Unchanged(_) => Ok(None),
+        ToGitOutcome::Buffer(bytes) => Ok(Some(bytes.to_vec())),
+        mut other => {
+            use std::io::Read;
+            let mut converted = Vec::new();
+            other
+                .read_to_end(&mut converted)
+                .map_err(|source| Error::filter(rela_path, source))?;
+            Ok(Some(converted))
         }
     }
 }

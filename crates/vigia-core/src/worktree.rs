@@ -4,11 +4,11 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use gix::bstr::{BString, ByteSlice};
-use gix::status::index_worktree::{Item, RewriteSource, iter::Summary};
+use gix::status::index_worktree::{Item, iter::Summary};
 
 use crate::change::{ChangeKind, FileChange, Origin, PathKey, Side};
 use crate::error::{Error, Result};
-use crate::frame::{Fingerprint, Frame, config_moved, followed_print, settled};
+use crate::frame::{Fingerprint, Frame, config_moved, fingerprint, followed_print, settled};
 use crate::git::{self, Walk, filter::Filter};
 use crate::hidden::Hidden;
 use crate::hunk::{self, FileDiff, Text};
@@ -40,6 +40,15 @@ impl Default for ChangeOptions<'_> {
     }
 }
 
+/// The id git would store an untracked file under, and what proves it still
+/// holds.
+struct Hashed {
+    print: Fingerprint,
+    /// [`Filter::storing`] when it was read.
+    stored: u64,
+    id: gix::ObjectId,
+}
+
 /// A pair's score, and the frame that last asked for it or filed it.
 struct DatedScore {
     score: u64,
@@ -68,15 +77,15 @@ pub struct Worktree {
     /// How many reloads have landed, so a frame can drop what it cached before one.
     reloads: Cell<u64>,
     status_walks: Cell<u64>,
-    /// Whether the last tracked walk found a deletion, which lasts until it is
-    /// committed or restored, so the next walk goes straight to tracking.
-    deleted: Cell<bool>,
+    /// Each untracked file's id as the last walk with a deletion found it, kept
+    /// only once the file's fingerprint has settled.
+    hashes: RefCell<HashMap<PathKey, Hashed>>,
+    /// Untracked files read for their id.
+    files_hashed: Cell<u64>,
     /// Why the last walk lists no untracked file, when it had to leave them out.
     untracked_lost: RefCell<Option<std::sync::Arc<str>>>,
     /// Whether the next walk tries untracked files again after leaving them out.
     untracked_retry: Cell<bool>,
-    /// Whether the last rename walk failed and was taken without pairing.
-    renames_lost: Cell<bool>,
     /// Folders holding tracked files that the last walk left out because they
     /// could not be entered.
     unreadable: RefCell<LeftOut>,
@@ -286,10 +295,10 @@ impl Worktree {
             loaded_config: Cell::new(None),
             reloads: Cell::new(0),
             status_walks: Cell::new(0),
-            deleted: Cell::new(false),
+            hashes: RefCell::default(),
+            files_hashed: Cell::new(0),
             untracked_lost: RefCell::new(None),
             untracked_retry: Cell::new(false),
-            renames_lost: Cell::new(false),
             unreadable: RefCell::default(),
             rule_files: RefCell::default(),
             unlisted: RefCell::default(),
@@ -578,65 +587,126 @@ impl Worktree {
         found
     }
 
-    /// The working tree against the index.
+    /// The working tree against the index, with each file moved unchanged
+    /// paired when `track_renames`.
     ///
-    /// A rename pairs a deletion with an addition, so a walk that finds no
-    /// deletion reads the same with tracking off. Tracking is what costs: `gix`
-    /// reads and hashes every untracked file as a candidate whether or not
-    /// anything was deleted, which is most of a walk over many. So the walk runs
-    /// without it first, sorted as the tracking walk sorts, and again with it only
-    /// when a deletion turned up.
+    /// `gix` can pair them too, but it reads and hashes every untracked file on
+    /// every walk that does, and takes no hash from its caller.
     fn unstaged_walk(&self, track_renames: bool) -> Result<Inner> {
         // No fallback: a stream cannot be taken again once read from. The pane
         // always tracks renames, so only library callers come this way.
         if !track_renames {
             return Ok(Inner::Streamed(self.walk(Walk::Streamed, true, &[])?));
         }
-        if !self.deleted.get() {
-            match self.drained(Walk::Sorted) {
-                Ok(plain) if !plain.iter().any(|c| c.kind == ChangeKind::Removed) => {
-                    return Ok(Inner::Collected(plain.into_iter()));
-                }
-                Err(failed) if git::emptied(&failed) => return Err(failed),
-                _ => {}
-            }
-        }
-        // Collected rather than streamed costs nothing: tracking buffers the walk.
-        let tracked = self.drained(Walk::Renames)?;
-        // A rename's source is a deletion the plain walk would report as one.
-        self.deleted.set(
-            tracked
-                .iter()
-                .any(|c| matches!(c.kind, ChangeKind::Removed | ChangeKind::Renamed { .. })),
-        );
-        Ok(Inner::Collected(tracked.into_iter()))
+        let changes = self.paired_exact(self.drained()?);
+        Ok(Inner::Collected(changes.into_iter()))
     }
 
-    /// `walk`, drained. A walk that fails is taken again without untracked files,
+    /// `changes` with each removal paired with an untracked file of the same
+    /// bytes, as git stores them.
+    fn paired_exact(&self, changes: Vec<FileChange>) -> Vec<FileChange> {
+        let removed: std::collections::HashSet<gix::ObjectId> = changes
+            .iter()
+            .filter(|change| change.kind == ChangeKind::Removed)
+            .filter_map(|change| change.before)
+            .collect();
+        let hashed = if removed.is_empty() {
+            self.hashes.take();
+            Vec::new()
+        } else {
+            self.hash_added(&changes)
+        };
+        if !hashed.iter().any(|(_, id)| removed.contains(id)) {
+            return changes;
+        }
+        let sides = changes
+            .iter()
+            .enumerate()
+            .filter(|(_, change)| change.kind == ChangeKind::Removed)
+            .filter_map(|(at, change)| Some((at, change.before?)))
+            .chain(hashed)
+            .map(|(at, id)| git::ExactSide::new(at, id, &changes[at]));
+        // The pairs are lost with the pairing alone; the changes still list.
+        let pairs = git::exact_pairs(&self.repo(), sides).unwrap_or_default();
+        renamed(changes, &pairs)
+    }
+
+    /// The id git would give each untracked file of `changes`, by its place
+    /// there. A file read on an earlier walk is not read again until it, or how
+    /// git would store it, changes. One that cannot be read has none.
+    fn hash_added(&self, changes: &[FileChange]) -> Vec<(usize, gix::ObjectId)> {
+        let mut kept = self.hashes.take();
+        // Built afresh from this walk's files, so one no longer listed is dropped.
+        let mut held = HashMap::with_capacity(kept.len());
+        let mut ids = Vec::new();
+        for (at, change) in changes.iter().enumerate() {
+            if change.kind != ChangeKind::Added {
+                continue;
+            }
+            let path = change.disk_path(&self.workdir);
+            let started = std::time::SystemTime::now();
+            let Some(print) = fingerprint(&path) else {
+                continue;
+            };
+            let Some(rela) = git::path_of(change.key()) else {
+                continue;
+            };
+            // Nothing converts a link.
+            let stored = if change.regular {
+                match self.with_filter(|filter| filter.storing(rela)) {
+                    Ok(stored) => stored,
+                    Err(_) => continue,
+                }
+            } else {
+                0
+            };
+            if let Some((key, hash)) = kept.remove_entry(change.key())
+                && (hash.print, hash.stored) == (print, stored)
+            {
+                ids.push((at, hash.id));
+                held.insert(key, hash);
+                continue;
+            }
+            self.files_hashed.update(|v| v + 1);
+            let id = if change.regular {
+                self.with_filter(|filter| Ok(filter.object_id(rela, &path)))
+                    .ok()
+                    .flatten()
+            } else {
+                Self::link_target(&path, &change.path)
+                    .ok()
+                    .and_then(|target| git::blob_id(&self.repo(), &target))
+            };
+            let Some(id) = id else {
+                continue;
+            };
+            ids.push((at, id));
+            // A print still inside the settle margin can hide a same-length
+            // rewrite, so the next walk reads the file again.
+            if settled(print.settles_from(), started) {
+                held.insert(Box::from(change.key()), Hashed { print, stored, id });
+            }
+        }
+        self.hashes.replace(held);
+        ids
+    }
+
+    /// A walk in path order, drained. One that fails is taken again without untracked files,
     /// so one bad directory entry costs the untracked list rather than the pane.
     /// `gix` gives the failure no type of its own, so any failure takes that path.
     ///
     /// Before that, a folder holding tracked files that cannot be entered, which
     /// ends a whole walk in `gix`, is looked for and left out, as git leaves it
-    /// out. A rename walk that still fails is taken without pairing renames,
-    /// since pairing converts every untracked file, before it is taken without
-    /// them.
-    fn drained(&self, asked: Walk) -> Result<Vec<FileChange>> {
+    /// out.
+    fn drained(&self) -> Result<Vec<FileChange>> {
         // Until an entry moves, what failed the walk is still there, and a
         // second walk would only fail again. A retry asked before this walk is
         // spent by it.
         let retry = self.untracked_retry.replace(false);
-        if retry {
-            self.renames_lost.set(false);
-        }
-        let mut walk = match asked {
-            Walk::Renames if self.renames_lost.get() => Walk::Sorted,
-            asked => asked,
-        };
         let lost = self.untracked_lost.borrow().is_some();
         let kept = self.unreadable.borrow();
         if !retry && (lost || !kept.is_empty()) {
-            let walked = self.walk_without(walk, !lost, &kept);
+            let walked = self.walk_without(!lost, &kept);
             drop(kept);
             if walked.is_ok() {
                 self.note_unlisted(retry, false);
@@ -649,7 +719,7 @@ impl Worktree {
         let mut rules = false;
         let (changes, lost) = fall_back(|untracked| {
             loop {
-                let failed = match self.walk_without(walk, untracked, &left_out) {
+                let failed = match self.walk_without(untracked, &left_out) {
                     Err(failed) => failed,
                     walked => return walked,
                 };
@@ -667,19 +737,11 @@ impl Worktree {
                     left_out.attributes_folders = self.rule_folders();
                     found |= !left_out.attributes_folders.is_empty();
                 }
-                // A worktree emptied under the walk says nothing of pairing.
-                if !found && (walk != Walk::Renames || git::emptied(&failed)) {
-                    return Err(failed);
-                }
                 if !found {
-                    walk = Walk::Sorted;
+                    return Err(failed);
                 }
             }
         });
-        if asked == Walk::Renames {
-            self.renames_lost
-                .set(changes.is_ok() && walk == Walk::Sorted);
-        }
         // A whole walk read every rule file it needed.
         if changes.is_ok() && lost.is_none() && left_out.attributes_folders.is_empty() {
             self.rule_files.borrow_mut().take();
@@ -706,18 +768,13 @@ impl Worktree {
         changes
     }
 
-    /// `walk` with `left_out`'s folders excluded, drained. Taken again when a
+    /// A walk in path order with `left_out`'s folders excluded, drained. Taken again when a
     /// worktree was emptied under it, the pane's own or a submodule: with its
     /// `.git` gone it no longer reads as a repository, and the next walk ends.
-    fn walk_without(
-        &self,
-        walk: Walk,
-        untracked: bool,
-        left_out: &LeftOut,
-    ) -> Result<Vec<FileChange>> {
+    fn walk_without(&self, untracked: bool, left_out: &LeftOut) -> Result<Vec<FileChange>> {
         let mut takes = 1;
         loop {
-            match self.drain(self.walk(walk, untracked, left_out.all())?) {
+            match self.drain(self.walk(Walk::Sorted, untracked, left_out.all())?) {
                 Err(failed) if takes < EMPTIED_TAKES && git::emptied(&failed) => takes += 1,
                 walked => return walked,
             }
@@ -1209,7 +1266,7 @@ impl Worktree {
     /// `changes` with each removal and addition `gix` left unpaired paired by
     /// git's rule. A pair this frame cannot afford
     /// to score is left unpaired and listed for the picture worker.
-    fn paired(&self, mut changes: Vec<FileChange>) -> Vec<FileChange> {
+    fn paired(&self, changes: Vec<FileChange>) -> Vec<FileChange> {
         /// A removal and an addition weighed as one rename.
         struct Weighed {
             from: usize,
@@ -1687,22 +1744,7 @@ impl Worktree {
                 renames.push((from, to));
             }
         }
-        for (from, to) in renames {
-            let source = changes[from].path.clone();
-            let source_raw = changes[from].raw.clone();
-            let before = changes[from].before;
-            let target = &mut changes[to];
-            target.kind = ChangeKind::Renamed { from: source };
-            target.raw_from = source_raw;
-            target.before = before;
-        }
-        // A removal that paired is the rename now, listed under its new path.
-        changes
-            .into_iter()
-            .enumerate()
-            .filter(|(at, change)| !(change.kind == ChangeKind::Removed && used.contains(at)))
-            .map(|(_, change)| change)
-            .collect()
+        renamed(changes, &renames)
     }
 
     /// Where a candidate pair's two sides are read from, raw, as the frame
@@ -1732,6 +1774,9 @@ impl Worktree {
 
     /// `walk` on the listing's budgets, for a caller with no worker.
     pub(crate) fn whole<T>(&self, walk: impl FnOnce() -> T) -> T {
+        // No frame renews it for such a caller, and the attributes may have
+        // moved since its last walk.
+        self.invalidate_filter();
         let listing = self.listing.replace(true);
         let walked = walk();
         self.listing.set(listing);
@@ -2806,6 +2851,8 @@ impl Worktree {
             self.lfs.set(lfs_configured(&repo));
             self.loaded_config.set(now);
             self.reloads.update(|v| v + 1);
+            // The configuration says how a file is stored, `core.autocrlf` for one.
+            self.hashes.take();
             self.invalidate_filter();
         }
     }
@@ -2904,6 +2951,20 @@ impl Worktree {
     #[doc(hidden)]
     pub fn status_walks(&self) -> u64 {
         self.status_walks.get()
+    }
+
+    /// How many untracked files were read for their id. A test seam.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn files_hashed(&self) -> u64 {
+        self.files_hashed.get()
+    }
+
+    /// How many untracked files' ids are kept. A test seam.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn hashes_kept(&self) -> usize {
+        self.hashes.borrow().len()
     }
 
     /// How many times a walk's unlisted folders were searched for. A test seam.
@@ -3372,6 +3433,28 @@ fn maybe_symlink(item: &Item, summary: &Summary) -> bool {
     }
 }
 
+/// `changes` with each `(removal, addition)` of `pairs` as one rename, listed
+/// under its new path.
+fn renamed(mut changes: Vec<FileChange>, pairs: &[(usize, usize)]) -> Vec<FileChange> {
+    let mut paired = std::collections::HashSet::new();
+    for &(from, to) in pairs {
+        paired.insert(from);
+        let source = changes[from].path.clone();
+        let source_raw = changes[from].raw.clone();
+        let before = changes[from].before;
+        let target = &mut changes[to];
+        target.kind = ChangeKind::Renamed { from: source };
+        target.raw_from = source_raw;
+        target.before = before;
+    }
+    changes
+        .into_iter()
+        .enumerate()
+        .filter(|(at, _)| !paired.contains(at))
+        .map(|(_, change)| change)
+        .collect()
+}
+
 fn plain_file(mode: gix::index::entry::Mode) -> bool {
     matches!(
         mode,
@@ -3664,7 +3747,6 @@ impl Iterator for Inner {
             };
 
             let (path, raw) = names(item.rela_path());
-            let mut raw_from = None;
 
             let (kind, index_blob) = match (&summary, &item) {
                 (Summary::Added, _) => (ChangeKind::Added, None),
@@ -3681,34 +3763,6 @@ impl Iterator for Inner {
                 (Summary::Conflict, Item::Modification { entry, .. }) => {
                     (ChangeKind::Conflict, Some(entry.id))
                 }
-                (Summary::Renamed | Summary::Copied, Item::Rewrite { source, copy, .. }) => {
-                    let (from, blob) = match source {
-                        RewriteSource::RewriteFromIndex {
-                            source_rela_path,
-                            source_entry,
-                            ..
-                        } => {
-                            let from;
-                            (from, raw_from) = names(source_rela_path.as_ref());
-                            (from, Some(source_entry.id))
-                        }
-                        RewriteSource::CopyFromDirectoryEntry {
-                            source_dirwalk_entry,
-                            source_dirwalk_entry_id,
-                            ..
-                        } => {
-                            let from;
-                            (from, raw_from) = names(source_dirwalk_entry.rela_path.as_ref());
-                            (from, *source_dirwalk_entry_id)
-                        }
-                    };
-                    let kind = if *copy {
-                        ChangeKind::Copied { from }
-                    } else {
-                        ChangeKind::Renamed { from }
-                    };
-                    (kind, blob)
-                }
                 // gix pairs each summary with a specific item shape; anything
                 // else is a version skew we would rather drop than mislabel.
                 _ => continue,
@@ -3723,7 +3777,7 @@ impl Iterator for Inner {
                 // The working tree, unless there is nothing there to read.
                 after,
                 raw,
-                raw_from,
+                raw_from: None,
                 maybe_symlink: maybe_symlink(&item, &summary),
                 regular: regular(&item, &summary),
                 mode_changed: matches!(

@@ -165,9 +165,10 @@ fn a_frame_recomputes_only_what_changed() {
 /// rename candidate would be most of a walk.
 const UNTRACKED: usize = 2_000;
 
-/// Of `gix`: a walk with rename tracking weighs every untracked file as a
-/// candidate, so this crate walks without it while nothing is deleted, and with
-/// nothing deleted tracking costs at most three walks without it.
+/// With nothing deleted no untracked file is read as a rename candidate, so
+/// tracking costs at most three walks without it.
+///
+/// Of `gix`: a walk that sorts and one that streams cost about the same.
 #[test]
 fn rename_tracking_costs_nothing_when_nothing_was_deleted() {
     let scratch = Scratch::new("budget-renames-untracked");
@@ -189,8 +190,7 @@ fn rename_tracking_costs_nothing_when_nothing_was_deleted() {
             .map(|c| c.expect("change"))
             .collect::<Vec<_>>()
     };
-    // A deletion that was restored no longer counts: the walk that saw it gone
-    // is the one that stops going straight to tracking.
+    // A deletion that was restored no longer counts.
     scratch.remove("tracked.txt");
     assert!(walk(true).iter().any(|c| c.kind == ChangeKind::Removed));
     scratch.git(&["checkout", "--", "tracked.txt"]);
@@ -225,8 +225,8 @@ const TRACKED: usize = 300;
 /// Ticks counted in a row once the first has seen the deletion.
 const TICKS: usize = 5;
 
-/// Of `gix`: one walk with rename tracking reports a deletion that pairs with
-/// nothing, so no second walk is needed to find it.
+/// Of `gix`: one walk lists the deletion and the untracked files, so pairing
+/// them needs no second one.
 #[test]
 fn a_lasting_deletion_costs_one_walk_a_tick_not_two() {
     let scratch = Scratch::new("budget-renames-deleted");
@@ -1338,12 +1338,11 @@ fn deletion_repo(name: &str, deleted: bool) -> Scratch {
     scratch
 }
 
-/// I9 over a steady frame while a deletion stands, so every tick takes the
-/// rename walk over the untracked files, interleaved with the same frame where
+/// I9 over a steady frame while a deletion stands, so every tick weighs the
+/// untracked files as rename candidates, interleaved with the same frame where
 /// nothing was deleted.
 ///
-/// Of `gix`: a walk with rename tracking over the untracked files fits in the
-/// frame budget.
+/// Of `gix`: a walk over the untracked files fits in the frame budget.
 #[test]
 fn deletion_frame() {
     let deleted = deletion_repo("budget-deletion", true);

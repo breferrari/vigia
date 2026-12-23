@@ -17,6 +17,7 @@ use gix::bstr::{BString, ByteSlice};
 use gix::status::plumbing::index_as_worktree::traits::{CompareBlobs, FastEq, ReadData};
 use gix::status::plumbing::index_as_worktree_with_renames::{Entry, VisitEntry};
 
+use crate::change::{ChangeKind, FileChange};
 use crate::error::{Error, Result};
 use crate::others::Head;
 
@@ -28,10 +29,8 @@ use filter::Filter;
 pub(crate) enum Walk {
     /// As the threads finish, so the first change arrives first.
     Streamed,
-    /// Buffered and in path order, without rename tracking.
+    /// Buffered and in path order.
     Sorted,
-    /// With rename tracking, which sorts as well.
-    Renames,
 }
 
 /// `repo` opened again from disk, replaced only once the open succeeds.
@@ -145,8 +144,7 @@ fn head_of(repo: &gix::Repository) -> Head {
 /// The working tree against the index: the status walk the frame streams.
 ///
 /// Depends on: untracked files listed one by one, not collapsed to a folder;
-/// `Sorting::ByPathCaseSensitive` giving path order, and rename tracking
-/// sorting too; an `exclude,literal` pathspec keeping a path out of the walk
+/// `Sorting::ByPathCaseSensitive` giving path order; an `exclude,literal` pathspec keeping a path out of the walk
 /// without failing it; the comparer seeing a file only once removal, type,
 /// executable bit and stat are decided, and seeing a failed conversion as an
 /// `Err` from `stream_worktree_file`; and the walk checking `should_interrupt`
@@ -170,8 +168,7 @@ pub(crate) fn status_walk<'a>(
         } else {
             gix::status::UntrackedFiles::None
         })
-        // Sorts too, which is what makes `Sorted` the same order.
-        .index_worktree_rewrites((walk == Walk::Renames).then(exact_rewrites))
+        .index_worktree_rewrites(None)
         .index_worktree_options_mut(|o| {
             if walk == Walk::Sorted {
                 o.sorting = Some(Sorting::ByPathCaseSensitive);
@@ -467,6 +464,83 @@ pub(crate) fn exact_rewrites() -> gix::diff::Rewrites {
         percentage: None,
         ..gix::diff::Rewrites::default()
     }
+}
+
+/// One side [`exact_pairs`] weighs: a removal or an untracked file.
+#[derive(Clone)]
+pub(crate) struct ExactSide<'c> {
+    /// Its place in the caller's list.
+    at: usize,
+    id: gix::ObjectId,
+    change: &'c FileChange,
+}
+
+impl<'c> ExactSide<'c> {
+    pub(crate) fn new(at: usize, id: gix::ObjectId, change: &'c FileChange) -> Self {
+        Self { at, id, change }
+    }
+}
+
+impl gix::diff::rewrites::tracker::Change for ExactSide<'_> {
+    fn id(&self) -> Option<&gix::oid> {
+        Some(&self.id)
+    }
+
+    fn kind(&self) -> gix::diff::rewrites::tracker::ChangeKind {
+        use gix::diff::rewrites::tracker::ChangeKind as Tracked;
+        if self.change.kind == ChangeKind::Removed {
+            Tracked::Deletion
+        } else {
+            Tracked::Addition
+        }
+    }
+
+    fn entry_mode(&self) -> gix::objs::tree::EntryMode {
+        use gix::objs::tree::EntryKind;
+        // A removed submodule is called a link too; no link has a commit's id.
+        if self.change.regular {
+            EntryKind::Blob
+        } else {
+            EntryKind::Link
+        }
+        .into()
+    }
+}
+
+/// Each removal and addition of one id, as their places, paired as `gix` pairs
+/// them: the same file name first.
+///
+/// Depends on: `Tracker` reading no content with [`exact_rewrites`], pairing a
+/// file only with a file and a link only with a link, and never an empty one.
+pub(crate) fn exact_pairs<'c>(
+    repo: &gix::Repository,
+    sides: impl Iterator<Item = ExactSide<'c>>,
+) -> Gix<Vec<(usize, usize)>> {
+    let mut tracker = gix::diff::rewrites::Tracker::new(exact_rewrites());
+    for side in sides {
+        let path = side.change.key().as_bstr();
+        // Handed back only for a folder or a modification.
+        let _ = tracker.try_push_change(side, path);
+    }
+    let mut pairs = Vec::new();
+    tracker.emit(
+        |to, from| {
+            if let Some(from) = from {
+                pairs.push((from.change.at, to.change.at));
+            }
+            std::ops::ControlFlow::Continue(())
+        },
+        &mut repo.diff_resource_cache_for_tree_diff()?,
+        &repo.objects,
+        |_| Ok::<_, std::convert::Infallible>(()),
+        gix::diff::rewrites::tracker::Context::default(),
+    )?;
+    Ok(pairs)
+}
+
+/// The id of a blob holding `bytes`.
+pub(crate) fn blob_id(repo: &gix::Repository, bytes: &[u8]) -> Option<gix::ObjectId> {
+    gix::objs::compute_hash(repo.object_hash(), gix::object::Kind::Blob, bytes).ok()
 }
 
 /// `repo` with every `filter` section removed from its configuration.
