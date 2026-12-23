@@ -368,7 +368,10 @@ fn width_reads_nothing() {
     let mut highlighter = Highlighter::eager();
     let history = History::new();
     let counted = |app: &mut App, frame: &mut Frame, highlighter: &mut Highlighter, width| {
-        let screen = vigia::Body { width, ..layout() };
+        let screen = Body {
+            diff_width: width,
+            ..layout()
+        };
         let view = app.view(frame, highlighter, &history, screen);
         view.expect("view").bar_total()
     };
@@ -376,7 +379,7 @@ fn width_reads_nothing() {
     let before = frame.stats();
     app.apply(Action::ToggleWrap, &mut frame, body())
         .expect("wrap");
-    let totals = [30, 24, 80].map(|width| counted(&mut app, &mut frame, &mut highlighter, width));
+    let totals = [30, 14, 80].map(|width| counted(&mut app, &mut frame, &mut highlighter, width));
     let cost = delta(before, frame.stats());
     assert!(
         plain < totals[0] && totals[0] < totals[1],
