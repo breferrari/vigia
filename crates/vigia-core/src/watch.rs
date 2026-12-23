@@ -208,6 +208,8 @@ enum Message {
     Hide(Option<Hidden>),
     /// A folder the recursive watch could not enter, so it is not watched.
     Unentered(PathBuf),
+    /// A watch reported an error, and Windows stops a watch after most of them.
+    Failed,
     /// A store watch the arming thread finished.
     Armed {
         path: PathBuf,
@@ -329,6 +331,8 @@ pub struct Watcher<'repo> {
     entries_moved: bool,
     /// Every file named since [`Self::take_named`].
     named: Named,
+    /// Whether a watch failed, so its files may move with no event from now on.
+    failed: bool,
     /// When the rules were last refreshed. See [`RULES_EVERY`].
     refreshed_at: Option<Instant>,
     /// Unused. Keeps `Watcher<'repo>` source-compatible.
@@ -478,6 +482,7 @@ impl<'repo> Watcher<'repo> {
             stack_stale: false,
             entries_moved: false,
             named: Named::default(),
+            failed: false,
             refreshed_at: None,
             _worktree: PhantomData,
             roots,
@@ -653,7 +658,8 @@ impl<'repo> Watcher<'repo> {
     /// [`Frame::watcher_named`](crate::Frame::watcher_named), or `None` where the
     /// frame has no use for them. Ask after each tick.
     pub fn take_named(&mut self) -> Option<Named> {
-        NAMES.then(|| std::mem::take(&mut self.named))
+        let named = std::mem::take(&mut self.named);
+        NAMES.then(|| if self.failed { Named::all() } else { named })
     }
 
     /// Block until the working tree changes, then return one coalesced tick.
@@ -726,6 +732,11 @@ impl<'repo> Watcher<'repo> {
                 return Some(Accepted::default());
             }
             Message::Event(event) => event,
+            Message::Failed => {
+                self.failed = true;
+                self.stats.filtered += 1;
+                return Some(Accepted::default());
+            }
             Message::Unentered(path) => {
                 // Other watches share the handler; the re-watch walks only the worktree.
                 if path.starts_with(&self.roots[0]) && !self.unentered.contains(&path) {
@@ -1099,22 +1110,28 @@ fn event_backend(
 ) -> notify::Result<notify::RecommendedWatcher> {
     notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         counter.fetch_add(1, Ordering::Relaxed);
-        // A watch error is not worth killing a monitor over. Dropping
-        // it costs at most one missed frame, and the next real event
-        // resynchronises us. A folder the walk could not enter is kept, so it
-        // can be watched once it can be read.
-        match res {
-            Ok(event) => {
-                let _ = tx.send(Message::Event(Box::new(event)));
-            }
-            Err(error) if skipped_folder(&error) => {
+        forward(&tx, res);
+    })
+}
+
+/// Send what a watch reported to the [`Watcher`].
+fn forward(tx: &Sender<Message>, res: notify::Result<notify::Event>) {
+    // A watch error is not worth killing a monitor over: it costs at most one
+    // missed frame, and the next event brings a walk. A folder the walk could not
+    // enter is kept, so it can be watched once it can be read.
+    match res {
+        Ok(event) => {
+            let _ = tx.send(Message::Event(Box::new(event)));
+        }
+        Err(error) => {
+            let _ = tx.send(Message::Failed);
+            if skipped_folder(&error) {
                 for path in error.paths {
                     let _ = tx.send(Message::Unentered(path));
                 }
             }
-            Err(_) => {}
         }
-    })
+    }
 }
 
 /// Whether `error` is a folder the recursive walk could not enter, which only
@@ -1570,6 +1587,30 @@ mod tests {
             assert!(accepted.relevant, "{what} brought no tick");
             assert!(watcher.entries_moved, "{what} moved no entry");
             assert_eq!(watcher.take_named(), Some(Named::all()), "{what}");
+        }
+    }
+
+    /// A watch that failed may say nothing again, so its silence proves nothing.
+    #[test]
+    fn failed_watch_names_all() {
+        let (_base, tree) = fresh_repo("failed-watch");
+        let repo = gix::open(&tree).expect("open");
+        let mut watcher = watch_with(&tree, &repo, |backend, path, mode| {
+            backend.watch(path, mode)
+        });
+        let (tx, rx) = mpsc::channel();
+        for kind in [
+            std::io::ErrorKind::NotFound,
+            std::io::ErrorKind::PermissionDenied,
+        ] {
+            watcher.failed = false;
+            forward(&tx, Err(notify::Error::io(kind.into())));
+            for message in rx.try_iter() {
+                watcher.accept(message).expect("not a stop");
+            }
+            for _ in 0..2 {
+                assert_eq!(watcher.take_named(), Some(Named::all()), "{kind:?}");
+            }
         }
     }
 
