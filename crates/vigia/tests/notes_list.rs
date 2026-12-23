@@ -599,22 +599,25 @@ fn outdated_not_picked() {
 /// The Auto row gives up its reason before the agent's name.
 #[test]
 fn auto_names_agent() {
-    pane!(wide, "notes-list-auto-wide");
-    pane!(narrow, "notes-list-auto-narrow", 40 x 20, four());
-    let cut = ["ae81 Review the unre›", "ae81 Review th›"];
-    for (mut pane, cut) in [wide, narrow].into_iter().zip(cut) {
-        let mut listed = agents();
-        listed.truncate(1);
-        listed[0].name = "ae81 Review the unread tests".to_owned();
-        pane.app.outbox_mut().set_agents(listed);
-        pane.key(KeyCode::Tab);
-        let drawn = pane.paint();
-        let auto = drawn
-            .iter()
-            .find(|row| row.contains("Auto"))
-            .expect("drawn");
-        assert!(auto.contains(cut), "{auto}");
-        assert!(!auto.contains("active"), "{auto}");
+    let long = "ae81 Review the unread tests";
+    for (name, wide, narrow) in [
+        (long, "ae81 Review the unre›", "ae81 Review th›"),
+        ("ae81 Review it", "ae81 Review it ", "ae81 Review it "),
+    ] {
+        pane!(at_80, "notes-list-auto-wide");
+        pane!(at_40, "notes-list-auto-narrow", 40 x 20, four());
+        for (mut pane, drawn) in [(at_80, wide), (at_40, narrow)] {
+            let mut listed = agents();
+            listed.truncate(1);
+            listed[0].name = name.to_owned();
+            pane.app.outbox_mut().set_agents(listed);
+            pane.key(KeyCode::Tab);
+            let rows = pane.paint();
+            let auto = rows.iter().find(|row| row.contains("Auto"));
+            let auto = auto.expect("no Auto row");
+            assert!(auto.contains(drawn), "{auto}");
+            assert!(!auto.contains("active"), "{auto}");
+        }
     }
 }
 

@@ -8532,6 +8532,14 @@ fn agent_footer_ladder() {
         assert_eq!(last, 1, "80 columns with {notes} notes");
     }
     assert_eq!(seen, [true; 5], "a form no pane draws");
+
+    // A short name is whole where a long one would leave the sentence.
+    let mut chrome = diagnostics_chrome();
+    chrome.notes.total = 1;
+    chrome.notice = Some(vigia::post::next_step("Fix it"));
+    let backend = screen_on(Glyphs::Braille, 40, 4, &view, &chrome);
+    let row = row_text(&backend, 3);
+    assert!(row.contains("saved for Fix it "), "{row:?}");
 }
 
 /// A menu whose longest name takes `name` cells, on a row that is marked in
