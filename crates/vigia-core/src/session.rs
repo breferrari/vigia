@@ -1343,7 +1343,7 @@ impl Servers {
     /// Whether the session on `socket` has such a server.
     #[must_use]
     pub fn answers(&self, socket: &str) -> bool {
-        self.listed().iter().any(|(_, held)| held == socket)
+        self.finished().any(|(_, held)| held == socket)
     }
 
     /// Forget the server `process` of the session on `socket`. One never recorded
@@ -1376,14 +1376,22 @@ impl Servers {
     /// Forget every server on `socket`, whose session is taken for gone. One that
     /// still runs records itself again.
     fn forget(&self, socket: &str) {
-        for (file, held) in self.listed() {
+        for (file, held) in self.finished() {
             if held == socket {
                 let _ = remove_if_present(&file);
             }
         }
     }
 
-    /// Each record and the socket it names. One that cannot be read is no server.
+    /// [`Servers::listed`] without those still being written. One of those has
+    /// another name a moment later, so counting it answers yes and then no.
+    fn finished(&self) -> impl Iterator<Item = (PathBuf, String)> {
+        let records = self.listed().into_iter();
+        records.filter(|(file, _)| file.extension().is_none())
+    }
+
+    /// Each record and the socket it names, with any a killed server had not
+    /// finished writing. One that cannot be read is no server.
     fn listed(&self) -> Vec<(PathBuf, String)> {
         let Ok(entries) = fs::read_dir(&self.dir) else {
             return Vec::new();

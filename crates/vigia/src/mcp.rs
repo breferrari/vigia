@@ -11,7 +11,7 @@ use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex, PoisonError, Weak, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -117,24 +117,36 @@ struct Follows {
 
 /// A server recorded as one that answers from any worktree. Dropped, it is not.
 #[derive(Debug)]
-pub struct Offered {
+pub struct Offered(Arc<Mutex<Option<Record>>>);
+
+/// The record of a server, taken when it ends.
+///
+/// Under one lock with the watch on the server's place, which writes it again
+/// too: on Linux and Windows a running callback outlives its watch, and could
+/// write the record after its removal.
+#[derive(Debug)]
+struct Record {
     servers: Servers,
     socket: String,
 }
 
-impl Offered {
-    /// Write the record again if it was swept: a busy session can look gone.
-    fn keep(&self) {
-        let process = std::process::id();
-        if !self.servers.has(&self.socket, process) {
-            let _ = self.servers.add(&self.socket, process);
-        }
+/// Write the record again if it was swept: a busy session can look gone.
+fn keep(record: &Mutex<Option<Record>>) {
+    let record = record.lock().unwrap_or_else(PoisonError::into_inner);
+    let process = std::process::id();
+    if let Some(Record { servers, socket }) = &*record
+        && !servers.has(socket, process)
+    {
+        let _ = servers.add(socket, process);
     }
 }
 
 impl Drop for Offered {
     fn drop(&mut self) {
-        let _ = self.servers.remove(&self.socket, std::process::id());
+        let mut record = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(Record { servers, socket }) = record.take() {
+            let _ = servers.remove(&socket, std::process::id());
+        }
     }
 }
 
@@ -545,7 +557,10 @@ impl Server {
         let socket = follows.socket.clone()?;
         let servers = Servers::open(&follows.root);
         servers.add(&socket, std::process::id()).ok()?;
-        Some(Offered { servers, socket })
+        Some(Offered(Arc::new(Mutex::new(Some(Record {
+            servers,
+            socket,
+        })))))
     }
 
     /// The file written when a note sent to the session changes, for the loop
@@ -2318,7 +2333,7 @@ pub fn serve() -> ExitCode {
     if let Some(why) = server.refusal() {
         eprintln!("vigia mcp: {why}");
     }
-    let offered = server.offer().map(Arc::new);
+    let offered = server.offer();
     let out = Arc::new(Mutex::new(io::stdout()));
     let mut armed = Armed::NotYet;
     // The watch on the session's place, so a move is announced and a client that
@@ -2345,7 +2360,7 @@ pub fn serve() -> ExitCode {
             }
         };
         if let Some(offered) = &offered {
-            offered.keep();
+            keep(&offered.0);
         }
         if let Some(reply) = server.handle(&line)
             && emit(&out, &reply).is_err()
@@ -2375,12 +2390,10 @@ pub fn serve() -> ExitCode {
         if server.initialised() && stale {
             let watch = file.as_deref().and_then(|file| {
                 let announce = announcer(&out);
-                // Weak, so the record goes with this server and not with
-                // its watch.
-                let offered = offered.as_ref().map(Arc::downgrade);
+                let record = offered.as_ref().map(|offered| Arc::clone(&offered.0));
                 let placed = move || {
-                    if let Some(offered) = offered.as_ref().and_then(Weak::upgrade) {
-                        offered.keep();
+                    if let Some(record) = &record {
+                        keep(record);
                     }
                     announce();
                 };
@@ -2451,6 +2464,36 @@ fn emit(out: &Mutex<io::Stdout>, line: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A watch callback that writes the record as the server ends, or after it,
+    /// leaves none behind.
+    #[test]
+    fn ended_server_forgotten() {
+        let root = std::env::temp_dir().join(format!("vigia-ended-{}", std::process::id()));
+        let servers = Servers::open(&root);
+        let socket = "inbox.sock".to_owned();
+        let offered = Offered(Arc::new(Mutex::new(Some(Record {
+            servers: servers.clone(),
+            socket: socket.clone(),
+        }))));
+        let record = Arc::clone(&offered.0);
+        keep(&record);
+        assert!(servers.answers(&socket));
+
+        // A callback halfway through its write.
+        let writing = record.lock().expect("lock");
+        let ending = std::thread::spawn(move || drop(offered));
+        std::thread::sleep(Duration::from_millis(50));
+        servers.add(&socket, std::process::id()).expect("add");
+        drop(writing);
+        ending.join().expect("the server ended");
+        assert!(!servers.answers(&socket), "the write outlived the server");
+
+        keep(&record);
+        let kept = servers.answers(&socket);
+        let _ = fs::remove_dir_all(&root);
+        assert!(!kept, "written after the server ended");
+    }
 
     #[test]
     fn shown_path() {
