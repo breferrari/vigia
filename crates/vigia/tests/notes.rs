@@ -7937,28 +7937,36 @@ fn box_aim_ended() {
     let (left, _, _) = plain.gutter();
     assert!(rig.press_opens(&plain, left + 1, y));
     rig.app.set_box_sessions(sessions(&["mind", "review pass"]));
-    let ended = |rig: &Rig, live: &dyn Fn(&str) -> bool| {
-        rig.app
-            .note_box()
-            .and_then(|open| open.ended(live))
-            .map(|session| session.label.clone())
+    let ended = |rig: &mut Rig, gone: &[&str]| {
+        let gone = gone.iter().map(|id| (*id).to_owned()).collect();
+        rig.app.set_ended(gone, std::collections::HashSet::new());
+        let open = rig.app.note_box()?;
+        open.ended().map(|session| session.label.clone())
     };
+    let both = ["id-0", "id-1"];
     assert_eq!(
-        ended(&rig, &|_| false),
+        ended(&mut rig, &both),
         None,
         "a blank box, which sends nothing, read as ended"
     );
     rig.type_text("for mind");
     assert_eq!(
-        ended(&rig, &|id| id != "id-0").as_deref(),
+        ended(&mut rig, &["id-0"]).as_deref(),
         Some("mind"),
         "an ended session was not seen"
     );
-    assert_eq!(ended(&rig, &|_| true), None, "a live session read as ended");
+    assert_eq!(ended(&mut rig, &[]), None, "a live session read as ended");
+    ended(&mut rig, &["id-0"]);
+    rig.app.box_step_aim();
+    let open = rig.app.note_box().expect("a box");
+    assert!(open.ended().is_none(), "the next agent reads as ended");
+    rig.app.box_step_aim();
+    let open = rig.app.note_box().expect("a box");
+    assert!(open.ended().is_some(), "Tab forgot who had ended");
     rig.app.box_step_aim();
     rig.app.box_drop_target("id-1");
     assert_eq!(
-        ended(&rig, &|_| false).as_deref(),
+        ended(&mut rig, &both).as_deref(),
         Some("mind"),
         "the last in the cycle left no agent aimed at"
     );
@@ -8020,13 +8028,14 @@ fn box_aim_held() {
     rig.app.box_step_aim();
     let mut left_two = sessions(&["mind", "review pass", "third"]);
     left_two.remove(1);
-    rig.app.set_box_sessions(left_two.clone());
+    rig.app.set_box_sessions(left_two);
     assert_eq!(aimed(&rig).as_deref(), Some("review pass"));
-    let live = |id: &str| left_two.iter().any(|session| session.id == id);
+    rig.app
+        .set_ended(["id-1".to_owned()].into(), std::collections::HashSet::new());
     let ended = rig
         .app
         .note_box()
-        .and_then(|open| open.ended(live))
+        .and_then(vigia::NoteBox::ended)
         .map(|session| session.label.clone());
     assert_eq!(ended.as_deref(), Some("review pass"));
 
@@ -8239,6 +8248,43 @@ fn failed_move_retries() {
 }
 
 #[test]
+fn box_spares_reader() {
+    // The read that says its agent ended is older than the agent reading the note.
+    let scratch = fixture("notes-box-reader");
+    let mut rig = Rig::open(&scratch);
+    let mut one = note("n1", 5, EDITED, BODY);
+    let entry = |note: &vigia_core::Note| vigia::outbox::Entry {
+        note: note.clone(),
+        post: vigia::outbox::Post::With {
+            agent: vigia_core::Holder {
+                session: "id-0".to_owned(),
+                name: "mind".to_owned(),
+            },
+            ended: false,
+        },
+    };
+    rig.app.outbox_mut().set_entries(vec![entry(&one)]);
+    let anchor = vigia::Anchor {
+        path: one.path.clone(),
+        side: one.side,
+        line: one.line,
+        text: one.text.clone(),
+        first: None,
+        origin: vigia_core::Origin::Unstaged,
+    };
+    rig.app.open_box(anchor, Some(&one));
+    rig.app.set_box_sessions(sessions(&["mind"]));
+    let gone = || std::collections::HashSet::from(["id-0".to_owned()]);
+    let ended = |rig: &Rig| rig.app.note_box().expect("box").ended().is_some();
+    one.status = vigia_core::Status::Seen;
+    rig.app.outbox_mut().set_entries(vec![entry(&one)]);
+    assert!(rig.app.set_ended(gone(), gone()), "not read again");
+    assert!(!ended(&rig), "one that just read its note ended");
+    assert!(!rig.app.set_ended(gone(), gone()));
+    assert!(ended(&rig), "the next read does not count");
+}
+
+#[test]
 fn edited_note_names_holder() {
     let scratch = fixture("notes-box-holder");
     let worktree = scratch.worktree();
@@ -8289,6 +8335,10 @@ fn edited_note_names_holder() {
     assert_eq!(alone.aim().map(|agent| agent.id.as_str()), Some("id-0"));
     alone.set_targets(sessions(&["mind"]));
     assert_eq!(alone.aim(), None, "it works here now");
+
+    // Its note moved to one that is not listed: named before the next read.
+    alone.follow("id-0", sessions(&["mind", "review pass"])[1].clone());
+    assert_eq!(alone.aim().map(|agent| agent.id.as_str()), Some("id-1"));
 
     // Agents read again in another order: the choice and Tab's order hold.
     let mut turned = sessions(&["mind", "review pass", "late"]);

@@ -808,10 +808,7 @@ impl App {
             None => !self.auto_send,
         };
         let agent = match post {
-            Some(crate::outbox::Post::With { agent, .. }) => Some(crate::notes::Recipient {
-                id: agent.session.clone(),
-                label: agent.name.clone(),
-            }),
+            Some(crate::outbox::Post::With { agent, .. }) => Some(agent.into()),
             _ => None,
         };
         let open = NoteBox::open(anchor, existing);
@@ -863,6 +860,47 @@ impl App {
     pub fn set_box_elsewhere(&mut self, session: crate::notes::Recipient) {
         if let Some(open) = self.open_mut() {
             open.set_target_elsewhere(session);
+        }
+    }
+
+    /// Take the agents that have `ended`, for the notes and the open box, and for
+    /// the box alone those that are `silent`, which it does not send to either.
+    /// `true` when they are to be read again, as [`crate::outbox::Outbox::set_ended`]
+    /// says.
+    pub fn set_ended(
+        &mut self,
+        ended: std::collections::HashSet<String>,
+        silent: std::collections::HashSet<String>,
+    ) -> bool {
+        let spared = self.outbox.set_ended(&ended);
+        if let Some(open) = self.open_mut() {
+            open.set_ended(&(&ended | &silent) - &spared);
+        }
+        !spared.is_empty()
+    }
+
+    /// Aim the open box at the session `now`, which the agent `was` went on as.
+    pub fn box_follow(&mut self, was: &str, now: &str) {
+        let known = self.outbox.agents().iter().find(|agent| agent.id == now);
+        let label = known.map(|agent| agent.name.clone());
+        if let (Some(label), Some(open)) = (label, self.open_mut()) {
+            let id = now.to_owned();
+            open.follow(was, crate::notes::Recipient { id, label });
+        }
+    }
+
+    /// Take the store's `entries`. The open box goes with its note to the agent
+    /// that has it now.
+    pub fn set_entries(&mut self, entries: Vec<crate::outbox::Entry>) {
+        let over = self.note_box().and_then(NoteBox::over).map(str::to_owned);
+        let holder = |outbox: &crate::outbox::Outbox| outbox.holder(over.as_deref()?).cloned();
+        let was = holder(&self.outbox);
+        self.outbox.set_entries(entries);
+        let now = holder(&self.outbox);
+        if let (Some(was), Some(now), Some(open)) = (was, now, self.open_mut())
+            && was.session != now.session
+        {
+            open.follow(&was.session, (&now).into());
         }
     }
 

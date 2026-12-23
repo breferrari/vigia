@@ -17,7 +17,7 @@ use crate::frame::{Fingerprint, fingerprint};
 use crate::git::{self, excludes_of};
 use crate::pulse::{PULSE_CELLS, PULSE_STEP, Pulse, ROW_CELLS};
 use crate::session::{
-    Directories, Place, Registration, Registry, Servers, Subagent, Subagents, Whereabouts,
+    Directories, Lineage, Place, Registration, Registry, Servers, Subagent, Subagents, Whereabouts,
 };
 use crate::watch::{IndexWatch, roots_of, within};
 use crate::worktree::Worktree;
@@ -320,8 +320,23 @@ struct Shared {
     away: Vec<Away>,
     /// What [`Others::offer_away`] was given.
     live: Option<Live>,
-    /// Every session registered anywhere, as of that read.
-    registered: Option<HashSet<String>>,
+    /// The sessions the pane asks after, from the next read on.
+    sought: HashSet<String>,
+    /// The sessions the last read answered for: those sought before it began,
+    /// and those it found running. Only the second when it failed.
+    checked: HashSet<String>,
+    /// Those of them registered nowhere.
+    ended: HashSet<String>,
+    /// Those that went on as another session, which is there, and which one.
+    went_on: HashMap<String, String>,
+    /// Those of `ended` seen on record as finished, or gone with their session. The
+    /// record going away changes neither, nor does the session coming back.
+    finished: HashSet<String>,
+    /// The sessions outside the pane's own worktree that are registered and do
+    /// not answer, and the agents they started, as last asked.
+    silent: HashSet<String>,
+    /// When the registrations could not be read, until they can be.
+    failed: Option<Instant>,
     /// Each other worktree's tally by canonical tree, as counted while the rows
     /// were last shown.
     tallies: HashMap<PathBuf, Tally>,
@@ -444,7 +459,13 @@ impl Others {
             agent_reads: 0,
             away: Vec::new(),
             live: None,
-            registered: None,
+            sought: HashSet::new(),
+            checked: HashSet::new(),
+            ended: HashSet::new(),
+            went_on: HashMap::new(),
+            finished: HashSet::new(),
+            silent: HashSet::new(),
+            failed: None,
             tallies: HashMap::new(),
             uncounted: HashSet::new(),
             drifts: HashMap::new(),
@@ -484,6 +505,9 @@ impl Others {
                 // seconds while the rows are shown, and once after the pane's own
                 // index or `HEAD` moves. A listing event can be missed.
                 let (mut every, mut soon): (Option<Instant>, Option<Instant>) = (None, None);
+                // When the sessions are read again after a read that failed, and
+                // how many times more.
+                let (mut retry, mut retries): (Option<Instant>, u8) = (None, RETRIES);
                 loop {
                     let due = {
                         let mut shared = lock(&shared);
@@ -493,7 +517,7 @@ impl Others {
                         } else {
                             every = None;
                         }
-                        [shared.stale.values().min().copied(), every, soon]
+                        [shared.stale.values().min().copied(), every, soon, retry]
                             .into_iter()
                             .flatten()
                             .min()
@@ -539,7 +563,8 @@ impl Others {
                         }
                     }
                     let asked_reread = batch.contains(&Asked::Reread);
-                    let agents = batch.contains(&Asked::Agents);
+                    let retried = retry.take_if(|at| *at <= now).is_some();
+                    let agents = batch.contains(&Asked::Agents) || retried;
                     let wanted = batch
                         .into_iter()
                         .filter_map(|asked| match asked {
@@ -566,7 +591,7 @@ impl Others {
                         }
                     };
                     if agents || armed || timed {
-                        read_agents(
+                        let read = read_agents(
                             &workdir,
                             state.as_deref(),
                             &directories,
@@ -575,6 +600,14 @@ impl Others {
                             agents || armed,
                             &*wake,
                         );
+                        if read {
+                            (retry, retries) = (None, RETRIES);
+                        } else {
+                            retries -= u8::from(retried);
+                            if retries > 0 {
+                                retry.get_or_insert_with(|| Instant::now() + PULSE_STEP);
+                            }
+                        }
                     }
                     // An index or `HEAD` event can be lost, above all to a
                     // folder watched again, so these look without one.
@@ -712,12 +745,59 @@ impl Others {
         lock(&self.shared).agent_reads
     }
 
-    /// Every session that was there when the sessions were last read, in this
-    /// repository or out of it. One that is not has ended. `None` when that could
-    /// not be read.
+    /// Ask whether each of `sessions` has ended, in place of those asked after
+    /// before. One not asked after yet costs a read, as does a call made a while
+    /// after the registrations could not be read. False while a read that is to
+    /// answer for one of them has not landed.
+    pub fn seek(&self, sessions: HashSet<String>) -> bool {
+        let mut shared = lock(&self.shared);
+        let unchecked = |id: &&String| !shared.checked.contains(*id);
+        let gained = sessions
+            .iter()
+            .filter(unchecked)
+            .any(|id| !shared.sought.contains(id));
+        let met = !sessions.iter().any(|id| unchecked(&id)) || (!gained && shared.failed.is_some());
+        // Nothing else reads them once the retries are used up.
+        let again = shared.failed.take_if(|at| at.elapsed() >= REREAD).is_some();
+        if again {
+            shared.failed = Some(Instant::now());
+        }
+        shared.sought = sessions;
+        // With them unwanted, wanting them is what reads them.
+        let ask = (gained || again) && (shared.sessions || shared.showing);
+        drop(shared);
+        if ask {
+            let _ = self.requests.send(Asked::Agents);
+        }
+        met
+    }
+
+    /// Read the sessions once more.
+    pub fn read_again(&self) {
+        let _ = self.requests.send(Asked::Agents);
+    }
+
+    /// The sessions asked after, or found running, that are registered nowhere as of
+    /// the last read. Only a read that began after one was known names it, and one
+    /// that failed takes back only those it found running.
     #[must_use]
-    pub fn registered(&self) -> Option<HashSet<String>> {
-        lock(&self.shared).registered.clone()
+    pub fn ended(&self) -> HashSet<String> {
+        lock(&self.shared).ended.clone()
+    }
+
+    /// The session that `id` went on as, by the last read: after a `/clear`, or as
+    /// an agent back at work beside the session that started it.
+    #[must_use]
+    pub fn went_on(&self, id: &str) -> Option<String> {
+        lock(&self.shared).went_on.get(id).cloned()
+    }
+
+    /// The sessions outside the pane's own worktree that are registered and did
+    /// not answer [`Others::offer_away`]'s `live`, and the running agents they
+    /// started, which stop with them.
+    #[must_use]
+    pub fn silent(&self) -> HashSet<String> {
+        lock(&self.shared).silent.clone()
     }
 
     /// The tally of the other worktree keyed `key`, as counted while the rows
@@ -1757,7 +1837,8 @@ fn arm(
 /// worktree's sessions; otherwise drop the watch. A registry folder not made yet is seen through the shared
 /// folder above it, so a change there is filtered to this repository's keys.
 /// Past the units the last arm left, a registry is read but not watched. A
-/// timed read, which nobody `asked` for, wakes the pane only for a change.
+/// timed read, which nobody `asked` for, wakes the pane only for a change. False
+/// when the registrations could not be read.
 fn read_agents(
     workdir: &Path,
     state: Option<&Path>,
@@ -1766,8 +1847,8 @@ fn read_agents(
     requests: &Sender<Asked>,
     asked: bool,
     wake: &(dyn Fn() + Send + Sync),
-) {
-    let (reading, wanted, left, trees) = {
+) -> bool {
+    let (reading, wanted, left, trees, sought) = {
         let shared = lock(shared);
         let trees: Vec<(PathBuf, PathBuf)> =
             std::iter::once((canonical(workdir), workdir.to_path_buf()))
@@ -1780,7 +1861,8 @@ fn read_agents(
                 )
                 .collect();
         let reading = shared.showing || shared.sessions;
-        (reading, shared.sessions, shared.left, trees)
+        let sought = shared.sought.clone();
+        (reading, shared.sessions, shared.left, trees, sought)
     };
     let registries: Vec<(PathBuf, Registry)> = match state.filter(|_| reading) {
         Some(root) => trees
@@ -1818,7 +1900,7 @@ fn read_agents(
     }
     // Kept while hidden, so the menu opens on the last read rather than none.
     if !reading {
-        return;
+        return true;
     }
     let placed = state.map_or_else(Vec::new, |root| Registry::placed_now(root, directories));
     let agents: HashMap<PathBuf, Vec<Agent>> = registries
@@ -1841,10 +1923,71 @@ fn read_agents(
         .zip(state)
         .zip(registries.first())
         .map(|((live, root), (_, own))| away_of(root, own, &placed, &live));
-    let registered = state.and_then(|root| Registry::present(root).ok());
+    let (away, silent) = away.unzip();
+    // None where nobody was asked, so an answer from before does not stand.
+    let mut silent: HashSet<String> = silent.unwrap_or_default();
+    let theirs = started
+        .iter()
+        .filter(|it| it.runs() && silent.contains(&it.session));
+    let theirs: Vec<String> = theirs.map(|it| it.id.clone()).collect();
+    silent.extend(theirs);
+    let listed = agents.values().flatten();
+    let running: HashSet<String> = listed
+        .chain(away.iter().flatten().map(|away| &away.agent))
+        .map(|agent| &agent.id)
+        .chain(started.iter().filter(|it| it.runs()).map(|it| &it.id))
+        .filter(|id| !silent.contains(*id))
+        .cloned()
+        .collect();
+    // After the lists, so one that registers between the two is not missed.
+    let registered = state.map(Registry::present).transpose();
     let mut shared = lock(shared);
+    let read = registered.is_ok();
+    let mut went_on = HashMap::new();
+    let mut finished = HashSet::new();
+    let mut ended: HashSet<String> = match registered {
+        Ok(registered) => {
+            let registered = registered.unwrap_or_default();
+            // One found running before is known too, asked after or not.
+            let known = sought.iter().chain(&running).chain(&shared.checked);
+            let gone = known.filter(|id| !registered.contains(*id));
+            let gone: HashSet<String> = gone.cloned().collect();
+            let heirs = gone
+                .iter()
+                .filter_map(|id| Some((id.clone(), heir(state?, id)?)));
+            let runs = |heir: &String| registered.contains(heir) && !silent.contains(heir);
+            // One that finished stays ended once its record is tidied away.
+            let done = state.map(Subagents::open);
+            let is_done = |id: &&String| {
+                let on_record = done.as_ref().is_some_and(|it| it.get(id).is_some());
+                on_record || shared.finished.contains(*id)
+            };
+            let ran = |id: &str| shared.subagents.values().flatten().any(|it| it.id == id);
+            let alone = heirs
+                .clone()
+                .filter(|(id, heir)| ran(id) && !registered.contains(heir));
+            finished.extend(alone.map(|(id, _)| id));
+            finished.extend(gone.iter().filter(is_done).cloned());
+            went_on.extend(heirs.filter(|(id, heir)| !finished.contains(id) && runs(heir)));
+            gone
+        }
+        Err(_) => {
+            finished = shared.finished.difference(&running).cloned().collect();
+            shared.ended.difference(&running).cloned().collect()
+        }
+    };
+    ended.retain(|id| !went_on.contains_key(id));
+    // What cannot be read cannot be asked, so one that was silent stays so until it
+    // answers.
+    if !read && wanted {
+        let answers = |id: &String| away.iter().flatten().any(|it| it.agent.id == *id);
+        silent.extend(shared.silent.iter().filter(|id| !answers(id)).cloned());
+    }
     // A box waits for the read it asked for, changed or not.
     let changed = asked
+        || shared.ended != ended
+        || shared.went_on != went_on
+        || shared.silent != silent
         || shared.agents != agents
         || shared.subagents != subagents
         || away.as_ref().is_some_and(|it| *it != shared.away);
@@ -1853,12 +1996,21 @@ fn read_agents(
     if let Some(away) = away {
         shared.away = away;
     }
-    shared.registered = registered;
+    shared.silent = silent;
+    shared.ended = ended;
+    shared.went_on = went_on;
+    shared.finished = finished;
+    shared.checked = running;
+    if read {
+        shared.checked.extend(sought);
+    }
+    shared.failed = (!read).then(Instant::now);
     shared.agent_reads += 1;
     drop(shared);
     if changed {
         wake();
     }
+    read
 }
 
 /// A watch on the session registries, and what it was armed for.
@@ -1954,41 +2106,51 @@ fn agent_of(registry: &Registry, registration: Registration) -> Agent {
     }
 }
 
+/// The session `id`, which is not registered, went on as. Not for an agent on
+/// record, which has finished.
+fn heir(state: &Path, id: &str) -> Option<String> {
+    let now = Lineage::open(state).now(id);
+    (now != id && Subagents::open(state).get(id).is_none()).then_some(now)
+}
+
 /// The sessions `placed` outside the worktree of `own` that are `live`, oldest
-/// first. One socket is one session: a `/clear` leaves its old id registered
-/// beside the new one, and the last to register has it.
+/// first, and the ids of those that are not. One socket is one session: a
+/// `/clear` leaves its old id registered beside the new one, and the last to
+/// register has it. The old one is in neither while the socket is live, nor is
+/// one whose folder is gone.
 fn away_of(
     root: &Path,
     own: &Registry,
     placed: &[(Place, Registration)],
     live: &Live,
-) -> Vec<Away> {
+) -> (Vec<Away>, HashSet<String>) {
     let here = own.list_among(placed).unwrap_or_default();
     let servers = Servers::open(root);
-    let mut found: Vec<&(Place, Registration)> = placed
+    let mut elsewhere: Vec<&(Place, Registration)> = placed
         .iter()
-        .filter(|(place, one)| {
-            let later = |other: &Registration| {
-                other.socket == one.socket
-                    && (other.written, &other.session) > (one.written, &one.session)
-            };
-            place.workdir.is_dir()
-                && !here
-                    .iter()
-                    .any(|own| own.session == one.session || later(own))
-                && !placed.iter().any(|(_, other)| later(other))
-        })
+        .filter(|(_, one)| here.iter().all(|own| own.session != one.session))
         .collect();
-    found.sort_by(|(_, a), (_, b)| (a.written, &a.session).cmp(&(b.written, &b.session)));
-    found
-        .into_iter()
-        .filter(|(_, one)| live(&one.socket))
-        .map(|(place, one)| Away {
-            agent: agent_of(own, one.clone()),
-            workdir: place.workdir.clone(),
-            answers: servers.answers(&one.socket),
-        })
-        .collect()
+    elsewhere.sort_by(|(_, a), (_, b)| (a.written, &a.session).cmp(&(b.written, &b.session)));
+    let (mut found, mut silent) = (Vec::new(), HashSet::new());
+    for (place, one) in elsewhere {
+        let later = |other: &Registration| {
+            other.socket == one.socket
+                && (other.written, &other.session) > (one.written, &one.session)
+        };
+        if !live(&one.socket) {
+            silent.insert(one.session.clone());
+            continue;
+        }
+        let replaced = here.iter().any(later) || placed.iter().any(|(_, other)| later(other));
+        if !replaced && place.workdir.is_dir() {
+            found.push(Away {
+                agent: agent_of(own, one.clone()),
+                workdir: place.workdir.clone(),
+                answers: servers.answers(&one.socket),
+            });
+        }
+    }
+    (found, silent)
 }
 
 /// Bring each listed worktree's head and lock up to date. False when the set of
@@ -2027,6 +2189,9 @@ fn refresh(workdir: &Path, shared: &Mutex<Shared>, wake: &(dyn Fn() + Send + Syn
     }
     true
 }
+
+/// How many times in a row a read of the sessions that failed is made again.
+const RETRIES: u8 = 3;
 
 /// How often the listing is read again while the rows are shown.
 const REREAD: Duration = Duration::from_secs(3);

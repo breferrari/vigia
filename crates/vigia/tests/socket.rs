@@ -527,6 +527,17 @@ fn bound_pipe_untouched() {
     server.wait().expect("the server ends");
 }
 
+/// A killed session reads as gone, since its pipe goes with its process.
+#[cfg(windows)]
+#[test]
+fn killed_pipe_gone() {
+    let (mut server, socket, _said) = one_place("vigia-killed");
+    assert!(vigia::post::is_live(&socket));
+    server.kill().expect("kill");
+    server.wait().expect("the server ends");
+    assert!(!vigia::post::is_live(&socket), "it still reads as running");
+}
+
 /// An agent named works in another worktree: the message reaches it there, and
 /// one for everybody here does not.
 #[test]
