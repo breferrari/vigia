@@ -3068,10 +3068,10 @@ fn versions_of<'a>(lock: &'a str, crate_name: &str) -> Vec<&'a str> {
 }
 
 /// The versions SPEC §6 names for `crate_name` in its list of the font
-/// crates' copies: "`skrifa` 0.44.0 and 0.49.0 and 0.50.0".
+/// crates' copies: "`skrifa` 0.49.0 and 0.50.0".
 fn named_versions<'a>(spec: &'a str, crate_name: &str) -> Vec<&'a str> {
     let sentence = spec
-        .split("so the lock holds exactly these copies")
+        .split("The lock holds exactly these copies")
         .nth(1)
         .and_then(|rest| rest.split(". ").next())
         .expect("SPEC §6 names the font crates' copies");
@@ -3093,8 +3093,8 @@ fn named_versions<'a>(spec: &'a str, crate_name: &str) -> Vec<&'a str> {
 
 #[test]
 fn font_copies_named() {
-    // `hayro` needs a `skrifa` no `usvg` shares, so the copies SPEC names are
-    // deliberate, and one nobody named is not.
+    // `hayro` and `usvg` share a `skrifa`. A copy SPEC does not name means the
+    // two have parted.
     let (lock, spec) = (repo_file("Cargo.lock"), repo_file("SPEC.md"));
     for crate_name in ["skrifa", "read-fonts", "fearless_simd"] {
         let named = named_versions(&spec, crate_name);

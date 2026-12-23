@@ -17,6 +17,7 @@ use vigia_core::{Format, ImageSide, Picture, Source, Sources};
 use crate::view::Row;
 
 mod pool;
+mod price;
 
 use pool::{Finished, Leave, Look, Pool, Stop};
 
@@ -1551,15 +1552,6 @@ fn image_format(format: Format) -> Option<ImageFormat> {
 const LONG_SIDE: f32 = 1024.0;
 /// The shortest long side one is rendered at before it is refused.
 const SHORTEST_SIDE: f32 = 64.0;
-/// What one SVG's filters may cost, in kernel cells times pixels. Sixty-four
-/// blurs at 256 pixels a side, about 250ms.
-const FILTER_BUDGET: f64 = 1024.0 * 256.0 * 256.0;
-/// What a filter primitive costs whose work per pixel is fixed, in kernel
-/// cells. A blur measured at about twenty.
-const PRIMITIVE_CELLS: u64 = 16;
-/// What one octave of turbulence costs, in kernel cells, as measured.
-const OCTAVE_CELLS: u64 = 16;
-
 /// SVG references to other files refused, since the process started.
 static REFUSED: AtomicU64 = AtomicU64::new(0);
 
@@ -1568,18 +1560,114 @@ pub fn hrefs_refused() -> u64 {
     REFUSED.load(Ordering::Relaxed)
 }
 
-/// The system's fonts, loaded once on a builder for the first SVG with text.
-fn fonts() -> std::sync::Arc<resvg::usvg::fontdb::Database> {
-    static FONTS: std::sync::OnceLock<std::sync::Arc<resvg::usvg::fontdb::Database>> =
-        std::sync::OnceLock::new();
-    FONTS
-        .get_or_init(|| {
-            let mut fonts = resvg::usvg::fontdb::Database::new();
-            fonts.load_system_fonts();
-            fallback_families(&mut fonts);
-            std::sync::Arc::new(fonts)
+/// The system's fonts, loaded once on a builder for the first SVG that draws
+/// text.
+struct Fonts {
+    faces: Arc<resvg::usvg::fontdb::Database>,
+    choose: resvg::usvg::FontdbResolver,
+}
+
+fn fonts() -> &'static Fonts {
+    static FONTS: std::sync::OnceLock<Fonts> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| {
+        let mut faces = resvg::usvg::fontdb::Database::new();
+        faces.load_system_fonts();
+        drop_last_resort(&mut faces);
+        fallback_families(&mut faces);
+        let faces = Arc::new(faces);
+        let shared = Arc::clone(&faces);
+        Fonts {
+            faces,
+            choose: resvg::usvg::FontdbResolver::new(move || shared),
+        }
+    })
+}
+
+/// macOS's Last Resort face maps every character to a box, so a fallback that
+/// met it first would never reach the face that draws the character.
+fn drop_last_resort(fonts: &mut resvg::usvg::fontdb::Database) {
+    let boxes: Vec<_> = fonts
+        .faces()
+        .filter(|face| face.post_script_name.trim_start_matches('.') == "LastResort")
+        .map(|face| face.id)
+        .collect();
+    for id in boxes {
+        fonts.remove_face(id);
+    }
+}
+
+/// [`fonts`] for one document, asked for only once text needs one.
+#[derive(Default)]
+struct LazyFonts(Mutex<Fallbacks>);
+
+/// How many times one document may have every installed face searched for a
+/// character. One search took 18ms with 1,000 faces.
+const FALLBACK_SEARCHES: u64 = 64;
+
+/// The faces found for characters the asked-for face lacks. `usvg` asks again
+/// for every run of text.
+#[derive(Default)]
+struct Fallbacks {
+    found: HashMap<(char, Vec<resvg::usvg::FontKey>), Option<resvg::usvg::FontKey>>,
+    /// Faces read so far.
+    read: u64,
+}
+
+impl Fallbacks {
+    /// The answer of `search`, which reads the faces in order up to the one it
+    /// returns, or all `count` of them.
+    fn face(
+        &mut self,
+        ch: char,
+        used: &[resvg::usvg::FontKey],
+        count: u64,
+        search: impl FnOnce() -> Option<resvg::usvg::FontKey>,
+    ) -> Option<resvg::usvg::FontKey> {
+        let asked = (ch, used.to_vec());
+        if let Some(face) = self.found.get(&asked) {
+            return *face;
+        }
+        if self.read >= FALLBACK_SEARCHES * count {
+            return None;
+        }
+        let face = search();
+        self.read += face.map_or(count, |key| key.0 + 1);
+        self.found.insert(asked, face);
+        face
+    }
+}
+
+impl resvg::usvg::FontResolver for LazyFonts {
+    fn select_font(&self, font: &resvg::usvg::Font) -> Option<resvg::usvg::FontKey> {
+        fonts().choose.select_font(font)
+    }
+
+    fn select_fallback(
+        &self,
+        ch: char,
+        font: &resvg::usvg::Font,
+        used: &[resvg::usvg::FontKey],
+    ) -> Option<resvg::usvg::FontKey> {
+        let fonts = fonts();
+        let mut fallbacks = self.0.lock().ok()?;
+        fallbacks.face(ch, used, fonts.faces.len() as u64, || {
+            fonts.choose.select_fallback(ch, font, used)
         })
-        .clone()
+    }
+
+    /// Mapped while the document is held. `FontdbResolver` copies the file
+    /// into memory instead, 190 MB for Apple's emoji.
+    fn load(&self, key: resvg::usvg::FontKey) -> Option<resvg::usvg::FontData> {
+        // `FontdbResolver` numbers the faces in the database's own order.
+        let face = fonts().faces.faces().nth(usize::try_from(key.0).ok()?)?;
+        let mut one = resvg::usvg::fontdb::Database::new();
+        let id = one.push_face_info(face.clone());
+        // SAFETY: a font file truncated while it is mapped can stop the
+        // process, as it can wherever `fontdb` maps one to read it. SPEC.md
+        // section 6 accepts that.
+        let (data, index) = unsafe { one.make_shared_face_data(id) }?;
+        Some(resvg::usvg::FontData { data, index })
+    }
 }
 
 /// Stand-ins for the faces usvg's generic families name, metric-compatible
@@ -1735,6 +1823,9 @@ fn covers_latin(data: &[u8], index: u32) -> bool {
 /// The most encoded bytes one SVG's embedded images may hold, every `<use>`
 /// copy counted, before the document is refused.
 const EMBEDDED_BUDGET: u64 = 32 * 1024 * 1024;
+/// The most pixels they may decode to, as many as the largest single image.
+/// resvg decodes every copy.
+const DECODED_BUDGET: u64 = MAX_ALLOC / 4;
 
 /// What an embedded image's pixel takes while it is drawn: measured, 7.
 const EMBEDDED_PIXEL: u64 = 8;
@@ -1756,6 +1847,7 @@ fn embedded(
     mime: &str,
     data: std::sync::Arc<Vec<u8>>,
     options: &resvg::usvg::Options,
+    resolvers: &resvg::usvg::Resolvers,
     embeds: &Embeds,
 ) -> Option<resvg::usvg::ImageKind> {
     let refuse = || {
@@ -1780,155 +1872,82 @@ fn embedded(
     if !decodable(width, height) {
         return refuse();
     }
+    // resvg decodes a GIF at its first frame's size, whatever its screen's.
+    if gif_frame(&data).is_some_and(|(across, down)| across > width || down > height) {
+        return None;
+    }
     embeds
         .largest
         .fetch_max(u64::from(width) * u64::from(height), Ordering::Relaxed);
-    (resvg::usvg::ImageHrefResolver::default_data_resolver())(mime, data, options)
+    (resvg::usvg::ImageHrefResolver::default_data_resolver())(mime, data, options, resolvers)
 }
 
-/// What one filter primitive costs per pixel.
-enum Price {
-    Cells(u64),
-    /// A window this many root user units across each way, as a morphology
-    /// scans, so its cost grows with the render scale.
-    Window(f32, f32),
-}
-
-/// What an SVG's nodes take, every `<use>` copy counted.
-#[derive(Default)]
-struct Weight {
-    nodes: u64,
-    /// The most layers open at once, each a copy of the whole render.
-    layers: u64,
-}
-
-/// What one node of a parsed SVG takes. Measured, 1.2 KB in a fan-out of
-/// `<use>` and 0.7 KB in a plain list of paths.
-const SVG_NODE: u64 = 1200;
-
-impl Weight {
-    /// What a tree of it takes, drawn at `long` pixels on its long side.
-    fn bytes(&self, long: f32) -> u64 {
-        let layer = 4 * (long as u64).pow(2);
-        self.nodes * SVG_NODE + self.layers * layer
-    }
-}
-
-/// Every filter primitive `tree` runs, every `<use>` copy counted, and what
-/// its nodes weigh.
-fn prices(tree: &resvg::usvg::Tree) -> (Vec<Price>, Weight) {
-    use resvg::usvg::{Group, Node, filter::Kind};
-    fn weigh(group: &Group, layers: u64, prices: &mut Vec<Price>, weight: &mut Weight) {
-        let layers = layers + u64::from(group.should_isolate());
-        weight.layers = weight.layers.max(layers);
-        weight.nodes += group.children().len() as u64;
-        let (sx, sy) = group.abs_transform().get_scale();
-        for primitive in group
-            .filters()
-            .iter()
-            .flat_map(|filter| filter.primitives())
-        {
-            prices.push(match primitive.kind() {
-                Kind::ConvolveMatrix(convolve) => {
-                    let matrix = convolve.matrix();
-                    Price::Cells(u64::from(matrix.columns()) * u64::from(matrix.rows()))
-                }
-                Kind::Morphology(morphology) => Price::Window(
-                    2.0 * morphology.radius_x().get() * sx,
-                    2.0 * morphology.radius_y().get() * sy,
-                ),
-                Kind::Turbulence(turbulence) => {
-                    Price::Cells(u64::from(turbulence.num_octaves()).saturating_mul(OCTAVE_CELLS))
-                }
-                _ => Price::Cells(PRIMITIVE_CELLS),
-            });
-        }
-        for node in group.children() {
-            if let Node::Group(child) = node {
-                weigh(child, layers, prices, weight);
-            }
-            node.subroots(|root| weigh(root, layers, prices, weight));
-        }
-    }
-    let (mut prices, mut weight) = (Vec::new(), Weight::default());
-    weigh(tree.root(), 0, &mut prices, &mut weight);
-    (prices, weight)
-}
-
-/// What `prices` cost over a render `long` pixels on its long side, for a
-/// document whose own long side is `size`.
-fn filter_cost(prices: &[Price], size: f32, long: f32) -> f64 {
-    let scale = long / size;
-    let across = |units: f32| (units * scale).ceil().clamp(1.0, long) as f64;
-    let cells: f64 = prices
-        .iter()
-        .map(|price| match *price {
-            Price::Cells(cells) => cells as f64,
-            Price::Window(x, y) => across(x) * across(y),
-        })
-        .sum();
-    cells * f64::from(long) * f64::from(long)
-}
-
-/// The longest side, up to [`LONG_SIDE`], at which every side's filters
-/// cost no more than [`FILTER_BUDGET`], or `None` when even
+/// The longest side, up to [`LONG_SIDE`], at which a render of `cells` a pixel
+/// costs no more than [`price::BUDGET`], or `None` when even
 /// [`SHORTEST_SIDE`] costs more.
-fn long_side(sides: &[(Vec<Price>, f32)]) -> Option<f32> {
-    let fits = |long: f32| {
-        sides
-            .iter()
-            .all(|(prices, size)| filter_cost(prices, *size, long) <= FILTER_BUDGET)
+fn long_side(cells: f64) -> Option<f32> {
+    let long = (price::BUDGET / cells).sqrt().floor() as f32;
+    (long >= SHORTEST_SIDE).then_some(long.min(LONG_SIDE))
+}
+
+/// The size of a GIF's first frame, or `None` when `data` is no GIF.
+fn gif_frame(data: &[u8]) -> Option<(u32, u32)> {
+    // The bytes of the colour table a packed field announces.
+    let table = |packed: u8| {
+        if packed & 0x80 == 0 {
+            0
+        } else {
+            3 << ((packed & 7) + 1)
+        }
     };
-    if fits(LONG_SIDE) {
-        return Some(LONG_SIDE);
-    }
-    if !fits(SHORTEST_SIDE) {
+    if !data.starts_with(b"GIF8") {
         return None;
     }
-    // The cost only grows with the side, so the longest that fits is found by
-    // halving.
-    let (mut fit, mut over) = (SHORTEST_SIDE as u32, LONG_SIDE as u32);
-    while over - fit > 1 {
-        let middle = (fit + over) / 2;
-        if fits(middle as f32) {
-            fit = middle;
-        } else {
-            over = middle;
+    let mut at = 13 + table(*data.get(10)?);
+    loop {
+        match *data.get(at)? {
+            0x2c => {
+                let size = data.get(at + 5..at + 9)?;
+                let side = |at: usize| u32::from(u16::from_le_bytes([size[at], size[at + 1]]));
+                return Some((side(0), side(2)));
+            }
+            0x21 => {
+                at += 2;
+                while let length @ 1.. = *data.get(at)? {
+                    at += usize::from(length) + 1;
+                }
+                at += 1;
+            }
+            _ => return None,
         }
     }
-    Some(fit as f32)
 }
 
 /// One SVG side parsed, with only what the document carries, and the most
 /// pixels one image in it holds.
 fn svg_tree(bytes: &[u8]) -> Option<(resvg::usvg::Tree, u64)> {
-    use resvg::usvg::{ImageHrefResolver, Options, Tree};
+    use resvg::usvg::{ImageHrefResolver, Options, Resolvers, Tree};
     let embeds = Arc::new(Embeds {
         left: AtomicU64::new(EMBEDDED_BUDGET),
         over: std::sync::atomic::AtomicBool::new(false),
         largest: AtomicU64::new(0),
     });
     let met = Arc::clone(&embeds);
-    let mut options = Options {
+    let resolvers = Resolvers {
         // A reference to any other file is refused, so a changed SVG cannot
         // make the pane open one.
-        image_href_resolver: ImageHrefResolver {
-            resolve_data: Box::new(move |mime, data, options| embedded(mime, data, options, &met)),
-            resolve_string: Box::new(|_, _| {
+        image_href: ImageHrefResolver {
+            resolve_data: Box::new(move |mime, data, options, resolvers| {
+                embedded(mime, data, options, resolvers, &met)
+            }),
+            resolve_string: Box::new(|_, _, _| {
                 REFUSED.fetch_add(1, Ordering::Relaxed);
                 None
             }),
         },
-        ..Options::default()
+        font: &LazyFonts::default(),
     };
-    // `<text>`, or `<svg:text>` under a prefix.
-    if bytes
-        .array_windows()
-        .any(|window| window == b"<text" || window == b":text")
-    {
-        options.fontdb = fonts();
-    }
-    let tree = Tree::from_data(bytes, &options).ok()?;
+    let tree = Tree::from_data(bytes, &Options::default(), &resolvers).ok()?;
     (!embeds.over.load(Ordering::Relaxed)).then(|| (tree, embeds.largest.load(Ordering::Relaxed)))
 }
 
@@ -1961,26 +1980,31 @@ fn svg_sides(
     job: &Job,
     leave: &Leave<'_>,
 ) -> Result<(Option<Decoded>, Option<Decoded>, SvgDrawn), Stop> {
-    let (mut sizes, mut taken, mut layered) = (Vec::new(), pool::SVG_BASE, 0);
+    let (mut own, mut long, mut taken, mut layered, mut largest) =
+        (1.0_f32, LONG_SIDE, pool::SVG_BASE, 0, 0);
     let mut tree = |source: &Option<Source>| -> Result<Option<resvg::usvg::Tree>, Stop> {
         let Some(source) = source else {
             return Ok(None);
         };
         leave.wanted()?;
-        let (tree, largest) = read_counted(source)
+        let (tree, image) = read_counted(source)
             .and_then(|bytes| svg_tree(&bytes))
             .ok_or(Stop::Undrawn)?;
-        let (prices, weight) = prices(&tree);
+        let price = price::Price::of(&tree);
+        if price.decoded > DECODED_BUDGET {
+            return Err(Stop::Undrawn);
+        }
+        let side = long_side(price.cells).ok_or(Stop::Undrawn)?;
+        long = long.min(side);
         // Both trees are kept, and one side is drawn at a time.
-        taken += weight.bytes(0.0);
-        layered = layered.max(weight.bytes(LONG_SIDE) - weight.bytes(0.0));
+        taken += price.tree_bytes();
+        layered = layered.max(price.layer_bytes(side));
+        largest = largest.max(image);
         leave.afford(taken + layered + largest * EMBEDDED_PIXEL)?;
-        sizes.push((prices, tree.size().width().max(tree.size().height())));
+        own = own.max(tree.size().width()).max(tree.size().height());
         Ok(Some(tree))
     };
     let (old, new) = (tree(&job.sources.before)?, tree(&job.sources.after)?);
-    let long = long_side(&sizes).ok_or(Stop::Undrawn)?;
-    let own = sizes.iter().map(|(_, size)| *size).fold(1.0_f32, f32::max);
     let compared = long.min(own.ceil());
     let render = |tree: &Option<resvg::usvg::Tree>| -> Result<Option<Decoded>, Stop> {
         let Some(tree) = tree else { return Ok(None) };
@@ -2524,31 +2548,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn svg_weighed() {
-        let weigh = |body: &str| {
-            let svg = format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24">{body}</svg>"#
-            );
-            let (tree, _) = svg_tree(svg.as_bytes()).expect("a tree");
-            prices(&tree).1
-        };
-        let path = r#"<path d="M0 0L9 9" stroke="red"/>"#;
-        assert_eq!(weigh(path).nodes, 1);
-        // Every copy counts, though the file names it once.
-        let copies = format!(
-            r##"<defs><g id="a">{}</g></defs>{}"##,
-            path.repeat(10),
-            r##"<use xlink:href="#a"/>"##.repeat(10)
-        );
-        assert!(weigh(&copies).nodes >= 100, "copies were not counted");
-        // Layers one inside the other are held together; side by side, not.
-        let faint = |body: &str| format!(r#"<g opacity="0.5">{body}{body}</g>"#);
-        assert_eq!(weigh(&faint(&faint(&faint(path)))).layers, 3);
-        assert_eq!(weigh(&faint(path).repeat(5)).layers, 1);
-        assert_eq!(weigh(path).layers, 0);
-    }
-
     /// A panel of 100x120 cells of 10x20 pixels, for a terminal whose cell is
     /// known when `exact`.
     fn tall_panel(exact: bool) -> Panel {
@@ -2928,6 +2927,147 @@ mod tests {
         }
     }
     use image::Rgb;
+
+    #[test]
+    fn gif_frame_read() {
+        let gif = |screen: u16, frame: (u16, u16)| {
+            let mut data = b"GIF89a".to_vec();
+            data.extend([screen, screen].map(u16::to_le_bytes).concat());
+            data.extend([0x80, 0, 0]);
+            data.extend([0; 6]);
+            // An extension of two blocks before the frame.
+            data.extend([0x21, 0xfe, 2, 0x2c, 0x2c, 1, 0x2c, 0]);
+            data.extend([0x2c, 0, 0, 0, 0]);
+            data.extend([frame.0, frame.1].map(u16::to_le_bytes).concat());
+            data.extend([0, 2, 0, 0x3b]);
+            data
+        };
+        assert_eq!(gif_frame(&gif(9, (700, 8))), Some((700, 8)));
+        assert_eq!(gif_frame(b"\x89PNG"), None);
+        assert_eq!(gif_frame(&gif(9, (9, 9))[..12]), None);
+        let decoded = |gif: &[u8]| {
+            let href = base64_simd::STANDARD.encode_to_string(gif);
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24"><image width="9" height="9" xlink:href="data:image/gif;base64,{href}"/></svg>"#
+            );
+            price::Price::of(&svg_tree(svg.as_bytes()).expect("a tree").0).decoded
+        };
+        assert_eq!(decoded(&gif(9, (9, 9))), 81);
+        for frame in [(700, 9), (9, 700)] {
+            assert_eq!(
+                decoded(&gif(9, frame)),
+                0,
+                "a frame of {frame:?} past its screen was kept"
+            );
+        }
+    }
+
+    #[test]
+    fn font_keys_name_faces() {
+        use resvg::usvg::{FontKey, FontResolver};
+        let count = fonts().faces.len() as u64;
+        if count == 0 {
+            eprintln!("note: this system has no fonts, so the key test proves nothing here");
+            return;
+        }
+        for key in [0, count / 2, count - 1].map(FontKey) {
+            let mapped = LazyFonts::default().load(key).expect("a face");
+            let copied = fonts().choose.load(key).expect("a face");
+            assert_eq!(mapped.index, copied.index, "{key:?} names another face");
+            assert!(
+                mapped.as_bytes() == copied.as_bytes(),
+                "{key:?} names another file"
+            );
+        }
+        assert!(LazyFonts::default().load(FontKey(count)).is_none());
+    }
+
+    #[test]
+    fn font_files_mapped() {
+        use resvg::usvg::fontdb::Source;
+        use resvg::usvg::{FontKey, FontResolver};
+        let size = |source: &Source| match source {
+            Source::File(path) => std::fs::metadata(path).map_or(0, |file| file.len()),
+            _ => 0,
+        };
+        let largest = (0..)
+            .zip(fonts().faces.faces())
+            .map(|(key, face)| (size(&face.source), FontKey(key)))
+            .max_by_key(|(size, _)| *size);
+        let Some((bytes, key)) = largest.filter(|(bytes, _)| *bytes > 8 * 1024 * 1024) else {
+            eprintln!("note: no font file here is large enough to see in the memory readout");
+            return;
+        };
+        let Some(before) = crate::memory::resident() else {
+            return;
+        };
+        let held: Vec<_> = (0..4).map(|_| LazyFonts::default().load(key)).collect();
+        let grown = crate::memory::resident()
+            .expect("a second readout")
+            .saturating_sub(before);
+        assert!(held.iter().all(Option::is_some));
+        assert!(
+            grown < bytes,
+            "holding a {bytes} byte font four times took {grown} bytes"
+        );
+    }
+
+    #[test]
+    fn fallback_searches_bounded() {
+        use resvg::usvg::FontKey;
+        let mut fallbacks = Fallbacks::default();
+        let (count, mut searches) = (1000, 0);
+        let mut ask = |ch: char, found: Option<FontKey>| {
+            fallbacks.face(ch, &[FontKey(0)], count, || {
+                searches += 1;
+                found
+            })
+        };
+        for _ in 0..1000 {
+            assert_eq!(ask('a', Some(FontKey(9))), Some(FontKey(9)));
+            assert_eq!(ask('b', None), None);
+        }
+        // Found early, so it costs little of what a document may search.
+        for ch in ('\u{4e00}'..).take(1000) {
+            assert_eq!(ask(ch, Some(FontKey(9))), Some(FontKey(9)));
+        }
+        for ch in ('\u{f0000}'..).take(1000) {
+            assert_eq!(ask(ch, None), None);
+        }
+        assert!(
+            searches <= 1002 + FALLBACK_SEARCHES,
+            "{searches} searches for characters no face has"
+        );
+    }
+
+    #[test]
+    fn last_resort_dropped() {
+        use resvg::usvg::fontdb::{Database, FaceInfo, ID, Source, Stretch, Style, Weight};
+        let mut fonts = Database::new();
+        for name in ["LastResort", "Arial", ".LastResort"] {
+            fonts.push_face_info(FaceInfo {
+                id: ID::dummy(),
+                source: Source::Binary(Arc::new(Vec::<u8>::new())),
+                index: 0,
+                families: Vec::new(),
+                post_script_name: name.to_owned(),
+                style: Style::Normal,
+                weight: Weight::NORMAL,
+                stretch: Stretch::Normal,
+                monospaced: false,
+            });
+        }
+        drop_last_resort(&mut fonts);
+        let left: Vec<_> = fonts
+            .faces()
+            .map(|face| face.post_script_name.as_str())
+            .collect();
+        assert_eq!(
+            left,
+            ["Arial"],
+            "a label Arial cannot draw becomes a row of boxes"
+        );
+    }
 
     #[test]
     fn missing_family_falls_back() {

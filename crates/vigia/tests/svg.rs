@@ -395,6 +395,30 @@ fn svg_image_copies_bounded() {
 }
 
 #[test]
+fn svg_image_pixels_bounded() {
+    let mut png = Vec::new();
+    image::GrayImage::new(4096, 4096)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("encode");
+    let png = base64(&png);
+    let copies = |count: usize| {
+        let one = r##"<use xlink:href="#i"/>"##.repeat(count);
+        format!(
+            r#"<defs><image id="i" width="8" height="8" xlink:href="data:image/png;base64,{png}"/></defs>{one}"#
+        )
+    };
+    assert_eq!(
+        verdict_of("svg-image-pixels", &copies(9)),
+        Some(Verdict::Undecoded),
+        "copies that decode to more than one image may were drawn"
+    );
+    assert!(
+        changed(verdict_of("svg-image-pixels-few", &copies(2))),
+        "two copies of a large image were refused"
+    );
+}
+
+#[test]
 fn svg_image_size_bounded() {
     let png = base64(&noise_png(16_385, 1));
     let body = format!(r#"<image width="8" height="8" xlink:href="data:image/png;base64,{png}"/>"#);
@@ -444,17 +468,29 @@ fn rendered(verdict: Option<Verdict>) -> Option<u64> {
     }
 }
 
-const BLUR: &str = r#"<filter id="blur"><feGaussianBlur stdDeviation="1"/></filter>"#;
+/// Over its shape's box alone.
+const BLUR: &str = r#"<filter id="blur" x="0" y="0" width="1" height="1"><feGaussianBlur stdDeviation="1"/></filter>"#;
 
 #[test]
 fn svg_filters_scaled() {
-    let leaf = format!(r#"{BLUR}<g id="l0" filter="url(#blur)"><rect width="2" height="2"/></g>"#);
+    let leaf =
+        format!(r#"{BLUR}<g id="l0" filter="url(#blur)"><rect width="24" height="24"/></g>"#);
     let total = rendered(verdict_of("svg-filters", &fanned(&leaf, 10, 2)));
-    // A hundred blurs at 16 cells each: sqrt(2^26 / 1600) is 204 a side.
+    // A hundred blurs at 16 cells each: sqrt(2^27 / 1600) is 289 a side.
     assert_eq!(
         total,
-        Some(204 * 204),
+        Some(289 * 289),
         "a hundred blurs were not rendered smaller"
+    );
+    let old = drawn(
+        "svg-filters-old",
+        Some(&large(&fanned(&leaf, 10, 2))),
+        &large(r#"<rect width="2" height="2"/>"#),
+    );
+    assert_eq!(
+        rendered(old.verdict),
+        Some(289 * 289),
+        "a hundred blurs on the old side were not rendered smaller"
     );
     let one = format!(r#"{BLUR}<g filter="url(#blur)"><rect width="8" height="8"/></g>"#);
     assert_eq!(
@@ -466,7 +502,8 @@ fn svg_filters_scaled() {
 
 #[test]
 fn svg_filters_refused() {
-    let leaf = format!(r#"{BLUR}<g id="l0" filter="url(#blur)"><rect width="2" height="2"/></g>"#);
+    let leaf =
+        format!(r#"{BLUR}<g id="l0" filter="url(#blur)"><rect width="24" height="24"/></g>"#);
     assert_eq!(
         verdict_of("svg-filters-many", &fanned(&leaf, 10, 4)),
         Some(Verdict::Undecoded),
@@ -477,11 +514,12 @@ fn svg_filters_refused() {
 #[test]
 fn svg_filter_side_compared() {
     // Only the new side is filtered, and both are rendered at its size.
-    let leaf = format!(r#"{BLUR}<g id="l0" filter="url(#blur)"><rect width="2" height="2"/></g>"#);
+    let leaf =
+        format!(r#"{BLUR}<g id="l0" filter="url(#blur)"><rect width="24" height="24"/></g>"#);
     let drawn = drawn(
         "svg-filter-side",
-        Some(&svg(r#"<rect width="2" height="2"/>"#)),
-        &svg(&fanned(&leaf, 10, 2)),
+        Some(&large(r#"<rect width="2" height="2"/>"#)),
+        &large(&fanned(&leaf, 10, 2)),
     );
     assert!(changed(drawn.verdict), "the two sides were not compared");
 }
@@ -491,18 +529,18 @@ fn svg_convolve_bounded() {
     let convolve = |order: usize| {
         let kernel = vec!["1"; order * order].join(" ");
         format!(
-            r#"<filter id="big"><feConvolveMatrix order="{order}" kernelMatrix="{kernel}"/></filter><rect width="8" height="8" filter="url(#big)"/>"#
+            r#"<filter id="big" x="0" y="0" width="1" height="1"><feConvolveMatrix order="{order}" kernelMatrix="{kernel}"/></filter><rect width="24" height="24" filter="url(#big)"/>"#
         )
     };
     assert_eq!(
         rendered(verdict_of("svg-convolve", &convolve(32))),
-        Some(256 * 256),
-        "a 32x32 convolution was not rendered at 256 a side"
+        Some(362 * 362),
+        "a 32x32 convolution was not rendered at 362 a side"
     );
     assert_eq!(
-        verdict_of("svg-convolve-huge", &convolve(129)),
+        verdict_of("svg-convolve-huge", &convolve(182)),
         Some(Verdict::Undecoded),
-        "a 129x129 convolution was drawn"
+        "a 182x182 convolution was drawn"
     );
 }
 
@@ -510,7 +548,7 @@ fn svg_convolve_bounded() {
 fn svg_masked_filters_refused() {
     // The filtered copies are reached only through the mask.
     let leaf = format!(
-        r#"{BLUR}<g id="l0" filter="url(#blur)"><rect width="2" height="2" fill="white"/></g>"#
+        r#"{BLUR}<g id="l0" filter="url(#blur)"><rect width="24" height="24" fill="white"/></g>"#
     );
     let body = format!(
         r##"{}<mask id="m"><use xlink:href="#l4"/></mask><rect width="8" height="8" mask="url(#m)"/>"##,
@@ -524,22 +562,43 @@ fn svg_masked_filters_refused() {
 }
 
 #[test]
-fn svg_morphology_scaled() {
-    // A 4-unit radius on a 24-unit document spans a third of the render at 1024.
-    let body = r#"<filter id="m"><feMorphology operator="dilate" radius="4"/></filter><rect width="4" height="4" filter="url(#m)"/>"#;
-    let total = rendered(verdict_of("svg-morphology", body));
-    assert!(
-        total.is_some_and(|total| total < 256 * 256),
-        "a morphology window as wide as the picture was rendered at {total:?} pixels"
+fn svg_filter_region_priced() {
+    // A filter region five pages wide and high takes 25 times the page.
+    let body = r#"<filter id="r" x="-2" y="-2" width="5" height="5"><feGaussianBlur stdDeviation="1"/><feGaussianBlur stdDeviation="1"/><feGaussianBlur stdDeviation="1"/><feGaussianBlur stdDeviation="1"/></filter><rect width="24" height="24" filter="url(#r)"/>"#;
+    assert_eq!(
+        rendered(verdict_of("svg-filter-region", body)),
+        Some(289 * 289),
+        "a filter past the page's edges was priced as the page alone"
     );
 }
 
 #[test]
-fn svg_turbulence_refused() {
-    let body = r#"<filter id="t"><feTurbulence baseFrequency="0.5" numOctaves="100000000"/></filter><rect width="8" height="8" filter="url(#t)"/>"#;
+fn svg_morphology_full() {
+    // Its cost does not grow with the radius.
+    let body = r#"<filter id="m"><feMorphology operator="dilate" radius="4"/></filter><rect width="4" height="4" filter="url(#m)"/>"#;
     assert_eq!(
-        verdict_of("svg-turbulence", body),
-        Some(Verdict::Undecoded),
-        "a hundred million octaves of turbulence were drawn"
+        rendered(verdict_of("svg-morphology", body)),
+        Some(1024 * 1024),
+        "a wide morphology was rendered smaller"
+    );
+}
+
+#[test]
+fn svg_turbulence_bounded() {
+    let body = r#"<filter id="t"><feTurbulence baseFrequency="0.5" numOctaves="100000000"/></filter><rect width="8" height="8" filter="url(#t)"/>"#;
+    let drawn = drawn(
+        "svg-turbulence",
+        Some(&large(r#"<rect width="2" height="2"/>"#)),
+        &large(body),
+    );
+    assert_eq!(
+        rendered(drawn.verdict),
+        Some(1024 * 1024),
+        "octaves past the ones drawn were priced"
+    );
+    assert!(
+        drawn.took < Duration::from_secs(10),
+        "a hundred million octaves held the worker for {:?}",
+        drawn.took
     );
 }
