@@ -3603,6 +3603,18 @@ fn point_ahead() {
     );
 }
 
+/// Commit dates out of order on HEAD's side, where a walk that stops on dates
+/// counts commits both sides have.
+#[test]
+fn point_ahead_skewed() {
+    let scratch = deep("standing-point-skewed", 0);
+    main_moves(&scratch, 1);
+    scratch.commit_1990();
+    let ends = ["rev-list", "--left-right", "--count", "main...HEAD"];
+    assert_eq!(scratch.git(&ends).trim(), "1\t7", "the fixture moved");
+    assert_eq!(scratch.worktree().point_ahead().ok(), Some(1));
+}
+
 /// Wait for `counter`'s ahead count to read `want`.
 fn ahead_reaches(counter: &vigia::commits::Counter, want: u32) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);

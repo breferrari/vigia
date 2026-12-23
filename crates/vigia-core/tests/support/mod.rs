@@ -1091,6 +1091,15 @@ impl Scratch {
         );
     }
 
+    /// Seven commits on `HEAD` dated 1990, older than all under them: a walk
+    /// that goes by date gives up before it reaches what they stand on.
+    pub fn commit_1990(&self) {
+        for _ in 0..7 {
+            let commit = ["commit", "-q", "--allow-empty", "-m", "old"];
+            self.git_at("1990-01-01T00:00:00 +0000", &commit);
+        }
+    }
+
     /// Run a git command, asserting it succeeded.
     pub fn git(&self, args: &[&str]) -> String {
         let out = Command::new("git")

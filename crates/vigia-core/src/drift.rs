@@ -90,7 +90,7 @@ impl Worktree {
         let whole = |last: &&Drift| !last.shallow && !shallow;
         let (ahead, behind) = match last.filter(same).filter(whole) {
             Some(last) => (last.ahead, last.behind),
-            None => git::ahead_behind(&self.repo(), head, upstream)?,
+            None => git::ahead_behind(&self.repo(), head, upstream).ok()?,
         };
         Some(Drift {
             branch,

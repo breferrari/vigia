@@ -1890,27 +1890,18 @@ impl Worktree {
     }
 
     /// Commits on the branch point's ref and not on HEAD, up to one past
-    /// [`crate::AHEAD_CAP`]. A walk of the ref's new commits: not for the
-    /// frame thread.
+    /// [`crate::AHEAD_CAP`]. Can walk the whole history: not for the frame
+    /// thread.
     ///
     /// # Errors
     ///
-    /// As [`Worktree::branch_point`], or any step of the walk, so a count is
-    /// never short.
+    /// As [`Worktree::branch_point`], or a history that could not be read.
     pub fn point_ahead(&self) -> Result<u32> {
         let (_, _, tip, head) = self.point_and_tip()?;
-        let repo = self.repo();
-        let walk = repo
-            .rev_walk([tip])
-            .with_hidden([head])
-            .all()
-            .map_err(|e| Error::Standing(Box::new(e)))?;
-        let mut count = 0;
-        for step in walk.take(crate::AHEAD_CAP as usize + 1) {
-            step.map_err(|e| Error::Standing(Box::new(e)))?;
-            count += 1;
-        }
-        Ok(count)
+        // Opened for one count, or the packs a long history maps stay in memory.
+        let repo = git::open(self.repo().git_dir()).map_err(|e| Error::Standing(Box::new(e)))?;
+        let (ahead, _) = git::ahead_behind(&repo, tip, head).map_err(Error::Standing)?;
+        Ok(ahead.min(crate::AHEAD_CAP + 1))
     }
 
     /// The branch point, the ref it was found on, that ref's commit, and HEAD.

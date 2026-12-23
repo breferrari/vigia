@@ -1022,6 +1022,99 @@ fn tally_counted() {
     );
 }
 
+/// The commits column's count for `tree`, once `others` has one.
+fn ahead_in(others: &Others, tree: &str) -> Option<u32> {
+    let tally = others.tally(&key_of(others, tree))?;
+    Some(tally.ahead)
+}
+
+/// What git counts on `tree`'s `HEAD` and not on the pane's own.
+fn ahead_by_git(scratch: &Scratch, tree: &str) -> Option<u32> {
+    let ends = format!("HEAD...{tree}");
+    let said = scratch.git(&["rev-list", "--left-right", "--count", &ends]);
+    said.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// Commit dates out of order on the pane's side, where a walk that stops on
+/// dates counts commits both sides have.
+#[test]
+fn skewed_commits() {
+    let scratch = three_trees("others-skewed");
+    commit_in(&scratch, "one");
+    scratch.commit_1990();
+    let (others, _) = started(&scratch);
+    others.show(true);
+    until(&others, "the worktrees were never counted", || {
+        ahead_in(&others, "one").is_some()
+    });
+    assert_eq!(ahead_by_git(&scratch, "one"), Some(1), "the fixture moved");
+    assert_eq!(ahead_in(&others, "one"), Some(1));
+    assert_eq!(ahead_in(&others, "two"), Some(0), "one only behind");
+}
+
+#[test]
+fn commits_no_ancestor() {
+    let scratch = three_trees("others-orphan");
+    commit_in(&scratch, "one");
+    scratch.git(&["-C", "two", "checkout", "-q", "--orphan", "alone"]);
+    commit_in(&scratch, "two");
+    let (others, _) = started(&scratch);
+    others.show(true);
+    until(&others, "the worktrees were never counted", || {
+        ahead_in(&others, "two").is_some()
+    });
+    assert_eq!(ahead_in(&others, "two"), Some(0), "its whole history");
+    assert_eq!(ahead_in(&others, "one"), Some(1), "the one beside it");
+}
+
+/// Past the cap a count reads one more than it, however many there are.
+#[test]
+fn commits_past_cap() {
+    let scratch = three_trees("others-cap");
+    let tree = scratch.git(&["rev-parse", "HEAD^{tree}"]);
+    let mut tip = scratch.git(&["rev-parse", "HEAD"]);
+    for _ in 0..vigia_core::AHEAD_CAP + 2 {
+        tip = scratch.git(&["commit-tree", tree.trim(), "-p", tip.trim(), "-m", "more"]);
+    }
+    scratch.git(&["update-ref", "refs/heads/one", tip.trim()]);
+    let (others, _) = started(&scratch);
+    others.show(true);
+    until(&others, "the worktrees were never counted", || {
+        ahead_in(&others, "one").is_some()
+    });
+    assert_eq!(ahead_in(&others, "one"), Some(vigia_core::AHEAD_CAP + 1));
+}
+
+/// Deepening a shallow clone moves no commit, and changes what is shared.
+#[test]
+fn commits_follow_shallow() {
+    let scratch = three_trees("others-shallow");
+    commit_in(&scratch, "one");
+    commit_in(&scratch, "one");
+    // Its own message, or in the same second it is the commit `one` began with.
+    let theirs = apart(&scratch, "HEAD", "theirs");
+    scratch.git(&["update-ref", "refs/heads/two", &theirs]);
+    // `file:///C:/x` on Windows, where the path has no slash of its own.
+    let root = scratch.root().display().to_string().replace('\\', "/");
+    let from = format!("file:///{}", root.trim_start_matches('/'));
+    let clone = Scratch::new("others-shallow-clone");
+    clone.git(&["remote", "add", "origin", &from]);
+    clone.git(&["fetch", "-q", "--depth", "1", "origin", "one", "two"]);
+    clone.git(&["reset", "-q", "--hard", "origin/two"]);
+    clone.git(&["worktree", "add", "-q", "-b", "one", "one", "origin/one"]);
+    let clone = clone.settled();
+    let (others, _) = started(&clone);
+    others.show(true);
+    until(&others, "the worktrees were never counted", || {
+        ahead_in(&others, "one").is_some()
+    });
+    assert_eq!(ahead_in(&others, "one"), Some(0), "nothing shared is known");
+    clone.git(&["fetch", "-q", "--unshallow", "origin"]);
+    until(&others, "the deeper history was never counted", || {
+        ahead_in(&others, "one") == Some(2)
+    });
+}
+
 /// A worktree with no index is looked at every few seconds and not counted.
 #[test]
 fn no_index_quiet() {
