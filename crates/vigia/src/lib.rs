@@ -1757,8 +1757,8 @@ struct Shell {
     counter: Option<(commits::Counter, u64)>,
     /// The history list's reads and `b`'s branch point, started at the first of either.
     pager: Option<pager::Pager>,
-    /// The place to restore once the branch point it is measured from is found.
-    returning: Option<app::Kept>,
+    /// The scroll to restore once the branch point it was read from is found.
+    returning: Option<view::Position>,
     /// Whether the history list was open on the last paint.
     positions_shown: bool,
     /// When the pulse drawn last changes with nothing written, so the wait lapses to a frame.
@@ -2459,10 +2459,10 @@ impl Shell {
         match frame.advance() {
             Ok(()) => {
                 self.app.stood();
-                if let Some(kept) = returning
+                if let Some(position) = returning
                     && unread
                 {
-                    self.app.restore_place(&kept);
+                    self.app.read_at(position);
                 }
             }
             Err(e) => {
@@ -3578,8 +3578,11 @@ impl Shell {
         if std::mem::take(&mut self.positions_shown) {
             self.app.mark_seen();
         }
-        // One still waiting for its branch point has not been put back yet.
-        let kept = self.returning.take().unwrap_or_else(|| self.app.kept());
+        let mut kept = self.app.kept();
+        // The scroll drawn while it waits is the current diff's, not the branch point's.
+        if self.pager.as_ref().is_some_and(pager::Pager::waits) {
+            kept = kept.read_at(self.returning.take().unwrap_or_default());
+        }
         let kept = kept.over(self.kept.get(here));
         self.kept.insert(here.to_path_buf(), kept);
         self.visit += 1;
@@ -3669,8 +3672,9 @@ impl Shell {
         let now = Instant::now();
         if let Some(pager) = self.pager.as_mut().filter(|pager| pager.waits()) {
             pager.hold_point(now);
-            self.app.restore_place(&kept.at_top());
-            self.returning = Some(kept);
+            self.returning = Some(kept.position());
+            self.app
+                .restore_place(&kept.read_at(view::Position::default()));
         } else {
             self.app.restore_place(&kept);
         }

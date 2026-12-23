@@ -240,6 +240,9 @@ impl Pager {
     pub fn point(&mut self, held: &mut Option<Standing>) -> Result<Option<Standing>, String> {
         self.arrive(held);
         let was = std::mem::take(&mut self.wait);
+        if held.is_some() || matches!(was, Wait::Refused(_)) {
+            self.pointed();
+        }
         if held.is_some() {
             return Ok(held.clone());
         }
@@ -262,6 +265,13 @@ impl Pager {
         self.wait == Wait::Asked
     }
 
+    /// The first draw waits for the branch point no longer.
+    const fn pointed(&mut self) {
+        if let Some(hold) = self.hold.as_mut() {
+            hold.pointed = true;
+        }
+    }
+
     /// `b` no longer waits, so a refusal still on its way says nothing.
     pub fn forget_point(&mut self) {
         self.wait = Wait::Idle;
@@ -282,8 +292,10 @@ impl Pager {
                     continue;
                 }
             };
-            if let Some(hold) = self.hold.as_mut() {
-                hold.pointed = true;
+            // Held until `b` takes it, or the draw before the pane moves shows
+            // the diff it is about to leave.
+            if self.wait == Wait::Idle {
+                self.pointed();
             }
             match found {
                 Ok(found) => {
@@ -1341,6 +1353,11 @@ mod tests {
         );
         pane.pager.hold_point(pane.now);
         pane.land((pane.pager.now, Read::Point(Ok(since(&tree)))));
+        assert!(
+            pane.pager.holds(pane.now),
+            "the current diff is drawn before the pane moves"
+        );
+        assert!(matches!(pane.pager.point(&mut pane.point), Ok(Some(_))));
         assert!(!pane.pager.holds(pane.now), "a known place is still held");
     }
 

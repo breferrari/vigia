@@ -84,13 +84,17 @@ impl Kept {
         self
     }
 
-    /// This, read from the top.
+    /// This, read from `position`.
     #[must_use]
-    pub fn at_top(&self) -> Self {
-        Self {
-            position: Position::default(),
-            ..self.clone()
-        }
+    pub const fn read_at(mut self, position: Position) -> Self {
+        self.position = position;
+        self
+    }
+
+    /// Where it was read from.
+    #[must_use]
+    pub const fn position(&self) -> Position {
+        self.position
     }
 }
 
@@ -1267,6 +1271,11 @@ impl App {
         self.position = kept.position;
         self.following = kept.following;
         self.places.seen.clone_from(&kept.seen);
+    }
+
+    /// The scroll alone, for a standing found after the pane came back.
+    pub const fn read_at(&mut self, position: Position) {
+        self.position = position;
     }
 
     /// Hold the newest commit the open list has, once it has one. A last-held

@@ -1636,13 +1636,16 @@ fn switch_while_searching() {
     let scratch = branched_pair("point-switch");
     scratch.write("a.txt", "second\n");
     scratch.commit_all("second");
-    scratch.write("a.txt", "alpha_edit\n");
+    let edits: String = (0..100).map(|nth| format!("edit_{nth:03}\n")).collect();
+    scratch.write("a.txt", format!("alpha_edit\n{edits}"));
     scratch.write("b/a.txt", "beta_edit\n");
     let scratch = scratch.settled();
     let main = SlowMain::new(&scratch);
     let home = TempDir::new("point-switch-home");
     let (mut child, mut keys, seen) = launched(&scratch, &home);
     on_screen(&seen, "alpha_edit");
+    keys.write_all(b"\x1b[6~\x1b[6~").expect("page down");
+    off_screen(&seen, "alpha_edit");
     keys.write_all(b"b").expect("stand at the branch point");
     let held = main.searching();
     open_other(&mut keys, &seen);
@@ -1687,5 +1690,35 @@ fn note_keeps_its_lines() {
         token(&seen).contains("current"),
         "moved once the note closed"
     );
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn follow_outlasts_search() {
+    let scratch = branched_pair("point-follow");
+    scratch.write("a.txt", "alpha_edit\n");
+    scratch.write("b/a.txt", "beta_edit\n");
+    scratch.git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+    let scratch = scratch.settled();
+    let home = TempDir::new("point-follow-home");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "alpha_edit");
+    keys.write_all(b"b").expect("stand at the branch point");
+    support::wait_for("no branch point", || token(&seen).contains(" main ▾"));
+    open_other(&mut keys, &seen);
+    on_screen(&seen, "beta_edit");
+
+    let main = SlowMain::new(&scratch);
+    open_other(&mut keys, &seen);
+    let held = main.searching();
+    on_screen(&seen, "follow ▶");
+    keys.write_all(b"f").expect("turn follow off");
+    off_screen(&seen, "follow ▶");
+    main.answer(held);
+    support::wait_for("the answer moved nothing", || {
+        token(&seen).contains(" main ▾")
+    });
+    let rows = screen(&seen).join("\n");
+    assert!(!rows.contains("follow ▶"), "follow came back on:\n{rows}");
     quit(&mut child, &mut keys);
 }
