@@ -240,6 +240,23 @@ enum Sent {
     Done(Result<u32>),
 }
 
+/// Why a walk failed whose worktree was removed while it ran.
+#[derive(Debug)]
+struct Emptied;
+
+impl std::fmt::Display for Emptied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the worktree was emptied while it was read")
+    }
+}
+
+impl std::error::Error for Emptied {}
+
+/// Whether `failed` is a walk whose worktree was removed while it ran.
+pub(crate) fn emptied(failed: &Error) -> bool {
+    matches!(failed, Error::Status(why) if why.is::<Emptied>())
+}
+
 /// A status walk running on its own thread. Dropping it stops the walk at
 /// its next interrupt check and does not wait for it.
 pub(crate) struct Walking {
@@ -262,8 +279,8 @@ impl Walking {
             .spawn(move || {
                 let _live = LiveGuard;
                 let done = tx.clone();
-                // Not caught: a panic here ends the process through the base hook.
-                let out = run(tx, &flag);
+                let out = crate::catch::joined(|| run(tx, &flag))
+                    .unwrap_or_else(|| Err(Error::Status(Box::new(Emptied))));
                 done.send(Sent::Done(out)).ok();
             });
         if let Err(e) = spawned {
