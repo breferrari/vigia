@@ -344,7 +344,9 @@ impl Pager {
         self.open = open;
         self.arrive(point);
         // Before the answers, or facts land on a row that is not there yet.
-        if open && std::mem::take(&mut self.fill_owed) {
+        if open && self.fill_owed {
+            // Owed until the header has a total to give.
+            self.fill_owed = here.drawn.is_none();
             fill(app, here, point.as_ref());
         }
         while let Some((stamp, read)) = self.arrived.pop_front() {
@@ -807,6 +809,30 @@ mod tests {
         commit(&scratch, "work 0");
         commit(&scratch, "work 1");
         scratch
+    }
+
+    /// The list opened while a large file is still being counted.
+    #[test]
+    fn late_total_fills() {
+        let scratch = Scratch::new("pager-late");
+        commit(&scratch, "one");
+        let tree = scratch.worktree();
+        let mut pane = Pane::new(&tree);
+        pane.act(Action::TogglePositions);
+        let mut here = here(Standing::Current);
+        for drawn in [
+            None,
+            Some(Facts {
+                files: 1,
+                added: 9,
+                removed: 0,
+            }),
+        ] {
+            here.drawn = drawn;
+            pane.pager
+                .sync(&mut pane.app, &here, &mut pane.point, pane.now);
+            assert_eq!(pane.app.places().current, drawn);
+        }
     }
 
     #[test]

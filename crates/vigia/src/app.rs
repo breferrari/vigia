@@ -206,8 +206,11 @@ struct Sought {
 #[derive(Debug, Clone)]
 enum Goal {
     Note(Box<Note>),
-    /// This many rows up from one past the file's last.
-    Foot(usize),
+    /// A step up that reached the file, from where it began.
+    Rise {
+        from: Position,
+        rows: usize,
+    },
 }
 
 /// The shell's state.
@@ -1514,9 +1517,9 @@ impl App {
             Goal::Note(note) => {
                 self.show_note(&note, frame)?;
             }
-            Goal::Foot(rows) => {
-                self.position.row = rows_in(frame, sought.at.file)?;
-                self.up(rows, frame)?;
+            Goal::Rise { from, rows } => {
+                self.position = from;
+                self.rise(rows, frame)?;
             }
         }
         Ok(())
@@ -2317,6 +2320,16 @@ impl App {
     /// Step up through the rows hung under the top first. The rest go up as
     /// logical rows, and the collect finds the step they owe.
     fn rise(&mut self, by: usize, frame: &mut Frame) -> Result<()> {
+        if let Some(Sought {
+            at,
+            goal: Goal::Rise { rows, .. },
+            ..
+        }) = &mut self.sought
+            && *at == self.position
+        {
+            *rows += by;
+            return Ok(());
+        }
         if by <= self.position.under {
             self.position.under -= by;
             return Ok(());
@@ -2328,8 +2341,17 @@ impl App {
             Some((before, owed, at)) if at == self.position => (before, owed),
             _ => (self.position, 0),
         };
-        self.up(left, frame)?;
-        self.rise = Some((anchor, owed + left, self.position));
+        let rows = owed + left;
+        if let Some(path) = self.up(left, frame)? {
+            self.rise = None;
+            self.sought = Some(Sought {
+                path,
+                at: self.position,
+                goal: Goal::Rise { from: anchor, rows },
+            });
+            return Ok(());
+        }
+        self.rise = Some((anchor, rows, self.position));
         Ok(())
     }
 
@@ -2374,46 +2396,37 @@ impl App {
     }
 
     /// Clamps the walk-back index: it reaches the frame before the collect can.
-    fn up(&mut self, rows: usize, frame: &mut Frame) -> Result<()> {
+    /// The path of a file never read, where the walk stops short at one.
+    fn up(&mut self, rows: usize, frame: &mut Frame) -> Result<Option<String>> {
         // The upper clamp B16 needs, and the only one that cannot live in the walk.
         // Scrolling *down* overruns into a row number `View::collect` resolves, so the
         // pin is enforced there by the walk simply not advancing.
         if self.single {
             self.position.row = self.position.row.saturating_sub(rows);
-            return Ok(());
+            return Ok(None);
         }
         // The walk back reaches the frame before anything has clamped, so it panics on
         // a stale index without the clamp below.
         let files = frame.files().len();
         if files == 0 {
             self.position = Position::default();
-            return Ok(());
+            return Ok(None);
         }
         self.position.file = self.position.file.min(files - 1);
-        if let Some(Sought {
-            at,
-            goal: Goal::Foot(owed),
-            ..
-        }) = &mut self.sought
-            && *at == self.position
-        {
-            *owed += rows;
-            return Ok(());
-        }
         // A large file is worth the wait here: its foot is where this goes.
         frame.open_window()?;
         let mut left = rows;
         loop {
             if left <= self.position.row {
                 self.position.row -= left;
-                return Ok(());
+                return Ok(None);
             }
             // Everything this file can absorb is absorbed; the rest comes out of
             // the ones above it.
             left -= self.position.row;
             if self.position.file == 0 {
                 self.position.row = 0;
-                return Ok(());
+                return Ok(None);
             }
             self.position.file -= 1;
             // One past the previous file's last row, so consuming the next step
@@ -2421,12 +2434,7 @@ impl App {
             self.position.row = rows_in(frame, self.position.file)?;
             let (change, diff) = frame.diff(self.position.file)?;
             if diff.freshness == vigia_core::Freshness::Pending {
-                self.sought = Some(Sought {
-                    path: change.path.clone(),
-                    at: self.position,
-                    goal: Goal::Foot(left),
-                });
-                return Ok(());
+                return Ok(Some(change.path.clone()));
             }
         }
     }

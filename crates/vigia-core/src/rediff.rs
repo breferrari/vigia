@@ -412,10 +412,13 @@ fn serve(shared: &Shared, workdir: &std::path::Path, derive: Derive, wake: &dyn 
             drop(state);
             shared.landed.notify_all();
             let soon = woken.is_some_and(|at| at.elapsed() < COUNTS_WAKE);
-            owed = !awaited && more && soon;
-            if !awaited && !owed {
-                woken = Some(Instant::now());
-                wake();
+            // One owed stays owed past an answer a paint waited for.
+            if !awaited {
+                owed = more && soon;
+                if !owed {
+                    woken = Some(Instant::now());
+                    wake();
+                }
             }
         }
         // Last, so no answer waits for it.

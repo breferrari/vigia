@@ -604,7 +604,10 @@ impl<'w> Frame<'w> {
             self.wait_left = HANDED_WAIT;
         }
         for answer in worker.take() {
-            self.land(answer)?;
+            if let Err(e) = self.land(answer) {
+                self.close_window();
+                return Err(e);
+            }
         }
         Ok(())
     }

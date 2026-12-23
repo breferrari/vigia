@@ -348,8 +348,20 @@ fn follow_waits() {
 fn climb_waits_for_the_foot() {
     let scratch = fixture("pane-climb");
     scratch.write("z.txt", "two\n".repeat(60));
+    // Its last lines wrap, so a step is not a row of the diff.
+    scratch.write(
+        "large.txt",
+        format!(
+            "{}{}",
+            body("first", 0),
+            "a long new line ".repeat(40) + "\n"
+        ),
+    );
     let worktree = scratch.worktree();
-    let climb = |pane: &mut Pane, late: bool| {
+    let climb = |pane: &mut Pane, late: bool, toggle: bool| {
+        if toggle {
+            pane.act(Action::ToggleWrap);
+        }
         if late {
             pane.hold(true);
         } else {
@@ -367,10 +379,13 @@ fn climb_waits_for_the_foot() {
         pane.hold(false);
         pane.land().top
     };
-    let read = climb(&mut Pane::new(&worktree), false);
-    assert_eq!(read.file, 1);
-    assert!(read.row > 10, "the climb ends near the top: {read:?}");
-    assert_eq!(climb(&mut Pane::new(&worktree), true), read);
+    for toggle in [false, true] {
+        let read = climb(&mut Pane::new(&worktree), false, toggle);
+        assert_eq!(read.file, 1);
+        assert!(read.row > 10, "the climb ends near the top: {read:?}");
+        let late = climb(&mut Pane::new(&worktree), true, toggle);
+        assert_eq!(late, read, "wrap toggled: {toggle}");
+    }
 }
 
 #[test]
