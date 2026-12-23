@@ -14,7 +14,8 @@ use vigia_core::{Frame, HeadPage, Landmark, Page, Standing, Worktree};
 use crate::app::App;
 use crate::positions::{self, Facts};
 
-/// How long the list's first draw waits for its first page and branch point.
+/// How long a first draw waits: the list's for its first page and branch point,
+/// and a pane's that returns to its branch point.
 pub const HOLD: Duration = Duration::from_millis(50);
 
 /// What the facts are counted under.
@@ -107,7 +108,7 @@ enum Wait {
     Refused(String),
 }
 
-/// The reads the open history list has asked for, and what came back.
+/// The reads the open history list and `b` have asked for, and what came back.
 #[derive(Debug)]
 pub struct Pager {
     pages: Sender<(Stamp, PageAsk)>,
@@ -253,6 +254,12 @@ impl Pager {
             }
         }
         Ok(None)
+    }
+
+    /// Whether `b` was pressed and its branch point is still to come.
+    #[must_use]
+    pub fn waits(&self) -> bool {
+        self.wait == Wait::Asked
     }
 
     /// `b` no longer waits, so a refusal still on its way says nothing.
@@ -616,6 +623,11 @@ mod tests {
     /// this package, where a test in `src` cannot reach it once published.
     struct Scratch(PathBuf);
 
+    fn since(tree: &Worktree) -> Standing {
+        let (at, named) = tree.branch_point().expect("a branch point");
+        Standing::Since { at, named }
+    }
+
     impl Scratch {
         fn new(name: &str) -> Self {
             let path = std::env::temp_dir().join(format!("vigia-{name}-{}", std::process::id()));
@@ -730,8 +742,7 @@ mod tests {
         fn find_point(&mut self) {
             let (stamp, ask) = self.ends.runs.try_recv().expect("no point was asked for");
             assert!(matches!(ask, RunAsk::Count { .. }), "{ask:?}");
-            let (at, named) = self.tree.branch_point().expect("a branch point");
-            self.land((stamp, Read::Point(Ok(Standing::Since { at, named }))));
+            self.land((stamp, Read::Point(Ok(since(self.tree)))));
             self.land((stamp, Read::Done));
         }
 
@@ -1233,8 +1244,7 @@ mod tests {
         );
         assert!(!pane.pager.rests(), "the answer would never be taken in");
 
-        let (at, named) = tree.branch_point().expect("a branch point");
-        let found = Standing::Since { at, named };
+        let found = since(&tree);
         pane.land((pane.pager.now, Read::Point(Ok(found.clone()))));
         pane.land((pane.pager.now, Read::Done));
         assert_eq!(pane.pager.point(&mut pane.point), Ok(Some(found)));
@@ -1277,7 +1287,7 @@ mod tests {
     }
 
     #[test]
-    fn b_after_a_refused_count() {
+    fn b_after_refusal() {
         let scratch = Scratch::new("pager-late");
         commit(&scratch, "only");
         let tree = scratch.worktree();
@@ -1330,11 +1340,7 @@ mod tests {
             "a slow branch point keeps the pane blank"
         );
         pane.pager.hold_point(pane.now);
-        let (at, named) = tree.branch_point().expect("a branch point");
-        pane.land((
-            pane.pager.now,
-            Read::Point(Ok(Standing::Since { at, named })),
-        ));
+        pane.land((pane.pager.now, Read::Point(Ok(since(&tree)))));
         assert!(!pane.pager.holds(pane.now), "a known place is still held");
     }
 
@@ -1351,8 +1357,7 @@ mod tests {
             told.recv_timeout(Duration::from_secs(10))
                 .expect("no answer woke the pane");
         }
-        let (at, named) = tree.branch_point().expect("a branch point");
-        assert_eq!(held, Some(Standing::Since { at, named }));
+        assert_eq!(held, Some(since(&tree)));
     }
 
     #[test]
@@ -1365,8 +1370,7 @@ mod tests {
         let (stamp, _) = pane.ends.runs.try_recv().expect("no point was asked for");
         pane.toggle();
         pane.toggle();
-        let (at, named) = tree.branch_point().expect("a branch point");
-        pane.land((stamp, Read::Point(Ok(Standing::Since { at, named }))));
+        pane.land((stamp, Read::Point(Ok(since(&tree)))));
         pane.page(8);
         assert_eq!(
             pane.app.places().point_name(),
@@ -1481,11 +1485,10 @@ mod tests {
         scratch.git(&["add", "-A"]);
         scratch.git(&["commit", "-q", "-m", "moved"]);
         let tree = scratch.worktree();
-        let (at, named) = tree.branch_point().expect("a branch point");
         let facts = facts_at(
             &tree,
             &mut None,
-            &Standing::Since { at, named },
+            &since(&tree),
             &here(Standing::Current).under,
         )
         .expect("counted");

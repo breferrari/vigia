@@ -34,7 +34,7 @@ mod notes;
 pub mod notes_list;
 /// Public for the same reason.
 pub mod outbox;
-/// The history list's reads, off the loop thread.
+/// The history list's reads and `b`'s branch point, off the loop thread.
 pub mod pager;
 /// `SPEC.md` §11.1's pictures of a changed image. Public because the suite
 /// builds them as the pane does.
@@ -181,7 +181,7 @@ enum Wake {
     Counted,
     /// The branch moved against its upstream.
     Drifted,
-    /// A read the history list asked for came back.
+    /// A read the history list or `b` asked for came back.
     Paged,
     /// Claude Code's setup was read for the menu, for the request numbered
     /// `.0`, with what a press came to.
@@ -1755,7 +1755,7 @@ struct Shell {
     /// Counts each listed commit while the history list is open, and how many
     /// of its counts the list holds.
     counter: Option<(commits::Counter, u64)>,
-    /// The history list's reads, started when it first opens.
+    /// The history list's reads and `b`'s branch point, started at the first of either.
     pager: Option<pager::Pager>,
     /// The place to restore once the branch point it is measured from is found.
     returning: Option<app::Kept>,
@@ -2414,7 +2414,15 @@ impl Shell {
             crate::app::Asked::At(standing) => standing.clone(),
             crate::app::Asked::BranchPoint => {
                 let pager = started(&mut self.pager, &self.wakes, self.visit, worktree);
+                let waited = pager.waits();
                 match pager.point(&mut self.branch_point) {
+                    // A note or a selection begun since: the lines under it must
+                    // not change.
+                    Ok(Some(_)) if waited && self.marking() => {
+                        self.app.stands(self.asked_of(frame.standing()));
+                        self.returning = None;
+                        return;
+                    }
                     Ok(Some(standing)) => standing,
                     // On its way: the pane stays where it is until it lands.
                     Ok(None) => return,
@@ -2439,6 +2447,8 @@ impl Shell {
             return;
         }
         let previous = frame.standing().clone();
+        let returning = self.returning.take();
+        let unread = self.app.position() == view::Position::default();
         // Asked before the walk, because the walk is what can change it.
         let reaching = matches!(self.app.asked(), crate::app::Asked::BranchPoint);
         frame.stand(wanted);
@@ -2447,7 +2457,14 @@ impl Shell {
         // frame whole, so the token goes back with it rather than naming a
         // comparison the body underneath is not drawing.
         match frame.advance() {
-            Ok(()) => self.app.stood(),
+            Ok(()) => {
+                self.app.stood();
+                if let Some(kept) = returning
+                    && unread
+                {
+                    self.app.restore_place(&kept);
+                }
+            }
             Err(e) => {
                 self.app.warn(e.to_string());
                 // Taken again on the next press rather than replayed, and only
@@ -2465,25 +2482,16 @@ impl Shell {
         }
     }
 
-    /// Move to the branch point `b` was waiting for, unless the reader has begun
-    /// a note or a selection since: the lines under it must not change.
+    /// Whether a note or a selection is open on the lines drawn.
+    fn marking(&self) -> bool {
+        self.app.box_open() || self.selected.is_some() || self.noting.is_some()
+    }
+
+    /// Move to the branch point `b` was waiting for, if this read found it.
     fn point_landed(&mut self, frame: &mut vigia_core::Frame, worktree: &Worktree) {
         let stood = frame.standing().clone();
-        let busy = self.app.box_open() || self.selected.is_some() || self.noting.is_some();
-        if busy && self.branch_point.as_ref() != Some(&stood) {
-            self.app.stands(self.asked_of(&stood));
-        }
-        let unread = self.app.position() == view::Position::default();
         self.stand(frame, worktree);
-        if frame.standing() == &stood {
-            return;
-        }
-        self.places_stale = true;
-        if let Some(kept) = self.returning.take()
-            && unread
-        {
-            self.app.restore_place(&kept);
-        }
+        self.places_stale |= &stood != frame.standing();
     }
 
     /// Drop the wash and the lines it stood for together: clearing one and not the
@@ -3659,14 +3667,10 @@ impl Shell {
         self.app.restore_asked(&kept);
         self.stand(frame, worktree);
         let now = Instant::now();
-        if matches!(self.app.asked(), crate::app::Asked::BranchPoint)
-            && matches!(frame.standing(), vigia_core::Standing::Current)
-        {
+        if let Some(pager) = self.pager.as_mut().filter(|pager| pager.waits()) {
+            pager.hold_point(now);
             self.app.restore_place(&kept.at_top());
             self.returning = Some(kept);
-            if let Some(pager) = self.pager.as_mut() {
-                pager.hold_point(now);
-            }
         } else {
             self.app.restore_place(&kept);
         }
@@ -3958,8 +3962,8 @@ impl Shell {
         chrome.hovered = repainted(chrome.hovered, was, painted);
         chrome.selected = repainted(chrome.selected, was, painted);
         chrome.noting = repainted(chrome.noting, was, painted);
-        // A list that opened short would grow a moment later, so its first draw
-        // waits a little for the rows.
+        // A list that opened short would grow a moment later, and a pane back at
+        // its branch point would show the current diff first, so either waits a little.
         if self.pager.as_mut().is_some_and(|pager| pager.holds(now)) {
             self.settle_marks(&chrome, painted);
             return Ok(());
@@ -4894,17 +4898,17 @@ mod tests {
     fn the_pane_moves_on_the_walk_and_not_on_the_press() {
         let source = include_str!("lib.rs");
         let shipped = source.split("#[cfg(test)]").next().expect("split");
-        let stand = shipped
-            .split("fn stand(&mut self")
-            .nth(1)
-            .expect("`Shell::stand` is gone");
-        let stand = stand
-            .split("\n    }\n")
-            .next()
-            .expect("`stand` never closes");
+        let body = |name: &str| {
+            shipped
+                .split(name)
+                .nth(1)
+                .and_then(|rest| rest.split("\n    }\n").next())
+                .unwrap_or_else(|| panic!("`{name}` is gone"))
+        };
+        let stand = body("fn stand(&mut self");
         for rule in [
             // The move belongs to the walk that succeeded.
-            "Ok(()) => self.app.stood(),",
+            "Ok(()) => {\n                self.app.stood();",
             // A failed one puts the request, the frame and the base back.
             "frame.stand(previous);",
             "self.app.stands(self.asked_of(&previous));",
@@ -4922,11 +4926,7 @@ mod tests {
         }
         // No history read on the loop thread, which no test can see by driving: a
         // menu that reads there draws exactly what a correct one draws.
-        let refresh = shipped
-            .split("fn refresh_places(")
-            .nth(1)
-            .and_then(|rest| rest.split("\n    }\n").next())
-            .expect("`Shell::refresh_places` is gone");
+        let refresh = body("fn refresh_places(");
         assert!(
             refresh.contains("pager.sync("),
             "the open list no longer takes its rows from the pager"
@@ -4951,14 +4951,7 @@ mod tests {
 
         // A base that goes away under a pane standing at one brings it home, on the
         // walk that runs with nobody there to notice.
-        let failed = shipped
-            .split("fn walk_failed(")
-            .nth(1)
-            .expect("`Shell::walk_failed` is gone");
-        let failed = failed
-            .split("\n    }\n")
-            .next()
-            .expect("`walk_failed` never closes");
+        let failed = body("fn walk_failed(");
         for rule in [
             "comes_home(e, frame.standing())",
             "self.branch_point = None;",
@@ -4982,19 +4975,9 @@ mod tests {
              warns and parks the pane on a base that is gone"
         );
 
-        let body = |name: &str| {
-            shipped
-                .split(name)
-                .nth(1)
-                .and_then(|rest| rest.split("\n    }\n").next())
-                .unwrap_or_else(|| panic!("`{name}` is gone"))
-        };
-        let landed = body("fn point_landed(");
         assert!(
-            landed.contains("if busy && self.branch_point.as_ref() != Some(&stood) {")
-                && landed.contains("self.app.box_open()")
-                && landed.contains("self.selected.is_some()"),
-            "the diff changes under a note or a selection once `b`'s answer lands"
+            body("fn marking(").contains("self.selected.is_some()"),
+            "the diff changes under a selection once `b`'s answer lands"
         );
         assert!(
             body("fn enter_worktree<'w>(").contains("pager.hold_point(now);"),

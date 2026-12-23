@@ -1461,7 +1461,7 @@ fn own_marks_match_header() {
 }
 
 #[test]
-fn b_stands_at_branch_point() {
+fn b_at_branch_point() {
     let scratch = branched("point-found", 3);
     let home = TempDir::new("point-found-home");
     let (mut child, mut keys, seen) = launched(&scratch, &home);
@@ -1491,15 +1491,21 @@ fn b_refused_says_why() {
     quit(&mut child, &mut keys);
 }
 
-#[test]
-fn return_keeps_place() {
-    let scratch = Scratch::new("point-return");
+/// A worktree on a branch that leaves `main`, and a linked one beside it.
+fn branched_pair(name: &str) -> Scratch {
+    let scratch = Scratch::new(name);
     scratch.write(".gitignore", "b/\n");
     scratch.write("a.txt", "first\n");
     scratch.commit_all("first");
     scratch.git(&["branch", "-M", "main"]);
     scratch.git(&["checkout", "-q", "-b", "work"]);
     scratch.git(&["worktree", "add", "-q", "-b", "b", "b"]);
+    scratch
+}
+
+#[test]
+fn return_keeps_place() {
+    let scratch = branched_pair("point-return");
     let long: String = (0..200).map(|nth| format!("row_{nth:03}\n")).collect();
     scratch.write("long.txt", long);
     scratch.commit_all("long");
@@ -1538,8 +1544,10 @@ impl SlowMain {
         let at = scratch.path_of(".git/refs/heads/main");
         let commit = std::fs::read(&at).expect("a loose ref");
         std::fs::remove_file(&at).expect("remove the ref");
-        let made = Command::new("mkfifo").arg(&at).status().expect("mkfifo");
-        assert!(made.success(), "no pipe: {made}");
+        assert!(
+            support::made_fifo(scratch, ".git/refs/heads/main"),
+            "no pipe"
+        );
         Self { at, commit }
     }
 
@@ -1599,7 +1607,7 @@ fn keys_answered_while_searching() {
 }
 
 #[test]
-fn second_b_takes_it_back() {
+fn second_b_cancels() {
     let scratch = branched("point-twice", 3);
     let main = SlowMain::new(&scratch);
     let home = TempDir::new("point-twice-home");
@@ -1625,13 +1633,7 @@ fn second_b_takes_it_back() {
 
 #[test]
 fn switch_while_searching() {
-    let scratch = Scratch::new("point-switch");
-    scratch.write(".gitignore", "b/\n");
-    scratch.write("a.txt", "first\n");
-    scratch.commit_all("first");
-    scratch.git(&["branch", "-M", "main"]);
-    scratch.git(&["checkout", "-q", "-b", "work"]);
-    scratch.git(&["worktree", "add", "-q", "-b", "b", "b"]);
+    let scratch = branched_pair("point-switch");
     scratch.write("a.txt", "second\n");
     scratch.commit_all("second");
     scratch.write("a.txt", "alpha_edit\n");
@@ -1656,5 +1658,34 @@ fn switch_while_searching() {
     support::wait_for("the request was lost with the switch", || {
         token(&seen).contains(" main ▾")
     });
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn note_keeps_its_lines() {
+    let scratch = branched("point-note", 3);
+    let main = SlowMain::new(&scratch);
+    let home = TempDir::new("point-note-home");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    let row = on_screen(&seen, "edited_line");
+    keys.write_all(b"b").expect("stand at the branch point");
+    let held = main.searching();
+    let click = format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m");
+    keys.write_all(click.as_bytes()).expect("click");
+    keys.write_all(b"note_body").expect("write");
+    on_screen(&seen, "note_body");
+    main.answer(held);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        token(&seen).contains("current"),
+        "the diff moved under a note"
+    );
+    on_screen(&seen, "note_body");
+    keys.write_all(b"\x1b").expect("close the note");
+    off_screen(&seen, "note_body");
+    assert!(
+        token(&seen).contains("current"),
+        "moved once the note closed"
+    );
     quit(&mut child, &mut keys);
 }
