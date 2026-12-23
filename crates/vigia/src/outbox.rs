@@ -81,6 +81,8 @@ pub struct Outbox {
     fallback: Option<String>,
     /// The sessions with a note here that had ended when the agents were read.
     ended: HashSet<String>,
+    /// The sessions seen to read or answer a note since those were taken.
+    back: HashSet<String>,
     to: To,
     open: bool,
     /// The agents were read since the pane entered the worktree.
@@ -179,10 +181,7 @@ impl Reads {
     /// that asks for one.
     pub fn due(&mut self, reads: u64, wanted: bool) -> bool {
         if !wanted {
-            *self = Self {
-                asked: Some(reads),
-                taken: None,
-            };
+            self.pass(reads);
             return false;
         }
         if self.asked == Some(reads) || self.taken == Some(reads) {
@@ -196,6 +195,14 @@ impl Reads {
     #[must_use]
     pub const fn landed(&self) -> bool {
         self.taken.is_some()
+    }
+
+    /// Wait for the read after the one numbered `reads`.
+    pub const fn pass(&mut self, reads: u64) {
+        *self = Self {
+            asked: Some(reads),
+            taken: None,
+        };
     }
 
     /// Hand the last read over again, once the one asked for has landed.
@@ -255,6 +262,7 @@ impl Outbox {
                 && self.entries.iter().any(|before| moved(&before))
             {
                 self.ended.remove(&agent.session);
+                self.back.insert(agent.session.clone());
             }
         }
         for entry in &mut entries {
@@ -372,29 +380,50 @@ impl Outbox {
         }
     }
 
-    /// The notes with one of `sessions`.
-    #[must_use]
-    pub fn with_any(&self, sessions: &HashSet<String>) -> HashSet<String> {
-        let with = |entry: &&Entry| match &entry.post {
-            Post::With { agent, .. } => sessions.contains(&agent.session),
-            _ => false,
-        };
-        let found = self.entries.iter().filter(with);
-        found.map(|entry| entry.note.id.clone()).collect()
+    /// The agents the notes here are with.
+    pub fn holders(&self) -> impl Iterator<Item = &Holder> {
+        self.entries.iter().filter_map(|entry| match &entry.post {
+            Post::With { agent, .. } => Some(agent),
+            _ => None,
+        })
     }
 
-    /// Take the sessions `registered` anywhere. A note whose agent is not one of
-    /// them has nobody to answer it, unless it is in `there`.
-    pub fn set_registered(&mut self, registered: &HashSet<String>, there: &HashSet<String>) {
+    /// The agent the note `id` is with.
+    #[must_use]
+    pub fn holder(&self, id: &str) -> Option<&Holder> {
+        let entry = self.entries.iter().find(|entry| entry.note.id == id)?;
+        match &entry.post {
+            Post::With { agent, .. } => Some(agent),
+            _ => None,
+        }
+    }
+
+    /// Take the `sessions` that have ended. A note with one of them has nobody to
+    /// answer it. Those that have read a note since the last time are left out and
+    /// handed back, since they can have done so after they were looked for. They are
+    /// to be read again then.
+    pub fn set_ended(&mut self, sessions: &HashSet<String>) -> HashSet<String> {
         self.ended.clear();
+        let back = std::mem::take(&mut self.back);
+        let mut spared = HashSet::new();
         for entry in &mut self.entries {
             if let Post::With { agent, ended } = &mut entry.post {
-                *ended = !registered.contains(&agent.session) && !there.contains(&entry.note.id);
+                *ended = sessions.contains(&agent.session);
+                if *ended && back.contains(&agent.session) {
+                    *ended = false;
+                    spared.insert(agent.session.clone());
+                }
                 if *ended {
                     self.ended.insert(agent.session.clone());
                 }
             }
         }
+        spared
+    }
+
+    /// The agents are read anew: what a note told before says nothing of them now.
+    pub fn forget_back(&mut self) {
+        self.back.clear();
     }
 
     /// Whether a plain Send may take `note`, which is with `session` or with any
@@ -763,10 +792,10 @@ mod tests {
         let there = entry("there", "c.rs", 1, with("two", false));
         let entries = vec![sent, answered, there];
         outbox.fill(entries.clone(), vec![agent("two", None)]);
-        outbox.set_registered(&["one", "two"].map(str::to_owned).into(), &HashSet::new());
+        outbox.set_ended(&HashSet::new());
         assert!(outbox.due().ids.is_empty(), "an agent that is there");
 
-        outbox.set_registered(&["two".to_owned()].into(), &HashSet::new());
+        outbox.set_ended(&["one".to_owned()].into());
         let word = |outbox: &Outbox, id: &str| {
             let mut entries = outbox.entries().iter();
             let found = entries.find(|it| it.note.id == id).expect("an entry");
@@ -793,18 +822,14 @@ mod tests {
         );
         assert!(!outbox.is_left(&note("sent"), Some("two")), "moved since");
 
-        // Read before its agent went on as another, which is there too.
-        let one = ["one".to_owned()].into();
-        let there = outbox.with_any(&one);
+        // Its agent went on as another, not asked after yet.
         let mut renamed = entries.clone();
         renamed[0].post = with("next", false);
         outbox.set_entries(renamed);
-        outbox.set_registered(&one, &there);
+        outbox.set_ended(&["one".to_owned()].into());
         assert_ne!(word(&outbox, "sent"), "next ended");
-        outbox.set_registered(&one, &HashSet::new());
-        assert_eq!(word(&outbox, "sent"), "next ended");
         outbox.set_entries(entries.clone());
-        outbox.set_registered(&["two".to_owned()].into(), &HashSet::new());
+        outbox.set_ended(&["one".to_owned()].into());
 
         // The store changed, and the agents were not read again.
         outbox.set_entries(entries);
@@ -822,7 +847,7 @@ mod tests {
         assert_eq!(can_go(&outbox), ["sent", "answered"]);
 
         // Resumed.
-        outbox.set_registered(&["one", "two"].map(str::to_owned).into(), &HashSet::new());
+        outbox.set_ended(&HashSet::new());
         assert_eq!(word(&outbox, "sent"), "one · sent");
     }
 
@@ -849,7 +874,7 @@ mod tests {
         note.note.reply = Some("done".to_owned());
         outbox.fill(vec![note], vec![agent("two", None)]);
         assert_eq!(outbox.entries()[0].word(outbox.auto()), "one · sent");
-        outbox.set_registered(&["two".to_owned()].into(), &HashSet::new());
+        outbox.set_ended(&["one".to_owned()].into());
         assert_eq!(outbox.entries()[0].word(outbox.auto()), "one ended");
         assert_eq!(outbox.due().ids, ["n"]);
     }
@@ -862,7 +887,7 @@ mod tests {
             vec![entry("n", "a.rs", 1, with("one", false))],
             vec![agent("far", Some("api"))],
         );
-        outbox.set_registered(&["far".to_owned()].into(), &HashSet::new());
+        outbox.set_ended(&["one".to_owned()].into());
         assert_eq!(outbox.due().ids, ["n"]);
         assert_eq!(outbox.recipient(), Ok(None));
     }
@@ -873,7 +898,7 @@ mod tests {
         let mut note = entry("n", "a.rs", 1, with("one", false));
         let other = entry("m", "b.rs", 1, with("one", false));
         outbox.fill(vec![note.clone(), other.clone()], vec![agent("two", None)]);
-        outbox.set_registered(&["two".to_owned()].into(), &HashSet::new());
+        outbox.set_ended(&["one".to_owned()].into());
         note.note.status = Status::Seen;
         outbox.set_entries(vec![note, other]);
         let words: Vec<String> = outbox.entries().iter().map(|it| it.word(None)).collect();
@@ -991,6 +1016,33 @@ mod tests {
         assert_eq!(outbox.press(), Press::Nothing);
         outbox.show(false);
         assert_eq!(outbox.press(), Press::Nothing);
+    }
+
+    #[test]
+    fn reader_not_ended() {
+        // The read was older than the note's agent reading it.
+        let mut outbox = Outbox::default();
+        let mut note = entry("n", "a.rs", 1, with("one", false));
+        outbox.fill(vec![note.clone()], vec![agent("two", None)]);
+        let gone = ["one".to_owned()].into();
+        assert!(outbox.set_ended(&gone).is_empty());
+        assert_eq!(outbox.entries()[0].word(None), "one ended");
+        note.note.status = Status::Seen;
+        outbox.set_entries(vec![note]);
+        assert_eq!(outbox.set_ended(&gone), gone, "no newer read was asked for");
+        assert_eq!(outbox.entries()[0].word(None), "one · seen");
+        assert!(outbox.due().ids.is_empty(), "a send would move it");
+        assert!(outbox.set_ended(&gone).is_empty());
+        assert_eq!(outbox.entries()[0].word(None), "one ended");
+
+        // Read long before the list was opened.
+        let mut note = entry("n", "a.rs", 1, with("one", false));
+        outbox.set_entries(vec![note.clone()]);
+        note.note.status = Status::Seen;
+        outbox.set_entries(vec![note]);
+        outbox.forget_back();
+        assert!(outbox.set_ended(&gone).is_empty());
+        assert_eq!(outbox.entries()[0].word(None), "one ended");
     }
 
     #[test]

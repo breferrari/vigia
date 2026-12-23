@@ -1990,13 +1990,30 @@ impl Shell {
             return;
         };
         let open = self.app.box_open() || self.app.outbox().wants_agents();
-        // Before the want: a read it asks for can finish before the next line.
-        let reads = others.agent_reads();
-        let wanted = others.want_sessions(open);
         if !open {
+            others.want_sessions(false);
             return;
         }
+        // Before the want: a read it asks for can finish before the next line, and
+        // is to answer for these.
+        let reads = others.agent_reads();
+        others.seek(self.sought());
+        let wanted = others.want_sessions(true);
+        if !wanted {
+            self.app.outbox_mut().forget_back();
+        }
+        let first = !self.sessions_read.landed();
         if !self.sessions_read.due(reads, wanted) {
+            return;
+        }
+        // A `/clear` changes whose a note is and writes nothing in the store.
+        self.reload_notes(now);
+        let Some(others) = self.others.as_ref() else {
+            return;
+        };
+        // What was asked for waits until each note's agent was looked for.
+        if !others.seek(self.sought()) && first {
+            self.sessions_read.pass(reads);
             return;
         }
         let mut sessions = self.own_sessions();
@@ -2007,8 +2024,12 @@ impl Shell {
             .collect();
         // The one prompted last leads. The sort keeps the menu's order on a tie.
         sessions.sort_by_key(|session| std::cmp::Reverse(active.get(&session.id).copied()));
-        let started = others.subagents(others.own_key());
+        let (ended, silent) = (others.ended(), others.silent());
+        let mut started = others.subagents(others.own_key());
+        started.retain(|agent| !silent.contains(&agent.id));
         sessions.extend(worktrees::agents_here(&started, &self.session_names()));
+        let aim = self.app.note_box().and_then(notes::NoteBox::recipient);
+        let heir = aim.and_then(|aim| Some((aim.id.clone(), others.went_on(&aim.id)?)));
         let far = worktrees::agents_away(others.away());
         let fallback = worktrees::finished_last(&started).map(|it| it.session.clone());
         let agents = sessions
@@ -2029,22 +2050,29 @@ impl Shell {
             id: agent.id.clone(),
             label: agent.name.clone(),
         });
-        let registered = others.registered();
+        if let Some((was, now)) = heir {
+            self.app.box_follow(&was, &now);
+        }
         match far {
             Some(session) => self.app.set_box_elsewhere(session),
             None => self.app.set_box_sessions(sessions),
         }
-        // Its agent was there when the sessions were read: one that a `/clear` has
-        // replaced since is not among them under its new id.
-        let there = registered
-            .as_ref()
-            .map(|it| self.app.outbox().with_any(it))
-            .unwrap_or_default();
-        // A `/clear` changes whose a note is and writes nothing in the store.
-        self.reload_notes(now);
-        if let Some(registered) = registered {
-            self.app.outbox_mut().set_registered(&registered, &there);
+        if self.app.set_ended(ended, silent)
+            && let Some(others) = &self.others
+        {
+            others.read_again();
         }
+    }
+
+    /// The agents the pane needs to know the end of: those with a note here, and
+    /// the one the open box is aimed at.
+    fn sought(&self) -> std::collections::HashSet<String> {
+        let holders = self.app.outbox().holders();
+        let aimed = self.app.note_box().and_then(notes::NoteBox::recipient);
+        holders
+            .map(|agent| agent.session.clone())
+            .chain(aimed.map(|agent| agent.id.clone()))
+            .collect()
     }
 
     /// Start, feed and read the commit counter while the history list is open,
@@ -2576,7 +2604,7 @@ impl Shell {
             return;
         }
         let ended = self.app.note_box().and_then(|open| {
-            let agent = open.ended(|id| self.lives(id))?;
+            let agent = open.ended()?;
             Some((agent.clone(), open.has_choice()))
         });
         if let Some((agent, others)) = ended {
@@ -2645,24 +2673,6 @@ impl Shell {
         if let Some(note) = posting {
             self.post_notes(tx, vec![note], to);
         }
-    }
-
-    /// Whether the agent `id` was running, in any repository, when the agents
-    /// were last read. True until that read lands: those elsewhere are read only
-    /// while the box or the list is open.
-    fn lives(&self, id: &str) -> bool {
-        if !self.sessions_read.landed() {
-            return true;
-        }
-        self.others.as_ref().is_some_and(|others| {
-            let own = others.agents(others.own_key());
-            let rest = others.list();
-            let rest = rest.iter().flat_map(|other| others.agents(other.key()));
-            let started = others.subagents(others.own_key());
-            own.into_iter().chain(rest).any(|agent| agent.id == id)
-                || started.iter().any(|agent| agent.runs() && agent.id == id)
-                || others.away().iter().any(|away| away.agent.id == id)
-        })
     }
 
     /// Hand the notes, in one message, to the agent `to`, or to every one in this
@@ -3257,7 +3267,7 @@ impl Shell {
             entries.retain(|entry| {
                 !outbox::is_resolved(&entry.note) || self.ledger.is_departing(&entry.note.id)
             });
-            self.app.outbox_mut().set_entries(entries);
+            self.app.set_entries(entries);
             self.note_effects.arm(changes, &self.theme, now);
             self.publish_notes();
         }
@@ -3310,14 +3320,24 @@ impl Shell {
         };
         let mut sent = Vec::new();
         let outbox = self.app.outbox();
+        // Looked for again: one marked as ended can have started since.
+        let root = store.dir().parent();
+        let present = std::cell::LazyCell::new(|| vigia_core::Registry::present(root?).ok());
+        let is_back = |id: &str| present.as_ref().is_some_and(|it| it.contains(id));
         let may = |note: &Note, with: Option<&vigia_core::Holder>| {
             let with = with.map(|it| it.session.as_str());
             let moves = with != holder.as_ref().map(|it| it.session.as_str());
-            named || (picked && moves && !outbox::is_answered(note)) || outbox.is_left(note, with)
+            named
+                || (picked && moves && !outbox::is_answered(note))
+                || (outbox.is_left(note, with) && !with.is_some_and(is_back))
         };
         let done = store.send_all(ids, holder.as_ref(), may);
         // Answered or sent on since the list was read.
         if done.iter().all(|done| matches!(done, Ok(None))) {
+            // The list can still show an agent as ended that is back.
+            if let Some(others) = &self.others {
+                others.read_again();
+            }
             self.say(NOTHING_DUE.to_owned(), Voice::Said, now);
         }
         for done in done {
