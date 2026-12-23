@@ -173,7 +173,6 @@ mod tests {
 
     use crate::scene::HUGE;
 
-    use image::ImageFormat;
     use vigia::pictures::Kind;
     use vigia_core::{ChangeKind, Origin, Worktree};
 
