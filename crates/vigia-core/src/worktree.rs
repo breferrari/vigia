@@ -3029,12 +3029,14 @@ pub struct Changes<'h> {
 const EMPTIED_TAKES: u32 = 4;
 
 /// `walk(true)`, or `walk(false)` and why when the first fails. A second failure
-/// is the walk's error: the repository itself is broken.
+/// is the walk's error: the repository itself is broken. So is a worktree emptied
+/// under the walk, which says nothing of its untracked files.
 fn fall_back<T>(
     mut walk: impl FnMut(bool) -> Result<T>,
 ) -> (Result<T>, Option<std::sync::Arc<str>>) {
     match walk(true) {
         Ok(found) => (Ok(found), None),
+        Err(failed) if git::emptied(&failed) => (Err(failed), None),
         Err(failed) => match walk(false) {
             Ok(found) => (Ok(found), Some(failed.to_string().into())),
             Err(again) => (Err(again), None),
@@ -3989,6 +3991,18 @@ mod tests {
             lost.is_some_and(|why| why.contains("bad name")),
             "the reason is lost"
         );
+    }
+
+    #[test]
+    fn fall_back_emptied() {
+        let mut asked = Vec::new();
+        let (found, lost) = super::fall_back::<u8>(|untracked| {
+            asked.push(untracked);
+            Err(crate::Error::Status(Box::new(super::git::Emptied)))
+        });
+        assert!(found.is_err(), "a list without untracked files is drawn");
+        assert_eq!(lost, None, "the next walk leaves untracked files out");
+        assert_eq!(asked, [true]);
     }
 
     #[test]

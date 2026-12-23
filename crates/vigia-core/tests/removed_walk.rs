@@ -16,21 +16,23 @@ use vigia_core::{ChangeOptions, Worktree};
 static LEFT: AtomicU32 = AtomicU32::new(0);
 static FATAL: AtomicU32 = AtomicU32::new(0);
 
-/// How many panics each walk has to meet.
+/// How many times a walk has to meet the panic.
 const MET: u32 = 5;
 
-/// `walk` over and over while `tree` is emptied and filled, until it met enough
-/// panics.
-fn meets(tree: &Path, aside: &Path, mut walk: impl FnMut()) {
-    let before = LEFT.load(Ordering::SeqCst);
+/// `walk` over and over while `tree` is emptied and filled, until it answered
+/// yes [`MET`] times for a walk that met the panic.
+fn meets(tree: &Path, aside: &Path, mut walk: impl FnMut() -> bool) {
     let emptying = Emptying::start(tree, aside.to_path_buf());
     let began = Instant::now();
-    while LEFT.load(Ordering::SeqCst) < before + MET {
+    let mut met = 0;
+    while met < MET {
         assert!(
             began.elapsed() < support::ceiling(Duration::from_secs(60)),
-            "no walk met the empty folder, so this proves nothing"
+            "only {met} of {MET} walks that met the empty folder went as they should"
         );
-        walk();
+        let before = LEFT.load(Ordering::SeqCst);
+        let answered = walk();
+        met += u32::from(answered && LEFT.load(Ordering::SeqCst) > before);
     }
     drop(emptying);
 }
@@ -54,21 +56,23 @@ fn removed_walk() {
         count.fetch_add(1, Ordering::SeqCst);
     }));
 
-    // The pane's walk, and the menu's.
+    // The pane's walk, and the menu's. The folder is filled again far sooner than
+    // a removed one is, so a walk can meet the panic each time it is taken: that
+    // one is an error. The others are taken again and end.
     meets(&tree, &aside, || {
-        worktree
-            .changes()
-            .expect("a walk taken again")
-            .for_each(drop);
+        let walked = worktree.changes().map(|changes| changes.for_each(drop));
         assert_eq!(
             worktree.untracked_lost(),
             None,
             "an emptied worktree reads as one whose untracked files cannot be listed"
         );
+        if let Err(e) = &walked {
+            assert!(e.to_string().contains("emptied"), "{e}");
+        }
+        walked.is_ok()
     });
 
     // A streamed walk cannot be taken again, so its caller hears of it.
-    let mut failed = 0;
     let streamed = || {
         let options = ChangeOptions {
             track_renames: false,
@@ -78,13 +82,13 @@ fn removed_walk() {
             .changes_with(options)
             .and_then(|changes| changes.collect::<Result<Vec<_>, _>>())
     };
-    meets(&tree, &aside, || {
-        if let Err(e) = streamed() {
+    meets(&tree, &aside, || match streamed() {
+        Ok(_) => false,
+        Err(e) => {
             assert!(e.to_string().contains("emptied"), "{e}");
-            failed += 1;
+            true
         }
     });
-    assert!(failed > 0, "a walk that panicked reads as a clean worktree");
     streamed().expect("the walk after one that panicked");
 
     // A submodule's walk runs inside the repository's, under more threads.
@@ -95,12 +99,8 @@ fn removed_walk() {
     scratch.git(&[&allow[..], &["submodule", "add", "-q", &source, "sub"]].concat());
     scratch.commit_all("submodule");
     let main = scratch.worktree();
-    meets(&scratch.path_of("sub"), &aside, || {
-        // gix also fails, without a panic, on a `.git` gone before it is opened.
-        if let Err(e) = main.changes() {
-            assert!(!e.to_string().contains("emptied"), "{e}");
-        }
-    });
+    // gix also fails, without a panic, on a `.git` gone before it is opened.
+    meets(&scratch.path_of("sub"), &aside, || main.changes().is_ok());
     main.changes()
         .expect("the walk after a submodule was emptied");
 

@@ -295,14 +295,15 @@ fn panic_child() {
                 MET.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 hook(info);
             }));
-            let _emptying = support::Emptying::start(&tree, scratch.path_of(".git/aside"));
+            let emptying = support::Emptying::start(&tree, scratch.path_of(".git/aside"));
             let began = std::time::Instant::now();
-            let mut failed = 0;
             let met = || MET.load(std::sync::atomic::Ordering::Relaxed);
             while met() == 0 && began.elapsed() < Duration::from_secs(20) {
-                failed += u32::from(worktree.changes().is_err());
+                worktree.changes().ok();
             }
-            println!("survived failed={failed} met={}", met() > 0);
+            drop(emptying);
+            let walks = worktree.changes().is_ok();
+            println!("survived met={} walks={walks}", met() > 0);
         }
         _ => panic!("the main thread on purpose"),
     }
@@ -381,9 +382,9 @@ fn emptied_walk_keeps_pane() {
     for which in ["emptied", "emptied-base"] {
         let (text, status) = ran(which, pty::Script::default());
         assert!(
-            text.contains("survived failed=0 met=true") && status.success(),
-            "{which}: a worktree removed under its walk ended the process or failed \
-             the walk: {status:?} {text}"
+            text.contains("survived met=true walks=true") && status.success(),
+            "{which}: a worktree removed under its walk ended the process or the \
+             next walk: {status:?} {text}"
         );
         assert!(
             !text.contains("\x1b[?1049l") && !text.contains("BUG") && !text.contains("panicked"),
