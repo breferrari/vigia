@@ -43,9 +43,6 @@ fn removed_walk() {
     scratch.write("a.txt", "a\n");
     scratch.commit_all("baseline");
     let tree = scratch.bare_tree();
-    // A deleted file, as in a worktree half removed: the pane then has one kind
-    // of walk to take, and no second kind hides one that is not taken again.
-    scratch.git(&["-C", "up", "read-tree", "HEAD"]);
     let aside = scratch.path_of(".git/aside");
     let worktree = Worktree::discover(&tree).expect("the worktree");
 

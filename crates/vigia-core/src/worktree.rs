@@ -582,11 +582,14 @@ impl Worktree {
         if !track_renames {
             return Ok(Inner::Streamed(self.walk(Walk::Streamed, true, &[])?));
         }
-        if !self.deleted.get()
-            && let Ok(plain) = self.drained(Walk::Sorted)
-            && !plain.iter().any(|c| c.kind == ChangeKind::Removed)
-        {
-            return Ok(Inner::Collected(plain.into_iter()));
+        if !self.deleted.get() {
+            match self.drained(Walk::Sorted) {
+                Ok(plain) if !plain.iter().any(|c| c.kind == ChangeKind::Removed) => {
+                    return Ok(Inner::Collected(plain.into_iter()));
+                }
+                Err(failed) if git::emptied(&failed) => return Err(failed),
+                _ => {}
+            }
         }
         // Collected rather than streamed costs nothing: tracking buffers the walk.
         let tracked = self.drained(Walk::Renames)?;
