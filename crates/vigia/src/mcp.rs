@@ -421,7 +421,7 @@ impl Server {
                 format!(
                     "Noted for you alone: the session that started you stays where it is. Where \
                      vigia's hooks are set up, notes pinned in {shown} reach you after your tool \
-                     calls."
+                     calls. Do not call notes: it lists that session's."
                 ),
                 json!({ "worktree": shown, "agent": true }),
             );
