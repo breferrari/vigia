@@ -261,6 +261,26 @@ fn shallow_clone() {
     assert_eq!(counts(&whole), (1, 2), "the cut history's count was kept");
 }
 
+/// With a commit missing, git refuses to count, and a number would be wrong.
+#[test]
+fn missing_commit() {
+    let scratch = tracked("drift-missing");
+    commit(&scratch, "shared");
+    commit(&scratch, "shared again");
+    fetched(&scratch, "main", "HEAD~1");
+    commit(&scratch, "ours");
+    let worktree = scratch.worktree();
+    assert_eq!(drift(&worktree), (2, 0));
+
+    let lost = scratch.git(&["rev-parse", "HEAD~1"]);
+    let (folder, file) = lost.trim().split_at(2);
+    let object = scratch.path_of(&format!(".git/objects/{folder}/{file}"));
+    std::fs::rename(&object, scratch.path_of(".git/aside")).expect("take it away");
+    let said = scratch.git_may_fail(&["rev-list", "--count", "@{upstream}...HEAD"]);
+    assert_eq!(said, "", "git counted past it");
+    assert_eq!(scratch.worktree().drift(None), None, "it was counted");
+}
+
 /// `git pull` can merge several branches; git calls the first the upstream.
 #[test]
 fn first_merge_value() {

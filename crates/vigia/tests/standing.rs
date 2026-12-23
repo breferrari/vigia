@@ -3615,6 +3615,28 @@ fn point_ahead_skewed() {
     assert_eq!(scratch.worktree().point_ahead().ok(), Some(1));
 }
 
+/// With one of main's commits missing there is no count, not a short one.
+#[test]
+fn point_ahead_missing() {
+    let scratch = deep("standing-point-missing", 1);
+    main_moves(&scratch, 3);
+    let worktree = scratch.worktree();
+    assert_eq!(worktree.point_ahead().ok(), Some(3));
+    // Reached through a merge, so the branch point is still found without it.
+    scratch.git(&["checkout", "-q", "-b", "side", "main~3"]);
+    scratch.git(&["commit", "-q", "--allow-empty", "-m", "lost"]);
+    scratch.git(&["commit", "-q", "--allow-empty", "-m", "side"]);
+    scratch.git(&["checkout", "-q", "main"]);
+    scratch.git(&["merge", "-q", "--no-ff", "-m", "merge", "side"]);
+    scratch.git(&["checkout", "-q", "work"]);
+    assert_eq!(scratch.worktree().point_ahead().ok(), Some(6));
+    let lost = scratch.git(&["rev-parse", "side~1"]);
+    let (folder, file) = lost.trim().split_at(2);
+    let object = scratch.path_of(&format!(".git/objects/{folder}/{file}"));
+    std::fs::rename(&object, scratch.path_of(".git/aside")).expect("take it away");
+    assert_eq!(scratch.worktree().point_ahead().ok(), None);
+}
+
 /// Wait for `counter`'s ahead count to read `want`.
 fn ahead_reaches(counter: &vigia::commits::Counter, want: u32) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);

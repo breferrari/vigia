@@ -1895,12 +1895,11 @@ impl Worktree {
     ///
     /// # Errors
     ///
-    /// As [`Worktree::branch_point`], or a history that could not be read.
+    /// As [`Worktree::branch_point`], or a history with a commit missing or
+    /// unreadable, so a count is never short.
     pub fn point_ahead(&self) -> Result<u32> {
         let (_, _, tip, head) = self.point_and_tip()?;
-        // Opened for one count, or the packs a long history maps stay in memory.
-        let repo = git::open(self.repo().git_dir()).map_err(|e| Error::Standing(Box::new(e)))?;
-        let (ahead, _) = git::ahead_behind(&repo, tip, head).map_err(Error::Standing)?;
+        let (ahead, _) = git::ahead_behind(&self.repo(), tip, head).map_err(Error::Standing)?;
         Ok(crate::others::capped(ahead))
     }
 

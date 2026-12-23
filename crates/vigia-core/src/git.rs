@@ -6,6 +6,7 @@
 //! entries, a diff's hunks), and a clone of a repository handle are used where
 //! they are needed.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 use std::sync::Arc;
@@ -667,49 +668,64 @@ pub(crate) fn is_shallow(repo: &gix::Repository) -> bool {
     repo.is_shallow().unwrap_or(false)
 }
 
+/// The object database, noting when it is asked for an object it does not hold.
+struct Noted<'r> {
+    repo: &'r gix::Repository,
+    missing: &'r Cell<bool>,
+}
+
+impl gix::objs::Find for Noted<'_> {
+    fn try_find<'a>(
+        &self,
+        id: &gix::oid,
+        buffer: &'a mut Vec<u8>,
+    ) -> gix::Result<Option<gix::objs::Data<'a>>> {
+        let found = self.repo.objects.try_find(id, buffer)?;
+        if found.is_none() {
+            self.missing.set(true);
+        }
+        Ok(found)
+    }
+}
+
 /// Commits on `head` and not on `upstream`, and the reverse.
 ///
-/// Depends on: `ahead_behind_counts` matching `git rev-list --left-right
-/// --count`, commit dates out of order included. Without a commit-graph it may
-/// visit every ancestor.
+/// Depends on: as [`ahead_behind_each`].
 pub(crate) fn ahead_behind(
     repo: &gix::Repository,
     head: gix::ObjectId,
     upstream: gix::ObjectId,
 ) -> Gix<(u32, u32)> {
-    let counts = repo.ahead_behind_counts(head, upstream)?;
-    Ok((narrow(counts.ahead), narrow(counts.behind)))
+    ahead_behind_each(repo, &[head], upstream)?.remove(0)
 }
 
-fn narrow(count: usize) -> u32 {
-    u32::try_from(count).unwrap_or(u32::MAX)
-}
-
-/// Commits on each of `theirs` and not on `own`, in order, `None` where the
-/// history could not be read. Zero for one that shares no ancestor: the count
-/// would be all of its history.
+/// Commits on each of `heads` and not on `base`, and the reverse, in order. The
+/// commits read for one are kept for the next, so the history is read once.
 ///
-/// Depends on: as [`ahead_behind`], and on the graph keeping what one count
-/// read for the next, so the history is read once. In a shallow clone each
-/// count reads it again.
-pub(crate) fn ahead_each(
+/// Depends on: `ahead_behind_counts` matching `git rev-list --left-right
+/// --count`, commit dates out of order included. Without a commit-graph it may
+/// visit every ancestor. It takes a missing commit for the end of the history,
+/// where git fails, so that is an error here. In a shallow clone, or with
+/// replaced objects, it reads the history itself and a missing commit is not
+/// noticed.
+pub(crate) fn ahead_behind_each(
     repo: &gix::Repository,
-    own: gix::ObjectId,
-    theirs: &[gix::ObjectId],
-) -> Vec<Option<u32>> {
-    let Ok(cache) = repo.commit_graph_if_enabled() else {
-        return vec![None; theirs.len()];
-    };
-    let mut graph = repo.revision_graph(cache.as_ref());
-    let mut ahead = |theirs: gix::ObjectId| {
-        let base = repo.merge_base_with_graph(own, theirs, &mut graph).ok()?;
-        if base.is_none() {
-            return Some(0);
+    heads: &[gix::ObjectId],
+    base: gix::ObjectId,
+) -> Gix<Vec<Gix<(u32, u32)>>> {
+    let cache = repo.commit_graph_if_enabled()?;
+    let missing = &Cell::new(false);
+    let mut graph = gix::revwalk::Graph::new(Noted { repo, missing }, cache.as_ref());
+    let narrow = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
+    let mut count = |head: gix::ObjectId| -> Gix<(u32, u32)> {
+        missing.set(false);
+        let counts = repo.ahead_behind_counts_with_graph(head, base, &mut graph)?;
+        if missing.get() {
+            return Err("a commit is missing".into());
         }
-        let counts = repo.ahead_behind_counts_with_graph(theirs, own, &mut graph);
-        Some(narrow(counts.ok()?.ahead))
+        Ok((narrow(counts.ahead), narrow(counts.behind)))
     };
-    theirs.iter().map(|&id| ahead(id)).collect()
+    Ok(heads.iter().map(|&head| count(head)).collect())
 }
 
 /// The branch HEAD's branch tracks, in full and shortened as a reader would

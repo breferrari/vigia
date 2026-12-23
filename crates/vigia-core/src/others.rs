@@ -1546,8 +1546,18 @@ impl Counting {
             && let Some(own) = self.base.head
             && let Ok(repo) = git::open(&self.own_git)
         {
-            let counts = git::ahead_each(&repo, own, &due);
-            self.aheads.extend(due.into_iter().zip(counts));
+            let counts = git::ahead_behind_each(&repo, &due, own).unwrap_or_default();
+            let mut counts = counts.into_iter();
+            for id in &due {
+                let count = counts.next().and_then(Result::ok);
+                // With no common ancestor it would be the whole history.
+                let ahead = count.map(|(ahead, _)| match ahead {
+                    0 => 0,
+                    _ if git::merge_base(&repo, own, *id).is_none() => 0,
+                    _ => ahead,
+                });
+                self.aheads.insert(*id, ahead);
+            }
         }
         let counted = |id| self.aheads.get(id).copied().flatten().map(capped);
         heads

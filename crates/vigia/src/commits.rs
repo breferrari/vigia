@@ -46,19 +46,16 @@ struct Done {
     /// Bumped by [`Counter::reset`], so a count begun before it is dropped.
     generation: u64,
     ahead: Option<u32>,
+    /// Bumped when `ahead` is dropped, so a count begun before that is too.
+    aheads: u64,
 }
 
-/// What the worker is asked to count.
-enum Ask {
-    /// These commits, replacing those asked before.
-    Commits(Vec<Landmark>),
-    /// How far the branch point's ref has moved.
-    Ahead,
-}
-
-/// The counts done so far, and a worker counting the ones asked for.
+/// The counts done so far, and the workers counting the ones asked for.
 pub struct Counter {
-    asks: Sender<Ask>,
+    /// These commits, replacing those asked before.
+    asks: Sender<Vec<Landmark>>,
+    /// How far the branch point's ref has moved.
+    ahead_asks: Sender<()>,
     /// The branch point the ahead count was last asked for.
     ahead_for: Option<vigia_core::Standing>,
     done: Arc<Mutex<Done>>,
@@ -68,19 +65,27 @@ pub struct Counter {
 }
 
 impl Counter {
-    /// A worker on its own thread and its own open of `workdir`. `wake` is called
-    /// after each count.
+    /// Workers on their own threads and their own opens of `workdir`. `wake` is
+    /// called after each count. The ahead count has a thread to itself: it can
+    /// walk the whole history, and the commits in view must not wait for it.
     #[must_use]
-    pub fn start(workdir: PathBuf, under: Under, wake: impl Fn() + Send + 'static) -> Self {
+    pub fn start(workdir: PathBuf, under: Under, wake: impl Fn() + Send + Sync + 'static) -> Self {
         let (asks, asked) = mpsc::channel();
+        let (ahead_asks, ahead_asked) = mpsc::channel();
+        let wake = Arc::new(wake);
         let done = Arc::new(Mutex::new(Done::default()));
         let svg = under.svg;
+        let (at, shared, woken) = (workdir.clone(), Arc::clone(&done), Arc::clone(&wake));
+        let _ = std::thread::Builder::new()
+            .name("vigia-ahead".to_owned())
+            .spawn(move || count_ahead(&at, &ahead_asked, &shared, &*woken));
         let shared = Arc::clone(&done);
         let _ = std::thread::Builder::new()
             .name("vigia-commits".to_owned())
-            .spawn(move || count_asked(&workdir, &under, &asked, &shared, &wake));
+            .spawn(move || count_asked(&workdir, &under, &asked, &shared, &*wake));
         Self {
             asks,
+            ahead_asks,
             done,
             asked: Vec::new(),
             ahead_for: None,
@@ -93,13 +98,14 @@ impl Counter {
     pub fn reset(&mut self) {
         self.asked.clear();
         self.ahead_for = None;
-        let _ = self.asks.send(Ask::Commits(Vec::new()));
+        let _ = self.asks.send(Vec::new());
         let mut done = self
             .done
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         done.counted.clear();
         done.ahead = None;
+        done.aheads += 1;
         done.generation += 1;
     }
 
@@ -120,7 +126,7 @@ impl Counter {
         let ids: Vec<String> = commits.iter().map(|commit| commit.id.to_string()).collect();
         if ids != self.asked {
             self.asked = ids;
-            let _ = self.asks.send(Ask::Commits(commits.to_vec()));
+            let _ = self.asks.send(commits.to_vec());
         }
     }
 
@@ -128,11 +134,14 @@ impl Counter {
     pub fn ask_ahead(&mut self, point: &vigia_core::Standing) {
         if self.ahead_for.as_ref() != Some(point) {
             self.ahead_for = Some(point.clone());
-            self.done
+            let mut done = self
+                .done
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .ahead = None;
-            let _ = self.asks.send(Ask::Ahead);
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            done.ahead = None;
+            done.aheads += 1;
+            drop(done);
+            let _ = self.ahead_asks.send(());
         }
     }
 
@@ -155,7 +164,7 @@ impl Counter {
             .ahead
     }
 
-    /// How many times the worker has written a count, the ahead one included.
+    /// How many times a worker has written a count, the ahead one included.
     #[must_use]
     pub fn counts(&self) -> u64 {
         self.done
@@ -165,10 +174,37 @@ impl Counter {
     }
 }
 
+/// Count how far the branch point's ref has moved, once for every ask waiting.
+fn count_ahead(
+    workdir: &std::path::Path,
+    asked: &Receiver<()>,
+    done: &Mutex<Done>,
+    wake: &dyn Fn(),
+) {
+    let lock = || {
+        done.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    while asked.recv().is_ok() {
+        while asked.try_recv().is_ok() {}
+        let aheads = lock().aheads;
+        // Opened for one count, or the packs a long history maps stay in memory.
+        let opened = vigia_core::Worktree::discover(workdir);
+        let count = opened.and_then(|worktree| worktree.point_ahead()).ok();
+        let mut done = lock();
+        if done.aheads == aheads {
+            done.ahead = count;
+            done.counts += 1;
+            drop(done);
+            wake();
+        }
+    }
+}
+
 fn count_asked(
     workdir: &std::path::Path,
     under: &Under,
-    asked: &Receiver<Ask>,
+    asked: &Receiver<Vec<Landmark>>,
     done: &Mutex<Done>,
     wake: &dyn Fn(),
 ) {
@@ -183,33 +219,21 @@ fn count_asked(
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
     let mut wanted: Vec<Landmark> = Vec::new();
-    let mut ahead = false;
     loop {
-        if wanted.is_empty() && !ahead {
+        if wanted.is_empty() {
             match asked.recv() {
-                Ok(ask) => take(ask, &mut wanted, &mut ahead),
+                Ok(commits) => wanted = commits,
                 Err(_) => return,
             }
         }
         loop {
             match asked.try_recv() {
-                Ok(ask) => take(ask, &mut wanted, &mut ahead),
+                Ok(commits) => wanted = commits,
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return,
             }
         }
         if wanted.is_empty() {
-            if std::mem::take(&mut ahead) {
-                let generation = lock().generation;
-                let count = worktree.point_ahead().ok();
-                let mut done = lock();
-                if done.generation == generation {
-                    done.ahead = count;
-                    done.counts += 1;
-                    drop(done);
-                    wake();
-                }
-            }
             continue;
         }
         let commit = wanted.remove(0);
@@ -232,15 +256,6 @@ fn count_asked(
         done.counts += 1;
         drop(done);
         wake();
-    }
-}
-
-/// Hold `ask`: commits replace what is left of the last, and ahead is
-/// counted once the commits are done.
-fn take(ask: Ask, wanted: &mut Vec<Landmark>, ahead: &mut bool) {
-    match ask {
-        Ask::Commits(commits) => *wanted = commits,
-        Ask::Ahead => *ahead = true,
     }
 }
 
