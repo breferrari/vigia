@@ -1940,6 +1940,58 @@ fn marks_remade() {
     });
 }
 
+/// A worktree read while git was still making it is read again once it is
+/// whole. Found upward from its folder, it would be the worktree around it.
+#[test]
+fn half_made_counted() {
+    for part in [
+        "up/.git",
+        ".git/worktrees/up/commondir",
+        ".git/worktrees/up/HEAD",
+    ] {
+        let scratch = tracked_trees("others-half-made");
+        scratch.write("a.txt", "x\ny\nz\n");
+        let part = scratch.path_of(part);
+        let aside = scratch.path_of(".git/aside");
+        std::fs::rename(&part, &aside).expect("unmake it");
+        // Git makes a file before it writes it.
+        if part.ends_with("commondir") {
+            std::fs::write(&part, "").expect("an empty file");
+        }
+        let (others, _) = started(&scratch);
+        others.show(true);
+        until(&others, "the others were never counted", || {
+            drift_in(&others, "down") == Some(Some((0, 1)))
+        });
+        looked(&others, 1);
+        let key = key_of(&others, "up");
+        let reach = |others: &Others| {
+            let up = |other: &Other| other.key() == key;
+            others
+                .list()
+                .iter()
+                .find(|other| up(other))
+                .map(|other| (other.reach, other.coverage))
+        };
+        assert_eq!(
+            reach(&others),
+            Some((Reach::Unreadable, Coverage::Unwatched)),
+            "without {}",
+            part.display()
+        );
+        assert_eq!(others.tally(&key), None, "another worktree's lines");
+        assert_eq!(others.drift_of(&key), None, "another worktree's marks");
+        std::fs::rename(&aside, &part).expect("make it whole");
+        until(&others, "the whole worktree was never counted", || {
+            drift_in(&others, "up") == Some(Some((1, 0)))
+                && others
+                    .tally(&key)
+                    .is_some_and(|tally| (tally.files, tally.ahead) == (0, 1))
+        });
+        assert_eq!(reach(&others), Some((Reach::Open, Coverage::Files)));
+    }
+}
+
 /// Deepening a shallow clone moves neither commit and changes the count.
 #[test]
 fn marks_follow_shallow() {

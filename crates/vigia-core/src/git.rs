@@ -74,6 +74,8 @@ pub(crate) struct Checkout {
     pub locked: Option<String>,
     /// Whether it is the worktree the repository was opened from.
     pub own: bool,
+    /// Whether it is a linked worktree, not the main one.
+    pub linked: bool,
 }
 
 /// The main worktree and every linked one of `workdir`'s repository, `workdir`
@@ -99,6 +101,7 @@ pub(crate) fn worktrees_of(workdir: &Path) -> Vec<Checkout> {
             git_dir: main.git_dir().to_path_buf(),
             head: head_of(&main),
             locked: None,
+            linked: false,
         });
     }
     for proxy in repo.worktrees().unwrap_or_default() {
@@ -116,6 +119,7 @@ pub(crate) fn worktrees_of(workdir: &Path) -> Vec<Checkout> {
             git_dir,
             head,
             locked,
+            linked: true,
         });
     }
     found
