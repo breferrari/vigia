@@ -4,6 +4,11 @@ Every released version of `vigia`, newest first. The date is the day the release
 
 Each version lists the pull requests labelled `release`, one line each: what the pane shows or does, a key or gesture, a theme, installation, or the MCP tools. Internal work such as CI, tests and documentation is not listed.
 
+## [1.9.0] - 2026-12-23
+
+- An agent that has given its report is no longer listed as working, and new notes no longer go to it.
+- A note box says `Enter saves` when the note's agent has ended and no other is there.
+
 ## [1.8.0] - 2026-12-23
 
 - With long lines wrapped, scrolling moves one row at a time and the scrollbar's thumb keeps its length.
