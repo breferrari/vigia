@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use vigia::{App, Body, Glyphs, Pointing, Row, Theme, body_layout, render};
-use vigia_core::{Highlighter, History, Standing, Worktree};
+use vigia_core::{ChangeKind, Frame, Highlighter, History, Standing, Worktree};
 
 use support::{Scratch, absolute_gates_apply, budget, exclusively_timed, highlight_delta};
 
@@ -586,4 +586,181 @@ fn picture_cold_start(scratch: &Scratch, path: &str, pane: Rect) -> Duration {
         "a cold start's worker did not finish"
     );
     first
+}
+
+/// Changed files in the largest [`many_files`] fixtures.
+const MANY: usize = 10_000;
+
+/// Lines in each of its files, and how many of them each edit rewrites. Edited
+/// in place, [`MANY`] files are 100,000 changed lines, I4's size.
+const MANY_LINES: usize = 100;
+const EDITED: usize = 5;
+
+/// Cold starts of each case.
+const ROUNDS: usize = 5;
+
+/// `files` files, each with a staged edit and then an unstaged change. The
+/// first `moved` change folder, every second one with an edit as well, and the
+/// rest are edited in place.
+fn many_files(name: &str, files: usize, moved: usize) -> Scratch {
+    let scratch = Scratch::new(name);
+    // Packed below, as a large repository is, and never in the background.
+    scratch.git(&["config", "maintenance.auto", "false"]);
+    let path = |folder: &str, at: usize| format!("{folder}/d{}/mod_{at}.rs", at % 100);
+    let content = |at: usize, version: &str| {
+        let edited: String = (0..EDITED)
+            .map(|line| format!("fn {version}_{at}_{line}() {{}}\n"))
+            .collect();
+        edited + &support::generated(MANY_LINES - EDITED, &format!("mod_{at}"))
+    };
+    for at in 0..files {
+        scratch.write(&path("src", at), content(at, "committed"));
+    }
+    scratch.commit_all("baseline");
+    for at in 0..files {
+        scratch.write(&path("src", at), content(at, "staged"));
+    }
+    scratch.git(&["add", "-A"]);
+    scratch.git(&["repack", "-a", "-d", "-q"]);
+    for at in 0..files {
+        let folder = if at < moved {
+            scratch.remove(&path("src", at));
+            "lib"
+        } else {
+            "src"
+        };
+        let version = if at < moved && at % 2 == 0 {
+            "staged"
+        } else {
+            "unstaged"
+        };
+        scratch.write(&path(folder, at), content(at, version));
+    }
+    scratch.wait_settled();
+    scratch
+}
+
+/// What one start over [`many_files`] cost, each clock from the start.
+struct ManyStart {
+    walked: Duration,
+    /// Every changed file's height counted too, which the paint asks for.
+    counted: Duration,
+    painted: Duration,
+    /// The frame after it with nothing changed, on its own.
+    next: Duration,
+    rows: usize,
+    renamed: usize,
+    lines: u32,
+}
+
+/// One cold start over `scratch`, staged as [`cold_start`] stages it.
+fn many_start(scratch: &Scratch, renames: bool, staged: bool) -> ManyStart {
+    let began = Instant::now();
+    let worktree = Worktree::discover(scratch.root()).expect("discover");
+    let mut frame = worktree.frame();
+    frame.track_renames(renames);
+    frame.show_staged(staged);
+    frame.advance().expect("advance");
+    let walked = began.elapsed();
+    let churn = frame.churn().expect("churn").expect("every file counted");
+    let counted = began.elapsed();
+
+    let mut highlighter = Highlighter::eager();
+    let mut app = App::new();
+    let history = History::new();
+    let chrome = app.chrome(
+        "fixture",
+        None,
+        vigia::Stood {
+            standing: &Standing::Current,
+            now: 0,
+        },
+        Pointing::default(),
+        Default::default(),
+        "",
+    );
+    let theme = Theme::default();
+    let mut buf = Buffer::empty(area());
+    let mut paint = |frame: &mut Frame| {
+        let files = frame.files().len();
+        let body = body_layout(area(), &chrome, files, files);
+        let view = app
+            .view(frame, &mut highlighter, &history, body)
+            .expect("view");
+        assert_eq!(view.rows.len(), body.diff, "the paint is not full");
+        render(&mut buf, area(), &view, &theme, Glyphs::default(), &chrome);
+    };
+    paint(&mut frame);
+    let painted = began.elapsed();
+    let rows = frame.files().len();
+    let renamed = frame
+        .files()
+        .iter()
+        .filter(|change| matches!(change.kind, ChangeKind::Renamed { .. }))
+        .count();
+    // Takes the grammar's compile, which is not this measurement's.
+    paint(&mut frame);
+
+    let began = Instant::now();
+    frame.advance().expect("advance");
+    paint(&mut frame);
+    let next = began.elapsed();
+
+    ManyStart {
+        walked,
+        counted,
+        painted,
+        next,
+        rows,
+        renamed,
+        lines: churn.added + churn.removed,
+    }
+}
+
+/// First paint at ten thousand changed files, with rename tracking and the
+/// staged run each on and off. `SPEC.md` §10 holds the numbers.
+///
+/// The walk also reads each edited file's blob where git-lfs is configured, so run
+/// it with `GIT_CONFIG_GLOBAL` naming an empty file, then one that sets
+/// `filter.lfs.clean`.
+#[test]
+#[ignore = "a measurement for the record, not a gate"]
+fn ten_thousand_files() {
+    let _timed = exclusively_timed();
+    for (files, moved) in [(MANY / 10, 0), (MANY, 0), (MANY, MANY / 10), (MANY, MANY)] {
+        let scratch = many_files("first-paint-many", files, moved);
+        let mut cases = [(true, false), (false, false), (true, true), (false, true)]
+            .map(|(renames, staged)| (renames, staged, Vec::new()));
+        // Interleaved, so a machine that slows down slows every case.
+        for _ in 0..ROUNDS {
+            for (renames, staged, runs) in &mut cases {
+                runs.push(many_start(&scratch, *renames, *staged));
+            }
+        }
+        for (renames, staged, mut runs) in cases {
+            let mut median = |clock: fn(&ManyStart) -> Duration| {
+                runs.sort_by_key(clock);
+                clock(&runs[ROUNDS / 2])
+            };
+            let (walked, counted) = (median(|run| run.walked), median(|run| run.counted));
+            let (next, painted) = (median(|run| run.next), median(|run| run.painted));
+            let run = &runs[0];
+            let slowest = runs[ROUNDS - 1].painted;
+            // A move is one row when it is paired and two when it is not.
+            let staged_rows = if staged { files } else { 0 };
+            assert_eq!(run.rows, files + moved - run.renamed + staged_rows);
+            if renames {
+                assert!(run.renamed >= moved / 2, "the exact moves were not paired");
+            } else {
+                assert_eq!(run.renamed, 0, "a move was paired with tracking off");
+            }
+            if moved == 0 && !staged {
+                assert_eq!(run.lines as usize, files * EDITED * 2);
+            }
+            eprintln!(
+                "note: {files} files, {moved} moved, renames {renames}, staged {staged}: {} rows, {} renamed, {} lines, medians: walked {walked:?}, counted {counted:?}, painted {painted:?} ({:?} to {slowest:?}), next {next:?}",
+                run.rows, run.renamed, run.lines, run.painted,
+            );
+        }
+    }
 }

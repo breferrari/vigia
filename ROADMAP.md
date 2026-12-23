@@ -417,7 +417,7 @@ Milestone: [Phase 11](https://github.com/breferrari/vigia/milestone/12). Ships i
 
 | | Task | Issue |
 |---|---|---|
-| ⬜ | Measure first paint at ten thousand changed files, renames on and off | [#48](https://github.com/breferrari/vigia/issues/48) |
+| ✅ | Measure first paint at ten thousand changed files, renames on and off | [#48](https://github.com/breferrari/vigia/issues/48) |
 | ⬜ | Measure the pane beside real agent sessions on other repositories | [#72](https://github.com/breferrari/vigia/issues/72) |
 | ✅ | Observe what a prompting session does with a posted note **Moved from Phase 12, 2026-10-20, reader: measure first** | [#444](https://github.com/breferrari/vigia/issues/444) |
 | ⬜ | Keep size-proportional work off the frame path | [#666](https://github.com/breferrari/vigia/issues/666) |
@@ -433,6 +433,9 @@ Milestone: [Phase 11](https://github.com/breferrari/vigia/milestone/12). Ships i
 | ⬜ | Measure an @ guard on Markdown's email auto-link pattern | [#265](https://github.com/breferrari/vigia/issues/265) |
 | ⬜ | Keep an edit above a long fence off the paint | [#729](https://github.com/breferrari/vigia/issues/729) |
 | ⬜ | Rename candidate matrix per walk | [#736](https://github.com/breferrari/vigia/issues/736) |
+| ⬜ | Paint before counting every changed file **Found by [#48](https://github.com/breferrari/vigia/issues/48)** | [#1059](https://github.com/breferrari/vigia/issues/1059) |
+| ⬜ | Hash rename candidates once, not on every walk **Found by [#48](https://github.com/breferrari/vigia/issues/48)** | [#1063](https://github.com/breferrari/vigia/issues/1063) |
+| ⬜ | Ask the LFS attribute before reading the blob **Found by [#48](https://github.com/breferrari/vigia/issues/48)** | [#1060](https://github.com/breferrari/vigia/issues/1060) |
 | ⬜ | Tell the worker which pairs a full record dropped **Approved by the PO, 2026-10-21** | [#740](https://github.com/breferrari/vigia/issues/740) |
 | ⬜ | Find why the rename refactor budget takes minutes on Windows | [#755](https://github.com/breferrari/vigia/issues/755) |
 | ⬜ | Keep scrolling over pictures smooth inside herdr without blinking them | [#759](https://github.com/breferrari/vigia/issues/759) |
@@ -586,7 +589,7 @@ Milestone: [Shelf](https://github.com/breferrari/vigia/milestone/5), closed.
 | ⬜ | An idle frame is one `stat` per changed file. **Moved to Phase 11, 2026-10-19** | [#19](https://github.com/breferrari/vigia/issues/19) |
 | ✅ | `take-next`: the pre-flight cannot see an untracked spec prerequisite | [#34](https://github.com/breferrari/vigia/issues/34) |
 | ✅ | The bulk-rewrite I9 gate is flaky on macOS hosted runners | [#36](https://github.com/breferrari/vigia/issues/36) |
-| ⬜ | Rename tracking and the non-streaming walk, at ten thousand files. **Moved to Phase 11, 2026-10-19** | [#48](https://github.com/breferrari/vigia/issues/48) |
+| ✅ | Rename tracking and the non-streaming walk, at ten thousand files. **Moved to Phase 11, 2026-10-19** | [#48](https://github.com/breferrari/vigia/issues/48) |
 | ⬜ | The thesis workload, measured from real use rather than a fixture. **Moved to Phase 11, 2026-10-19** | [#72](https://github.com/breferrari/vigia/issues/72) |
 | ✅ | Default view: unstaged only, or working-tree-vs-HEAD. **Moved to Phase 12, 2026-10-19** | [#50](https://github.com/breferrari/vigia/issues/50) |
 | ✅ | I7 is measured without the highlighter, and the first parse costs 98ms | [#51](https://github.com/breferrari/vigia/issues/51) |

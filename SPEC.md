@@ -639,10 +639,28 @@ Two narrower gaps travel with this one. File handles can be counted only from `/
 > A hunk whose content changed used to throw its whole parse away. So the walk above was paid on *every* frame for as long as the file being read was the file being written: 520 lines per frame for a 22-row body, **53ms p99** four screenfuls in, sustained and with no input. A changed hunk now rewinds to the deepest parse position that the new content still agrees with, so a frame costs a screenful plus one `CHECKPOINT_STRIDE` at any depth: 40 lines and **11.47ms p99** on the same fixture, against 10.02ms at the top. Two lessons went into §7 rather than staying here: a budget measured at one position is measured at its cheapest one, and the caller-side gate that §7 asks for can be the *absolute* tier rather than only the structural one.
 
 
-- [ ] Rename tracking cannot stream, so with it on the first change arrives at 97% of the walk and time-to-first equals time-to-last. Tracked by [#48](https://github.com/breferrari/vigia/issues/48). It is on by default anyway, because reporting a move as an unrelated delete plus add misdescribes what the agent did. Confirm against a week of real use, or paint without renames and reconcile them on a later frame. **One session has run and the question is nowhere near being asked**: the changed set peaked at **3** files over 3,960 samples, so a real session does not reach a walk whose cost is a concern at ten thousand. That is evidence about likelihood rather than about the walk, which is what this bullet is deferred on.
+- [x] ~~Do rename tracking and the non-streaming walk hold at ten thousand changed files?~~ **Measured 2026-12-23 ([#48](https://github.com/breferrari/vigia/issues/48)): the first paint misses I4 and I7 by a wide margin, and neither of them is the reason.** The miss is the count of every changed file, in the first bullet below. The fixture is `first_paint.rs::ten_thousand_files`: 10,000 files of 100 lines, each with five lines changed in place, which is 100,000 changed lines. The same 10,000 files with 1,000 of them moved, and with all of them moved, are the rename cases. Half of the moved files are also edited, and those are not paired on the first frame. Release build, Apple M1 Max, warm disk cache, blobs packed, git-lfs not configured, each clock's median over five starts, cases interleaved, staged run off. Walk and First paint both start when the repository is opened, and Next frame is a later frame with nothing changed:
+
+  | Changed files | Moved | Renames | Rows | Walk | First paint | Next frame |
+  |---|---|---|---|---|---|---|
+  | 1,000 | 0 | on | 1,000 | 4ms | 83ms | 7ms |
+  | 10,000 | 0 | on | 10,000 | 24ms | 1,136ms | 46ms |
+  | 10,000 | 0 | off | 10,000 | 24ms | 1,156ms | 48ms |
+  | 10,000 | 1,000 | on | 10,500 | 67ms | 1,189ms | 68ms |
+  | 10,000 | 1,000 | off | 11,000 | 19ms | 1,104ms | 45ms |
+  | 10,000 | all | on | 15,000 | 285ms | 1,391ms | 287ms |
+  | 10,000 | all | off | 20,000 | 19ms | 1,086ms | 51ms |
+
+  Drawing the staged run, with 10,000 staged rows of its own, adds less than 6ms to the walk and about 0.9s to the first paint, nearly all of it the count. The load average was 4.6 at the start of the run and 3.0 at its end, with no other build or test running. A cold disk cache, Linux and Windows are not measured. **Rename tracking stays on, and the walk is not streamed.** With nothing deleted no walk tracks renames, and the whole walk is a quarter of I4. With files moved, tracking costs what the table shows and the second bullet below covers it. *Ruled 2026-12-23, session.* User-facing: none.
 
 
-- [ ] The frame path walks status to completion before it reports a file list, so it does not stream the way the raw change iterator does. Tracked by [#48](https://github.com/breferrari/vigia/issues/48). **Two walks since [#313](https://github.com/breferrari/vigia/issues/313)** when the staged run is drawn. The second cannot stream at all: `gix`'s tree-index status is callback-driven, so the iterator over it is an iterator over a `Vec` that is already filled. It reads no content and measures 430µs against the other walk's 2.15ms on a 200-file fixture, so it changes the size of this question rather than its shape. Two reasons it costs nothing today: rename tracking cannot stream either and is on by default, and a scrollbar needs the file count regardless of how few files are drawn. What is open is whether both hold at ten thousand changed files, where the walk itself can exceed I4. Revisit with rename tracking, since they stand or fall together.
+- [ ] The first paint waits for every changed file to be read and counted, because the header's total and the scrollbar need every height. Tracked by [#1059](https://github.com/breferrari/vigia/issues/1059). That is about 0.1ms a file: 77ms of the 83ms at 1,000 changed files, which is over I7, and 1,108ms of the 1,136ms at 10,000. The rest of that start is under 30ms. The count is I4's first exception, so drawing before it is done changes I4, and what the header and the scrollbar show until it is done is not ruled.
+
+
+- [ ] While a deletion stands, each walk reads and hashes every untracked file again as a rename candidate. Tracked by [#1063](https://github.com/breferrari/vigia/issues/1063). With all 10,000 files moved the walk is over I4 on its own, and every later frame pays it again. A move shown as an unrelated delete and add misdescribes what the agent did, so the answer is to keep the hashes, not to stop tracking. That clears the later frames. The first walk still hashes each file once, and whether that first paint lists moves unpaired is open.
+
+
+- [ ] Where git-lfs is configured, the first walk opens the stored blob of every edited file, in a repository that uses no LFS as well. Tracked by [#1060](https://github.com/breferrari/vigia/issues/1060). At 10,000 edited files that is about 350ms with the blobs loose, which is the same fixture without its repack, and 13ms with them packed.
 
 
 
