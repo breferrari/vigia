@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use crate::probe;
+
 /// Set by a panic's or a signal's restore: the writer writes nothing more, so
 /// the restore is the last thing the terminal reads.
 static POISONED: AtomicBool = AtomicBool::new(false);
@@ -303,6 +305,7 @@ impl Lanes {
             }
             self.chunk_owed = starved;
             write_out(out, &frame, shared, &mut |written| {
+                probe::mark(probe::Mark::Wrote(written));
                 shared.wrote(written, wakes);
             })?;
             return Ok(true);
@@ -550,6 +553,7 @@ impl Sink {
             self.shared.last.store(bytes.len(), Ordering::Release);
         }
         let len = bytes.len();
+        probe::mark(probe::Mark::Handed(len));
         queue.send(Job::Frame(bytes)).map_err(|_| {
             self.shared.unwritten.fetch_sub(len, Ordering::AcqRel);
             stopped()
