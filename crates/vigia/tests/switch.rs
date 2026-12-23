@@ -1526,3 +1526,135 @@ fn return_keeps_place() {
     shown_after(&seen, from, "row_1");
     quit(&mut child, &mut keys);
 }
+
+/// `main` as a pipe, so the search for the branch point waits where it reads it.
+struct SlowMain {
+    at: std::path::PathBuf,
+    commit: Vec<u8>,
+}
+
+impl SlowMain {
+    fn new(scratch: &Scratch) -> Self {
+        let at = scratch.path_of(".git/refs/heads/main");
+        let commit = std::fs::read(&at).expect("a loose ref");
+        std::fs::remove_file(&at).expect("remove the ref");
+        let made = Command::new("mkfifo").arg(&at).status().expect("mkfifo");
+        assert!(made.success(), "no pipe: {made}");
+        Self { at, commit }
+    }
+
+    /// The pipe, once the search has opened it. It waits while this is held.
+    fn searching(&self) -> File {
+        use std::os::unix::fs::OpenOptionsExt;
+        let open = || {
+            File::options()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&self.at)
+        };
+        let held = std::cell::OnceCell::new();
+        support::wait_for("nothing looked for the branch point", || {
+            // Refused until something is reading.
+            open().is_ok_and(|pipe| held.set(pipe).is_ok())
+        });
+        held.into_inner().expect("opened")
+    }
+
+    /// Let the search end, and any later one find an ordinary ref.
+    fn answer(&self, mut held: File) {
+        let beside = self.at.with_extension("new");
+        std::fs::write(&beside, &self.commit).expect("write the ref");
+        std::fs::rename(&beside, &self.at).expect("put the ref back");
+        held.write_all(&self.commit).expect("answer");
+    }
+}
+
+/// What the header says the pane is measured from.
+fn token(seen: &Arc<Mutex<Vec<u8>>>) -> String {
+    screen(seen)[0].clone()
+}
+
+#[test]
+fn keys_answered_while_searching() {
+    let scratch = branched("point-slow", 3);
+    let main = SlowMain::new(&scratch);
+    let home = TempDir::new("point-slow-home");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "edited_line");
+    keys.write_all(b"b").expect("stand at the branch point");
+    let held = main.searching();
+    keys.write_all(b"?").expect("open the key sheet");
+    on_screen(&seen, "─ gestures ─");
+    keys.write_all(b"?").expect("close it");
+    off_screen(&seen, "─ gestures ─");
+    scratch.write("a.txt", "written_meanwhile\n");
+    on_screen(&seen, "written_meanwhile");
+    assert!(token(&seen).contains("current"), "moved with no answer");
+    main.answer(held);
+    support::wait_for("the answer moved nothing", || {
+        token(&seen).contains(" main ▾")
+    });
+    on_screen(&seen, "written_meanwhile");
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn second_b_takes_it_back() {
+    let scratch = branched("point-twice", 3);
+    let main = SlowMain::new(&scratch);
+    let home = TempDir::new("point-twice-home");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "edited_line");
+    keys.write_all(b"b").expect("stand at the branch point");
+    let held = main.searching();
+    keys.write_all(b"b").expect("take it back");
+    // Drawn after the second `b`, so that key was read before the answer.
+    keys.write_all(b"?").expect("open the key sheet");
+    on_screen(&seen, "─ gestures ─");
+    keys.write_all(b"?").expect("close it");
+    off_screen(&seen, "─ gestures ─");
+    main.answer(held);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(token(&seen).contains("current"), "moved after a second `b`");
+    keys.write_all(b"b").expect("stand at the branch point");
+    support::wait_for("the third `b` moved nothing", || {
+        token(&seen).contains(" main ▾")
+    });
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn switch_while_searching() {
+    let scratch = Scratch::new("point-switch");
+    scratch.write(".gitignore", "b/\n");
+    scratch.write("a.txt", "first\n");
+    scratch.commit_all("first");
+    scratch.git(&["branch", "-M", "main"]);
+    scratch.git(&["checkout", "-q", "-b", "work"]);
+    scratch.git(&["worktree", "add", "-q", "-b", "b", "b"]);
+    scratch.write("a.txt", "second\n");
+    scratch.commit_all("second");
+    scratch.write("a.txt", "alpha_edit\n");
+    scratch.write("b/a.txt", "beta_edit\n");
+    let scratch = scratch.settled();
+    let main = SlowMain::new(&scratch);
+    let home = TempDir::new("point-switch-home");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "alpha_edit");
+    keys.write_all(b"b").expect("stand at the branch point");
+    let held = main.searching();
+    open_other(&mut keys, &seen);
+    on_screen(&seen, "beta_edit");
+    main.answer(held);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        token(&seen).contains("current"),
+        "one worktree's answer moved another"
+    );
+    open_other(&mut keys, &seen);
+    on_screen(&seen, "alpha_edit");
+    support::wait_for("the request was lost with the switch", || {
+        token(&seen).contains(" main ▾")
+    });
+    quit(&mut child, &mut keys);
+}

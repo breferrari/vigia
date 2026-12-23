@@ -5001,7 +5001,7 @@ mod tests {
             "a worktree left at its branch point flashes the current diff first"
         );
         assert!(
-            body("fn leave_worktree(").contains("self.returning.take()"),
+            body("fn leave_worktree(&mut self, here").contains("self.returning.take()"),
             "leaving again before the branch point is found loses the place kept"
         );
 

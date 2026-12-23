@@ -118,8 +118,6 @@ pub struct Pager {
     /// One ask of each kind is out at a time, so rows and walk cannot cross.
     page_out: bool,
     run_out: bool,
-    /// Whether the run ask that is out answers with the branch point.
-    point_out: bool,
     wait: Wait,
     /// Answers taken off the channel ahead of the list's next sync.
     arrived: VecDeque<(Stamp, Read)>,
@@ -180,7 +178,6 @@ impl Pager {
             open: false,
             page_out: false,
             run_out: false,
-            point_out: false,
             wait: Wait::Idle,
             arrived: VecDeque::new(),
             head_owed: false,
@@ -251,7 +248,6 @@ impl Pager {
         self.wait = Wait::Asked;
         if !self.run_out {
             self.run_out = self.runs.send((self.now, RunAsk::Point)).is_ok();
-            self.point_out = self.run_out;
             if !self.open {
                 let _ = self.runs.send((self.now, RunAsk::Drop));
             }
@@ -264,14 +260,21 @@ impl Pager {
         self.wait = Wait::Idle;
     }
 
-    /// Take what came back off the channel, and the branch point out of it.
+    /// Take what came back off the channel. The branch point and the end of its
+    /// ask are taken in here, where a closed list has no sync to do it.
     fn arrive(&mut self, point: &mut Option<Standing>) {
         while let Ok((stamp, read)) = self.answers.try_recv() {
-            let Read::Point(found) = read else {
-                self.arrived.push_back((stamp, read));
-                continue;
+            let found = match read {
+                Read::Point(found) => found,
+                Read::Done => {
+                    self.run_out = false;
+                    continue;
+                }
+                read => {
+                    self.arrived.push_back((stamp, read));
+                    continue;
+                }
             };
-            self.point_out = false;
             if let Some(hold) = self.hold.as_mut() {
                 hold.pointed = true;
             }
@@ -364,7 +367,6 @@ impl Pager {
                 under: here.under.clone(),
             };
             self.run_out = self.runs.send((self.now, ask)).is_ok();
-            self.point_out = self.run_out && point.is_none();
         }
     }
 
@@ -415,8 +417,7 @@ impl Pager {
                 });
             }
             // Taken by `arrive`, which is the only way in here.
-            Read::Point(_) => {}
-            Read::Done => self.run_out = false,
+            Read::Point(_) | Read::Done => {}
         }
     }
 
@@ -1272,6 +1273,25 @@ mod tests {
             pane.pager.point(&mut pane.point),
             Ok(None),
             "a press taken back is refused later"
+        );
+    }
+
+    #[test]
+    fn b_after_a_refused_count() {
+        let scratch = Scratch::new("pager-late");
+        commit(&scratch, "only");
+        let tree = scratch.worktree();
+        let mut pane = Pane::new(&tree);
+        pane.toggle();
+        pane.ends.runs.try_iter().for_each(drop);
+        let stamp = pane.pager.now;
+        pane.land((stamp, Read::Point(Err("none".to_owned()))));
+        assert_eq!(pane.pager.point(&mut pane.point), Ok(None));
+        pane.land((stamp, Read::Done));
+        assert_eq!(pane.pager.point(&mut pane.point), Ok(None));
+        assert!(
+            matches!(pane.ends.runs.try_recv(), Ok((_, RunAsk::Point))),
+            "a key pressed while a count ended is never answered"
         );
     }
 
