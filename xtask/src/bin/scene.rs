@@ -461,7 +461,7 @@ impl Scene {
         self.write("src/small.rs", edited(20, 10, 1));
         self.write("src/medium.rs", edited(40, 12, 8));
         self.write("src/large.rs", edited(80, 20, 40));
-        self.write("src/huge.rs", edited(HUGE, 0, HUGE));
+        self.write("src/huge.rs", edited(HUGE, 1, HUGE));
         for raster in &RASTERS {
             let format = raster.format;
             // Several times the deleted one's size, so git, and the pane, never
