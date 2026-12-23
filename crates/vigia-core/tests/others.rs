@@ -1954,6 +1954,10 @@ fn half_made_counted() {
         let part = scratch.path_of(part);
         let aside = scratch.path_of(".git/aside");
         std::fs::rename(&part, &aside).expect("unmake it");
+        // Git makes a file before it writes it.
+        if part.ends_with("commondir") {
+            std::fs::write(&part, "").expect("an empty file");
+        }
         let (others, _) = started(&scratch);
         others.show(true);
         until(&others, "the others were never counted", || {

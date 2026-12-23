@@ -2646,6 +2646,10 @@ mod tests {
     fn open_folder_only() {
         // This repository stands around the folder.
         let around = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(
+            Worktree::discover(around).is_ok(),
+            "no repository around it"
+        );
         let mut counting = Counting::new(around, Arc::new(Touched::default()));
         let folder = Tree {
             key: canonical(around),
