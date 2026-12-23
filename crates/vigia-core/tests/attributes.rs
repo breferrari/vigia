@@ -237,6 +237,12 @@ fn racy_lfs_lists() {
     );
 }
 
+/// Put `object` in the local LFS store as `oid`.
+fn store_object(scratch: &Scratch, oid: &str, object: &[u8]) {
+    let rela = format!(".git/lfs/objects/{}/{}/{oid}", &oid[0..2], &oid[2..4]);
+    scratch.write(&rela, object);
+}
+
 /// An LFS pointer to `object` committed as `a.png`, with `worktree` written
 /// where it was after the index, and `object` in the local store when `stored`.
 /// `notes.txt` changes beside it, so a walk always has one change to list.
@@ -252,10 +258,7 @@ fn lfs_content(name: &str, object: &[u8], worktree: &[u8], stored: bool) -> Scra
     scratch.commit_all("initial");
     scratch.git(&["config", "filter.lfs.process", "no-such-filter-process"]);
     if stored {
-        scratch.write(
-            &format!(".git/lfs/objects/{}/{}/{oid}", &oid[0..2], &oid[2..4]),
-            object,
-        );
+        store_object(&scratch, &oid, object);
     }
     std::thread::sleep(std::time::Duration::from_millis(20));
     scratch.write("a.png", worktree);
@@ -481,10 +484,7 @@ fn lfs_walk_budget() {
     scratch.git(&["config", "filter.lfs.process", "no-such-filter-process"]);
     for (rela, object, seed) in objects {
         let (oid, _) = support::lfs_pointer(object, seed);
-        scratch.write(
-            &format!(".git/lfs/objects/{}/{}/{oid}", &oid[0..2], &oid[2..4]),
-            object,
-        );
+        store_object(&scratch, &oid, object);
         scratch.write(rela, object);
     }
     scratch.wait_settled();
@@ -532,26 +532,186 @@ fn lfs_verdicts_pruned() {
 #[test]
 fn lfs_large_blob_unread() {
     let scratch = Scratch::new("attr-lfs-large-blob");
-    scratch.write(
-        ".gitattributes",
-        "*.png filter=lfs diff=lfs merge=lfs -text\n",
-    );
-    scratch.write("big.txt", numbered_lines(400));
+    scratch.write("big.dat", numbered_lines(400));
     scratch.commit_all("initial");
+    // Named after the commit, so an installed git-lfs stores no pointer.
+    scratch.write(".git/info/attributes", "*.dat filter=lfs -text\n");
     scratch.git(&["config", "filter.lfs.process", "no-such-filter-process"]);
-    scratch.write("big.txt", numbered_lines(401));
+    scratch.write("big.dat", numbered_lines(401));
     assert_eq!(
         listed(&scratch),
-        ["big.txt"],
+        ["big.dat"],
         "the edited file did not list"
     );
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
     assert_eq!(
+        worktree.lfs_size_reads(),
+        1,
+        "the stored blob's size was not asked"
+    );
+    assert_eq!(
         worktree.lfs_blob_reads(),
         0,
         "a stored blob too large to be an LFS pointer was read to find out"
+    );
+}
+
+/// Edited files LFS does not name, beside one it does, so a counter that never
+/// counts fails too.
+#[test]
+fn lfs_unnamed_blobs_unread() {
+    let object = b"real image bytes\n".repeat(10);
+    let scratch = lfs_content("attr-lfs-unnamed", &object, &object, true);
+    for at in 0..5 {
+        scratch.write(&format!("src/{at}.rs"), numbered_lines(at + 2));
+    }
+    scratch.git(&["add", "src"]);
+    for at in 0..5 {
+        scratch.write(&format!("src/{at}.rs"), numbered_lines(at + 3));
+    }
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    for walk in ["first", "second"] {
+        frame.advance().expect("advance");
+        assert_eq!(
+            frame.files().len(),
+            6,
+            "the {walk} walk lost an edited file"
+        );
+        assert_eq!(
+            (worktree.lfs_size_reads(), worktree.lfs_blob_reads()),
+            (1, 1),
+            "by the {walk} walk, blobs other than the LFS file's were read"
+        );
+    }
+}
+
+/// A counted file's blob was read for its diff, so a later walk asks no attribute
+/// for it. The LFS file is asked on every walk.
+#[test]
+fn lfs_counted_blob_known() {
+    let object = b"real image bytes\n".repeat(10);
+    let scratch = lfs_content("attr-lfs-counted", &object, &object, true);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    assert_eq!(worktree.lfs_asks(), 2, "the first walk asks for both files");
+    frame.churn().expect("count every file");
+    frame.advance().expect("advance again");
+    assert_eq!(
+        worktree.lfs_asks(),
+        3,
+        "a walk after the count asks for a.png alone"
+    );
+}
+
+/// A worktree that has taken no walk prunes nothing, so its diffs record nothing.
+#[test]
+fn lfs_diff_without_walk() {
+    let object = b"real image bytes\n".repeat(10);
+    let scratch = lfs_content("attr-lfs-no-walk", &object, &object, true);
+    let changes = changes_sorted(&scratch.worktree());
+    let notes = changes
+        .iter()
+        .find(|c| c.path == "notes.txt")
+        .expect("listed");
+    let worktree = scratch.worktree();
+    worktree.diff(notes).expect("diff");
+    worktree.frame().advance().expect("advance");
+    assert_eq!(
+        worktree.lfs_asks(),
+        2,
+        "a diff before any walk recorded its blob"
+    );
+}
+
+/// Asserts that the walk leaves `art/a.png` out when `named`, once `git
+/// check-attr` agrees. It holds the object its stored pointer names, under `rules`
+/// as the attribute files and `global` as the user's.
+#[track_caller]
+fn lfs_left_out(name: &str, rules: &[(&str, &str)], global: Option<&str>, named: bool) {
+    let object = b"real image bytes\n".repeat(10);
+    let (oid, pointer) = support::lfs_pointer(&object, 0xab);
+    let scratch = Scratch::new(name);
+    for (rela, text) in rules {
+        scratch.write(rela, text);
+    }
+    if let Some(text) = global {
+        scratch.write(".git/user-attributes", text);
+        let file = scratch.path_of(".git/user-attributes");
+        let file = file.to_str().expect("a UTF-8 path").replace('\\', "/");
+        scratch.git(&["config", "core.attributesFile", &file]);
+    }
+    scratch.write("art/a.png", pointer);
+    scratch.commit_all("initial");
+    scratch.git(&["config", "filter.lfs.process", "no-such-filter-process"]);
+    store_object(&scratch, &oid, &object);
+    scratch.write("art/a.png", &object);
+    assert_eq!(
+        scratch
+            .git(&["check-attr", "filter", "art/a.png"])
+            .trim()
+            .ends_with(": lfs"),
+        named,
+        "{name}: git reads the fixture's attributes otherwise"
+    );
+    let expected: &[&str] = if named { &[] } else { &["art/a.png"] };
+    assert_eq!(listed(&scratch), expected, "{name}: the walk listed wrong");
+}
+
+#[test]
+fn lfs_attribute_sources() {
+    let line = "*.png filter=lfs -text\n";
+    lfs_left_out("attr-lfs-top", &[(".gitattributes", line)], None, true);
+    lfs_left_out(
+        "attr-lfs-nested",
+        &[("art/.gitattributes", line)],
+        None,
+        true,
+    );
+    lfs_left_out(
+        "attr-lfs-info",
+        &[(".git/info/attributes", line)],
+        None,
+        true,
+    );
+    lfs_left_out("attr-lfs-user", &[], Some(line), true);
+    lfs_left_out(
+        "attr-lfs-macro",
+        &[(".gitattributes", "[attr]big filter=lfs -text\n*.png big\n")],
+        None,
+        true,
+    );
+    for (name, unset) in [
+        ("attr-lfs-unset", "*.png -filter\n"),
+        ("attr-lfs-unspecified", "*.png !filter\n"),
+        ("attr-lfs-other", "*.png filter=other\n"),
+    ] {
+        let rules = [(".gitattributes", line), ("art/.gitattributes", unset)];
+        lfs_left_out(name, &rules, None, false);
+    }
+}
+
+/// A file listed because no attribute named it, then named by a `.gitattributes`
+/// written while the pane runs.
+#[test]
+fn lfs_attribute_added() {
+    let object = b"real image bytes\n".repeat(10);
+    let scratch = lfs_content("attr-lfs-added", &object, &object, true);
+    scratch.write(".gitattributes", "*.txt text\n");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let has = |frame: &vigia_core::Frame| frame.files().iter().any(|c| c.path == "a.png");
+    frame.advance().expect("advance");
+    assert!(has(&frame), "a file no attribute names was left out");
+    frame.churn().expect("count every file");
+    scratch.write(".gitattributes", "*.png filter=lfs -text\n");
+    frame.advance().expect("advance after the attribute came");
+    assert!(
+        !has(&frame),
+        "a file newly under filter=lfs still listed with its object's bytes"
     );
 }
 
@@ -573,10 +733,7 @@ fn lfs_wakes_stop_when_decided() {
     scratch.git(&["config", "filter.lfs.process", "no-such-filter-process"]);
     for (rela, object, seed) in &objects {
         let (oid, _) = support::lfs_pointer(object, *seed);
-        scratch.write(
-            &format!(".git/lfs/objects/{}/{}/{oid}", &oid[0..2], &oid[2..4]),
-            object,
-        );
+        store_object(&scratch, &oid, object);
         scratch.write(rela, object);
     }
     scratch.wait_settled();

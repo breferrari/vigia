@@ -510,9 +510,9 @@ fn a_filter_that_cannot_be_built_fails_the_diff() {
     scratch.checkout("a.txt");
     scratch.write_crlf("a.txt", &numbered_lines(20).replace("line 3\n", "X\n"));
 
-    let worktree = scratch.worktree();
-    // Enumerated while the index is still good, so nothing has built a filter.
-    let changes = changes_sorted(&worktree);
+    // Enumerated while the index is still good. The diff opens its own worktree,
+    // since a walk builds a filter where git-lfs is configured.
+    let changes = changes_sorted(&scratch.worktree());
     let change = changes
         .iter()
         .find(|c| c.path == "a.txt")
@@ -521,7 +521,8 @@ fn a_filter_that_cannot_be_built_fails_the_diff() {
 
     std::fs::write(scratch.path_of(".git/index"), vec![0xABu8; 128]).expect("corrupt the index");
 
-    let error = worktree
+    let error = scratch
+        .worktree()
         .diff(&change)
         .expect_err("an unbuildable filter was reported as a successful diff");
     assert_matches!(
