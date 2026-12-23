@@ -84,6 +84,8 @@ The caret `▸` is a different claim, and the only one about you: the diff below
 
 The counters lend colour only where it says something: a `-0` stays grey, because a zero is not reporting a removal.
 
+A large file takes a moment to read. Until its new diff is ready, the pane keeps the last one, dimmed, and shows `…` where the counts go. A dim diff with `…` is older than the file. A large file you have not seen yet shows only its name and `…` until it is read.
+
 </details>
 
 ## 🖍️ The diff itself is highlighted, in every language you write

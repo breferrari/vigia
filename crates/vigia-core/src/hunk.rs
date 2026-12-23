@@ -43,9 +43,29 @@ pub struct Hunk {
     pub new_lines: u32,
     /// Context, additions and removals in display order.
     pub lines: Vec<Line>,
+    /// The digest of `lines`, where the diff was built off the paint.
+    pub digested: Digested,
 }
 
+/// A digest of a hunk's lines taken once, so no paint hashes them. The lines
+/// must not change after. Equal to any other: it says only what the lines do.
+#[derive(Debug, Clone, Default)]
+pub struct Digested(pub(crate) Option<std::sync::Arc<crate::highlight::Content>>);
+
+impl PartialEq for Digested {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Digested {}
+
 impl Hunk {
+    /// Take the digest now, so no paint has to.
+    pub(crate) fn digest(&mut self) {
+        self.digested = Digested(Some(std::sync::Arc::new(crate::highlight::hashed(self))));
+    }
+
     /// Each line with both sides' positions as it is reached: the index line it
     /// sits on, or the one a removal displaces, and the working-tree line it sits
     /// on, or the one that follows a removal, which occupies no working-tree row.
@@ -82,6 +102,19 @@ impl Hunk {
     }
 }
 
+/// Whether a diff is of the file as it is now.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Freshness {
+    /// It is.
+    #[default]
+    Current,
+    /// The file or what it is compared under moved, and a worker is reading it
+    /// again. The hunks are the ones from before.
+    Stale,
+    /// A worker is reading the file for the first time, so there are none yet.
+    Pending,
+}
+
 /// The line-level diff for one file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileDiff {
@@ -111,6 +144,8 @@ pub struct FileDiff {
     /// The format and size of each side, for a binary change whose every side
     /// is an image the pane reads. `None` for any other change.
     pub picture: Option<Picture>,
+    /// Always [`Freshness::Current`] but from a frame with a worker.
+    pub freshness: Freshness,
 }
 
 impl FileDiff {
@@ -195,6 +230,7 @@ impl FileDiff {
             first_line: None,
             bytes: 0,
             picture: None,
+            freshness: Freshness::Current,
         }
     }
 }
@@ -269,6 +305,9 @@ pub struct FileSpan {
     /// on the diff because this walk decides how tall the file is, and a row
     /// with a note under it is two rows rather than one.
     pub unreadable: bool,
+    /// True while a worker reads the file for the first time, so every number
+    /// here is zero for want of an answer.
+    pub pending: bool,
     /// Bytes compared to reach this answer.
     pub bytes: u64,
 }
@@ -296,6 +335,7 @@ impl From<&FileDiff> for FileSpan {
             removed: diff.removed,
             binary: diff.binary,
             unreadable: diff.unreadable.is_some(),
+            pending: diff.freshness == Freshness::Pending,
             bytes: 0,
         }
     }
@@ -393,6 +433,7 @@ pub(crate) fn compute(path: String, before: &[u8], after: &[u8], diff: Text) -> 
             first_line: None,
             bytes,
             picture: None,
+            freshness: Freshness::Current,
         };
     }
 
@@ -469,6 +510,7 @@ pub(crate) fn compute(path: String, before: &[u8], after: &[u8], diff: Text) -> 
             new_start: if new_lines == 0 { 0 } else { new_start + 1 },
             new_lines,
             lines,
+            digested: Digested::default(),
         });
     }
 
@@ -486,6 +528,7 @@ pub(crate) fn compute(path: String, before: &[u8], after: &[u8], diff: Text) -> 
         first_line,
         bytes,
         picture: None,
+        freshness: Freshness::Current,
     }
 }
 

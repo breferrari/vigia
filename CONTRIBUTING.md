@@ -88,7 +88,7 @@ To look at every picture state beside ordinary code edits, build the scene bed a
 
 ```sh
 cargo run -p xtask --bin scene -- static   # every state at once, listed one per line
-cargo run -p xtask --bin scene -- replay   # the same states written in bursts, about 20 seconds
+cargo run -p xtask --bin scene -- replay   # the same states written in bursts, about 25 seconds
 ```
 
 Each run makes a new repository under your temp directory and touches nothing else.

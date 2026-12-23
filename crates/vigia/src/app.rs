@@ -194,6 +194,27 @@ fn menu_env(lookup: impl Fn(&str) -> Option<String>) -> MenuEnv {
     }
 }
 
+/// A place in a file whose diff has not landed.
+#[derive(Debug, Clone)]
+struct Sought {
+    path: String,
+    /// Where the pane was put meanwhile. Anywhere else, the reader has moved.
+    at: Position,
+    goal: Goal,
+}
+
+#[derive(Debug, Clone)]
+enum Goal {
+    Note(Box<Note>),
+    /// A step up that reached the file, from where it began in the file at
+    /// `below`.
+    Rise {
+        from: Position,
+        below: Option<String>,
+        rows: usize,
+    },
+}
+
 /// The shell's state.
 #[derive(Debug, Clone)]
 pub struct App {
@@ -360,6 +381,9 @@ pub struct App {
     /// Whether the next frame owes the position its row. Following may not diff
     /// or `stat` (I4), so it names the file and [`View::collect`] finds the row.
     landing: bool,
+    /// Where the pane was sent in a file a worker is still reading. It is found
+    /// again when the diff lands.
+    sought: Option<Sought>,
     /// First file the pinned list shows. Carried so `J` survives a redraw.
     list_top: usize,
     /// Whether the list's window is still the diff's to move. `J` takes it over
@@ -454,6 +478,7 @@ impl Default for App {
             list_rows: 0,
             newest: None,
             landing: false,
+            sought: None,
             mode: Mode::default(),
             paint: Paint::Never,
             frames: Samples::new(FRAME_SAMPLES),
@@ -1461,8 +1486,54 @@ impl App {
         self.landing = false;
         self.list_follows = true;
         self.jump_to(file);
+        let owed = diff.freshness != vigia_core::Freshness::Current;
         self.position.row = row.saturating_sub(NOTE_LEAD);
+        self.sought = owed.then(|| Sought {
+            path: diff.path.clone(),
+            at: self.position,
+            goal: Goal::Note(Box::new(note.clone())),
+        });
         Ok(true)
+    }
+
+    /// Put the pane where it was sent, once the worker has read that file,
+    /// unless the reader has moved since.
+    fn find_sought(&mut self, frame: &mut Frame) -> Result<()> {
+        let Some(sought) = self.sought.take() else {
+            return Ok(());
+        };
+        let holds = frame
+            .files()
+            .get(sought.at.file)
+            .is_some_and(|file| file.path == sought.path);
+        if self.position != sought.at || !holds {
+            return Ok(());
+        }
+        // The answer may be in, and only an open window takes it.
+        frame.open_window()?;
+        if frame.diff(sought.at.file)?.1.freshness != vigia_core::Freshness::Current {
+            self.sought = Some(sought);
+            return Ok(());
+        }
+        match sought.goal {
+            Goal::Note(note) => {
+                self.show_note(&note, frame)?;
+            }
+            Goal::Rise { from, below, rows } => {
+                let now = frame.files().get(from.file).map(|file| &file.path);
+                if now == below.as_ref() && !self.single {
+                    self.position = from;
+                    self.rise(rows, frame)?;
+                } else {
+                    // Pinned, or another file came between: counted up from
+                    // the foot of the file it reached.
+                    let above = rows.saturating_sub(from.row).max(1);
+                    let foot = rows_in(frame, sought.at.file)?;
+                    self.position.row = foot.saturating_sub(above);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Where its caret is, for the shell to resolve a pick against.
@@ -2260,6 +2331,16 @@ impl App {
     /// Step up through the rows hung under the top first. The rest go up as
     /// logical rows, and the collect finds the step they owe.
     fn rise(&mut self, by: usize, frame: &mut Frame) -> Result<()> {
+        if let Some(Sought {
+            at,
+            goal: Goal::Rise { rows, .. },
+            ..
+        }) = &mut self.sought
+            && *at == self.position
+        {
+            *rows += by;
+            return Ok(());
+        }
         if by <= self.position.under {
             self.position.under -= by;
             return Ok(());
@@ -2271,8 +2352,22 @@ impl App {
             Some((before, owed, at)) if at == self.position => (before, owed),
             _ => (self.position, 0),
         };
-        self.up(left, frame)?;
-        self.rise = Some((anchor, owed + left, self.position));
+        let rows = owed + left;
+        if let Some(path) = self.up(left, frame)? {
+            let below = frame.files().get(anchor.file);
+            self.rise = None;
+            self.sought = Some(Sought {
+                path,
+                at: self.position,
+                goal: Goal::Rise {
+                    from: anchor,
+                    below: below.map(|file| file.path.clone()),
+                    rows,
+                },
+            });
+            return Ok(());
+        }
+        self.rise = Some((anchor, rows, self.position));
         Ok(())
     }
 
@@ -2317,39 +2412,46 @@ impl App {
     }
 
     /// Clamps the walk-back index: it reaches the frame before the collect can.
-    fn up(&mut self, rows: usize, frame: &mut Frame) -> Result<()> {
+    /// The path of a file never read, where the walk stops short at one.
+    fn up(&mut self, rows: usize, frame: &mut Frame) -> Result<Option<String>> {
         // The upper clamp B16 needs, and the only one that cannot live in the walk.
         // Scrolling *down* overruns into a row number `View::collect` resolves, so the
         // pin is enforced there by the walk simply not advancing.
         if self.single {
             self.position.row = self.position.row.saturating_sub(rows);
-            return Ok(());
+            return Ok(None);
         }
         // The walk back reaches the frame before anything has clamped, so it panics on
         // a stale index without the clamp below.
         let files = frame.files().len();
         if files == 0 {
             self.position = Position::default();
-            return Ok(());
+            return Ok(None);
         }
         self.position.file = self.position.file.min(files - 1);
+        // A large file is worth the wait here: its foot is where this goes.
+        frame.open_window()?;
         let mut left = rows;
         loop {
             if left <= self.position.row {
                 self.position.row -= left;
-                return Ok(());
+                return Ok(None);
             }
             // Everything this file can absorb is absorbed; the rest comes out of
             // the ones above it.
             left -= self.position.row;
             if self.position.file == 0 {
                 self.position.row = 0;
-                return Ok(());
+                return Ok(None);
             }
             self.position.file -= 1;
             // One past the previous file's last row, so consuming the next step
             // lands on that last row rather than one before it.
             self.position.row = rows_in(frame, self.position.file)?;
+            let (change, diff) = frame.diff(self.position.file)?;
+            if diff.freshness == vigia_core::Freshness::Pending {
+                return Ok(Some(change.path.clone()));
+            }
         }
     }
 
@@ -2361,6 +2463,7 @@ impl App {
         history: &History,
         body: Body,
     ) -> Result<View> {
+        self.find_sought(frame)?;
         // Refused is settled, not deferred, and taking it out of the clear below is
         // what makes that true.
         let owed = self.landing && self.still_the_followed_file(frame);

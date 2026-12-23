@@ -4071,3 +4071,109 @@ fn arming_frame_wait() {
         );
     }
 }
+
+/// A file far past the worker's threshold: every line rewritten costs a diff
+/// several times I9's budget.
+const HUGE_LINES: usize = 50_000;
+const HUGE_FRAMES: usize = 40;
+
+/// A burst that rewrites one large file before every frame. The frame that
+/// asks, the ones that draw the old diff and the one the new diff lands on are
+/// all inside the budget.
+#[test]
+fn large_rewrite_budget() {
+    if !absolute_gates_apply("cargo test --release -p vigia --test budgets") {
+        return;
+    }
+    let _timed = exclusively_timed();
+    let body = |tag: usize| -> String {
+        (0..HUGE_LINES)
+            .map(|n| format!("    let value_{n} = compute_{tag}({n}, \"x{n}\");\n"))
+            .collect()
+    };
+    let scratch = Scratch::new("shell-i9-large");
+    scratch.write("huge.rs", body(0));
+    scratch.commit_all("base");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let (tx, wakes) = std::sync::mpsc::channel();
+    frame.hand_to(vigia::rediff_in(scratch.root().to_path_buf(), move || {
+        let _ = tx.send(());
+    }));
+    let mut app = App::past_first_paint();
+    let mut highlighter = Highlighter::eager();
+    let mut history = History::new();
+    let screen = layout(&app, 1);
+    let theme = Theme::default();
+    let mut buf = Buffer::empty(area());
+
+    let (mut round, mut landings) = (0, 0);
+    // The writes are the agent's, so they are outside the clock.
+    let mut next = |samples: &mut Samples, cpu: &mut Samples| {
+        round += 1;
+        scratch.write("huge.rs", body(round));
+        let computed = frame.stats().computed;
+        let mut timed = |frame: &mut Frame, history: &mut History| {
+            let (wall, spent) = time_cpu(|| {
+                sample(history, scratch.root(), "huge.rs");
+                shell_frame(
+                    frame,
+                    &mut app,
+                    &mut highlighter,
+                    history,
+                    &mut buf,
+                    &theme,
+                    screen,
+                );
+            });
+            samples.push(wall);
+            cpu.push(spent);
+        };
+        timed(&mut frame, &mut history);
+        // Every other rewrite is left to land, and the rest overtake it. A wake
+        // may be an overtaken answer's, whose paint asks again.
+        while round % 2 == 0 && frame.stats().computed == computed {
+            wakes
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the diff never landed");
+            timed(&mut frame, &mut history);
+        }
+        landings += frame.stats().computed - computed;
+    };
+    let mut rounds = || {
+        let (mut wall, mut cpu) = (Samples::new(HUGE_FRAMES * 4), Samples::new(HUGE_FRAMES * 4));
+        for _ in 0..HUGE_FRAMES {
+            next(&mut wall, &mut cpu);
+        }
+        (wall, cpu)
+    };
+    // The grammar and the first diff, which are not a steady frame's.
+    drop(rounds());
+    let (first, _) = rounds();
+    holds_p99_rounds(
+        &format!("I9: a burst that rewrites every line of a {HUGE_LINES}-line file"),
+        budget(I9_FRAME),
+        &first,
+        || format!("({} samples)", first.len()),
+        || {
+            let (wall, cpu) = rounds();
+            (wall, Some(cpu))
+        },
+    );
+
+    // The same rewrite on the frame, or the gate above held nothing.
+    let mut bare = worktree.frame();
+    bare.advance().expect("advance");
+    let here = time(|| {
+        bare.diff(0).expect("diff");
+    });
+    assert!(
+        here > I9_FRAME,
+        "diffing the file takes {here:?} on this machine, so the worker was not \
+         needed for the budget to hold"
+    );
+    assert!(
+        landings > 0,
+        "no diff ever landed, so every frame drew nothing"
+    );
+}

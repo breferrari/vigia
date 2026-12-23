@@ -35,7 +35,7 @@ pub struct Here {
     /// Where the pane stands.
     pub standing: Standing,
     /// What the header says of it.
-    pub drawn: Facts,
+    pub drawn: Option<Facts>,
     /// What it was counted under.
     pub under: Under,
     /// Commits to a page: the pane's height, not the box's, which is as short
@@ -344,7 +344,9 @@ impl Pager {
         self.open = open;
         self.arrive(point);
         // Before the answers, or facts land on a row that is not there yet.
-        if open && std::mem::take(&mut self.fill_owed) {
+        if open && self.fill_owed {
+            // Owed until the header has a total to give.
+            self.fill_owed = here.drawn.is_none();
             fill(app, here, point.as_ref());
         }
         while let Some((stamp, read)) = self.arrived.pop_front() {
@@ -483,12 +485,12 @@ fn fill(app: &mut App, here: &Here, point: Option<&Standing>) {
             places.point = point.map(|point| (point.clone(), None));
         }
         if here.is_current() {
-            places.current = Some(here.drawn);
+            places.current = here.drawn;
         } else if let Some((point, facts)) = places.point.as_mut() {
             // At the point's own commit the drawn run holds that commit too.
             let drawn =
                 here.standing.at() == point.at() && matches!(here.standing, Standing::Since { .. });
-            *facts = drawn.then_some(here.drawn);
+            *facts = here.drawn.filter(|_| drawn);
         }
     });
 }
@@ -781,7 +783,7 @@ mod tests {
     fn here(standing: Standing) -> Here {
         Here {
             standing,
-            drawn: Facts::default(),
+            drawn: Some(Facts::default()),
             under: Under {
                 staged: false,
                 hide: None,
@@ -807,6 +809,30 @@ mod tests {
         commit(&scratch, "work 0");
         commit(&scratch, "work 1");
         scratch
+    }
+
+    /// The list opened while a large file is still being counted.
+    #[test]
+    fn late_total_fills() {
+        let scratch = Scratch::new("pager-late");
+        commit(&scratch, "one");
+        let tree = scratch.worktree();
+        let mut pane = Pane::new(&tree);
+        pane.act(Action::TogglePositions);
+        let mut here = here(Standing::Current);
+        for drawn in [
+            None,
+            Some(Facts {
+                files: 1,
+                added: 9,
+                removed: 0,
+            }),
+        ] {
+            here.drawn = drawn;
+            pane.pager
+                .sync(&mut pane.app, &here, &mut pane.point, pane.now);
+            assert_eq!(pane.app.places().current, drawn);
+        }
     }
 
     #[test]

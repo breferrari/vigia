@@ -116,8 +116,8 @@ pub use update::{UPDATE_VAR, UpdateError};
 pub use view::{
     Anchor, BOX_FRAME, BOX_ROWS, BoxPart, FileEntry, FileNotes, HEAT_BUCKETS, HeatBucket, ListRow,
     Marked, NoteLead, NoteMark, Noted, Placing, Position, Row, Scale, Slot, View, Viewport,
-    block_rows, diff_rows, file_at, last_top, list_plan, list_rows_wanted, rows_in, rows_of,
-    span_in,
+    block_rows, diff_rows, file_at, last_top, list_plan, list_rows_wanted, rediff_in, rows_in,
+    rows_of, span_in,
 };
 pub use worktrees::WorktreeMenu;
 
@@ -156,6 +156,8 @@ enum Wake {
     Signalled,
     /// A warm finished, so a hunk that drew plain can draw in colour.
     Warmed,
+    /// A large file was diffed, or a queue of them counted.
+    Rediffed,
     /// A changed image's pictures were built, so the rows held for them can draw.
     Pictured,
     /// A newer version exists, so the footer can name it.
@@ -681,6 +683,8 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         );
     }
 
+    hand_over(&mut frame, TreeWakes::new(&tx, shell.visit));
+
     // One call, two frames. `Shell::draw` settles the repaint debt itself, so the
     // opening is one mechanism rather than two statements in a row that a future edit
     // can separate.
@@ -777,6 +781,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
             leave = Leave::Switch(here.clone());
             continue;
         }
+        hand_over(&mut frame, TreeWakes::new(&tx, shell.visit));
         let previous = shell.app.previous().cloned();
         shell
             .app
@@ -1244,6 +1249,7 @@ fn visit<'w>(
                 }
                 // Deliberately nothing.
                 Wake::Warmed
+                | Wake::Rediffed
                 | Wake::Pictured
                 | Wake::Cells
                 | Wake::Others
@@ -1251,9 +1257,7 @@ fn visit<'w>(
                 | Wake::Drifted => {}
                 Wake::Paged => shell.point_landed(frame, worktree),
                 Wake::OutputLost => {
-                    return Err(
-                        "the terminal stopped taking output, so nothing could be drawn".into(),
-                    );
+                    return Err(writer::STOPPED.into());
                 }
                 // A check turned off in the menu since it was sent says nothing.
                 Wake::Update(_) if !shell.app.settings().updates => {}
@@ -1357,6 +1361,15 @@ impl TreeWakes {
     fn send(&self, wake: Wake) -> bool {
         self.tx.send(Wake::Tree(self.visit, Box::new(wake))).is_ok()
     }
+}
+
+/// The worker `frame` hands its large files to, which wakes the loop for the
+/// visit `wakes` belongs to.
+fn hand_over(frame: &mut vigia_core::Frame<'_>, wakes: TreeWakes) {
+    let workdir = frame.worktree().workdir().to_path_buf();
+    frame.hand_to(view::rediff_in(workdir, move || {
+        wakes.send(Wake::Rediffed);
+    }));
 }
 
 /// `wake` as the loop takes it in visit `visit`, or `None` when it came from a
@@ -2799,12 +2812,13 @@ impl Shell {
         }
         let here = pager::Here {
             standing: frame.standing().clone(),
-            // The header's own, so the two cannot disagree about one run.
-            drawn: Facts {
+            // The header's own, so the two cannot disagree about one run, and
+            // nothing until every file is counted.
+            drawn: self.screen.churn.map(|run| Facts {
                 files: self.screen.files,
-                added: self.screen.churn.map_or(0, |run| run.added),
-                removed: self.screen.churn.map_or(0, |run| run.removed),
-            },
+                added: run.added,
+                removed: run.removed,
+            }),
             under: pager::Under {
                 staged: self.app.staged(),
                 hide: self.hide.clone(),

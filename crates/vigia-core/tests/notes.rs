@@ -700,6 +700,7 @@ fn rows_on_numbers_each_side_the_way_the_gutter_does() {
                     line(LineKind::Added, "c"),
                     line(LineKind::Context, "d"),
                 ],
+                digested: Default::default(),
             },
             Hunk {
                 old_start: 40,
@@ -707,6 +708,7 @@ fn rows_on_numbers_each_side_the_way_the_gutter_does() {
                 new_start: 42,
                 new_lines: 1,
                 lines: vec![line(LineKind::Context, "e")],
+                digested: Default::default(),
             },
         ],
         added: 1,
@@ -715,6 +717,7 @@ fn rows_on_numbers_each_side_the_way_the_gutter_does() {
         first_line: None,
         bytes: 0,
         picture: None,
+        freshness: vigia_core::Freshness::Current,
     };
 
     assert_eq!(

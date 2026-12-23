@@ -42,6 +42,7 @@ mod notes;
 mod others;
 mod picture;
 mod pulse;
+mod rediff;
 mod rename;
 mod session;
 mod standing;
@@ -67,7 +68,7 @@ pub use history::{
     HISTORY_BUCKET, HISTORY_BUCKETS, HISTORY_PATHS, HISTORY_SAMPLE, HISTORY_SAMPLES,
     HISTORY_WINDOW, History, HistoryStats, PULSE_SAMPLES, Recency, SPARK_GROUPS, scale_of,
 };
-pub use hunk::{CONTEXT, FileDiff, FileSpan, Hunk, Line, LineKind};
+pub use hunk::{CONTEXT, Digested, FileDiff, FileSpan, Freshness, Hunk, Line, LineKind};
 pub use notes::{
     Changed, First, Holder, LineRef, Listing, NEAR, Note, Placement, Side, Status, Store,
     StoreWatch, first_of, key, names_a_record, resolve, run_of,
@@ -78,6 +79,7 @@ pub use others::{
 };
 pub use picture::{Format, ImageSide, Picture, Source, Sources};
 pub use pulse::{PULSE_CELLS, PULSE_SPAN, ROW_CELLS};
+pub use rediff::{Derive, HANDED_BYTES, HANDED_WAIT, Rediff};
 pub use rename::{Candidate, PairKey, Rest, SideSizes, candidate_score, pair_score, pairs};
 pub use session::{
     Directories, Lineage, Place, Registration, Registry, SentFrom, Servers, Subagent, Subagents,

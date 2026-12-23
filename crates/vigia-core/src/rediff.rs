@@ -1,0 +1,461 @@
+//! The worker that diffs a large changed file, so no paint waits for it.
+
+use std::any::Any;
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
+
+use crate::change::{FileChange, Origin, PathKey};
+use crate::error::Result;
+use crate::frame::{Fingerprint, fingerprint};
+use crate::hunk::{FileDiff, FileSpan};
+use crate::worktree::Worktree;
+
+/// The size past which a changed file is diffed by the worker, both sides
+/// added. Set by the worst diff measured: cost can grow with the square of size.
+pub const HANDED_BYTES: u64 = 32 * 1024;
+
+/// How long one paint waits for the worker, over every file it draws. An
+/// ordinary edit of a large file lands inside it, and is never seen stale.
+pub const HANDED_WAIT: Duration = Duration::from_millis(5);
+
+/// How often counts of files off screen may wake the pane while more follow,
+/// so a queue of them is one repaint and not one each.
+const COUNTS_WAKE: Duration = Duration::from_millis(50);
+
+/// What a caller derives from a diff, computed beside it on the worker.
+pub type Derive = fn(&FileDiff) -> Box<dyn Any + Send + Sync>;
+
+/// How much of an answer is wanted, the lesser first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Want {
+    /// The file's height and counts.
+    Span,
+    /// Its whole diff.
+    Diff,
+}
+
+/// One file to read.
+pub(crate) struct Ask {
+    pub(crate) change: FileChange,
+    pub(crate) want: Want,
+    pub(crate) svg: bool,
+    /// The walk this was asked after. The clean filter is built once per walk.
+    pub(crate) walk: u64,
+    /// The comparison this belongs to. An answer to an older one is dropped.
+    pub(crate) epoch: u64,
+    /// The last paint that asked for the diff.
+    pub(crate) window: u64,
+    /// Whether the file's count is wanted too, whatever becomes of the diff.
+    pub(crate) counted: bool,
+}
+
+/// What a read found.
+pub(crate) enum Found {
+    Span(FileSpan),
+    Diff(Box<FileDiff>, Box<dyn Any + Send + Sync>),
+}
+
+/// What the worker made of one [`Ask`].
+pub(crate) struct Answer {
+    pub(crate) change: FileChange,
+    pub(crate) epoch: u64,
+    pub(crate) want: Want,
+    pub(crate) found: Result<Found>,
+    /// The working-tree side before the read and after it. A file that moved
+    /// between them was read in two states.
+    pub(crate) prints: [Option<Fingerprint>; 2],
+    pub(crate) read_started: SystemTime,
+    pub(crate) awaiting: Vec<PathBuf>,
+}
+
+/// One file of one run.
+struct FileId(Origin, PathKey);
+
+impl FileId {
+    fn of(change: &FileChange) -> Self {
+        Self(change.origin, Box::from(change.key()))
+    }
+
+    fn names(&self, change: &FileChange) -> bool {
+        self.0 == change.origin && *self.1 == *change.key()
+    }
+}
+
+/// Whether an ask was taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asked {
+    /// Put in the queue by this call.
+    New,
+    /// Already queued, running or answered.
+    Held,
+    /// There is no worker left to ask.
+    Dead,
+}
+
+#[derive(Default)]
+struct State {
+    asks: Vec<Ask>,
+    running: Option<(FileId, Want)>,
+    answers: Vec<Answer>,
+    /// Old diffs, freed on the worker: a million lines take tens of
+    /// milliseconds to free.
+    spent: Vec<Box<dyn Any + Send>>,
+    /// What the paint is waiting for, which needs no wake when it lands.
+    waiting: Option<Waiting>,
+    held: bool,
+    closed: bool,
+    dead: bool,
+}
+
+enum Waiting {
+    Diff(FileId),
+    Spans,
+}
+
+impl State {
+    fn awaited(&self, change: &FileChange, want: Want) -> bool {
+        match &self.waiting {
+            Some(Waiting::Diff(file)) => want == Want::Diff && file.names(change),
+            Some(Waiting::Spans) => want == Want::Span,
+            None => false,
+        }
+    }
+
+    /// Whether `change` is being read or has been, for at least `want`.
+    fn under_way(&self, change: &FileChange, want: Want) -> bool {
+        self.answers
+            .iter()
+            .any(|held| held.want >= want && held.change.same_file(change))
+            || self
+                .running
+                .as_ref()
+                .is_some_and(|(file, held)| *held >= want && file.names(change))
+    }
+
+    fn spans_owed(&self) -> bool {
+        self.asks.iter().any(|ask| ask.want == Want::Span)
+            || matches!(self.running, Some((_, Want::Span)))
+    }
+
+    /// The next file to read: one the window draws before one it only counts.
+    fn next(&mut self) -> Option<Ask> {
+        if self.held {
+            return None;
+        }
+        let at = self
+            .asks
+            .iter()
+            .position(|ask| ask.want == Want::Diff)
+            .or((!self.asks.is_empty()).then_some(0))?;
+        Some(self.asks.remove(at))
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    state: Mutex<State>,
+    /// Something for the worker to do.
+    ready: Condvar,
+    /// Something for a waiting paint to take.
+    landed: Condvar,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A thread that diffs large files for a [`Frame`](crate::Frame), handed over
+/// with [`Frame::hand_to`](crate::Frame::hand_to). It ends when this is
+/// dropped, after the diff it is computing.
+pub struct Rediff {
+    shared: Arc<Shared>,
+}
+
+impl Rediff {
+    /// A worker on its own thread, which opens `workdir` for itself on the
+    /// first ask. `wake` is called when an answer no paint is waiting for has
+    /// landed.
+    #[must_use]
+    pub fn start(workdir: PathBuf, derive: Derive, wake: impl Fn() + Send + 'static) -> Self {
+        let shared = Arc::new(Shared::default());
+        let theirs = Arc::clone(&shared);
+        let spawned = std::thread::Builder::new()
+            .name("vigia-rediff".to_owned())
+            .spawn(move || {
+                serve(&theirs, &workdir, derive, &wake);
+                let mut state = theirs.lock();
+                state.dead = true;
+                state.running = None;
+                state.asks.clear();
+                let closed = state.closed;
+                drop(state);
+                theirs.landed.notify_all();
+                // What it was asked is diffed on the frame from here on.
+                if !closed {
+                    wake();
+                }
+            });
+        if spawned.is_err() {
+            shared.lock().dead = true;
+        }
+        Self { shared }
+    }
+
+    /// Keep the worker from starting another file, or let it go on. A test seam.
+    #[doc(hidden)]
+    pub fn hold(&self, held: bool) {
+        self.shared.lock().held = held;
+        self.shared.ready.notify_all();
+    }
+
+    /// Whether `change` is already asked for as it stands, which keeps it
+    /// queued past paint `window`.
+    pub(crate) fn keep_queued(&self, change: &FileChange, want: Want, window: u64) -> bool {
+        let mut state = self.shared.lock();
+        if state.dead {
+            return false;
+        }
+        if let Some(queued) = state.asks.iter_mut().find(|queued| {
+            queued.want >= want
+                && queued.change.same_file(change)
+                && queued.change.same_sides(change)
+        }) {
+            match want {
+                Want::Span => queued.counted = true,
+                Want::Diff => queued.window = window,
+            }
+            return true;
+        }
+        state.under_way(change, want)
+    }
+
+    pub(crate) fn ask(&self, ask: Ask) -> Asked {
+        let mut state = self.shared.lock();
+        if state.dead {
+            return Asked::Dead;
+        }
+        if state.under_way(&ask.change, ask.want) {
+            return Asked::Held;
+        }
+        if let Some(queued) = state
+            .asks
+            .iter_mut()
+            .find(|queued| queued.change.same_file(&ask.change))
+        {
+            *queued = Ask {
+                want: queued.want.max(ask.want),
+                counted: queued.counted || ask.counted,
+                window: queued.window.max(ask.window),
+                ..ask
+            };
+            return Asked::Held;
+        }
+        state.asks.push(ask);
+        drop(state);
+        self.shared.ready.notify_all();
+        Asked::New
+    }
+
+    /// Everything answered so far.
+    pub(crate) fn take(&self) -> Vec<Answer> {
+        std::mem::take(&mut self.shared.lock().answers)
+    }
+
+    /// The diff of `change`, waiting up to `left` for it and taking off `left`
+    /// what the wait cost.
+    pub(crate) fn wait_diff(&self, change: &FileChange, left: &mut Duration) -> Option<Answer> {
+        let waiting = Waiting::Diff(FileId::of(change));
+        let mut state = self.wait(waiting, left, |state| {
+            state
+                .answers
+                .iter()
+                .any(|held| held.want == Want::Diff && held.change.same_file(change))
+        });
+        let at = state
+            .answers
+            .iter()
+            .position(|held| held.want == Want::Diff && held.change.same_file(change))?;
+        Some(state.answers.remove(at))
+    }
+
+    /// The counts answered, waiting up to `left` for every one asked for.
+    pub(crate) fn wait_spans(&self, left: &mut Duration) -> Vec<Answer> {
+        let mut state = self.wait(Waiting::Spans, left, |state| !state.spans_owed());
+        let (spans, rest) = std::mem::take(&mut state.answers)
+            .into_iter()
+            .partition(|held| held.want == Want::Span);
+        state.answers = rest;
+        spans
+    }
+
+    fn wait(
+        &self,
+        waiting: Waiting,
+        left: &mut Duration,
+        done: impl Fn(&State) -> bool,
+    ) -> MutexGuard<'_, State> {
+        let began = Instant::now();
+        let mut state = self.shared.lock();
+        state.waiting = Some(waiting);
+        while !done(&state) && !state.dead {
+            let Some(rest) = left.checked_sub(began.elapsed()).filter(|r| !r.is_zero()) else {
+                break;
+            };
+            state = self
+                .shared
+                .landed
+                .wait_timeout(state, rest)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        state.waiting = None;
+        *left = left.saturating_sub(began.elapsed());
+        state
+    }
+
+    /// Forget every queued diff that paint `window` did not ask for, down to
+    /// its count where that is still wanted.
+    pub(crate) fn drop_undrawn(&self, window: u64) {
+        self.shared.lock().asks.retain_mut(|ask| {
+            if ask.want == Want::Diff && ask.window != window {
+                ask.want = Want::Span;
+                return ask.counted;
+            }
+            true
+        });
+    }
+
+    /// Forget every queued count, which the next frame asks for again if it
+    /// still needs it.
+    pub(crate) fn drop_counts(&self) {
+        self.shared.lock().asks.retain_mut(|ask| {
+            ask.counted = false;
+            ask.want == Want::Diff
+        });
+    }
+
+    /// Free `old` on the worker.
+    pub(crate) fn free(&self, old: Box<dyn Any + Send>) {
+        let mut state = self.shared.lock();
+        if !state.dead {
+            state.spent.push(old);
+            drop(state);
+            self.shared.ready.notify_all();
+        }
+    }
+}
+
+impl Drop for Rediff {
+    fn drop(&mut self) {
+        self.shared.lock().closed = true;
+        self.shared.ready.notify_all();
+    }
+}
+
+/// Answer asks until the handle is dropped, or a panic or a repository that
+/// does not open leaves nothing to answer with.
+fn serve(shared: &Shared, workdir: &std::path::Path, derive: Derive, wake: &dyn Fn()) {
+    let mut opened: Option<Worktree> = None;
+    let mut walk = None;
+    let mut woken: Option<Instant> = None;
+    // An answer landed with no wake, because more were queued behind it.
+    let mut owed = false;
+    loop {
+        let (ask, spent) = {
+            let mut state = shared.lock();
+            loop {
+                if state.closed {
+                    return;
+                }
+                let spent = std::mem::take(&mut state.spent);
+                let ask = state.next();
+                state.running = ask.as_ref().map(|ask| (FileId::of(&ask.change), ask.want));
+                if ask.is_some() || !spent.is_empty() {
+                    break (ask, spent);
+                }
+                if std::mem::take(&mut owed) && !state.answers.is_empty() {
+                    drop(state);
+                    wake();
+                    state = shared.lock();
+                    continue;
+                }
+                state = shared
+                    .ready
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+        };
+        let answer = ask.map(|ask| {
+            if opened.is_none() {
+                opened = Worktree::discover(workdir).ok();
+            }
+            let worktree = opened.as_ref()?;
+            if walk != Some(ask.walk) {
+                walk = Some(ask.walk);
+                worktree.follow_sources();
+            }
+            crate::caught(|| {
+                crate::armed(crate::Stage::Rediff);
+                read(worktree, ask, derive)
+            })
+        });
+        if let Some(answer) = answer {
+            let Some(answer) = answer else { return };
+            let mut state = shared.lock();
+            state.running = None;
+            let awaited = state.awaited(&answer.change, answer.want);
+            let more = answer.want == Want::Span && !state.asks.is_empty();
+            state.answers.push(answer);
+            drop(state);
+            shared.landed.notify_all();
+            let soon = woken.is_some_and(|at| at.elapsed() < COUNTS_WAKE);
+            // One owed stays owed past an answer a paint waited for.
+            if !awaited {
+                owed = more && soon;
+                if !owed {
+                    woken = Some(Instant::now());
+                    wake();
+                }
+            }
+        }
+        // Last, so no answer waits for it.
+        drop(spent);
+    }
+}
+
+fn read(worktree: &Worktree, ask: Ask, derive: Derive) -> Answer {
+    let Ask {
+        change, want, svg, ..
+    } = ask;
+    let path = change.disk_path(worktree.workdir());
+    let print = || {
+        change
+            .reads_worktree()
+            .then(|| fingerprint(&path))
+            .flatten()
+    };
+    let before = print();
+    let read_started = SystemTime::now();
+    let found: Result<Found> = match want {
+        Want::Span => worktree
+            .measure_counted(&change, svg, &mut 0)
+            .map(Found::Span),
+        Want::Diff => worktree.diff_counted(&change, svg, &mut 0).map(|mut diff| {
+            diff.hunks.iter_mut().for_each(crate::Hunk::digest);
+            let derived = derive(&diff);
+            Found::Diff(Box::new(diff), derived)
+        }),
+    };
+    Answer {
+        prints: [before, print()],
+        epoch: ask.epoch,
+        want,
+        found,
+        read_started,
+        awaiting: worktree.take_lfs_missing(),
+        change,
+    }
+}

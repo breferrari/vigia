@@ -60,6 +60,7 @@
 //! onto one of nine [`Class`]es and stops, because `SPEC.md` §6 puts no terminal
 //! in this crate and §11.1 leaves the palette to the shell.
 
+use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
@@ -396,7 +397,7 @@ impl Entry {
 
     /// Keep as much of this parse as `content` still agrees with, and report
     /// whether anything survived.
-    fn rewind(&mut self, content: Content) -> bool {
+    fn rewind(&mut self, content: &Content) -> bool {
         // How many whole strides of the new content match what is cached, and
         // of those, how many were actually parsed deep enough to have a
         // position to resume from.
@@ -417,7 +418,7 @@ impl Entry {
         // each one needs to rewind to this same position again.
         self.parse = Parse::Ready(self.checkpoints[usable - 1].clone());
         self.digest = content.digest;
-        self.marks = content.marks;
+        self.marks.clone_from(&content.marks);
         true
     }
 
@@ -881,10 +882,15 @@ impl Highlighter {
                 } else {
                     // A deferred entry always starts over, whether or not its grammar
                     // has arrived.
-                    if entries[slot].deferred().is_some() || !entries[slot].rewind(content.clone())
-                    {
-                        entries[slot] =
-                            Entry::new(path, ordinal, content, syntaxes, first_line, attempted);
+                    if entries[slot].deferred().is_some() || !entries[slot].rewind(&content) {
+                        entries[slot] = Entry::new(
+                            path,
+                            ordinal,
+                            content.into_owned(),
+                            syntaxes,
+                            first_line,
+                            attempted,
+                        );
                     }
                     entries[slot].live = true;
                     built = true;
@@ -895,7 +901,7 @@ impl Highlighter {
                 entries.push(Entry::new(
                     path,
                     ordinal,
-                    content_of(hunk),
+                    content_of(hunk).into_owned(),
                     syntaxes,
                     first_line,
                     attempted,
@@ -1478,7 +1484,7 @@ fn ruled<'s>(
 
 /// A hunk's content, hashed whole and at every stride boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Content {
+pub(crate) struct Content {
     /// Digest of the whole hunk, which is what decides reuse. A hash rather
     /// than a counter, because inside the settle margin the frame path
     /// re-diffs a file nobody touched on every frame, and a counter would
@@ -1497,8 +1503,16 @@ fn digest_of(token: Option<&str>, lines: &[String]) -> u64 {
     hasher.finish()
 }
 
+/// What a hunk holds, from the digest it carries where it has one.
+fn content_of(hunk: &Hunk) -> Cow<'_, Content> {
+    match &hunk.digested.0 {
+        Some(taken) => Cow::Borrowed(taken),
+        None => Cow::Owned(hashed(hunk)),
+    }
+}
+
 /// Hash a hunk, keeping the running value at every stride boundary.
-fn content_of(hunk: &Hunk) -> Content {
+pub(crate) fn hashed(hunk: &Hunk) -> Content {
     let mut hasher = DefaultHasher::new();
     let mut marks = Vec::with_capacity(hunk.lines.len() / CHECKPOINT_STRIDE);
     for (at, line) in hunk.lines.iter().enumerate() {
@@ -1559,6 +1573,7 @@ mod tests {
             new_start: 1,
             new_lines: lines.len() as u32,
             lines,
+            digested: Default::default(),
         }
     }
 
@@ -1922,5 +1937,16 @@ mod tests {
             ..hunk(lines)
         };
         assert_eq!(content_of(&here).digest, content_of(&moved).digest);
+    }
+
+    #[test]
+    fn carried_digest_is_used() {
+        let mut taken = hunk(vec![line(LineKind::Added, "let value = 1;"); 100]);
+        let fresh = hashed(&taken);
+        taken.digest();
+        assert_eq!(*content_of(&taken), fresh);
+        // The lines move and the digest does not, so nothing hashed them again.
+        taken.lines.clear();
+        assert_eq!(*content_of(&taken), fresh);
     }
 }
