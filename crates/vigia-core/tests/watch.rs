@@ -1818,7 +1818,8 @@ fn file_watch_folder_gone() {
 
     std::fs::remove_dir_all(&folder).expect("remove the folder");
     woke(&rx, "the file's removal with its folder");
-    assert!(watch.lost(), "the folder's own removal was not seen");
+    // The file's removal wakes first, and the folder's can come later.
+    support::wait_for("the folder's own removal was not seen", || watch.lost());
     drop(watch);
     let (watch, rx) = file_armed(&path);
     assert!(watch.waiting(), "armed on the folder above once it is gone");
