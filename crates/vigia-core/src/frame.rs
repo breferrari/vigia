@@ -643,12 +643,8 @@ impl<'w> Frame<'w> {
             self.share_left = DRAWN_SHARE;
         }
         let (answers, sized) = (worker.take(), worker.take_sized());
-        let gone = worker.dead();
         if let Some(sized) = sized {
             self.put_pictures(sized);
-        }
-        if gone && (self.sizing || self.pictures_due) {
-            self.recount_unsized();
         }
         for answer in answers {
             if let Err(e) = self.land(answer) {
@@ -657,6 +653,9 @@ impl<'w> Frame<'w> {
                 self.open = false;
                 return Err(e);
             }
+        }
+        if (self.sizing || self.pictures_due) && !self.sizes_aside() {
+            self.recount_unsized();
         }
         Ok(())
     }
@@ -715,8 +714,10 @@ impl<'w> Frame<'w> {
         };
         let left: Vec<_> = self.files.iter().filter(due).cloned().collect();
         self.pictures_due = false;
-        self.sizing = !left.is_empty()
-            && worker.size(Images {
+        // Set though the worker may be gone by now, which the next paint asks.
+        self.sizing = !left.is_empty();
+        if self.sizing {
+            worker.size(Images {
                 total: left.len(),
                 found: Vec::with_capacity(left.len()),
                 left,
@@ -724,6 +725,7 @@ impl<'w> Frame<'w> {
                 gauge,
                 walk: self.stats.walks,
             });
+        }
     }
 
     /// Whether a paint has begun and not ended.

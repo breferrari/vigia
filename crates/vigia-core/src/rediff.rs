@@ -315,16 +315,10 @@ impl Rediff {
     }
 
     /// Size `images` once every file asked for is read, in place of any asked
-    /// before. Whether there is a worker to do it.
-    pub(crate) fn size(&self, images: Images) -> bool {
-        let mut state = self.shared.lock();
-        if state.dead {
-            return false;
-        }
-        state.images = Some(images);
-        drop(state);
+    /// before.
+    pub(crate) fn size(&self, images: Images) {
+        self.shared.lock().images = Some(images);
         self.shared.ready.notify_all();
-        true
     }
 
     /// The images sized, once all of them are.

@@ -3040,10 +3040,12 @@ impl View {
             // Where the screen opens once the box is gone, whose rows then
             // leave the total.
             let without = opens_at.min(opens).max(opens_at.saturating_sub(boxed_rows));
-            resolved = clamped(without, total - boxed_rows);
-            if resolved >= opens {
-                resolved += boxed_rows;
-            }
+            let rests = clamped(without, total - boxed_rows);
+            resolved = if rests == without {
+                opens_at
+            } else {
+                rests + if rests < opens { 0 } else { boxed_rows }
+            };
         }
         // Whether the last collected row is on screen, which `collect` narrows to
         // the diff's last row.

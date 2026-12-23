@@ -845,6 +845,34 @@ fn box_at_the_end() {
     }
 }
 
+/// The same where the screen opens on a row of a note under the box's line.
+#[test]
+fn box_over_a_note() {
+    let scratch = long_fixture("walk-box-note");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let (mut pane, view) = long_line(&scratch, &mut frame, 40);
+    let anchor = view.anchor_at(0).expect("a line to write on");
+    pane.app.set_notes(vec![Note {
+        path: anchor.path.clone(),
+        ..note("n1", anchor.line, &anchor.text, &words(120, "why "))
+    }]);
+    let on_note = |view: &View| matches!(view.rows[0], Row::Note { .. });
+    let mut stood = pane.shot(&mut frame).view;
+    while !on_note(&stood) {
+        stood = pane.step(&mut frame, 1).view;
+    }
+    stood = pane.step(&mut frame, 1).view;
+    assert!(on_note(&stood));
+    pane.app.open_box(anchor, None);
+    for _ in 0..3 {
+        assert_eq!(pane.shot(&mut frame).view.top, stood.top, "open");
+    }
+    pane.app.take_box().expect("the box");
+    let back = pane.shot(&mut frame).view;
+    assert_eq!((back.top, &back.rows), (stood.top, &stood.rows));
+}
+
 /// The mark of a note on a line the screen opens inside is on the first row the
 /// reader sees of it, so a press there finds the note.
 #[test]
