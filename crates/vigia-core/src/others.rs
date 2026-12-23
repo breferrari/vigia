@@ -363,6 +363,9 @@ struct Shared {
     files: Option<Files>,
     /// The arming thread's requests, for a watch that marks a worktree stale.
     requests: Sender<Asked>,
+    /// Called once, by the next count of every worktree, as it runs.
+    #[cfg(test)]
+    midway: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Shared {
@@ -477,6 +480,8 @@ impl Others {
             focus: None,
             files: None,
             requests: requests.clone(),
+            #[cfg(test)]
+            midway: None,
         }));
         let heard = Arc::new(Heard::default());
         let mut listing = Listing {
@@ -1445,6 +1450,11 @@ impl Counting {
             self.prints.clear();
             for tree in trees.iter().chain([&own]) {
                 self.moved(tree, true);
+            }
+            #[cfg(test)]
+            {
+                let midway = lock(shared).midway.take();
+                midway.into_iter().for_each(|midway| midway());
             }
             let (counted, files) = self.count_all(&trees, hide.as_ref(), focus.as_deref());
             let late = self.late(&trees);
@@ -2889,36 +2899,114 @@ mod tests {
         assert_eq!(held, Some(tally(4, 2)));
     }
 
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+
+    /// A folder with a repository in `main` and a linked worktree for each of
+    /// `names` beside it: the folder, then `main`.
+    fn linked(name: &str, names: &[&str]) -> (PathBuf, PathBuf) {
+        // Not canonical: git cannot run in a `\\?\` folder.
+        let base = std::env::temp_dir().join(format!("vigia-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let main = base.join("main");
+        std::fs::create_dir_all(&main).expect("mkdir");
+        git(&main, &["init", "-q"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        for name in names {
+            let beside = format!("../{name}");
+            git(&main, &["worktree", "add", "-q", "-b", name, &beside]);
+        }
+        (base, main)
+    }
+
+    fn until(what: &str, done: &dyn Fn() -> bool) {
+        let until = Instant::now() + Duration::from_secs(30);
+        while !done() {
+            assert!(Instant::now() < until, "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The cursor's worktree is listed when it lands while the rows are being
+    /// counted for opening.
+    #[test]
+    fn focus_during_count() {
+        let (base, main) = linked("focus-count", &["one", "two"]);
+        for name in ["one", "two"] {
+            std::fs::write(base.join(name).join("new.txt"), "n\n").expect("write");
+        }
+        // Each worktree whose files the pane could draw at a wake, with the one
+        // under the cursor then.
+        let drawn: Arc<Mutex<Vec<(PathBuf, Option<PathBuf>)>>> = Arc::default();
+        let seen: Arc<std::sync::OnceLock<Arc<Mutex<Shared>>>> = Arc::default();
+        let others = {
+            let (drawn, seen) = (Arc::clone(&drawn), Arc::clone(&seen));
+            Others::start(
+                &main,
+                &main.join(".git"),
+                None,
+                |_| false,
+                move || {
+                    let Some(shared) = seen.get() else { return };
+                    let (files, focus) = {
+                        let shared = lock(shared);
+                        (shared.files.clone(), shared.focus.clone())
+                    };
+                    if let Some(files) = files {
+                        lock(&drawn).push((files.key, focus));
+                    }
+                },
+            )
+        };
+        assert!(seen.set(Arc::clone(&others.shared)).is_ok());
+        until("never listed", &|| others.list().len() == 2);
+        let [one, two] = ["one", "two"].map(|name| canonical(&base.join(name)));
+        // Opened, and opened again with `one` under the cursor: each time the
+        // cursor moves while the count runs.
+        for (from, to) in [(None, &one), (Some(&one), &two)] {
+            others.show(false);
+            others.focus(from.map(PathBuf::as_path));
+            let (entered, inside) = mpsc::channel();
+            let (release, held) = mpsc::channel::<()>();
+            lock(&others.shared).midway = Some(Box::new(move || {
+                let _ = entered.send(());
+                let _ = held.recv();
+            }));
+            others.show(true);
+            inside
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the rows were never counted");
+            others.focus(Some(to));
+            drop(release);
+            until("the files were never listed", &|| {
+                others.files().is_some_and(|files| files.key == *to)
+            });
+        }
+        let wrong: Vec<_> = lock(&drawn)
+            .iter()
+            .filter(|(files, focus)| Some(files) != focus.as_ref())
+            .cloned()
+            .collect();
+        assert!(wrong.is_empty(), "drawn under another's cursor: {wrong:?}");
+        drop(others);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn lost_event_counted() {
         // Windows reports a commit's folder as changed, which re-arms, and can
         // drop the index event with the old watch. Here no name is ever heard.
-        // Not canonical: git cannot run in a `\\?\` folder.
-        let base = std::env::temp_dir().join(format!("vigia-relist-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let git = |dir: &Path, args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(["-c", "commit.gpgsign=false"])
-                .args(args)
-                .current_dir(dir)
-                .output()
-                .expect("git runs");
-            assert!(out.status.success(), "{args:?}: {out:?}");
-        };
-        let (main, one) = (base.join("main"), base.join("one"));
-        std::fs::create_dir_all(&main).expect("mkdir");
-        git(&main, &["init", "-q"]);
-        git(&main, &["commit", "-q", "--allow-empty", "-m", "first"]);
-        git(&main, &["worktree", "add", "-q", "-b", "one", "../one"]);
+        let (base, main) = linked("relist", &["one"]);
+        let one = base.join("one");
         let others = Others::start(&main, &main.join(".git"), None, |_| false, || {});
-        let until = |what: &str, done: &dyn Fn() -> bool| {
-            let until = Instant::now() + Duration::from_secs(30);
-            while !done() {
-                assert!(Instant::now() < until, "{what}");
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        };
         until("never listed", &|| others.any());
         let key = others.list()[0].key().to_path_buf();
         let ahead = || others.tally(&key).map(|tally| tally.ahead);

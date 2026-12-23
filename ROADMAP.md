@@ -529,8 +529,8 @@ Milestone: [Phase 14](https://github.com/breferrari/vigia/milestone/15). Interna
 | ✅ | Require the latest stable Rust, 1.100 | [#789](https://github.com/breferrari/vigia/issues/789) |
 | ✅ | Refuse a release note that starts with a list marker. **Found in the 1.4.0 notes** | [#975](https://github.com/breferrari/vigia/issues/975) |
 | ⬜ | Read the test registry without curl. **Found on #1049** | [#1051](https://github.com/breferrari/vigia/issues/1051) |
-| ⬜ | Write fewer files in `focus_during_count`. **Found on #1040** | [#1090](https://github.com/breferrari/vigia/issues/1090) |
-| ⬜ | Allow fewer scored pairs in `pair_sides_read_once`. **Found on #1040** | [#1093](https://github.com/breferrari/vigia/issues/1093) |
+| ✅ | Write fewer files in `focus_during_count`. **Found on #1040** | [#1090](https://github.com/breferrari/vigia/issues/1090) |
+| ✅ | Allow fewer scored pairs in `pair_sides_read_once`. **Found on #1040** | [#1093](https://github.com/breferrari/vigia/issues/1093) |
 
 ## Phase 15 — notes for one agent
 

@@ -6,6 +6,7 @@ mod support;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use ratatui_image::picker::Picker;
@@ -598,14 +599,9 @@ fn unreadable_side_quiet() {
 
 /// `side` unrelated text files removed, and as many added.
 fn unrelated(name: &str, side: usize) -> Scratch {
-    unrelated_of(name, side, 120)
-}
-
-/// [`unrelated`], of files `lines` long.
-fn unrelated_of(name: &str, side: usize, lines: usize) -> Scratch {
     let scratch = Scratch::new(name);
     let body = |seed: usize| -> String {
-        (0..lines)
+        (0..120)
             .map(|line| format!("{seed:04} {line:03} {}\n", "x".repeat(seed % 7 + line % 5)))
             .collect()
     };
@@ -647,26 +643,78 @@ fn drain(pictures: &mut Pictures) -> usize {
     answered
 }
 
+/// [`pictures`], its rename thread stopped at each wake: the wake is received,
+/// and the thread goes on when sent to, or for good once the sender is dropped.
+fn stepped() -> (Pictures, Receiver<()>, Sender<()>) {
+    let (wakes, woken) = channel();
+    let (go, held) = channel();
+    let pictures = Pictures::new(
+        Inks {
+            canvas: (0, 0, 0),
+            changed: (255, 0, 0),
+        },
+        Picker::halfblocks(),
+        Box::new(move || {
+            let _ = wakes.send(());
+            let _ = held.recv();
+        }),
+    );
+    (pictures, woken, go)
+}
+
+/// Wait for the thread of [`stepped`] to stop at a wake.
+fn stopped(woken: &Receiver<()>) {
+    woken
+        .recv_timeout(support::ceiling(Duration::from_secs(60)))
+        .expect("the rename thread never woke the pane");
+}
+
 #[test]
 fn pair_sides_read_once() {
-    // 1,600 pairs share 80 sides. The thread may run out of pairs between the
-    // walks, and then reads a side again.
+    // Over a thousand pairs share 80 sides. The pane walks after every batch of scores,
+    // which leaves out the pairs of files paired by then, or after the last.
+    // Both walk once the sides are sized, which comes before any score.
     const SIDE: usize = 40;
     let scratch = Scratch::new("rename-sides-read");
     moved_edited(&scratch, "old", "new", SIDE, 1);
-    let worktree = scratch.worktree();
-    let mut frame = worktree.frame();
-    let mut pictures = pictures();
-    frame.hand_sides(true);
-    frame.advance().expect("advance");
-    let walked = settle(&mut frame, &mut pictures, Duration::from_secs(60));
-    assert_eq!(frame.files().len(), SIDE, "a move was not paired");
-    assert!(walked.answered > 1_000, "the thread scored {walked:?}");
-    let read = pictures.sides_read();
+    let [early, late] = [true, false].map(|early| {
+        let worktree = scratch.worktree();
+        let mut frame = worktree.frame();
+        let (mut pictures, woken, go) = stepped();
+        frame.hand_sides(true);
+        frame.advance().expect("advance");
+        pictures.score_pairs(&frame);
+        let (mut answered, mut scores) = (0, Vec::new());
+        while pictures.pairs_waiting() > 0 {
+            stopped(&woken);
+            let found = pictures.found_pairs();
+            answered += found.len();
+            let sized = found.is_empty();
+            scores.extend(found);
+            if early || sized {
+                let found = std::mem::take(&mut scores);
+                pictures.pair(&mut frame, found).expect("pair");
+                pictures.score_pairs(&frame);
+            }
+            go.send(()).expect("the rename thread ended");
+        }
+        pictures.pair(&mut frame, scores).expect("pair");
+        assert_eq!(frame.files().len(), SIDE, "a move was not paired");
+        let read = pictures.sides_read();
+        assert_eq!(
+            read,
+            2 * SIDE as u64,
+            "sides read for {answered} pairs, walking early: {early}"
+        );
+        assert!(
+            read * 4 < answered as u64,
+            "{read} sides read for {answered} pairs"
+        );
+        answered
+    });
     assert!(
-        read * 4 < walked.answered as u64,
-        "{read} sides read for {} pairs",
-        walked.answered
+        early < late,
+        "walking early scored {early} pairs, and late {late}"
     );
 }
 
@@ -696,8 +744,8 @@ fn idle_sides_dropped() {
 fn superseded_rest_dropped() {
     // While the worker scores a walk's rest, the pane moves to a tree with no
     // change: that walk hands on nothing, and nothing of the old rest is left
-    // queued. The files are long, so the worker is still at it.
-    let scratch = unrelated_of("rename-rest-superseded", 100, 3_000);
+    // queued.
+    let scratch = unrelated("rename-rest-superseded", 100);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
@@ -708,11 +756,13 @@ fn superseded_rest_dropped() {
     let mut clean_frame = clean_worktree.frame();
     clean_frame.advance().expect("advance");
     assert!(clean_frame.files().is_empty(), "the tree is not clean");
-    let mut pictures = pictures();
+    let (mut pictures, woken, go) = stepped();
     pictures.score_pairs(&frame);
     let sent = pictures.pairs_waiting();
     assert!(sent > 1_000, "the walk handed on {sent} pairs");
+    stopped(&woken);
     pictures.score_pairs(&clean_frame);
+    drop(go);
     let answered = drain(&mut pictures);
     assert!(
         answered < sent,
