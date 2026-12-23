@@ -4,6 +4,26 @@ Every released version of `vigia`, newest first. The date is the day the release
 
 Each version lists the pull requests labelled `release`, one line each: what the pane shows or does, a key or gesture, a theme, installation, or the MCP tools. Internal work such as CI, tests and documentation is not listed.
 
+## [1.8.0] - 2026-12-23
+
+- With long lines wrapped, scrolling moves one row at a time and the scrollbar's thumb keeps its length.
+- The worktree menu shows an agent in the worktree it works in, also when it gets there by path, and the notes pinned there reach it.
+- Files moved and edited together show as renames sooner, most of all on Windows, where 100 files could take about 10 seconds.
+- Scrolling up into a large changed file no longer flashes the wrong part of it.
+- A worktree added while the worktree menu is open always shows its own marks and counts.
+- After an agent moves or regenerates many files, the pane redraws several times faster while those files are unstaged.
+- `Ctrl+L` redraws at once, even when the terminal is behind.
+- The pane keeps answering while many files change at once, as when a formatter runs. A file still to be read again is drawn dim until its new diff is ready.
+- On Windows, `vigia mcp` keeps announcing notes and moves after a folder it follows is removed and made again.
+- After an agent moves a large folder, the pane redraws faster until the move is staged or committed.
+- The first draw is faster with many edited files when git-lfs is installed.
+- A slow picture, such as a large PDF page, no longer holds up the pictures around it: each one appears as soon as it is ready.
+- The pane keeps answering while an agent rewrites a large file. The file is drawn dim, with `…` in place of its line counts, until its new diff is ready.
+- Removing a worktree while the pane shows it, or while the worktree menu counts it, no longer closes vigia.
+- The pane no longer offers to send a note to a Claude Code session whose notes server has ended.
+- The worktree menu and the history list count commits right when commit dates are out of order.
+- Pressing `b` no longer freezes the pane in a large repository.
+
 ## [1.7.0] - 2026-12-23
 
 - The worktree menu shows how many commits each branch is ahead of and behind its upstream, as `⇡2` and `⇣1`.
