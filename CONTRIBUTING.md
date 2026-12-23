@@ -76,7 +76,7 @@ Phrases from the contract style are not allowed in public files. `.github/public
 cargo nextest run --workspace --profile ci    # the suite; cargo install cargo-nextest --locked
 cargo nextest run -p vigia --test notes heat  # one suite, then a substring of the test names
 cargo test --workspace --doc                  # the doctests, which nextest does not run
-cargo test --release --test budgets           # a release gate; first_paint is the other, run as its own step like CI does
+cargo test --release --test budgets           # a release gate; first_paint and held_key are the others, each run on its own like CI does
 CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets   # the lints, with the warnings CI refuses
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps   # the docs, with the warnings CI refuses
 cargo fmt -p vigia-core -p vigia -p xtask    # the members; --all would reformat the forks under vendor/

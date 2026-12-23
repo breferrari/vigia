@@ -13,6 +13,7 @@ use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
 use ratatui_image::picker::{Picker, ProtocolType};
 use support::{Scratch, animated_gif, claimed_png, png};
+use vigia::kitty::PLACEHOLDER;
 use vigia::pictures::{Inks, Kind, Pictures};
 use vigia::{Action, App, Glyphs, Pointing, Row, Theme, View, body_layout, render};
 use vigia_core::{Frame, Highlighter, History, Standing};
@@ -841,9 +842,6 @@ fn rewritten_while_building() {
     assert!(picture_rows(&view).iter().all(|(_, built)| *built));
     assert_eq!(pane.pictures.kept(), 1, "an older version was kept");
 }
-
-/// The Kitty placeholder every cell of a Kitty picture carries.
-const PLACEHOLDER: char = '\u{10EEEE}';
 
 /// A settled pane drawing a modified screen image in `protocol`.
 fn protocol_pane(name: &str, protocol: ProtocolType) -> (Scratch, Pane) {

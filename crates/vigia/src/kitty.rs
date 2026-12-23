@@ -13,7 +13,7 @@ use ratatui::style::Color;
 use ratatui_image::picker::cap_parser::Parser;
 
 /// The character kitty reserves for an image's cells.
-const PLACEHOLDER: char = '\u{10EEEE}';
+pub const PLACEHOLDER: char = '\u{10EEEE}';
 
 /// The most base64 one chunk carries. Every chunk but the last is a multiple of
 /// four, which 3072 bytes of data always encode to.

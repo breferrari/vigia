@@ -46,6 +46,8 @@ pub mod positions;
 /// socket. Public because the wire is the whole subject and no drawn cell shows
 /// it, so the suite drives it as the pane does.
 pub mod post;
+#[doc(hidden)]
+pub mod probe;
 /// Public because the suite drives it against a real second process, which no
 /// drawn cell shows.
 pub mod process;
@@ -198,7 +200,8 @@ enum Wake {
 const SKIP_FLOOR: usize = 4096;
 
 /// The backlog above which a frame is held back whatever the last one weighed.
-const SKIP_CEILING: usize = 256 * 1024;
+#[doc(hidden)]
+pub const SKIP_CEILING: usize = 256 * 1024;
 
 /// How long a frame may be held back before one is drawn anyway.
 const STALE: std::time::Duration = std::time::Duration::from_millis(500);
@@ -713,7 +716,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         // On Windows the query drops a resize that came in during it, and it is
         // sent blind there, so it may have printed.
         if cfg!(windows) {
-            let _ = shell.session.screen().clear();
+            let _ = shell.session.clear();
         }
         shell.draw(&mut frame, &worktree, Instant::now())?;
     }
@@ -901,6 +904,7 @@ fn visit<'w>(
                 // would be a message the sender did not ask for.
                 Wake::Signalled => break 'awake Leave::Quit,
                 Wake::Input(event) => {
+                    probe::mark(probe::Mark::Input);
                     shell.relayout(frame)?;
                     let pointer = shell.pointer();
                     // Checked before the event is interpreted, because a release is not
@@ -1320,6 +1324,7 @@ fn visit<'w>(
         // Once per batch, not once per wake. That is the whole of the
         // coalescing: every wake above was handled, in arrival order, and only
         // the paint is shared. See `drain`.
+        probe::mark(probe::Mark::Applied);
         shell.draw(frame, worktree, began)?;
 
         // After the paint, because the paint is what raises the demand.
@@ -2381,7 +2386,7 @@ impl Shell {
         }
         if action == Action::Refresh {
             self.pictures.refresh();
-            if let Err(e) = self.session.screen().clear() {
+            if let Err(e) = self.session.clear() {
                 self.app.warn(format!("redraw: {e}"));
             }
         }
@@ -3997,6 +4002,7 @@ impl Shell {
             }
             self.held_since.get_or_insert(now);
             self.settle_marks(&chrome, painted);
+            probe::mark(probe::Mark::Held);
             return Ok(());
         }
         self.held_since = None;
@@ -4033,6 +4039,7 @@ impl Shell {
                 notice_effects.process_effects(since.into(), f.buffer_mut(), notice);
             }
         })?;
+        probe::mark(probe::Mark::Drawn);
         self.painted = now;
         self.effects_ran = self.effects_running();
         // A resize between the layout and the draw: the pointer follows the
@@ -4827,7 +4834,7 @@ mod tests {
         let shipped = source.split("#[cfg(test)]").next().expect("split");
         assert!(
             shipped.contains(
-                "if action == Action::Refresh {\n            self.pictures.refresh();\n            if let Err(e) = self.session.screen().clear() {\n                self.app.warn(format!(\"redraw: {e}\"));\n            }"
+                "if action == Action::Refresh {\n            self.pictures.refresh();\n            if let Err(e) = self.session.clear() {\n                self.app.warn(format!(\"redraw: {e}\"));\n            }"
             ),
             "`Ctrl+L` no longer retires the Kitty pictures and clears the screen"
         );

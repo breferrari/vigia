@@ -244,6 +244,18 @@ impl Session {
         &mut self.screen
     }
 
+    /// Clear the screen, so the next draw writes every cell. Not ratatui's own
+    /// `clear`: it asks the terminal for the cursor, past the writer, and
+    /// waits up to 2 s for an answer that comes behind everything unread.
+    ///
+    /// # Errors
+    ///
+    /// The terminal's size cannot be read, or the writer has stopped.
+    pub fn clear(&mut self) -> io::Result<()> {
+        let size = self.screen.size()?;
+        self.screen.resize(size.into())
+    }
+
     /// The writer the screen's bytes go through.
     pub fn writer(&self) -> &crate::writer::Writer {
         &self.writer
@@ -1351,7 +1363,7 @@ mod tests {
     }
 
     /// Every source file the crate ships, for the scans below.
-    const SOURCES: [(&str, &str); 55] = [
+    const SOURCES: [(&str, &str); 56] = [
         ("lib.rs", include_str!("lib.rs")),
         ("main.rs", include_str!("main.rs")),
         ("app.rs", include_str!("app.rs")),
@@ -1387,6 +1399,7 @@ mod tests {
         ("pictures/pool.rs", include_str!("pictures/pool.rs")),
         ("positions.rs", include_str!("positions.rs")),
         ("post.rs", include_str!("post.rs")),
+        ("probe.rs", include_str!("probe.rs")),
         ("process.rs", include_str!("process.rs")),
         ("quote.rs", include_str!("quote.rs")),
         ("render.rs", include_str!("render.rs")),
@@ -1450,6 +1463,10 @@ mod tests {
                     "println!(",
                     "eprint!(",
                     "eprintln!(",
+                    // These ask the terminal for its cursor, and wait.
+                    "screen().clear()",
+                    "get_cursor_position(",
+                    "cursor::position(",
                 ] {
                     if code.contains(banned) {
                         found.push(format!("{name}:{}: {banned}", n + 1));
@@ -1459,7 +1476,7 @@ mod tests {
         }
         assert!(
             found.is_empty(),
-            "these write the terminal outside the writer, which can land inside a frame:\n{}",
+            "these reach the terminal outside the writer, which can land inside a frame:\n{}",
             found.join("\n")
         );
     }
