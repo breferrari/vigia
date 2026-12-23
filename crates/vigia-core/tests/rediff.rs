@@ -6,7 +6,7 @@ mod support;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant, SystemTime};
 
-use support::{Scratch, absolute_gates_apply, exclusively_timed, index_of, swapped_lines};
+use support::{Scratch, absolute_gates_apply, delta, exclusively_timed, index_of, swapped_lines};
 use vigia_core::{
     Churn, Frame, Freshness, HANDED_BYTES, HANDED_WAIT, Named, Rediff, Standing, Worktree,
 };
@@ -860,15 +860,17 @@ fn behind_after_worker() {
     }
     assert!(frame.stats().handed > 0, "the worker read nothing");
     scratch.wait_settled();
-    let mut tick = || {
-        let before = frame.stats().probes;
+    // Read once more now that it has settled, and then only looked at.
+    frame.advance().expect("advance");
+    while count(&mut frame) < 102 {
+        wakes.recv_timeout(PATIENCE).expect("no answer landed");
+    }
+    for _ in 0..2 {
+        let before = frame.stats();
         frame.watcher_named(Named::default());
         frame.advance().expect("advance");
-        frame.height(|_, _| 1).expect("height");
-        frame.stats().probes - before
-    };
-    for _ in 0..3 {
-        tick();
+        count(&mut frame);
+        let cost = delta(before, frame.stats());
+        assert_eq!((cost.probes, cost.measured), (17, 0));
     }
-    assert_eq!(tick(), 17);
 }
