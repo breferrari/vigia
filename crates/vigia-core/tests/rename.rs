@@ -1956,7 +1956,14 @@ fn listing_full_of_large() {
         files.push((format!("old/i{n}.png"), noise(200 + n, 3_000)));
         written.push((format!("new/j{n}.png"), noise(300 + n, 3_000)));
     }
-    // Smaller than two LFS pointers, so the first the frame weighs.
+    // The next smallest, and more than one frame affords, so the frame stops
+    // before the LFS pairs.
+    for n in 0..20 {
+        let lines = |tag: &str| format!("{tag} {n:02} of the lot\n").repeat(4).into_bytes();
+        files.push((format!("old/t{n}.txt"), lines("ta")));
+        written.push((format!("new/u{n}.txt"), lines("ub")));
+    }
+    // Smaller than all of those, so the first the frame weighs.
     let small: String = (0..10).map(|n| format!("ln {n}\n")).collect();
     files.push(("small.txt".to_owned(), small.clone().into_bytes()));
     written.push(("tiny.txt".to_owned(), small.replace('4', "x").into_bytes()));
@@ -1966,6 +1973,7 @@ fn listing_full_of_large() {
         return;
     };
     let worktree = scratch.worktree();
+    worktree.keep_pairs(5_000);
     let mut frame = worktree.frame();
     frame.hand_sides(true);
     frame.advance().expect("advance");
@@ -1979,9 +1987,16 @@ fn listing_full_of_large() {
         "a small move waits behind the large ones"
     );
     let rest = frame.take_rest().expect("a rest");
-    assert!(!rest.is_empty(), "nothing was handed on");
+    let listed = frame.unscored_pairs();
+    assert_eq!(
+        frame.stats().pairs_scored as usize + listed.len() + rest.len(),
+        5_000,
+        "the pairs handed on do not fill the record's room"
+    );
+    let mut keys: std::collections::HashSet<_> = listed.iter().map(|pair| pair.key).collect();
     for at in 0..rest.len() {
         let candidate = rest.candidate(at).expect("a pair short of the length");
+        assert!(keys.insert(candidate.key), "a listed pair was handed on");
         let after = format!("{:?}", candidate.sides.after);
         assert!(
             !after.contains(".png"),
