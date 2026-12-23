@@ -180,6 +180,12 @@ fn first_diff_pending() {
         view.churn, None,
         "the header totalled a file nobody counted"
     );
+    assert!(
+        view.rows.iter().any(
+            |row| matches!(row, Row::File(entry) if entry.path == "large.txt" && entry.churn.is_none())
+        ),
+        "the file was given counts before it was read"
+    );
     let rows = pane.rows_with("large.txt");
     assert_eq!(
         rows.len(),

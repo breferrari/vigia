@@ -292,6 +292,21 @@ fn switched_view_is_stale() {
     assert_eq!(landed(&mut frame, &wakes, "large.txt"), ["first"]);
 }
 
+/// An answer asked for before a switch is of a diff nobody draws now, though
+/// neither side of the file moved.
+#[test]
+fn switched_answer_dropped() {
+    let scratch = large("rediff-flight");
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    let at = index_of(&frame, "large.txt");
+    frame.diff(at).expect("diff");
+    wakes.recv_timeout(PATIENCE).expect("the diff");
+    frame.draw_svg(false);
+    landed(&mut frame, &wakes, "large.txt");
+    assert_eq!(frame.stats().dropped, 1);
+}
+
 #[test]
 fn queue_follows_window() {
     let scratch = large("rediff-window");
@@ -320,7 +335,13 @@ fn queue_follows_window() {
 /// A file scrolled away before its first diff is read for its count alone.
 #[test]
 fn undrawn_diff_counts() {
-    let scratch = large("rediff-undrawn");
+    undrawn(false);
+    undrawn(true);
+}
+
+/// With a walk between the paints, or with none.
+fn undrawn(walked: bool) {
+    let scratch = large(&format!("rediff-undrawn-{walked}"));
     let worktree = scratch.worktree();
     let (mut frame, wakes) = handing(&worktree);
     hold(&frame, true);
@@ -332,6 +353,14 @@ fn undrawn_diff_counts() {
             frame.diff(at).expect("diff");
         }
         assert_eq!(frame.churn().expect("churn"), None);
+        frame.close_window();
+        if walked {
+            frame.advance().expect("advance");
+        }
+    }
+    if walked {
+        frame.open_window().expect("open");
+        frame.churn().expect("churn");
         frame.close_window();
     }
     while wakes.try_recv().is_ok() {}
@@ -467,6 +496,14 @@ fn unreadable_says_so_once() {
         frame.close_window();
     }
     assert_eq!(frame.stats().handed, handed, "each paint asked again");
+    // A blob can arrive, so a settled failure is still asked again each walk.
+    scratch.wait_settled();
+    frame.advance().expect("advance");
+    landed(&mut frame, &wakes, "large.txt");
+    let settled = frame.stats().handed;
+    frame.advance().expect("advance");
+    paint(&mut frame, "large.txt");
+    assert_eq!(frame.stats().handed, settled + 1);
     hold(&frame, true);
     edit(&scratch, "second");
     frame.advance().expect("advance");
