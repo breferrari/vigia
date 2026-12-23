@@ -1932,7 +1932,6 @@ fn listing_ends() {
     assert_eq!(frame.files().len(), 5_001);
 }
 
-#[cfg(unix)]
 /// The listing full of large files that share a name: the frame still scores a
 /// small move itself, and hands the thread the other pairs without the LFS
 /// ones, which only a frame weighs.
@@ -2005,6 +2004,7 @@ fn listing_full_of_large() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn lfs_unreadable_quiet() {
     // An LFS-cleaned file the pane can stat but not read, beside a removal: a
