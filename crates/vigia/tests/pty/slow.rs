@@ -9,8 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-/// The character kitty reserves for an image's cells.
-const PLACEHOLDER: char = '\u{10EEEE}';
+use vigia::kitty::PLACEHOLDER;
 
 /// How a terminal takes what it is sent.
 #[derive(Debug, Clone, Copy)]
@@ -125,8 +124,17 @@ impl Seen {
             .collect()
     }
 
+    /// Fail on anything a terminal should never be sent.
+    pub fn check(&self) {
+        assert_eq!(
+            self.faults,
+            Vec::<String>::new(),
+            "what the terminal was sent"
+        );
+    }
+
     fn print(&mut self, ch: char) {
-        if ratatui::text::Span::raw(ch.to_string()).width() == 0 {
+        if !ch.is_ascii() && ratatui::text::Span::raw(ch.to_string()).width() == 0 {
             return;
         }
         if let Some(cell) = self.cells.get_mut(self.at) {
@@ -259,7 +267,18 @@ impl Seen {
     }
 }
 
-/// Where the reader is in what it reads.
+/// What reads the bytes: where it is in them, and what they cost.
+struct Reader {
+    state: State,
+    utf8: Vec<u8>,
+    /// When everything taken so far has been paid for.
+    due: u64,
+    pace: Option<Pace>,
+    cell: (u16, u16),
+    /// To write back to the pane.
+    answers: Vec<u8>,
+}
+
 enum State {
     Text,
     /// After an escape.
@@ -311,15 +330,19 @@ impl Terminal {
 
     fn read(&self, mut master: File, cell: (u16, u16), pace: Option<Pace>) {
         let mut buffer = [0u8; 1024];
-        let mut state = State::Text;
-        let mut utf8 = Vec::new();
-        // When everything taken so far has been paid for.
-        let mut due = now();
+        let mut reader = Reader {
+            state: State::Text,
+            utf8: Vec::new(),
+            due: now(),
+            pace,
+            cell,
+            answers: Vec::new(),
+        };
         loop {
             let allowed = self.allowed.load(Ordering::Acquire);
             if allowed == 0 {
                 std::thread::sleep(Duration::from_millis(1));
-                due = now();
+                reader.due = now();
                 continue;
             }
             // A terminal that waited for bytes starts afresh. One that did not
@@ -339,56 +362,46 @@ impl Terminal {
                 self.allowed.fetch_sub(read, Ordering::AcqRel);
             }
             if waited {
-                due = now();
+                reader.due = now();
             }
-            let mut answers = Vec::new();
-            for byte in &buffer[..read] {
-                if let Some(pace) = pace {
-                    due += (1e9 / pace.rate) as u64;
+            {
+                let mut seen = self.seen();
+                for byte in &buffer[..read] {
+                    reader.byte(&mut seen, *byte);
                 }
-                self.byte(
-                    *byte,
-                    &mut state,
-                    &mut utf8,
-                    &mut due,
-                    pace,
-                    cell,
-                    &mut answers,
-                );
             }
-            if !answers.is_empty() {
-                let _ = master.write_all(&answers);
+            if !reader.answers.is_empty() {
+                let _ = master.write_all(&reader.answers);
+                reader.answers.clear();
             }
             if pace.is_some()
-                && let Some(ahead) = due.checked_sub(now())
+                && let Some(ahead) = reader.due.checked_sub(now())
             {
                 std::thread::sleep(Duration::from_nanos(ahead));
             }
         }
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
-    fn byte(
-        &self,
-        byte: u8,
-        state: &mut State,
-        utf8: &mut Vec<u8>,
-        due: &mut u64,
-        pace: Option<Pace>,
-        (width, height): (u16, u16),
-        answers: &mut Vec<u8>,
-    ) {
-        let mut seen = self.seen();
+impl Reader {
+    /// When what was just taken had been paid for.
+    fn paid(&self) -> u64 {
+        if self.pace.is_some() { self.due } else { now() }
+    }
+
+    fn byte(&mut self, seen: &mut Seen, byte: u8) {
+        if let Some(pace) = self.pace {
+            self.due += (1e9 / pace.rate) as u64;
+        }
         seen.bytes += 1;
-        let paid = |due: &u64| if pace.is_some() { *due } else { now() };
-        let next = match std::mem::replace(state, State::Text) {
+        self.state = match std::mem::replace(&mut self.state, State::Text) {
             State::Text if byte == 0x1b => State::Escape,
             State::Text => {
                 if byte >= 0x20 {
-                    utf8.push(byte);
-                    if let Ok(text) = std::str::from_utf8(utf8) {
+                    self.utf8.push(byte);
+                    if let Ok(text) = std::str::from_utf8(&self.utf8) {
                         let ch = text.chars().next();
-                        utf8.clear();
+                        self.utf8.clear();
                         if let Some(ch) = ch {
                             seen.print(ch);
                         }
@@ -403,27 +416,27 @@ impl Terminal {
             },
             State::Control(mut params) => {
                 if (0x40..=0x7e).contains(&byte) {
-                    let placed = seen.placed.len() as u32;
                     if params == "?25"
                         && byte == b'l'
-                        && let Some(pace) = pace
+                        && let Some(pace) = self.pace
                     {
-                        *due += pace.command.as_nanos() as u64 * u64::from(placed);
+                        self.due += pace.command.as_nanos() as u64 * seen.placed.len() as u64;
                     }
-                    seen.control(&params, byte, paid(due));
+                    seen.control(&params, byte, self.paid());
                     match (params.as_str(), byte) {
-                        ("" | "0", b'c') => answers.extend_from_slice(b"\x1b[?62;c"),
+                        ("" | "0", b'c') => self.answers.extend_from_slice(b"\x1b[?62;c"),
                         ("16", b't') => {
-                            answers
+                            let (width, height) = self.cell;
+                            self.answers
                                 .extend_from_slice(format!("\x1b[6;{height};{width}t").as_bytes());
                         }
                         // The answer would come behind all that waits.
                         ("6", b'n') => seen.faults.push("asked for the cursor".to_owned()),
-                        ("5", b'n') => answers.extend_from_slice(b"\x1b[0n"),
-                        ("?", b'u') => answers.extend_from_slice(b"\x1b[?0u"),
-                        (">" | ">0", b'q') => {
-                            answers.extend_from_slice(b"\x1bP>|kitty(0.49.2)\x1b\\")
-                        }
+                        ("5", b'n') => self.answers.extend_from_slice(b"\x1b[0n"),
+                        ("?", b'u') => self.answers.extend_from_slice(b"\x1b[?0u"),
+                        (">" | ">0", b'q') => self
+                            .answers
+                            .extend_from_slice(b"\x1bP>|kitty(0.49.2)\x1b\\"),
                         _ => {}
                     }
                     State::Text
@@ -437,27 +450,28 @@ impl Terminal {
                 if ended {
                     let body = String::from_utf8_lossy(&body);
                     if kind == b']' && body.starts_with("11;?") {
-                        answers.extend_from_slice(b"\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\");
+                        self.answers
+                            .extend_from_slice(b"\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\");
                     } else if kind == b'_'
                         && let Some(body) = body.strip_prefix('G')
                     {
                         for asked in ["31", "32"] {
                             if body.starts_with(&format!("i={asked},")) && body.contains("a=q") {
-                                answers.extend_from_slice(
+                                self.answers.extend_from_slice(
                                     format!("\x1b_Gi={asked};OK\x1b\\").as_bytes(),
                                 );
                             }
                         }
                         let began = Instant::now();
-                        let command = seen.graphics(body, paid(due));
-                        if let Some(pace) = pace {
-                            *due += began.elapsed().as_nanos() as u64;
+                        let command = seen.graphics(body, self.paid());
+                        if let Some(pace) = self.pace {
+                            self.due += began.elapsed().as_nanos() as u64;
                             if command.is_some() {
-                                *due += pace.command.as_nanos() as u64;
+                                self.due += pace.command.as_nanos() as u64;
                             }
                         }
                         if let Some(command) = command {
-                            seen.commands.push((paid(due), command));
+                            seen.commands.push((self.paid(), command));
                         }
                     }
                     State::Text
@@ -472,6 +486,5 @@ impl Terminal {
                 }
             }
         };
-        *state = next;
     }
 }

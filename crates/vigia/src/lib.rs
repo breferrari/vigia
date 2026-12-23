@@ -200,7 +200,8 @@ enum Wake {
 const SKIP_FLOOR: usize = 4096;
 
 /// The backlog above which a frame is held back whatever the last one weighed.
-const SKIP_CEILING: usize = 256 * 1024;
+#[doc(hidden)]
+pub const SKIP_CEILING: usize = 256 * 1024;
 
 /// How long a frame may be held back before one is drawn anyway.
 const STALE: std::time::Duration = std::time::Duration::from_millis(500);

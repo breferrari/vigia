@@ -1463,6 +1463,10 @@ mod tests {
                     "println!(",
                     "eprint!(",
                     "eprintln!(",
+                    // These ask the terminal for its cursor, and wait.
+                    "screen().clear()",
+                    "get_cursor_position(",
+                    "cursor::position(",
                 ] {
                     if code.contains(banned) {
                         found.push(format!("{name}:{}: {banned}", n + 1));
@@ -1472,7 +1476,7 @@ mod tests {
         }
         assert!(
             found.is_empty(),
-            "these write the terminal outside the writer, which can land inside a frame:\n{}",
+            "these reach the terminal outside the writer, which can land inside a frame:\n{}",
             found.join("\n")
         );
     }

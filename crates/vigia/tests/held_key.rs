@@ -23,8 +23,9 @@ use std::time::{Duration, Instant};
 
 use slow::{Pace, Terminal, clock, now};
 use support::{
-    Scratch, TempDir, absolute_gates_apply, budget, exclusively_timed, holds_p99_rounds,
+    Scratch, TempDir, absolute_gates_apply, budget, exclusively_timed, holds_p99_rounds, wait_for,
 };
+use vigia::SKIP_CEILING;
 use vigia::probe::Mark;
 use vigia_core::Samples;
 
@@ -89,6 +90,14 @@ struct Pane {
     _home: TempDir,
 }
 
+/// `command` with `home` in place of the reader's own.
+fn at_home<'a>(command: &'a mut Command, home: &Path) -> &'a mut Command {
+    command
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_STATE_HOME", home.join("state"))
+}
+
 const SIZE: (u16, u16) = (120, 40);
 const CELL: (u16, u16) = (20, 40);
 
@@ -126,10 +135,7 @@ impl Pane {
         (columns, rows): (u16, u16),
         cell: (u16, u16),
     ) -> Self {
-        command
-            .env("HOME", home.path())
-            .env("XDG_CONFIG_HOME", home.path().join("config"))
-            .env("XDG_STATE_HOME", home.path().join("state"))
+        at_home(&mut command, home.path())
             .env("TERM", "xterm-kitty")
             .env("COLORTERM", "truecolor")
             .env("VIGIA_UPDATE", "off")
@@ -154,6 +160,17 @@ impl Pane {
 
     fn send(&mut self, bytes: &[u8]) {
         self.keys.write_all(bytes).expect("type into the pane");
+    }
+
+    /// Send `key` to a pane whose terminal has stopped, and wait until its
+    /// state is applied.
+    fn apply(&mut self, key: &[u8]) {
+        let applied = self.count('a');
+        self.send(key);
+        wait_for(
+            "the key was not applied while the terminal took nothing",
+            || self.count('a') > applied,
+        );
     }
 
     fn marks(&self) -> Vec<Noted> {
@@ -243,7 +260,6 @@ impl Pane {
 
     fn quit(mut self) {
         self.terminal.allow(usize::MAX);
-        self.settle();
         self.send(b"qq");
         assert!(
             self.child.exited_unread(Duration::from_secs(5)).is_some(),
@@ -333,11 +349,7 @@ fn run(root: &Path, pace: Pace) -> Run {
     let last = *sent.last().expect("an event");
     let (commands, frames) = {
         let seen = pane.terminal.seen();
-        assert_eq!(
-            seen.faults,
-            Vec::<String>::new(),
-            "what the terminal was sent"
-        );
+        seen.check();
         arrivals_in_view(&seen, last);
         let during = |frame: &&slow::Shown| (from..=to).contains(&frame.at);
         (
@@ -420,8 +432,7 @@ fn same_after_redraw(pane: &mut Pane) {
         moved.is_empty(),
         "a full redraw changed what the frames had left: {moved:#?}"
     );
-    let faults = pane.terminal.seen().faults.clone();
-    assert_eq!(faults, Vec::<String>::new(), "what the terminal was sent");
+    pane.terminal.seen().check();
 }
 
 /// The four points of each event in `sent`, the first being input `taken`.
@@ -544,7 +555,7 @@ fn hold(name: &str, root: &Path, pace: Pace) -> Run {
     first
 }
 
-const HOW: &str = "cargo test --release -p vigia --test held_key";
+const HOW: &str = "cargo test --release -p vigia --test held_key -- --test-threads=1";
 
 #[test]
 fn held_key() {
@@ -601,9 +612,6 @@ fn held_key_building() {
     );
 }
 
-/// The backlog under which a held frame is drawn once it is old enough.
-const CEILING: usize = 256 * 1024;
-
 /// A diff taller than any screen here, every line `width` cells of three bytes.
 fn text_scene(name: &str, width: usize) -> Scratch {
     let scratch = Scratch::new(name);
@@ -618,12 +626,8 @@ fn text_scene(name: &str, width: usize) -> Scratch {
 
 /// Type `key`, and whether its state was applied and its frame held back.
 fn held_back(pane: &mut Pane, key: &[u8]) -> bool {
-    let (applied, drawn) = (pane.count('a'), pane.count('d'));
-    pane.send(key);
-    assert!(
-        pane.within(Duration::from_secs(10), |pane| pane.count('a') > applied),
-        "the key was not applied while the terminal took nothing"
-    );
+    let drawn = pane.count('d');
+    pane.apply(key);
     std::thread::sleep(Duration::from_millis(100));
     pane.count('d') == drawn
 }
@@ -639,7 +643,7 @@ fn forced_wake() {
     let held = (0..40).any(|_| held_back(&mut pane, b"j"));
     let waiting = pane.waiting();
     assert!(
-        held && waiting < CEILING,
+        held && waiting < SKIP_CEILING,
         "no frame was held back, with {waiting} bytes waiting"
     );
     let drawn = pane.count('d');
@@ -669,7 +673,8 @@ fn ceiling_wake() {
     pane.terminal.allow(0);
     pane.send(b"\x0c");
     assert!(
-        pane.within(Duration::from_secs(10), |pane| pane.waiting() > CEILING),
+        pane.within(Duration::from_secs(10), |pane| pane.waiting()
+            > SKIP_CEILING),
         "the redraw is only {} bytes",
         pane.waiting()
     );
@@ -679,7 +684,7 @@ fn ceiling_wake() {
     );
     // Its frame is small, so it is the next one's threshold.
     let drawn = pane.count('d');
-    down_to(&pane, CEILING);
+    down_to(&pane, SKIP_CEILING);
     assert!(
         pane.within(Duration::from_secs(10), |pane| pane.count('d') > drawn),
         "the first key's frame was never drawn"
@@ -691,8 +696,8 @@ fn ceiling_wake() {
     // Past the scroll mark's own wake, so only the backlog can wake the pane.
     std::thread::sleep(Duration::from_secs(1));
     let (drawn, waiting) = (pane.count('d'), pane.waiting());
-    assert!(waiting > CEILING, "only {waiting} bytes wait");
-    down_to(&pane, CEILING);
+    assert!(waiting > SKIP_CEILING, "only {waiting} bytes wait");
+    down_to(&pane, SKIP_CEILING);
     assert!(
         pane.within(Duration::from_secs(10), |pane| pane.count('d') > drawn),
         "a frame held back was not drawn with {} bytes waiting",
@@ -709,16 +714,11 @@ fn redraw_unasked() {
     let mut pane = Pane::start(scratch.root(), None, Some("halfblocks"));
     pane.settle();
     pane.terminal.allow(0);
-    let (applied, handed) = (pane.count('a'), pane.total('h'));
-    pane.send(b"\x0c");
-    assert!(
-        pane.within(Duration::from_secs(10), |pane| pane.count('a') > applied),
-        "Ctrl+L was not applied while the terminal took nothing"
-    );
+    let handed = pane.total('h');
+    pane.apply(b"\x0c");
     pane.terminal.allow(usize::MAX);
     pane.settle();
-    let faults = pane.terminal.seen().faults.clone();
-    assert_eq!(faults, Vec::<String>::new(), "what the terminal was sent");
+    pane.terminal.seen().check();
     assert!(
         pane.total('h') - handed > 10_000,
         "the screen was not drawn again"
@@ -746,35 +746,26 @@ fn deletes_between_chunks() {
         command: Duration::ZERO,
     };
     let mut pane = Pane::start(scratch.root(), Some(slow), None);
-    let mut open = None;
     assert!(
         pane.within(Duration::from_secs(60), |pane| {
-            if pane.terminal.seen().open().is_some() {
+            let part = pane.terminal.seen().open().is_some();
+            if part {
                 pane.terminal.allow(0);
             }
-            pane.terminal.seen().open().is_some()
+            part
         }),
         "no picture was ever part sent"
     );
     std::thread::sleep(Duration::from_millis(50));
-    open.clone_from(&pane.terminal.seen().open());
+    let open = pane.terminal.seen().open();
     let open = open.expect("the picture finished before the terminal stopped");
-    let applied = pane.count('a');
-    pane.send(b"G");
-    assert!(
-        pane.within(Duration::from_secs(10), |pane| pane.count('a') > applied),
-        "the key was not applied while the terminal took nothing"
-    );
+    pane.apply(b"G");
     std::thread::sleep(Duration::from_millis(300));
     pane.terminal.allow(usize::MAX);
     pane.settle();
     {
         let seen = pane.terminal.seen();
-        assert_eq!(
-            seen.faults,
-            Vec::<String>::new(),
-            "what the terminal was sent"
-        );
+        seen.check();
         assert!(
             seen.commands
                 .iter()
@@ -862,10 +853,7 @@ fn held_key_herdr() {
     with_config(&mut command);
     let mut stop = Command::new(&herdr);
     with_config(&mut stop);
-    stop.args(["server", "stop"])
-        .env("HOME", home.path())
-        .env("XDG_CONFIG_HOME", home.path().join("config"))
-        .env("XDG_STATE_HOME", home.path().join("state"));
+    at_home(&mut stop, home.path()).args(["server", "stop"]);
     let _server = Stopped(stop);
     let pace = Pace {
         rate: MEASURED_RATE,
