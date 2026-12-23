@@ -105,6 +105,11 @@ pub struct Activity {
 /// The most commits [`Tally::ahead`] counts. One more means more than this.
 pub const AHEAD_CAP: u32 = 99;
 
+/// `count`, up to one past [`AHEAD_CAP`].
+pub(crate) fn capped(count: u32) -> u32 {
+    count.min(AHEAD_CAP + 1)
+}
+
 /// Another worktree's changes as a pane started in it would count them, and
 /// how far its `HEAD` is ahead of the pane's own.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -320,10 +325,13 @@ struct Shared {
     /// Each other worktree's tally by canonical tree, as counted while the rows
     /// were last shown.
     tallies: HashMap<PathBuf, Tally>,
+    /// Worktrees whose tally's commits are of an earlier `HEAD`, or failed.
+    uncounted: HashSet<PathBuf>,
     /// Each other worktree's branch against its upstream, by canonical tree, as
     /// counted while the rows were last shown. No entry is not yet counted.
     drifts: HashMap<PathBuf, Tracked>,
-    /// How many times a tally was counted or a drift's marks changed.
+    /// How many times a tally was counted, or its commits or a drift's marks
+    /// changed.
     tally_reads: u64,
     /// Drifts counted, those that changed no marks included.
     drift_counts: u64,
@@ -340,6 +348,40 @@ struct Shared {
     files: Option<Files>,
     /// The arming thread's requests, for a watch that marks a worktree stale.
     requests: Sender<Asked>,
+}
+
+impl Shared {
+    /// Hold `counted`, each with the commits it had until they are counted again.
+    fn hold(&mut self, counted: Vec<(PathBuf, Tally)>) {
+        for (key, mut tally) in counted {
+            tally.ahead = self.tallies.get(&key).map_or(0, |last| last.ahead);
+            self.tallies.insert(key, tally);
+        }
+    }
+
+    /// Hold the commits counted, and say whether any changed. A worktree
+    /// `counted` lacks has a count that failed.
+    fn hold_ahead(&mut self, counted: &HashMap<PathBuf, u32>) -> bool {
+        let mut moved = false;
+        for (key, tally) in &mut self.tallies {
+            let ahead = counted.get(key).copied();
+            let failed = ahead.is_none();
+            moved |= failed != self.uncounted.contains(key);
+            if failed {
+                self.uncounted.insert(key.clone());
+            } else {
+                self.uncounted.remove(key);
+            }
+            let ahead = ahead.unwrap_or(0);
+            moved |= std::mem::replace(&mut tally.ahead, ahead) != ahead;
+        }
+        let Self {
+            uncounted, tallies, ..
+        } = self;
+        uncounted.retain(|key| tallies.contains_key(key));
+        self.tally_reads += u64::from(moved);
+        moved
+    }
 }
 
 impl Drop for Others {
@@ -404,6 +446,7 @@ impl Others {
             live: None,
             registered: None,
             tallies: HashMap::new(),
+            uncounted: HashSet::new(),
             drifts: HashMap::new(),
             tally_reads: 0,
             drift_counts: 0,
@@ -682,6 +725,15 @@ impl Others {
     #[must_use]
     pub fn tally(&self, key: &Path) -> Option<Tally> {
         lock(&self.shared).tallies.get(key).copied()
+    }
+
+    /// Whether [`Tally::ahead`] of the worktree keyed `key` can be read with the
+    /// rest of its tally: not while its lines are of a `HEAD` whose commits are
+    /// still to be counted, nor after a count that failed.
+    #[must_use]
+    pub fn commits_counted(&self, key: &Path) -> bool {
+        let shared = lock(&self.shared);
+        shared.tallies.contains_key(key) && !shared.uncounted.contains(key)
     }
 
     /// The branch of the other worktree keyed `key` against its upstream, as
@@ -1095,13 +1147,27 @@ struct Counting {
     /// Each worktree's index and `HEAD` as last seen, by key, so a rewrite
     /// that changed neither counts nothing.
     prints: HashMap<PathBuf, (IndexWatch, Option<gix::ObjectId>)>,
-    /// The pane's own `HEAD`, which the last count measured against.
-    own_head: Option<gix::ObjectId>,
+    /// What the last count of commits measured against.
+    base: Base,
+    /// The commits each `HEAD` has past `base`, `None` where the count failed.
+    /// Emptied when `base` moves. Kept while the rows are hidden, as `sides` is.
+    aheads: HashMap<gix::ObjectId, Option<u32>>,
+    /// The `HEAD` each worktree's commits were last counted at, by key.
+    counted_at: HashMap<PathBuf, Option<gix::ObjectId>>,
     /// What each worktree's drift was last counted from, by key. Kept while the
     /// rows are hidden, so opening them again counts only what moved.
     sides: HashMap<PathBuf, Sides>,
     /// Whether the last pass ran out of time with drifts left to count.
     unfinished: bool,
+}
+
+/// What every worktree's commits are counted against.
+#[derive(Default, PartialEq, Eq)]
+struct Base {
+    /// The pane's own `HEAD`.
+    head: Option<gix::ObjectId>,
+    /// The `shallow` file: deepening a clone moves no commit.
+    shallow: Option<Fingerprint>,
 }
 
 /// What a drift is counted from.
@@ -1133,14 +1199,16 @@ impl Counting {
             common,
             trees: HashMap::new(),
             prints: HashMap::new(),
-            own_head: None,
+            base: Base::default(),
+            aheads: HashMap::new(),
+            counted_at: HashMap::new(),
             sides: HashMap::new(),
             unfinished: false,
         }
     }
 
-    /// While the rows are shown, count what moved: the tallies, then the drifts,
-    /// since one of those can walk the whole history.
+    /// While the rows are shown, count what moved: the changed lines first, then
+    /// the commits and the drifts, since those can walk the whole history.
     fn count(
         &mut self,
         workdir: &Path,
@@ -1150,6 +1218,11 @@ impl Counting {
         wake: &(dyn Fn() + Send + Sync),
     ) {
         if let Some(trees) = self.count_tallies(workdir, shared, armed, look, wake) {
+            let ahead = self.count_ahead(&trees);
+            let moved = lock(shared).hold_ahead(&ahead);
+            if moved {
+                wake();
+            }
             self.count_drifts(&trees, shared, look, wake);
         }
     }
@@ -1168,7 +1241,7 @@ impl Counting {
         let listed = |key: &PathBuf| trees.iter().any(|tree| &tree.key == key);
         self.sides.retain(|key, _| listed(key));
         self.unfinished = false;
-        let shallow = fingerprint(&self.common.join("shallow"));
+        let shallow = self.base.shallow;
         let mut counted = Vec::new();
         for tree in trees {
             let sides = self.sides_of(tree, shallow);
@@ -1228,8 +1301,7 @@ impl Counting {
     /// the worktrees are armed again, and otherwise those written whose step is
     /// over. A worktree whose index or `HEAD` was rewritten is written only
     /// when either changed. With `look` every worktree's is looked at, whether
-    /// or not an event named it. The pane's own `HEAD` moving counts every
-    /// worktree's commits again, and nothing else. Hands back the worktrees when
+    /// or not an event named it. Hands back the worktrees when their commits or
     /// a drift may have moved too, and `None` with the rows hidden.
     fn count_tallies(
         &mut self,
@@ -1282,10 +1354,11 @@ impl Counting {
             git_dir: self.own_git.clone(),
         };
         let now = Instant::now();
-        let head = self.own.as_ref().and_then(|repo| git::head(repo).ok());
+        // Read on every pass: git can write the index before it moves the ref,
+        // and FSEvents can fold the write after into that one event.
+        let base_moved = self.read_base();
         if opening {
             self.recounts = recounts;
-            self.own_head = head;
             // Opened afresh: a worktree removed and added again at the same
             // folder can have another git dir.
             self.trees.clear();
@@ -1294,11 +1367,17 @@ impl Counting {
                 self.moved(tree, true);
             }
             let (counted, files) = self.count_all(&trees, hide.as_ref(), focus.as_deref());
+            let late = self.late(&trees);
             let mut shared = lock(shared);
             if shared.focus == focus {
                 shared.files = files;
             }
-            shared.tallies = counted.into_iter().collect();
+            // One that failed is tried again each time the rows open.
+            self.aheads.retain(|_, ahead| ahead.is_some());
+            let there: HashSet<&PathBuf> = counted.iter().map(|(key, _)| key).collect();
+            shared.tallies.retain(|key, _| there.contains(key));
+            shared.hold(counted);
+            shared.uncounted.extend(late);
             shared.tally_reads += 1;
             drop(shared);
             wake();
@@ -1311,9 +1390,6 @@ impl Counting {
                 stale(&mut lock(shared), &tree.key, now);
             }
         }
-        // Read on every pass: git can write the index before it moves the ref,
-        // and FSEvents can fold the write after into that one event.
-        let rebased = std::mem::replace(&mut self.own_head, head) != head;
         let due: Vec<&Tree> = {
             let mut shared = lock(shared);
             let due: Vec<PathBuf> = shared
@@ -1330,28 +1406,17 @@ impl Counting {
                 .filter(|tree| due.contains(&tree.key))
                 .collect()
         };
-        if due.is_empty() && !rebased {
-            return (any || self.unfinished).then_some(trees);
+        if due.is_empty() {
+            return (any || base_moved || self.unfinished).then_some(trees);
         }
         let (counted, files) = self.count_all(due, hide.as_ref(), focus.as_deref());
-        let behind: Vec<(PathBuf, u32)> = if rebased {
-            trees
-                .iter()
-                .map(|tree| (tree.key.clone(), self.ahead_of(tree)))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let late = self.late(&trees);
         let mut shared = lock(shared);
-        shared.tallies.extend(counted);
+        shared.hold(counted);
+        shared.uncounted.extend(late);
         // Unless the cursor moved on while they were listed.
         if let Some(files) = files.filter(|files| shared.focus.as_ref() == Some(&files.key)) {
             shared.files = Some(files);
-        }
-        for (key, ahead) in behind {
-            if let Some(tally) = shared.tallies.get_mut(&key) {
-                tally.ahead = ahead;
-            }
         }
         shared.tally_reads += 1;
         drop(shared);
@@ -1409,8 +1474,8 @@ impl Counting {
         self.trees.get(&tree.key)
     }
 
-    /// The worktree's unstaged lines, as its own pane measures them, and its
-    /// commits past the pane's own `HEAD`.
+    /// The worktree's unstaged lines, as its own pane measures them. Its commits
+    /// are left at zero, for [`Counting::count_ahead`].
     /// With `list`, also its files, as [`Files`] holds them.
     fn tally(
         &mut self,
@@ -1465,7 +1530,6 @@ impl Counting {
             // header's.
             (tally.added, tally.removed) = (0, 0);
         }
-        tally.ahead = self.ahead_of(tree);
         let files = list.then(|| {
             // The newest first; a file gone has no time and goes last.
             rows.sort_by(|(a, row_a), (b, row_b)| {
@@ -1482,14 +1546,74 @@ impl Counting {
         Some((tally, files))
     }
 
-    /// The worktree's commits past the pane's own `HEAD`.
-    fn ahead_of(&mut self, tree: &Tree) -> u32 {
-        let own_head = self.own_head;
-        let theirs = self.open(tree).and_then(Worktree::head_id);
-        match (&self.own, own_head, theirs) {
-            (Some(repo), Some(own), Some(theirs)) => ahead(repo, own, theirs),
-            _ => 0,
+    /// Read what commits are counted against again, and say whether it moved.
+    fn read_base(&mut self) -> bool {
+        let base = Base {
+            head: self.own.as_ref().and_then(|repo| git::head(repo).ok()),
+            shallow: fingerprint(&self.common.join("shallow")),
+        };
+        let moved = base != self.base;
+        if moved {
+            self.aheads.clear();
         }
+        self.base = base;
+        moved
+    }
+
+    /// The worktrees whose `HEAD` moved since their commits were counted.
+    fn late(&mut self, trees: &[Tree]) -> Vec<PathBuf> {
+        let moved = |tree: &&Tree| {
+            let head = self.open(tree).and_then(Worktree::head_id);
+            self.counted_at.get(&tree.key) != Some(&head)
+        };
+        let late: Vec<&Tree> = trees.iter().filter(moved).collect();
+        late.into_iter().map(|tree| tree.key.clone()).collect()
+    }
+
+    /// Count each worktree's commits past the pane's own `HEAD`, once for each
+    /// `HEAD` not counted yet, since a count can walk the whole history. One
+    /// that failed is left out.
+    fn count_ahead(&mut self, trees: &[Tree]) -> HashMap<PathBuf, u32> {
+        self.counted_at = trees
+            .iter()
+            .map(|tree| {
+                let head = self.open(tree).and_then(Worktree::head_id);
+                (tree.key.clone(), head)
+            })
+            .collect();
+        let wanted: HashSet<gix::ObjectId> = self.counted_at.values().copied().flatten().collect();
+        self.aheads.retain(|id, _| wanted.contains(id));
+        let due: Vec<gix::ObjectId> = wanted
+            .into_iter()
+            .filter(|id| !self.aheads.contains_key(id))
+            .collect();
+        // Opened for one pass, or the packs a long history maps stay in memory.
+        if !due.is_empty()
+            && let Some(own) = self.base.head
+            && let Ok(repo) = git::open(&self.own_git)
+        {
+            let counts = git::ahead_behind_each(&repo, &due, own).unwrap_or_default();
+            let mut counts = counts.into_iter();
+            for id in &due {
+                let count = counts.next().and_then(Result::ok);
+                // With no common ancestor it would be the whole history.
+                let ahead = count.map(|(ahead, _)| match ahead {
+                    0 => 0,
+                    _ if git::merge_base(&repo, own, *id).is_none() => 0,
+                    _ => capped(ahead),
+                });
+                self.aheads.insert(*id, ahead);
+            }
+        }
+        let ahead = |head: Option<gix::ObjectId>| match head.filter(|_| self.base.head.is_some()) {
+            Some(id) => self.aheads.get(&id).copied().flatten(),
+            // With no commit on one side there is nothing to count.
+            None => Some(0),
+        };
+        let counted = self.counted_at.iter();
+        counted
+            .filter_map(|(key, head)| Some((key.clone(), ahead(*head)?)))
+            .collect()
     }
 }
 
@@ -1519,19 +1643,6 @@ struct Tree {
     key: PathBuf,
     workdir: PathBuf,
     git_dir: PathBuf,
-}
-
-/// Commits on `theirs` and not on `own`, up to one past [`AHEAD_CAP`]. Zero
-/// when they share no ancestor: the count would be all of `theirs`' history.
-fn ahead(repo: &gix::Repository, own: gix::ObjectId, theirs: gix::ObjectId) -> u32 {
-    if own == theirs || git::merge_base(repo, own, theirs).is_none() {
-        return 0;
-    }
-    let Ok(walk) = repo.rev_walk([theirs]).with_hidden([own]).all() else {
-        return 0;
-    };
-    let past = AHEAD_CAP as usize + 1;
-    u32::try_from(walk.take(past).filter(Result::is_ok).count()).unwrap_or(AHEAD_CAP + 1)
 }
 
 /// One worktree the listing found, not the pane's own.
@@ -2506,6 +2617,68 @@ mod tests {
         );
     }
 
+    /// A count is kept while neither `HEAD` moved: a write in a worktree must
+    /// not walk its history again.
+    #[test]
+    fn commits_kept() {
+        // This repository stands in for both sides.
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let opened = Worktree::discover(here).expect("discover");
+        let mut counting = Counting::new(opened.workdir(), Arc::new(Touched::default()));
+        let key = canonical(opened.workdir());
+        let trees = [Tree {
+            key: key.clone(),
+            workdir: opened.workdir().to_path_buf(),
+            git_dir: counting.own_git.clone(),
+        }];
+        assert!(counting.read_base(), "nothing to count against");
+        let ahead = |counting: &mut Counting| {
+            let counted = counting.count_ahead(&trees);
+            counted.get(&key).copied()
+        };
+        assert_eq!(ahead(&mut counting), Some(0), "ahead of itself");
+
+        let held = |counting: &mut Counting, ahead: Option<u32>| {
+            counting.aheads.values_mut().for_each(|held| *held = ahead);
+        };
+        held(&mut counting, Some(41));
+        assert!(!counting.read_base(), "nothing moved");
+        assert_eq!(ahead(&mut counting), Some(41), "counted again");
+
+        assert!(counting.late(&trees).is_empty(), "counted at this `HEAD`");
+        counting.counted_at.clear();
+        assert_eq!(counting.late(&trees).len(), 1, "a new `HEAD`");
+
+        // One that failed is not tried again until the rows open.
+        held(&mut counting, None);
+        assert_eq!(ahead(&mut counting), None, "tried again at once");
+
+        held(&mut counting, Some(41));
+        counting.base = Base::default();
+        assert!(counting.read_base(), "the base moved");
+        assert_eq!(ahead(&mut counting), Some(0), "an old base's count");
+    }
+
+    /// Lines counted again keep the last count of commits until the next.
+    #[test]
+    fn hold_keeps_ahead() {
+        let nowhere = Path::new("vigia-hold");
+        let others = Others::start(nowhere, nowhere, None, |_| false, || {});
+        let key = nowhere.join("one");
+        let tally = |ahead, files| Tally {
+            ahead,
+            files,
+            ..Tally::default()
+        };
+        let mut shared = lock(&others.shared);
+        shared.hold(vec![(key.clone(), tally(0, 1))]);
+        assert!(shared.hold_ahead(&HashMap::from([(key.clone(), 4)])));
+        shared.hold(vec![(key.clone(), tally(0, 2))]);
+        let held = shared.tallies.get(&key).copied();
+        drop(shared);
+        assert_eq!(held, Some(tally(4, 2)));
+    }
+
     #[test]
     fn lost_event_counted() {
         // Windows reports a commit's folder as changed, which re-arms, and can
@@ -2557,7 +2730,9 @@ mod tests {
         });
         assert!(counted, "only the timed look counted");
 
-        // Nothing moved since, so one more re-arm counts nothing.
+        // Nothing moved since, so one more re-arm counts nothing. The last
+        // commit's changed lines are counted a step after it.
+        std::thread::sleep(PULSE_STEP * 2);
         let (reads, passes) = (others.tally_reads(), others.passes());
         let _ = others.requests.send(Asked::Relist);
         until("no pass", &|| others.passes() > passes + 1);

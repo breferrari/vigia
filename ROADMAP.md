@@ -476,6 +476,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ⬜ | Run the session placement hooks on Windows **Found while building #976** | [#980](https://github.com/breferrari/vigia/issues/980) |
 | ⬜ | Find why a swept server stays unrecorded on Windows. **Found in CI on `main` after #1053** | [#1055](https://github.com/breferrari/vigia/issues/1055) |
 | ⬜ | Move SVG drawing to resvg 0.51. **Waits for the reader to see the drawing changes** | [#977](https://github.com/breferrari/vigia/issues/977) |
+| ⬜ | Survive a nested worktree removed during a status walk. **Found on #1052** | [#1058](https://github.com/breferrari/vigia/issues/1058) |
 
 ## Phase 13 — testable by construction
 
@@ -544,7 +545,7 @@ Milestone: [Phase 16](https://github.com/breferrari/vigia/milestone/17).
 |---|---|---|
 | ✅ | Show ahead and behind marks in the header. **Asked by the reader** | [#1045](https://github.com/breferrari/vigia/issues/1045) |
 | ✅ | Show each worktree's ahead and behind marks in the worktree menu. **Asked by the reader** | [#1046](https://github.com/breferrari/vigia/issues/1046) |
-| ⬜ | Count the menu's commits right with skewed dates. **Found on #1045** | [#1052](https://github.com/breferrari/vigia/issues/1052) |
+| ✅ | Count the menu's commits right with skewed dates. **Found on #1045** | [#1052](https://github.com/breferrari/vigia/issues/1052) |
 
 ## Shelf (retired 2026-10-19)
 

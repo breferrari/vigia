@@ -3531,6 +3531,47 @@ fn point_ahead() {
         Some(3),
         "main's own commits past the branch point"
     );
+    let mut tip = "main".to_owned();
+    for _ in 0..vigia_core::AHEAD_CAP {
+        tip = support::apart(&scratch, &tip, "more");
+    }
+    scratch.git(&["update-ref", "refs/heads/main", &tip]);
+    assert_eq!(
+        worktree.point_ahead().ok(),
+        Some(vigia_core::AHEAD_CAP + 1),
+        "one past the cap"
+    );
+}
+
+/// Commit dates out of order on HEAD's side, where a walk that stops on dates
+/// counts commits both sides have.
+#[test]
+fn point_ahead_skewed() {
+    let scratch = deep("standing-point-skewed", 0);
+    main_moves(&scratch, 1);
+    scratch.commit_1990();
+    let ends = ["rev-list", "--left-right", "--count", "main...HEAD"];
+    assert_eq!(scratch.git(&ends).trim(), "1\t7", "the fixture moved");
+    assert_eq!(scratch.worktree().point_ahead().ok(), Some(1));
+}
+
+/// With one of main's commits missing there is no count, not a short one.
+#[test]
+fn point_ahead_missing() {
+    let scratch = deep("standing-point-missing", 1);
+    main_moves(&scratch, 3);
+    let worktree = scratch.worktree();
+    assert_eq!(worktree.point_ahead().ok(), Some(3));
+    // Reached through a merge, so the branch point is still found without it.
+    scratch.git(&["checkout", "-q", "-b", "side", "main~3"]);
+    scratch.git(&["commit", "-q", "--allow-empty", "-m", "lost"]);
+    scratch.git(&["commit", "-q", "--allow-empty", "-m", "side"]);
+    scratch.git(&["checkout", "-q", "main"]);
+    scratch.git(&["merge", "-q", "--no-ff", "-m", "merge", "side"]);
+    scratch.git(&["checkout", "-q", "work"]);
+    assert_eq!(scratch.worktree().point_ahead().ok(), Some(6));
+    scratch.lose("side~1");
+    assert_eq!(scratch.worktree().point_ahead().ok(), None);
 }
 
 /// Wait for `counter`'s ahead count to read `want`.

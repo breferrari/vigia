@@ -224,9 +224,7 @@ fn shallow_clone() {
     for nth in 0..4 {
         commit(&scratch, &format!("shared {nth}"));
     }
-    // `file:///C:/x` on Windows, where the path has no slash of its own.
-    let root = scratch.root().display().to_string().replace('\\', "/");
-    let from = format!("file:///{}", root.trim_start_matches('/'));
+    let from = scratch.file_url();
     scratch.git(&["clone", "-q", "--depth", "1", &from, "shallow"]);
     scratch.configure("shallow");
     scratch.git(&[
@@ -261,6 +259,23 @@ fn shallow_clone() {
     let whole = worktree.drift(Some(&cut)).expect("an upstream");
     assert_eq!((whole.head, whole.upstream), (cut.head, cut.upstream));
     assert_eq!(counts(&whole), (1, 2), "the cut history's count was kept");
+}
+
+/// With a commit missing, git refuses to count, and a number would be wrong.
+#[test]
+fn missing_commit() {
+    let scratch = tracked("drift-missing");
+    commit(&scratch, "shared");
+    commit(&scratch, "shared again");
+    fetched(&scratch, "main", "HEAD~1");
+    commit(&scratch, "ours");
+    let worktree = scratch.worktree();
+    assert_eq!(drift(&worktree), (2, 0));
+
+    scratch.lose("HEAD~1");
+    let said = scratch.git_may_fail(&["rev-list", "--count", "@{upstream}...HEAD"]);
+    assert_eq!(said, "", "git counted past it");
+    assert_eq!(scratch.worktree().drift(None), None, "it was counted");
 }
 
 /// `git pull` can merge several branches; git calls the first the upstream.

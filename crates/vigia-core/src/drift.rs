@@ -1,6 +1,7 @@
 //! How far a branch and its upstream have moved apart.
 
 use crate::git;
+use crate::others::capped;
 use crate::worktree::Worktree;
 
 /// The checked-out branch against its upstream, as `git rev-list --left-right
@@ -39,7 +40,6 @@ impl Drift {
     /// commits ahead and behind, each up to one past [`crate::AHEAD_CAP`].
     #[must_use]
     pub fn drawn(&self) -> Option<(&str, u32, u32)> {
-        let capped = |count: u32| count.min(crate::AHEAD_CAP + 1);
         (!self.is_level()).then(|| {
             (
                 self.branch.as_str(),
@@ -90,7 +90,7 @@ impl Worktree {
         let whole = |last: &&Drift| !last.shallow && !shallow;
         let (ahead, behind) = match last.filter(same).filter(whole) {
             Some(last) => (last.ahead, last.behind),
-            None => git::ahead_behind(&self.repo(), head, upstream)?,
+            None => git::ahead_behind(&self.repo(), head, upstream).ok()?,
         };
         Some(Drift {
             branch,

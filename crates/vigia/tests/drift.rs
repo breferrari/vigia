@@ -384,12 +384,19 @@ fn row_takes_counts() {
     scratch.track("side");
     let ours = ["commit", "-q", "--allow-empty", "-m", "ours"];
     scratch.git(&[&["-C", "side"][..], &ours].concat());
+    scratch.git(&["worktree", "add", "-q", "--detach", "lost"]);
+    for message in ["one", "two"] {
+        let commit = ["-C", "lost", "commit", "-q", "--allow-empty", "-m", message];
+        scratch.git(&commit);
+    }
+    let last = scratch.git(&["-C", "lost", "rev-parse", "HEAD~1"]);
+    scratch.lose(last.trim());
     let tree = scratch.worktree();
     let others = Others::start(tree.workdir(), tree.common_dir(), None, |_| false, || {});
     others.show(true);
     wait_for("the worktrees were never counted", || {
         let list = others.list();
-        list.len() == 2 && list.iter().all(|it| others.drift_of(it.key()).is_some())
+        list.len() == 3 && list.iter().all(|it| others.drift_of(it.key()).is_some())
     });
     let own = Own {
         key: "own".into(),
@@ -418,6 +425,7 @@ fn row_takes_counts() {
         (None, true),
         "its new branch is counted"
     );
+    assert_eq!(row("lost", &|_| {}), (None, true), "a count that failed");
     let gone = |it: &mut Other| it.reach = Reach::Missing;
     assert_eq!(
         row("side", &gone).0,
