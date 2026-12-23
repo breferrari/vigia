@@ -729,6 +729,8 @@ pub struct Pictures {
     scored_before_sizes: usize,
     /// Pairs of a rest the worker dropped for a newer one, unanswered.
     dropped: Arc<AtomicUsize>,
+    /// Sides the worker read to score pairs. A test seam.
+    sides_read: Arc<AtomicU64>,
     /// Pairs held back while the worker has as many as the record holds.
     held: VecDeque<vigia_core::Candidate>,
     /// The most pairs the worker holds at once: the record's size.
@@ -821,27 +823,37 @@ impl Pictures {
         let woken = Arc::clone(&wake);
         let dropped = Arc::new(AtomicUsize::new(0));
         let dropping = Arc::clone(&dropped);
+        let sides_read = Arc::new(AtomicU64::new(0));
+        let reading = Arc::clone(&sides_read);
         let _ = std::thread::Builder::new()
             .name(PAIRS.to_owned())
             .spawn(move || {
-                let score = |candidate: &vigia_core::Candidate| {
-                    let score =
-                        vigia_core::caught(|| vigia_core::candidate_score(candidate)).unwrap_or(0);
+                let score = |scorer: &mut vigia_core::Scorer, candidate: &vigia_core::Candidate| {
+                    let before = scorer.reads();
+                    let score = vigia_core::caught(|| scorer.score(candidate));
+                    reading.fetch_add(scorer.reads() - before, Ordering::Relaxed);
+                    let score = score.unwrap_or_else(|| {
+                        // Not trusted after a panic inside it.
+                        *scorer = vigia_core::Scorer::default();
+                        0
+                    });
                     vigia_core::armed(Stage::Pairs);
                     scored.send(Scored::Pair(candidate.key, score)).is_ok()
                 };
                 // The rest in hand, and how far into it.
                 let mut rest: Option<(vigia_core::Rest, usize)> = None;
+                // What the pairs in hand share, kept only while there are some.
+                let mut scorer = vigia_core::Scorer::default();
                 loop {
-                    let first = if rest.is_some() {
-                        match asked.try_recv() {
-                            Ok(ask) => Some(ask),
-                            Err(mpsc::TryRecvError::Empty) => None,
-                            Err(mpsc::TryRecvError::Disconnected) => return,
+                    let first = match asked.try_recv() {
+                        Ok(ask) => Some(ask),
+                        Err(mpsc::TryRecvError::Empty) if rest.is_some() => None,
+                        Err(mpsc::TryRecvError::Empty) => {
+                            scorer = vigia_core::Scorer::default();
+                            let Ok(ask) = asked.recv() else { return };
+                            Some(ask)
                         }
-                    } else {
-                        let Ok(ask) = asked.recv() else { return };
-                        Some(ask)
+                        Err(mpsc::TryRecvError::Disconnected) => return,
                     };
                     // Sizes first, with their own wake, since the next walk
                     // waits on them; then everything queued, then a batch of
@@ -885,7 +897,7 @@ impl Pictures {
                         }
                     }
                     for candidate in &listed {
-                        if !score(candidate) {
+                        if !score(&mut scorer, candidate) {
                             return;
                         }
                         sent = true;
@@ -893,7 +905,7 @@ impl Pictures {
                     if let Some((held, at)) = &mut rest {
                         let end = (*at + REST_BATCH).min(held.len());
                         for candidate in (*at..end).filter_map(|n| held.candidate(n)) {
-                            if !score(&candidate) {
+                            if !score(&mut scorer, &candidate) {
                                 return;
                             }
                             sent = true;
@@ -970,6 +982,7 @@ impl Pictures {
             sides_found: Vec::new(),
             scored_before_sizes: 0,
             dropped,
+            sides_read,
             held: VecDeque::new(),
             in_flight: usize::MAX,
         }
@@ -1036,6 +1049,12 @@ impl Pictures {
     #[doc(hidden)]
     pub fn scored_before_sizes(&self) -> usize {
         self.scored_before_sizes
+    }
+
+    /// Sides read to score the pairs sent. A test seam.
+    #[doc(hidden)]
+    pub fn sides_read(&self) -> u64 {
+        self.sides_read.load(Ordering::Relaxed)
     }
 
     /// Pairs held back until the worker has room for them. A test seam.
