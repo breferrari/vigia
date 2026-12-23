@@ -59,7 +59,7 @@ jobs:
           VIGIA_BUDGET_SLACK: "3"
       # Unix only: it runs the pane in a pty. One test at a time, since each
       # times a whole pane.
-      - name: a key held over pictures
+      - name: held key
         if: ${{ !cancelled() && runner.os != 'Windows' }}
         run: cargo test --release -p vigia --test held_key -- --test-threads=1 --nocapture
         env:
@@ -75,7 +75,7 @@ jobs:
   # The same motion through a real herdr, which draws every picture again. It
   # prints what that costs and herdr's CPU time.
   herdr:
-    name: a key held inside herdr
+    name: held key, herdr
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -96,7 +96,7 @@ jobs:
           echo "14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d  $RUNNER_TEMP/herdr" \
             | sha256sum --check
           chmod +x "$RUNNER_TEMP/herdr"
-      - name: a key held over pictures
+      - name: held key
         run: |
           VIGIA_HERDR="$RUNNER_TEMP/herdr" cargo test --release -p vigia --test held_key \
             -- --ignored --exact held_key_herdr --nocapture

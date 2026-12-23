@@ -61,6 +61,7 @@ fn record(mark: Mark) {
         Mark::Applied => ('a', 0),
         Mark::Handed(bytes) => ('h', bytes),
         Mark::Drawn => ('d', 0),
+        Mark::Held => ('s', 0),
         Mark::Wrote(bytes) => ('w', bytes),
     };
     let (thread, process) = (
@@ -119,6 +120,7 @@ impl Pane {
         File::create(&marks).expect("the marks");
         let mut command = Command::new(std::env::current_exe().expect("this test"));
         command.args(CHILD_ARGS).env(CHILD, root).env(MARKS, &marks);
+        command.env_remove("VIGIA_PICTURES");
         if let Some(pictures) = pictures {
             command.env("VIGIA_PICTURES", pictures);
         }
@@ -261,10 +263,9 @@ impl Pane {
     fn quit(mut self) {
         self.terminal.allow(usize::MAX);
         self.send(b"qq");
-        assert!(
-            self.child.exited_unread(Duration::from_secs(5)).is_some(),
-            "the pane did not end"
-        );
+        let ended = self.child.exited_unread(Duration::from_secs(5));
+        let ended = ended.expect("the pane did not end");
+        assert!(ended.success(), "the pane ended with {ended}");
     }
 }
 
@@ -281,12 +282,11 @@ const FRAME: Duration = Duration::from_millis(16);
 /// The rate Ghostty read at under herdr, measured on the reader's machine.
 const MEASURED_RATE: f64 = 16.2e6;
 
-/// What one graphics command may cost at most: the hang the reader hit was
-/// about 33,000 of them in 10 s.
+/// The most one graphics command may cost. `SPEC.md` §7.
 const COMMAND: Duration = Duration::from_micros(300);
 
-/// The most placements, deletes and uploads in ten seconds. About twice the
-/// 1,906, 0 and 63 measured over the scene bed.
+/// The most placements, deletes and uploads in ten seconds. Measured
+/// 1,906, 0 and 63 over the scene bed.
 const COMMANDS: [f64; 3] = [4_000.0, 10.0, 130.0];
 
 /// What the reader does, and when from the start: `j` held and bursts of the
@@ -340,13 +340,23 @@ fn run(root: &Path, pace: Pace) -> Run {
     let events = motion();
     let (from, sent) = pane.play(&events);
     let to = now();
+    // A debug build may take seconds over the scene's longest file.
+    let all = taken + events.len();
+    assert!(
+        pane.within(Duration::from_secs(60), |pane| {
+            let marks = pane.marks();
+            let nth = marks.iter().filter(|mark| mark.kind == 'i').nth(all - 1);
+            nth.is_some_and(|input| marks.iter().any(|m| m.kind == 'a' && m.at > input.at))
+        }),
+        "the pane missed an event"
+    );
     pane.settle();
-
     let marks = pane.marks();
-    let inputs = marks.iter().filter(|mark| mark.kind == 'i').count();
-    assert_eq!(inputs - taken, events.len(), "the pane missed an event");
     let points = points(&marks, &pane.terminal, taken, &sent);
-    let last = *sent.last().expect("an event");
+    let input = marks.iter().filter(|mark| mark.kind == 'i').nth(all - 1);
+    let input = input.expect("the last event").at;
+    let applied = marks.iter().find(|m| m.kind == 'a' && m.at > input);
+    let last = applied.expect("the last event, applied").at;
     let (commands, frames) = {
         let seen = pane.terminal.seen();
         seen.check();
@@ -542,17 +552,33 @@ fn hold(name: &str, root: &Path, pace: Pace) -> Run {
         detail,
         || again(|points| (points.read, None)),
     );
-    for (what, count, ceiling) in [
-        ("placements", commands[0], COMMANDS[0]),
-        ("deletes", commands[1], COMMANDS[1]),
-        ("uploads", commands[2], COMMANDS[2]),
-    ] {
+    few_commands(name, commands);
+    first
+}
+
+fn few_commands(name: &str, commands: &[f64; 3]) {
+    let kinds = ["placements", "deletes", "uploads"];
+    for ((what, count), ceiling) in kinds.iter().zip(commands).zip(COMMANDS) {
         assert!(
-            count <= ceiling,
+            *count <= ceiling,
             "{name}: {count:.0} {what} in 10 s, over the {ceiling} the terminal is allowed"
         );
     }
-    first
+}
+
+/// The same motion with no time held: what the terminal is sent, and how
+/// many commands that is.
+#[test]
+fn held_key_sent() {
+    let dir = TempDir::new("held-key-sent");
+    scene_bed(&dir);
+    let pace = Pace {
+        rate: MEASURED_RATE,
+        command: COMMAND,
+    };
+    let run = run(dir.path(), pace);
+    few_commands("held key", &run.commands);
+    assert!(run.commands[2] > 0.0, "no picture was sent while it moved");
 }
 
 const HOW: &str = "cargo test --release -p vigia --test held_key -- --test-threads=1";
@@ -624,13 +650,18 @@ fn text_scene(name: &str, width: usize) -> Scratch {
     scratch
 }
 
-/// Type `key`, and whether its state was applied and its frame held back.
+/// Type `key`, and whether its frame was held back.
 fn held_back(pane: &mut Pane, key: &[u8]) -> bool {
-    let drawn = pane.count('d');
+    let (drawn, held) = (pane.count('d'), pane.count('s'));
     pane.apply(key);
-    std::thread::sleep(Duration::from_millis(100));
+    wait_for("the key's frame was neither drawn nor held", || {
+        pane.count('d') > drawn || pane.count('s') > held
+    });
     pane.count('d') == drawn
 }
+
+/// The most a held frame may wait: its 500 ms, and room for a busy machine.
+const HELD: Duration = Duration::from_secs(2);
 
 #[test]
 fn forced_wake() {
@@ -648,7 +679,7 @@ fn forced_wake() {
     );
     let drawn = pane.count('d');
     assert!(
-        pane.within(Duration::from_secs(10), |pane| pane.count('d') > drawn),
+        pane.within(HELD, |pane| pane.count('d') > drawn),
         "a frame held back with {waiting} bytes waiting was never drawn while the terminal took nothing"
     );
     pane.quit();
@@ -699,7 +730,7 @@ fn ceiling_wake() {
     assert!(waiting > SKIP_CEILING, "only {waiting} bytes wait");
     down_to(&pane, SKIP_CEILING);
     assert!(
-        pane.within(Duration::from_secs(10), |pane| pane.count('d') > drawn),
+        pane.within(HELD, |pane| pane.count('d') > drawn),
         "a frame held back was not drawn with {} bytes waiting",
         pane.waiting()
     );
@@ -784,9 +815,11 @@ fn deletes_between_chunks() {
     pane.quit();
 }
 
+#[cfg(target_os = "linux")]
 /// The herdr to run [`held_key_herdr`] through.
 const HERDR: &str = "VIGIA_HERDR";
 
+#[cfg(target_os = "linux")]
 /// CPU time in seconds of every process running the program at `path`.
 fn cpu_of(path: &Path) -> f64 {
     let Ok(processes) = std::fs::read_dir("/proc") else {
@@ -812,8 +845,8 @@ fn cpu_of(path: &Path) -> f64 {
 }
 
 /// The motion through herdr: what the pane costs a multiplexer that draws
-/// every picture again. It reads herdr's own terminal and reports, and holds
-/// only what the pane answers for: its own part of an event.
+/// every picture again. It prints that and holds no budget.
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "needs a herdr binary, named by VIGIA_HERDR"]
 fn held_key_herdr() {
@@ -824,11 +857,12 @@ fn held_key_herdr() {
     let home = TempDir::new("held-key-herdr-home");
     let marks = home.path().join("marks");
     File::create(&marks).expect("the marks");
-    // herdr's shell is a program without arguments.
+    // herdr's shell is a program without arguments. The pane starts as herdr
+    // does, before herdr can answer what it draws, so it is told.
     let shell = home.path().join("pane.sh");
     let test = std::env::current_exe().expect("this test");
     let script = format!(
-        "#!/bin/sh\nexport {CHILD}='{}' {MARKS}='{}'\nexec '{}' {}\n",
+        "#!/bin/sh\nexport VIGIA_PICTURES=kitty {CHILD}='{}' {MARKS}='{}'\nexec '{}' {}\n",
         dir.path().display(),
         marks.display(),
         test.display(),
@@ -845,6 +879,12 @@ fn held_key_herdr() {
     );
     std::fs::write(&config, settings).expect("herdr's config");
     let with_config = |command: &mut Command| {
+        // A herdr this test runs inside must not be the one it stops.
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("HERDR_") {
+                command.env_remove(name);
+            }
+        }
         command
             .env("HERDR_CONFIG_PATH", &config)
             .env("SHELL", &shell);
@@ -854,12 +894,13 @@ fn held_key_herdr() {
     let mut stop = Command::new(&herdr);
     with_config(&mut stop);
     at_home(&mut stop, home.path()).args(["server", "stop"]);
-    let _server = Stopped(stop);
     let pace = Pace {
         rate: MEASURED_RATE,
         command: COMMAND,
     };
     let mut pane = Pane::in_terminal(command, home, marks, Some(pace), SIZE, CELL);
+    // Dropped before the pane, whose home it needs.
+    let _server = Stopped(stop);
     pane.settle();
     let taken = pane.count('i');
     let (cpu, began) = (cpu_of(&herdr), Instant::now());
@@ -878,13 +919,16 @@ fn held_key_herdr() {
     assert!(cores > 0.0, "herdr's CPU time was not found");
     assert!(
         placed > 0.0,
-        "herdr placed no picture, so this measured text"
+        "herdr placed no picture, so this measured text: {:#?}",
+        pane.terminal.seen().rows()
     );
 }
 
+#[cfg(target_os = "linux")]
 /// herdr's server outlives its client, and is asked to stop at the end.
 struct Stopped(Command);
 
+#[cfg(target_os = "linux")]
 impl Drop for Stopped {
     fn drop(&mut self) {
         let _ = self.0.output();

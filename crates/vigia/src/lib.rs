@@ -4002,6 +4002,7 @@ impl Shell {
             }
             self.held_since.get_or_insert(now);
             self.settle_marks(&chrome, painted);
+            probe::mark(probe::Mark::Held);
             return Ok(());
         }
         self.held_since = None;

@@ -14,6 +14,8 @@ pub enum Mark {
     Handed(usize),
     /// A frame was drawn, its bytes handed over.
     Drawn,
+    /// A frame was held back, for the terminal is behind.
+    Held,
     /// This many bytes of text were written to the terminal.
     Wrote(usize),
 }
