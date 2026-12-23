@@ -113,9 +113,7 @@ const AGENTS_DIR: &str = "agents";
 /// The first line of every file under [`AGENTS_DIR`].
 const AGENT_LINE: &str = "vigia agent 1";
 
-/// The extension of the file beside an agent's record holding the other worktree
-/// its last work was in. Not a field of the record, which an older pane would then
-/// refuse to read.
+// Not a field of the agent's record, which an older pane would then refuse to read.
 const NEXT_EXT: &str = "next";
 
 /// Reads the directory of the process listening on a session's socket, or
@@ -1137,9 +1135,9 @@ impl Subagents {
             started,
             finished: None,
         })?;
-        self.stays(id)?;
         // After the record: until then its notes are its session's, which is there.
         lineage.forget(id)?;
+        self.stays(id)?;
         Ok(true)
     }
 

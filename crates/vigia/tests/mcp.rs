@@ -5125,6 +5125,8 @@ impl Moves {
     }
 
     fn edits(&self, agent: &str, file: &Path) -> Option<String> {
+        fs::create_dir_all(file.parent().expect("a folder")).expect("folder");
+        fs::write(file, "").expect("write");
         self.step(agent, "Edit", json!({ "file_path": file }))
     }
 
@@ -5161,7 +5163,10 @@ fn by_path(name: &str) -> (Moves, PathBuf) {
 fn agent_placed_by_edit() {
     let (moves, second) = by_path("path-edit");
     moves.pin(&second, "n1");
-    let input = json!({ "file_path": second.join("src/new/file.rs"), "content": "" });
+    let file = second.join("src/new/file.rs");
+    fs::create_dir_all(second.join("src/new")).expect("folder");
+    fs::write(&file, "").expect("write");
+    let input = json!({ "file_path": file, "content": "" });
     let said = moves.step("a1", "Write", input);
     let said = said.expect("the note pinned where it works");
     let second = canonical(&second).expect("canonical");
@@ -5276,6 +5281,13 @@ fn single_call_elsewhere() {
     }
     let files = files_in(moves.agents().dir());
     assert_eq!(files.len(), 1, "left behind: {files:?}");
+
+    // Nor does one that comes with a change of its folder.
+    let folder = moves.main.root().join("folder");
+    fs::create_dir_all(&folder).expect("a folder");
+    let input = json!({ "file_path": other });
+    moves.step_from(&folder, "a1", "Edit", input);
+    assert_eq!(moves.place_of("a1"), canonical(&moves.linked));
 }
 
 /// The second call there moves it, and its notes go along.
@@ -5323,9 +5335,17 @@ fn nested_worktree_by_path() {
         .git(&["worktree", "add", "-q", "-b", "nested", path, "HEAD"]);
     moves.runs("a1", "cd .claude/worktrees/one && git add -A");
     assert_eq!(moves.place_of("a1"), canonical(&nested));
+    // One made to compare with and removed again was in the session's.
+    moves.edits("a2", &moves.linked.join("a.txt"));
+    let gone = "cd .claude/worktrees/gone && cargo build; git worktree remove .";
+    for _ in 0..3 {
+        moves.runs("a2", gone);
+    }
+    assert_eq!(moves.place_of("a2"), canonical(&moves.linked));
+    moves.agent("SubagentStop", "a2", moves.main.root());
     // What is around it is the session's.
-    moves.edits("a2", &moves.main.root().join(".claude/settings.json"));
-    assert_eq!(moves.place_of("a2"), None);
+    moves.edits("a3", &moves.main.root().join(".claude/settings.json"));
+    assert_eq!(moves.place_of("a3"), None);
 }
 
 #[test]
@@ -5352,8 +5372,12 @@ fn removed_worktree_agent() {
 fn isolated_agent_stays() {
     let (moves, second) = two_agents("path-isolated");
     let main = moves.main.root();
+    let session = json!({ "path": main, "agent": true });
+    moves.step_from(&moves.linked, "a1", "mcp__vigia__worktree", session);
+    assert_eq!(moves.place_of("a1"), canonical(&moves.linked));
     for file in [second.join("a.txt"), main.join("a.txt")] {
         for _ in 0..3 {
+            fs::write(&file, "").expect("write");
             let input = json!({ "file_path": file });
             moves.step_from(&moves.linked, "a1", "Edit", input);
             assert_eq!(moves.place_of("a1"), canonical(&moves.linked));
@@ -5371,6 +5395,7 @@ fn missed_start_by_path() {
     let mut payload = Moves::agent_payload("PostToolUse", "a8", "s8", moves.main.root());
     payload["tool_name"] = json!("Edit");
     payload["tool_input"] = json!({ "file_path": second.join("a.txt") });
+    assert!(second.join("a.txt").is_file());
     assert_eq!(moves.agent_hook(&payload), None);
     assert_eq!(moves.place_of("a8"), None);
 }

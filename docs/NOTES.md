@@ -162,9 +162,9 @@ Without the hook a row asks for, the session moves at its next prompt. The serve
 **An agent that a session starts gets the notes of its own worktree.** The worktree menu lists the agent there as `↳` and the session's name. A note you pin there is given to that agent after its next tool call, and only to it. If a session works in that worktree too, the note box offers the session first. The footer says `saved · general-purpose gets it at its next step`, because nothing is posted to an agent directly. `Tab` in the note box picks another.
 
 - An agent that has a worktree of its own is listed there from its start.
-- Any other agent starts in its session's folder. It is listed in another worktree once it works there: it edits a file, or runs a command that builds, changes files or commits, such as `cd ../repo.1 && cargo build`. An agent that only reads there is not listed.
-- It moves to a third worktree when two such calls in a row are there, so one build elsewhere does not move it.
-- vigia cannot tell where a script or a command with a variable works, such as `cd $DIR && make`, and does not read PowerShell commands. Such an agent is listed at its next plain command or edit, or when it calls `worktree` with `agent: true`.
+- Any other agent starts in its session's folder. It is listed in another worktree once it works there: it edits a file, or runs a command that builds, changes files or commits, such as `cd ../repo.1 && cargo build`. An agent that only reads there is not listed, and a `git pull` or `git merge` there does not list it.
+- Once listed, it moves when two such calls in a row are in another worktree, so one build elsewhere does not move it. Two in its session's worktree take it off the list.
+- vigia cannot tell where a script or a command with a variable works, such as `cd $DIR && make`, and does not read PowerShell commands. Such an agent is listed at its next plain command or edit. An agent that calls `worktree` with `agent: true` is listed there at once.
 - An agent about to finish with a note unread is given the note first, and goes on.
 - When an agent has finished, the notes it had are its session's. A new note in that worktree goes to that session, with the agent's name, so the session can resume it or do the work itself.
 - An agent that works in the same worktree as its session is not listed. The session gets the notes there.

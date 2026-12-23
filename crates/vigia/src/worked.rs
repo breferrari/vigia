@@ -89,6 +89,8 @@ struct Simple {
     writes: Vec<Word>,
     /// Whether it runs only where the one before it failed.
     instead: bool,
+    /// Whether it reads what the one before it says, in a shell of its own.
+    piped: bool,
 }
 
 struct Shell<'a> {
@@ -96,6 +98,10 @@ struct Shell<'a> {
     paths: Paths<'a>,
     /// Where the next command runs, `None` once that is not known.
     dir: Option<PathBuf>,
+    /// The folder the line, or what follows its last `;`, began in.
+    began: Option<PathBuf>,
+    /// For each open `if`, the folder it began in, and whether a branch left it.
+    branches: Vec<(Option<PathBuf>, bool)>,
     /// The folders to go back to where each open `(` closes.
     outer: Vec<Option<PathBuf>>,
     /// The ends of the here documents that begin after this line, and whether
@@ -113,6 +119,8 @@ impl<'a> Shell<'a> {
             text: command[..end].chars().peekable(),
             paths,
             dir: Some(paths.cwd.to_path_buf()),
+            began: Some(paths.cwd.to_path_buf()),
+            branches: Vec::new(),
             outer: Vec::new(),
             documents: Vec::new(),
             depth: 0,
@@ -131,14 +139,30 @@ impl<'a> Shell<'a> {
                 '\n' => {
                     self.done(&mut now);
                     self.skip_documents();
+                    self.began.clone_from(&self.dir);
                 }
-                ';' => self.done(&mut now),
-                '|' => {
+                ';' => {
                     self.done(&mut now);
-                    now.instead = self.text.next_if_eq(&'|').is_some();
+                    self.began.clone_from(&self.dir);
+                }
+                '|' if self.text.next_if_eq(&'|').is_some() => {
+                    self.done(&mut now);
+                    now.instead = true;
+                }
+                '|' => {
+                    // A `cd` before or after it moves only a shell of its own.
+                    let dir = self.dir.clone();
+                    self.done(&mut now);
+                    self.dir = dir;
+                    now.piped = true;
                 }
                 '&' if self.text.next_if_eq(&'>').is_some() => self.redirect(&mut now),
-                '&' => self.done(&mut now),
+                '&' if self.text.next_if_eq(&'&').is_some() => self.done(&mut now),
+                '&' => {
+                    // What ran in the background had a shell of its own too.
+                    self.done(&mut now);
+                    self.dir.clone_from(&self.began);
+                }
                 '(' => {
                     self.done(&mut now);
                     if self.text.next_if_eq(&'(').is_some() {
@@ -146,12 +170,14 @@ impl<'a> Shell<'a> {
                         self.skip_group(2);
                     } else {
                         self.outer.push(self.dir.clone());
+                        self.began.clone_from(&self.dir);
                     }
                 }
                 ')' => {
                     self.done(&mut now);
                     if let Some(dir) = self.outer.pop() {
                         self.dir = dir;
+                        self.began.clone_from(&self.dir);
                     }
                 }
                 '>' => self.redirect(&mut now),
@@ -193,15 +219,26 @@ impl<'a> Shell<'a> {
         if self.text.next_if_eq(&'(').is_some() {
             self.skip_group(1);
             now.words.push(None);
-        } else if self.text.next_if_eq(&'<').is_none() || self.text.next_if_eq(&'<').is_some() {
-            // A file, or a word given as one.
-            let _ = self.next_word();
-        } else {
-            let indented = self.text.next_if_eq(&'-').is_some();
-            // An end that is not known hides the rest of the command.
-            let end = self.next_word().unwrap_or_default();
-            self.documents.push((end, indented));
+            return;
         }
+        if self.text.next_if_eq(&'<').is_some() {
+            self.document();
+        } else {
+            let _ = self.next_word();
+        }
+    }
+
+    /// What follows a `<<`.
+    fn document(&mut self) {
+        if self.text.next_if_eq(&'<').is_some() {
+            // A word, given as a file.
+            let _ = self.next_word();
+            return;
+        }
+        let indented = self.text.next_if_eq(&'-').is_some();
+        // An end that is not known hides the rest of the command.
+        let end = self.next_word().unwrap_or_default();
+        self.documents.push((end, indented));
     }
 
     fn next_word(&mut self) -> Word {
@@ -250,7 +287,8 @@ impl<'a> Shell<'a> {
                 .next_if(|it| !it.is_whitespace() && !";|&()<>".contains(*it));
         }
         matches &= !["[", "[[", "{"].contains(&word.as_str());
-        (known && !matches).then_some(word)
+        // One that only sets a value is known to do that, whatever the value.
+        (known && !matches || is_assignment(&word)).then_some(word)
     }
 
     /// The rest of a `"` string, added to `word`. Whether all of it is known.
@@ -304,6 +342,8 @@ impl<'a> Shell<'a> {
                 '\'' | '"' => {
                     let _ = self.word(letter);
                 }
+                '<' if self.text.next_if_eq(&'<').is_some() => self.document(),
+                '\n' => self.skip_documents(),
                 _ => {}
             }
         }
@@ -329,36 +369,31 @@ impl<'a> Shell<'a> {
 
     /// Take in the command read so far, and begin the next.
     fn done(&mut self, now: &mut Simple) {
+        if now.words.is_empty() && now.writes.is_empty() {
+            return;
+        }
         let Simple {
             words,
             writes,
             instead,
+            piped,
         } = std::mem::take(now);
-        let mut words = words.as_slice();
-        while let Some((first, rest)) = words.split_first() {
-            if !first.as_deref().is_some_and(passes_on) {
-                break;
-            }
-            words = rest;
-            // Its own options, before the command it runs.
-            while let Some((option, rest)) = words.split_first()
-                && option.as_deref().is_some_and(is_option)
-            {
-                words = rest;
-            }
-        }
-        let name = words.first().and_then(|word| word.as_deref());
-        if name == Some("[[") {
+        let Some(words) = self.command(&words) else {
             return;
-        }
+        };
         for file in &writes {
-            self.touches(Some(file));
+            self.touches(file.as_deref());
         }
-        let (Some(name), Some(args)) = (name, words.get(1..)) else {
+        let Some((Some(name), args)) = words.split_first() else {
             return;
         };
         let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
-        match name.strip_suffix(".exe").unwrap_or(name) {
+        let name = name.strip_suffix(".exe").unwrap_or(name);
+        let option = |it: &&Word| it.as_deref().is_some_and(|it| it.starts_with('-'));
+        let last = args.iter().rfind(|it| !option(it));
+        let last = last.and_then(|word| word.as_deref());
+        match name {
+            "cd" | "pushd" | "popd" if piped => {}
             // Which of the two it went to is not known.
             "cd" | "pushd" if instead => self.dir = None,
             "cd" | "pushd" => self.goes(args),
@@ -366,13 +401,54 @@ impl<'a> Shell<'a> {
             "git" => self.git(args),
             "cargo" => self.cargo(args),
             "sed" | "gsed" | "perl" if args.iter().flatten().any(|it| edits_in_place(it)) => {
-                self.touches(args.last());
+                self.touches(last);
             }
-            "tee" | "cp" | "mv" | "touch" => self.touches(args.last()),
+            "cp" | "mv" if args.iter().flatten().any(|it| names_target(it)) => {}
+            "tee" | "cp" | "mv" | "touch" => self.touches(last),
             "patch" => self.found.extend(self.dir.clone()),
-            name if BUILDERS.contains(&name) => self.builds(args),
+            name if BUILDERS.contains(&name) => self.build(name, args),
             _ => {}
         }
+    }
+
+    /// The command in `words`, past the shell's own words and those that run it.
+    /// `None` where there is none to read.
+    fn command<'w>(&mut self, mut words: &'w [Word]) -> Option<&'w [Word]> {
+        while let Some((Some(first), rest)) = words.split_first() {
+            match first.as_str() {
+                "[[" => return None,
+                "if" => self.branches.push((self.dir.clone(), false)),
+                "else" | "elif" => {
+                    if let Some((began, left)) = self.branches.last_mut() {
+                        *left |= *began != self.dir;
+                        self.dir.clone_from(began);
+                    }
+                }
+                "fi" => {
+                    // Which branch ran is not known.
+                    if let Some((began, left)) = self.branches.pop()
+                        && (left || began != self.dir)
+                    {
+                        self.dir = None;
+                    }
+                }
+                "esac" => self.dir = None,
+                "command" if matches!(rest.first(), Some(Some(it)) if it == "-v" || it == "-V") => {
+                    return None;
+                }
+                word if BEFORE.contains(&word) || is_assignment(word) => {}
+                _ => break,
+            }
+            words = rest;
+            // Its own options, before the command it runs.
+            while let Some((Some(option), rest)) = words.split_first()
+                && is_option(option)
+            {
+                let value = usize::from(BEFORE_VALUES.contains(&option.as_str()));
+                words = rest.get(value..).unwrap_or_default();
+            }
+        }
+        Some(words)
     }
 
     fn goes(&mut self, args: &[Word]) {
@@ -392,11 +468,9 @@ impl<'a> Shell<'a> {
     }
 
     /// Note that the command wrote `file`, where that is known.
-    fn touches(&mut self, file: Option<&Word>) {
-        if let Some(Some(file)) = file {
-            let found = self.under(self.dir.as_deref(), file);
-            self.found.extend(found);
-        }
+    fn touches(&mut self, file: Option<&str>) {
+        let found = file.and_then(|file| self.under(self.dir.as_deref(), file));
+        self.found.extend(found);
     }
 
     fn git(&mut self, args: &[Word]) {
@@ -412,73 +486,99 @@ impl<'a> Shell<'a> {
                 "-c" => {
                     args.next();
                 }
-                "--git-dir" | "--work-tree" => return,
+                _ if word.starts_with("--git-dir") || word.starts_with("--work-tree") => return,
                 _ if word.starts_with('-') => {}
-                _ if GIT_WORKS.contains(&word) => {
-                    self.found.extend(dir);
+                _ => {
+                    let tries = args.flatten().any(|it| {
+                        let short = it == "-n" && matches!(word, "add" | "mv" | "rm");
+                        short || ["--check", "--dry-run", "--stat"].contains(&it.as_str())
+                    });
+                    if GIT_WORKS.contains(&word) && !tries {
+                        self.found.extend(dir);
+                    }
                     return;
                 }
-                _ => return,
             }
         }
     }
 
     fn cargo(&mut self, args: &[Word]) {
         let mut names = args.iter().flatten();
-        let first = names.find(|it| !it.starts_with(['+', '-']));
-        if first.is_some_and(|it| CARGO_WORKS.contains(&it.as_str())) {
-            self.builds(args);
+        let mut first = None;
+        while let Some(word) = names.next() {
+            if CARGO_VALUES.contains(&word.as_str()) {
+                names.next();
+            } else if !word.starts_with(['+', '-']) {
+                first = Some(word.as_str());
+                break;
+            }
+        }
+        if !first.is_some_and(|it| CARGO_WORKS.contains(&it)) {
+            return;
+        }
+        let args = own_args(args);
+        match folder_in(args) {
+            Some((_, path)) => self.touches(path),
+            None => self.found.extend(self.dir.clone()),
         }
     }
 
-    /// Note the folder a build tool with `args` works on.
-    fn builds(&mut self, args: &[Word]) {
-        let first = args.iter().flatten().next();
-        if first.is_some_and(|it| BUILDERS_READ.contains(&it.as_str())) {
+    /// Note the folder that the build tool `name` works on.
+    fn build(&mut self, name: &str, args: &[Word]) {
+        let args = own_args(args);
+        let folder = folder_in(args);
+        let skipped = folder.clone().map_or(0..0, |(at, _)| at);
+        let others = args.iter().enumerate();
+        let others = others.filter(|(at, _)| !skipped.contains(at));
+        let words: Vec<&str> = others.filter_map(|(_, word)| word.as_deref()).collect();
+        let first = words.iter().find(|it| !it.starts_with('-'));
+        let tells = first.is_some_and(|it| BUILD_TELLS.contains(it))
+            || words.iter().any(|it| BUILD_TELLS_OPTIONS.contains(it))
+            || matches!(words[..], ["-v" | "-V"])
+            || matches!(name, "make" | "just") && words.contains(&"-n");
+        // A path of its own can be what it builds, as `cmake -S` has it.
+        if tells || words.iter().any(|it| names_elsewhere(it)) {
             return;
         }
-        let folder = |word: &Word| {
-            let word = word.as_deref()?;
-            let rest = BUILDERS_FOLDER
-                .iter()
-                .find_map(|it| word.strip_prefix(it))?;
-            let known = rest.is_empty() || rest.starts_with('=');
-            known.then(|| rest.strip_prefix('=').map(str::to_owned))
-        };
-        let named = args.iter().enumerate();
-        match named
-            .filter_map(|(at, word)| Some((at, folder(word)?)))
-            .next()
-        {
-            Some((_, Some(path))) => self.touches(Some(&Some(path))),
-            Some((at, None)) => self.touches(args.get(at + 1)),
+        match folder {
+            Some((_, path)) => self.touches(path),
             None => self.found.extend(self.dir.clone()),
         }
     }
 }
 
-/// Words before a command that leave it the one that runs.
-fn passes_on(word: &str) -> bool {
-    const BEFORE: [&str; 17] = [
-        "!",
-        "{",
-        "if",
-        "then",
-        "else",
-        "elif",
-        "while",
-        "until",
-        "do",
-        "time",
-        "env",
-        "nohup",
-        "nice",
-        "timeout",
-        "caffeinate",
-        "command",
-        "exec",
-    ];
-    BEFORE.contains(&word) || is_assignment(word)
+/// `args` up to a `--`, past which they are another program's.
+fn own_args(args: &[Word]) -> &[Word] {
+    let end = args.iter().position(|it| it.as_deref() == Some("--"));
+    &args[..end.unwrap_or(args.len())]
+}
+
+/// The folder an option in `args` names in place of the one a tool runs in, `None`
+/// inside where it is not known, and which of `args` say so.
+fn folder_in(args: &[Word]) -> Option<(std::ops::Range<usize>, Option<&str>)> {
+    args.iter().enumerate().find_map(|(at, word)| {
+        let word = word.as_deref()?;
+        let rest = BUILD_FOLDER.iter().find_map(|it| word.strip_prefix(it))?;
+        match rest.strip_prefix('=') {
+            Some(path) => Some((at..at + 1, Some(path))),
+            None if rest.is_empty() => {
+                let path = args.get(at + 1).and_then(|word| word.as_deref());
+                Some((at..at + 2, path))
+            }
+            None => None,
+        }
+    })
+}
+
+/// Whether the word of a build tool has a path outside the folder it runs in.
+fn names_elsewhere(word: &str) -> bool {
+    let value = word.split_once('=').map_or(word, |(_, value)| value);
+    // As in `-C/folder`.
+    let joined = value.strip_prefix('-').and_then(|it| it.get(1..));
+    [Some(value), joined]
+        .into_iter()
+        .flatten()
+        .any(|it| it.starts_with(['/', '~']) || it.starts_with("..") || it.get(1..3) == Some(":\\"))
 }
 
 /// An option or a length of time, such as `timeout`'s.
@@ -498,12 +598,44 @@ fn is_assignment(word: &str) -> bool {
 /// Whether `option` has `sed` or `perl` write the file it reads.
 fn edits_in_place(option: &str) -> bool {
     option.starts_with("--in-place")
-        || option.strip_prefix('-').is_some_and(|letters| {
-            // The rest of the word is a value after one of these.
-            let mut letters = letters.chars().take_while(|it| !"efmIM".contains(*it));
-            letters.any(|it| it == 'i')
-        })
+        || option
+            .strip_prefix('-')
+            .filter(|letters| !letters.starts_with('-'))
+            .is_some_and(|letters| {
+                // The rest of the word is a value after one of these.
+                let mut letters = letters.chars().take_while(|it| !"efmIM".contains(*it));
+                letters.any(|it| it == 'i')
+            })
 }
+
+/// Whether `option` of `cp` or `mv` names where to, which is then not the last word.
+fn names_target(option: &str) -> bool {
+    option.starts_with("-t") || option.starts_with("--target-directory")
+}
+
+/// Words before a command that leave it the one that runs.
+const BEFORE: [&str; 14] = [
+    "!",
+    "{",
+    "then",
+    "while",
+    "until",
+    "do",
+    "time",
+    "env",
+    "nohup",
+    "nice",
+    "timeout",
+    "caffeinate",
+    "command",
+    "exec",
+];
+
+/// The options of those that take the word after them.
+const BEFORE_VALUES: [&str; 8] = ["-u", "-s", "-k", "-n", "-a", "-t", "--signal", "--unset"];
+
+/// The options of `cargo` that take the word after them.
+const CARGO_VALUES: [&str; 3] = ["--color", "--config", "-Z"];
 
 /// The git commands that change what is checked out or staged. Not those that
 /// bring a checkout up to date, which an agent also does where it does not work.
@@ -556,27 +688,28 @@ const BUILDERS: [&str; 24] = [
     "yarn",
 ];
 
-/// What the first word after a build tool is when it only tells something.
-const BUILDERS_READ: [&str; 14] = [
+/// What a build tool is asked when it only tells something.
+const BUILD_TELLS: [&str; 15] = [
+    "config", "doc", "env", "explain", "help", "info", "list", "ls", "outdated", "search", "show",
+    "tree", "version", "view", "why",
+];
+
+/// The same as an option.
+const BUILD_TELLS_OPTIONS: [&str; 9] = [
+    "--dry-run",
     "--help",
+    "--info",
+    "--list",
+    "--summary",
     "--version",
-    "-V",
     "-h",
-    "-v",
-    "config",
-    "env",
-    "help",
-    "info",
-    "list",
-    "ls",
-    "show",
-    "version",
-    "view",
+    "-list",
+    "-version",
 ];
 
 /// The options that name the folder a build tool works on, in place of the one it
 /// runs in.
-const BUILDERS_FOLDER: [&str; 7] = [
+const BUILD_FOLDER: [&str; 7] = [
     "--cwd",
     "--dir",
     "--directory",
@@ -634,6 +767,16 @@ mod tests {
             ("cd ../repo.1 || exit 1; make", &["/dev/repo.1"]),
             ("if cd ../repo.1; then make; fi", &["/dev/repo.1"]),
             ("cd -- ../repo.1 2>&1 && make &", &["/dev/repo.1"]),
+            // Each of these has a shell of its own.
+            ("cd ../a && make & make", &["/dev/a", "/dev/repo"]),
+            ("cd ../a | cat; make", &["/dev/repo"]),
+            ("cat x | cd ../a; make", &["/dev/repo"]),
+            ("cd ../a; make | tail; make", &["/dev/a"]),
+            (
+                "if x; then cd ../a; make; else make; fi",
+                &["/dev/a", "/dev/repo"],
+            ),
+            ("if x; then make; fi; make", &["/dev/repo"]),
         ]);
     }
 
@@ -651,6 +794,10 @@ mod tests {
             ("cd ~other && make", &[]),
             ("pushd ../repo.1; popd; make", &[]),
             ("cd ../repo.1 || cd ../repo.2; make", &[]),
+            ("false ||\n cd ../b; make", &[]),
+            ("if x; then cd ../a; else cd ../b; fi; make", &[]),
+            ("if x; then cd ../a; fi; make", &[]),
+            ("case x in a) cd ../a;; b) cd ../b;; esac; make", &[]),
             ("for it in a b; do (cd $it; make); done", &[]),
             ("bash -c 'cd ../repo.1 && make'", &[]),
             // Known again from an absolute path on.
@@ -672,6 +819,12 @@ mod tests {
             ("git -C $DIR commit", &[]),
             ("git --git-dir=x --work-tree y add .", &[]),
             ("git --git-dir x add .", &[]),
+            ("git --git-dir=/a/.git --work-tree=/a add .", &[]),
+            (
+                "git apply --check x; git add -n .; git commit --dry-run",
+                &[],
+            ),
+            ("git commit -n -m x", &["/dev/repo"]),
             ("git -C ../repo.1 status; git diff; git log", &[]),
             ("git worktree add ../repo.1; git fetch; git push", &[]),
             ("git", &[]),
@@ -700,6 +853,20 @@ mod tests {
                 &["/dev/repo"],
             ),
             ("env A=b /usr/bin/make", &["/dev/repo"]),
+            ("A=$X RUSTFLAGS=\"$Y\" cargo test", &["/dev/repo"]),
+            ("env -u A cargo test", &["/dev/repo"]),
+            (
+                "timeout -s KILL 60 cargo --color always test",
+                &["/dev/repo"],
+            ),
+            ("cargo run -- --dir /x; npm test -- -C /x", &["/dev/repo"]),
+            ("cargo -v test; pytest -v tests; ctest -V x", &["/dev/repo"]),
+            ("command -v npm; npm -v; just --list; make -n", &[]),
+            ("npm --prefix ../a ls; go doc fmt; npm outdated", &[]),
+            ("npm --prefix ../a test", &["/dev/a"]),
+            // What it builds is not its own folder.
+            ("cmake -S /a -B /a/b; cmake --build ../b; make -C/a", &[]),
+            ("mvn -f ../a/pom.xml test; pytest ~/a", &[]),
             ("echo cargo build", &[]),
             ("patch -p1 < ../a.patch", &["/dev/repo"]),
         ]);
@@ -711,6 +878,15 @@ mod tests {
             ("sed -i '' s/a/b/ ../a/x.rs", &["/dev/a/x.rs"]),
             ("sed -i.bak -e s/a/b/ x.rs", &["/dev/repo/x.rs"]),
             ("perl -0pi -e 's/a/b/' x.rs", &["/dev/repo/x.rs"]),
+            ("sed s/a/b/ ../a/x.rs -i", &["/dev/a/x.rs"]),
+            (
+                "tee ../a/x -a; cp -t ../a b; mv --target-directory=a b",
+                &["/dev/a/x"],
+            ),
+            (
+                "sed --quiet 1,5p x; sed --posix p x; sed --in-place p x",
+                &["/dev/repo/x"],
+            ),
             ("sed -n 1,5p ../a/x.rs; perl -Mstrict -e 'print 1'", &[]),
             (
                 "cp a ../a/b; mv a $D; touch c",
@@ -749,6 +925,10 @@ mod tests {
             (&format!("cat <<E\r\n{text}E\r\nmake"), &["/dev/repo"]),
             (&format!("cat <<E\n{text}"), &[]),
             ("cat <<< word; make", &["/dev/repo"]),
+            (
+                "gh pr create --body \"$(cat <<'E'\nIt doesn't ) work\nE\n)\"; cd ../a; make",
+                &["/dev/a"],
+            ),
         ]);
     }
 
