@@ -325,11 +325,15 @@ fn undrawn_diff_counts() {
     let (mut frame, wakes) = handing(&worktree);
     hold(&frame, true);
     let before = frame.stats();
-    paint(&mut frame, "large.txt");
-    frame.advance().expect("advance");
-    frame.open_window().expect("open");
-    frame.churn().expect("churn");
-    frame.close_window();
+    for drawn in [true, false] {
+        frame.open_window().expect("open");
+        if drawn {
+            let at = index_of(&frame, "large.txt");
+            frame.diff(at).expect("diff");
+        }
+        assert_eq!(frame.churn().expect("churn"), None);
+        frame.close_window();
+    }
     while wakes.try_recv().is_ok() {}
     hold(&frame, false);
     wakes.recv_timeout(PATIENCE).expect("the count");
@@ -345,6 +349,65 @@ fn undrawn_diff_counts() {
         frame.settles_in(std::time::SystemTime::now()).is_some(),
         "an unsettled count is never read again"
     );
+}
+
+/// A count read from a version since replaced is asked for again by the paint
+/// that drops it, with no walk to bring it back.
+#[test]
+fn dropped_count_asked_again() {
+    let scratch = large("rediff-recount");
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    frame.churn().expect("churn");
+    wakes.recv_timeout(PATIENCE).expect("the first count");
+    edit(&scratch, "second, and longer");
+    let count = |frame: &mut Frame| {
+        frame.open_window().expect("open");
+        let total = frame.churn().expect("churn");
+        frame.close_window();
+        total
+    };
+    let mut total = count(&mut frame);
+    assert_eq!(frame.stats().dropped, 1);
+    if total.is_none() {
+        wakes.recv_timeout(PATIENCE).expect("the second count");
+        total = count(&mut frame);
+    }
+    assert_eq!(total.expect("a total").added, 1);
+}
+
+/// Switching how SVGs are drawn counts the files again, with no walk.
+#[test]
+fn switched_view_recounts() {
+    let scratch = Scratch::new("rediff-svg");
+    let svg = |tag: &str| {
+        let shapes: String = (0..3_000)
+            .map(|n| format!("<path d=\"M{n} 0 {tag}\"/>\n"))
+            .collect();
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\">\n{shapes}</svg>\n"
+        )
+    };
+    scratch.write("large.svg", svg("a"));
+    scratch.commit_all("base");
+    scratch.write("large.svg", svg("b"));
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    frame.draw_svg(false);
+    landed(&mut frame, &wakes, "large.svg");
+    let measured = frame.stats().measured;
+    frame.draw_svg(true);
+    let until = Instant::now() + PATIENCE;
+    loop {
+        frame.open_window().expect("open");
+        frame.churn().expect("churn");
+        frame.close_window();
+        if frame.stats().measured > measured {
+            break;
+        }
+        assert!(Instant::now() < until, "the old count stood");
+        let _ = wakes.recv_timeout(Duration::from_millis(100));
+    }
 }
 
 /// The answer in hand is still asked whether its file moved, before any walk.

@@ -35,7 +35,7 @@ pub struct Here {
     /// Where the pane stands.
     pub standing: Standing,
     /// What the header says of it.
-    pub drawn: Facts,
+    pub drawn: Option<Facts>,
     /// What it was counted under.
     pub under: Under,
     /// Commits to a page: the pane's height, not the box's, which is as short
@@ -483,12 +483,12 @@ fn fill(app: &mut App, here: &Here, point: Option<&Standing>) {
             places.point = point.map(|point| (point.clone(), None));
         }
         if here.is_current() {
-            places.current = Some(here.drawn);
+            places.current = here.drawn;
         } else if let Some((point, facts)) = places.point.as_mut() {
             // At the point's own commit the drawn run holds that commit too.
             let drawn =
                 here.standing.at() == point.at() && matches!(here.standing, Standing::Since { .. });
-            *facts = drawn.then_some(here.drawn);
+            *facts = here.drawn.filter(|_| drawn);
         }
     });
 }
@@ -781,7 +781,7 @@ mod tests {
     fn here(standing: Standing) -> Here {
         Here {
             standing,
-            drawn: Facts::default(),
+            drawn: Some(Facts::default()),
             under: Under {
                 staged: false,
                 hide: None,

@@ -526,6 +526,7 @@ pub struct Frame<'w> {
     epoch: u64,
     /// The paint under way, and how long it may still wait for the worker.
     window: u64,
+    open: bool,
     wait_left: Duration,
     /// Whether this paint asked for a count it has not waited for.
     spans_asked: bool,
@@ -569,6 +570,7 @@ impl<'w> Frame<'w> {
             rediff: None,
             epoch: 0,
             window: 0,
+            open: false,
             wait_left: Duration::ZERO,
             spans_asked: false,
         }
@@ -588,7 +590,7 @@ impl<'w> Frame<'w> {
     }
 
     /// Begin a paint: take what the worker has answered, and allow this paint
-    /// its wait.
+    /// its wait. Opening one already open only takes the answers.
     ///
     /// # Errors
     ///
@@ -597,8 +599,10 @@ impl<'w> Frame<'w> {
         let Some(worker) = &self.rediff else {
             return Ok(());
         };
-        self.window += 1;
-        self.wait_left = HANDED_WAIT;
+        if !std::mem::replace(&mut self.open, true) {
+            self.window += 1;
+            self.wait_left = HANDED_WAIT;
+        }
         for answer in worker.take() {
             self.land(answer)?;
         }
@@ -608,6 +612,7 @@ impl<'w> Frame<'w> {
     /// End a paint: a diff still queued that it did not ask for is forgotten,
     /// and nothing waits for the worker until the next one.
     pub fn close_window(&mut self) {
+        self.open = false;
         self.wait_left = Duration::ZERO;
         self.spans_asked = false;
         if let Some(worker) = &self.rediff {
@@ -641,6 +646,7 @@ impl<'w> Frame<'w> {
             });
             spans.retain(|key, held| {
                 held.taken = None;
+                held.answered = false;
                 cached.contains_key(key)
             });
         }
@@ -706,6 +712,10 @@ impl<'w> Frame<'w> {
             });
         let Some(index) = at else {
             self.stats.dropped += 1;
+            // Whoever waited for this asks again.
+            if let Some(held) = self.spans.get_mut(&change) {
+                held.answered = false;
+            }
             if let (Some(worker), Ok(found)) = (&self.rediff, found) {
                 worker.free(Box::new(found));
             }
@@ -833,7 +843,8 @@ impl<'w> Frame<'w> {
                     Measured {
                         taken: None,
                         span: FileSpan::from(&pending),
-                        answered: true,
+                        // Its count is still to be asked for.
+                        answered: false,
                     },
                 );
             }

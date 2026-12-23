@@ -194,6 +194,22 @@ fn menu_env(lookup: impl Fn(&str) -> Option<String>) -> MenuEnv {
     }
 }
 
+/// A place in a file whose diff has not landed.
+#[derive(Debug, Clone)]
+struct Sought {
+    path: String,
+    /// Where the pane was put meanwhile. Anywhere else, the reader has moved.
+    at: Position,
+    goal: Goal,
+}
+
+#[derive(Debug, Clone)]
+enum Goal {
+    Note(Box<Note>),
+    /// This many rows up from one past the file's last.
+    Foot(usize),
+}
+
 /// The shell's state.
 #[derive(Debug, Clone)]
 pub struct App {
@@ -360,9 +376,9 @@ pub struct App {
     /// Whether the next frame owes the position its row. Following may not diff
     /// or `stat` (I4), so it names the file and [`View::collect`] finds the row.
     landing: bool,
-    /// A note asked for in a file whose diff a worker is still reading, and where
-    /// the pane was put meanwhile. It is found again when the diff lands.
-    sought: Option<(Note, Position)>,
+    /// Where the pane was sent in a file a worker is still reading. It is found
+    /// again when the diff lands.
+    sought: Option<Sought>,
     /// First file the pinned list shows. Carried so `J` survives a redraw.
     list_top: usize,
     /// Whether the list's window is still the diff's to move. `J` takes it over
@@ -1467,27 +1483,40 @@ impl App {
         self.jump_to(file);
         let owed = diff.freshness != vigia_core::Freshness::Current;
         self.position.row = row.saturating_sub(NOTE_LEAD);
-        self.sought = owed.then(|| (note.clone(), self.position));
+        self.sought = owed.then(|| Sought {
+            path: diff.path.clone(),
+            at: self.position,
+            goal: Goal::Note(Box::new(note.clone())),
+        });
         Ok(true)
     }
 
-    /// Put the pane on the note it was sent to, once its file has a diff, unless
-    /// the reader has moved since.
+    /// Put the pane where it was sent, once the worker has read that file,
+    /// unless the reader has moved since.
     fn find_sought(&mut self, frame: &mut Frame) -> Result<()> {
-        let Some((note, at)) = self.sought.take() else {
+        let Some(sought) = self.sought.take() else {
             return Ok(());
         };
         let holds = frame
             .files()
-            .get(at.file)
-            .is_some_and(|file| file.paths().any(|path| path == note.path));
-        if self.position == at && holds {
-            // The answer may be in, and only an open window takes it.
-            frame.open_window()?;
-            if frame.diff(at.file)?.1.freshness == vigia_core::Freshness::Current {
+            .get(sought.at.file)
+            .is_some_and(|file| file.path == sought.path);
+        if self.position != sought.at || !holds {
+            return Ok(());
+        }
+        // The answer may be in, and only an open window takes it.
+        frame.open_window()?;
+        if frame.diff(sought.at.file)?.1.freshness != vigia_core::Freshness::Current {
+            self.sought = Some(sought);
+            return Ok(());
+        }
+        match sought.goal {
+            Goal::Note(note) => {
                 self.show_note(&note, frame)?;
-            } else {
-                self.sought = Some((note, at));
+            }
+            Goal::Foot(rows) => {
+                self.position.row = rows_in(frame, sought.at.file)?;
+                self.up(rows, frame)?;
             }
         }
         Ok(())
@@ -2361,6 +2390,18 @@ impl App {
             return Ok(());
         }
         self.position.file = self.position.file.min(files - 1);
+        if let Some(Sought {
+            at,
+            goal: Goal::Foot(owed),
+            ..
+        }) = &mut self.sought
+            && *at == self.position
+        {
+            *owed += rows;
+            return Ok(());
+        }
+        // A large file is worth the wait here: its foot is where this goes.
+        frame.open_window()?;
         let mut left = rows;
         loop {
             if left <= self.position.row {
@@ -2378,6 +2419,15 @@ impl App {
             // One past the previous file's last row, so consuming the next step
             // lands on that last row rather than one before it.
             self.position.row = rows_in(frame, self.position.file)?;
+            let (change, diff) = frame.diff(self.position.file)?;
+            if diff.freshness == vigia_core::Freshness::Pending {
+                self.sought = Some(Sought {
+                    path: change.path.clone(),
+                    at: self.position,
+                    goal: Goal::Foot(left),
+                });
+                return Ok(());
+            }
         }
     }
 

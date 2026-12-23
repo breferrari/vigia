@@ -342,6 +342,37 @@ fn follow_waits() {
     );
 }
 
+/// Stepping up into a file never read ends on its last rows, however many steps
+/// were taken before it landed.
+#[test]
+fn climb_waits_for_the_foot() {
+    let scratch = fixture("pane-climb");
+    scratch.write("z.txt", "two\n".repeat(60));
+    let worktree = scratch.worktree();
+    let climb = |pane: &mut Pane, late: bool| {
+        if late {
+            pane.hold(true);
+        } else {
+            pane.land();
+        }
+        pane.act(Action::File(2));
+        pane.paint();
+        pane.act(Action::Scroll(-1));
+        pane.paint();
+        pane.act(Action::Scroll(-2));
+        let view = pane.paint();
+        if late {
+            assert_eq!(view.stale.len(), 1, "the file is read already");
+        }
+        pane.hold(false);
+        pane.land().top
+    };
+    let read = climb(&mut Pane::new(&worktree), false);
+    assert_eq!(read.file, 1);
+    assert!(read.row > 10, "the climb ends near the top: {read:?}");
+    assert_eq!(climb(&mut Pane::new(&worktree), true), read);
+}
+
 #[test]
 fn note_found_once_landed() {
     let scratch = fixture("pane-note");
@@ -356,7 +387,14 @@ fn note_found_once_landed() {
             .show_note(&sought, &mut pane.frame)
             .expect("the file is in the diff")
     );
+    pane.app.set_notes(vec![sought]);
     pane.paint();
+    assert!(
+        pane.rows_with("gone").is_empty(),
+        "{:?}",
+        pane.rows_with("gone")
+    );
+    assert_eq!(pane.rows_with("look").len(), 1, "the note is not on screen");
     pane.hold(false);
     pane.land();
     pane.paint();

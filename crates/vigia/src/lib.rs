@@ -2814,12 +2814,13 @@ impl Shell {
         }
         let here = pager::Here {
             standing: frame.standing().clone(),
-            // The header's own, so the two cannot disagree about one run.
-            drawn: Facts {
+            // The header's own, so the two cannot disagree about one run, and
+            // nothing until every file is counted.
+            drawn: self.screen.churn.map(|run| Facts {
                 files: self.screen.files,
-                added: self.screen.churn.map_or(0, |run| run.added),
-                removed: self.screen.churn.map_or(0, |run| run.removed),
-            },
+                added: run.added,
+                removed: run.removed,
+            }),
             under: pager::Under {
                 staged: self.app.staged(),
                 hide: self.hide.clone(),

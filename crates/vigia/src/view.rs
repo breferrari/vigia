@@ -3601,6 +3601,10 @@ fn placed_at(
     };
     let last = resolve(note, rows.on(note.side));
     let (row, mut word, mut faded, marks) = match last {
+        // Not gone: no line has been read yet.
+        Placement::Gone if rows.diff.freshness == Freshness::Pending => {
+            (heading, state_of(note), false, false)
+        }
         Placement::At(number) | Placement::Moved(number) => {
             (row_of(note.side, number), state_of(note), false, true)
         }

@@ -361,6 +361,8 @@ fn serve(shared: &Shared, workdir: &std::path::Path, derive: Derive, wake: &dyn 
     let mut opened: Option<Worktree> = None;
     let mut walk = None;
     let mut woken: Option<Instant> = None;
+    // An answer landed with no wake, because more were queued behind it.
+    let mut owed = false;
     loop {
         let (ask, spent) = {
             let mut state = shared.lock();
@@ -373,6 +375,12 @@ fn serve(shared: &Shared, workdir: &std::path::Path, derive: Derive, wake: &dyn 
                 state.running = ask.as_ref().map(|ask| (FileId::of(&ask.change), ask.want));
                 if ask.is_some() || !spent.is_empty() {
                     break (ask, spent);
+                }
+                if std::mem::take(&mut owed) && !state.answers.is_empty() {
+                    drop(state);
+                    wake();
+                    state = shared.lock();
+                    continue;
                 }
                 state = shared
                     .ready
@@ -404,7 +412,8 @@ fn serve(shared: &Shared, workdir: &std::path::Path, derive: Derive, wake: &dyn 
             drop(state);
             shared.landed.notify_all();
             let soon = woken.is_some_and(|at| at.elapsed() < COUNTS_WAKE);
-            if !awaited && !(more && soon) {
+            owed = !awaited && more && soon;
+            if !awaited && !owed {
                 woken = Some(Instant::now());
                 wake();
             }
