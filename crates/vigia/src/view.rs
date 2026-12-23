@@ -1910,7 +1910,10 @@ impl View {
         placing: Placing<'_>,
         note_box: Option<&crate::notes::NoteBox>,
     ) -> Result<Self> {
-        frame.open_window()?;
+        // `App::view` has opened it already, to choose the position.
+        if !frame.window_open() {
+            frame.open_window()?;
+        }
         let view = Self::collect_rows(frame, highlighter, history, viewport, placing, note_box)
             .and_then(|mut view| {
                 view.churn = frame.churn()?;

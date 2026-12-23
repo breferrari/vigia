@@ -113,6 +113,8 @@ struct State {
     /// What the paint is waiting for, which needs no wake when it lands.
     waiting: Option<Waiting>,
     held: bool,
+    /// Takes still to come back empty. A test seam, as `held` is.
+    late: usize,
     closed: bool,
     dead: bool,
 }
@@ -220,6 +222,13 @@ impl Rediff {
         self.shared.ready.notify_all();
     }
 
+    /// Have the next `takes` takes find nothing, as if every answer landed just
+    /// after them. A test seam.
+    #[doc(hidden)]
+    pub fn land_late(&self, takes: usize) {
+        self.shared.lock().late = takes;
+    }
+
     /// Whether `change` is already asked for as it stands, which keeps it
     /// queued past paint `window`.
     pub(crate) fn keep_queued(&self, change: &FileChange, want: Want, window: u64) -> bool {
@@ -268,7 +277,12 @@ impl Rediff {
 
     /// Everything answered so far.
     pub(crate) fn take(&self) -> Vec<Answer> {
-        std::mem::take(&mut self.shared.lock().answers)
+        let mut state = self.shared.lock();
+        if let Some(late) = state.late.checked_sub(1) {
+            state.late = late;
+            return Vec::new();
+        }
+        std::mem::take(&mut state.answers)
     }
 
     /// The diff of `change`, waiting up to `left` for it and taking off `left`
