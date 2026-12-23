@@ -16,6 +16,7 @@ use support as assets;
 
 use std::fs::File;
 use std::io::Write;
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
@@ -363,7 +364,8 @@ fn run(root: &Path, pace: Pace) -> Run {
         arrivals_in_view(&seen, last);
         let during = |frame: &&slow::Shown| (from..=to).contains(&frame.at);
         (
-            rates(&seen, from, to),
+            // To the last frame, since a slow build is still drawing at `to`.
+            rates(&seen, from..=last.max(to), to - from),
             seen.frames.iter().filter(during).count(),
         )
     };
@@ -384,9 +386,10 @@ fn run(root: &Path, pace: Pace) -> Run {
     }
 }
 
-/// Placements, deletes and uploads in ten seconds, from `from` to `to`.
-fn rates(seen: &slow::Seen, from: u64, to: u64) -> [f64; 3] {
-    let during = |at: u64| (from..=to).contains(&at);
+/// Placements, deletes and uploads `during` a motion that took `long`, for ten
+/// seconds of it.
+fn rates(seen: &slow::Seen, during: RangeInclusive<u64>, long: u64) -> [f64; 3] {
+    let during = |at: u64| during.contains(&at);
     let mut counts = [0, 0, 0];
     for frame in seen.frames.iter().filter(|frame| during(frame.at)) {
         counts[0] += frame.placed;
@@ -399,7 +402,7 @@ fn rates(seen: &slow::Seen, from: u64, to: u64) -> [f64; 3] {
         };
         counts[kind] += 1;
     }
-    counts.map(|count| count as f64 * 1e10 / (to - from) as f64)
+    counts.map(|count| count as f64 * 1e10 / long as f64)
 }
 
 /// Once the keys have stopped, only pictures in the final view begin to arrive.
@@ -707,10 +710,12 @@ fn ceiling_wake() {
         }
     };
     pane.terminal.allow(0);
+    let drawn = pane.count('d');
     pane.send(b"\x0c");
     assert!(
-        pane.within(Duration::from_secs(10), |pane| pane.waiting()
-            > SKIP_CEILING),
+        pane.within(Duration::from_secs(10), |pane| {
+            pane.count('d') > drawn && pane.waiting() > SKIP_CEILING
+        }),
         "the redraw is only {} bytes",
         pane.waiting()
     );
@@ -726,6 +731,16 @@ fn ceiling_wake() {
         pane.within(Duration::from_secs(10), |pane| pane.count('d') > drawn),
         "the first key's frame was never drawn"
     );
+    // Back over the ceiling, if the terminal took more than was asked: under
+    // it, a held frame is drawn at its deadline.
+    while pane.waiting() <= SKIP_CEILING {
+        let drawn = pane.count('d');
+        pane.apply(b"j");
+        assert!(
+            pane.within(HELD, |pane| pane.count('d') > drawn),
+            "a frame held under the ceiling was never drawn"
+        );
+    }
     assert!(
         held_back(&mut pane, b"j"),
         "the second key's frame was drawn"
@@ -917,7 +932,7 @@ fn held_key_herdr() {
     let marks = pane.marks();
     let inputs = marks.iter().filter(|mark| mark.kind == 'i').count() - taken;
     assert!(inputs > sent.len() / 2, "herdr passed on {inputs} events");
-    let [placed, deletes, uploads] = rates(&pane.terminal.seen(), from, to);
+    let [placed, deletes, uploads] = rates(&pane.terminal.seen(), from..=to, to - from);
     eprintln!(
         "herdr: {cores:.2} cores, {inputs} events passed on, and in 10 s {placed:.0} placements, \
          {deletes:.0} deletes and {uploads:.0} uploads"

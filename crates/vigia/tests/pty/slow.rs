@@ -359,7 +359,9 @@ impl Terminal {
                 return;
             };
             if allowed != usize::MAX {
-                self.allowed.fetch_sub(read, Ordering::AcqRel);
+                // It may have been allowed less while it read.
+                let less = |left: usize| (left != usize::MAX).then(|| left.saturating_sub(read));
+                let _ = (self.allowed).fetch_update(Ordering::AcqRel, Ordering::Acquire, less);
             }
             if waited {
                 reader.due = now();
