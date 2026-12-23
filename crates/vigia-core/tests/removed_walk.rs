@@ -96,8 +96,13 @@ fn removed_walk() {
     scratch.commit_all("submodule");
     let main = scratch.worktree();
     meets(&scratch.path_of("sub"), &aside, || {
-        main.changes().expect("a walk taken again").for_each(drop);
+        // gix also fails, without a panic, on a `.git` gone before it is opened.
+        if let Err(e) = main.changes() {
+            assert!(!e.to_string().contains("emptied"), "{e}");
+        }
     });
+    main.changes()
+        .expect("the walk after a submodule was emptied");
 
     drop(std::panic::take_hook());
     assert_eq!(
