@@ -531,6 +531,7 @@ Milestone: [Phase 14](https://github.com/breferrari/vigia/milestone/15). Interna
 | ⬜ | Read the test registry without curl. **Found on #1049** | [#1051](https://github.com/breferrari/vigia/issues/1051) |
 | ✅ | Write fewer files in `focus_during_count`. **Found on #1040** | [#1090](https://github.com/breferrari/vigia/issues/1090) |
 | ✅ | Allow fewer scored pairs in `pair_sides_read_once`. **Found on #1040** | [#1093](https://github.com/breferrari/vigia/issues/1093) |
+| ⬜ | Wait for the idle thread in `idle_sides_dropped`. **Found on #1093** | [#1106](https://github.com/breferrari/vigia/issues/1106) |
 
 ## Phase 15 — notes for one agent
 
