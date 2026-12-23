@@ -372,6 +372,8 @@ fn climb_waits_for_the_foot() {
             "a long new line ".repeat(40) + "\n"
         ),
     );
+    // Or a slow paint hands the small files over too, to read them again.
+    scratch.wait_settled();
     let worktree = scratch.worktree();
     let climb = |pane: &mut Pane, late: bool, toggle: bool| {
         if toggle {
@@ -476,6 +478,8 @@ fn answer_mid_paint() {
             "a long new line ".repeat(40) + "\n"
         ),
     );
+    // Or a slow paint hands the small files over too, to read them again.
+    scratch.wait_settled();
     let worktree = scratch.worktree();
     use Action::{Bottom, DiffTo, File, HalfPage, Page, Redraw, Scroll};
     let moves: &[&[Action]] = &[
