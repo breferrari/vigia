@@ -109,10 +109,9 @@ fn a_moved_file_is_reported_as_one_rename() {
 
 #[test]
 fn with_nothing_deleted_the_changes_arrive_in_path_order() {
-    // The order the rename-tracking walk hands changes over in, and so the order
-    // the pane draws. A tree with nothing deleted is walked without tracking,
-    // which delivers them as its threads finish, so the order is restored rather
-    // than inherited. Modified and untracked files interleave, as they do there.
+    // The order the pane draws. The walk finds changes as its threads finish, so
+    // the order is restored rather than inherited. Modified and untracked files
+    // interleave.
     let scratch = Scratch::new("path-order");
     for i in 0..40 {
         scratch.write(&format!("src/m{i:02}.txt"), "before\n");

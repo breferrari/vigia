@@ -691,8 +691,9 @@ impl Worktree {
         ids
     }
 
-    /// A walk in path order, drained. One that fails is taken again without untracked files,
-    /// so one bad directory entry costs the untracked list rather than the pane.
+    /// A walk in path order, drained. One that fails is taken again without
+    /// untracked files, so one bad directory entry costs the untracked list
+    /// rather than the pane.
     /// `gix` gives the failure no type of its own, so any failure takes that path.
     ///
     /// Before that, a folder holding tracked files that cannot be entered, which
