@@ -74,6 +74,8 @@ fn viewport() -> Viewport {
         single: false,
         pictures: None,
         rise: None,
+        fall: 0,
+        cut: None,
         highlight: false,
     }
 }
@@ -421,8 +423,8 @@ fn a_walk_that_moved_the_pane_puts_it_back_at_the_top() {
     frame.advance().expect("advance");
 
     let mut app = App::new();
-    app.apply(Action::Scroll(3), &mut frame, 20)
-        .expect("scroll");
+    app.apply(Action::DiffTo(vigia::TRACK_SCALE), &mut frame, 20)
+        .expect("drag");
     let scrolled = app.position();
     assert_ne!(
         scrolled,

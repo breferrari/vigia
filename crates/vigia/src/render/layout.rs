@@ -521,12 +521,12 @@ impl Areas {
         (
             // In files, so the thumb's travel is the drag's.
             scroll(self.list, view.list_top, view.list_span, view.files),
-            // In rows of the diff: the screenful stops being the region's height
-            // when a line wraps.
+            // In rows of the screen, so neither the span nor the total moves with
+            // what this screen holds.
             scroll(
                 self.diff,
                 view.bar_above(),
-                view.bar_shown(),
+                view.region.max(usize::from(self.diff.height)),
                 view.bar_total(),
             ),
         )

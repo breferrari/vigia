@@ -355,12 +355,47 @@ fn a_screen_a_single_file_fills_reads_that_single_file() {
     );
 }
 
+/// The rows wrapped lines take come from the widths a count kept, so neither
+/// `w` nor another pane width reads a file the screen does not draw.
+#[test]
+fn width_reads_nothing() {
+    let scratch = Scratch::large_diff("shell-reads-width", FILES, LINES);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    vigia::arm_frame(&mut frame, &vigia::Config::default());
+    settle(&mut frame);
+    let mut app = App::past_first_paint();
+    let mut highlighter = Highlighter::eager();
+    let history = History::new();
+    let counted = |app: &mut App, frame: &mut Frame, highlighter: &mut Highlighter, width| {
+        let screen = vigia::Body { width, ..layout() };
+        let view = app.view(frame, highlighter, &history, screen);
+        view.expect("view").bar_total()
+    };
+    let plain = counted(&mut app, &mut frame, &mut highlighter, 80);
+    let before = frame.stats();
+    app.apply(Action::ToggleWrap, &mut frame, body())
+        .expect("wrap");
+    let totals = [30, 24, 80].map(|width| counted(&mut app, &mut frame, &mut highlighter, width));
+    let cost = delta(before, frame.stats());
+    assert!(
+        plain < totals[0] && totals[0] < totals[1],
+        "no line wrapped, so no width was counted: {plain} then {totals:?}"
+    );
+    assert_eq!(
+        (cost.measured, cost.bytes),
+        (0, 0),
+        "wrapping read files again"
+    );
+}
+
 #[test]
 fn a_tick_re_measures_only_what_changed() {
     // I2a's rule, held over the height walk rather than over the diff.
     let scratch = Scratch::large_diff("shell-reads-tick", FILES, LINES);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
+    vigia::arm_frame(&mut frame, &vigia::Config::default());
     let primed = settle_spans(&mut frame);
 
     // The premise, in the direction that would make the assertion below vacuous:

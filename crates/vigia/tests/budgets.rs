@@ -4271,6 +4271,83 @@ fn large_rewrite_budget() {
     );
 }
 
+/// Lines of the file [`wrapped_scroll_budget`] scrolls, one in seven of which
+/// takes several rows.
+const WRAPPED_LINES: usize = 200_000;
+
+/// A wrapped scroll through a large file among a hundred others, both ways and
+/// several rows at once, with the pane resized as it goes: every frame counts
+/// the whole diff's rows at its width.
+#[test]
+fn wrapped_scroll_budget() {
+    if !absolute_gates_apply("cargo test --release -p vigia --test budgets") {
+        return;
+    }
+    let _timed = exclusively_timed();
+    let scratch = Scratch::large_diff("shell-i9-wrapped", FILES, LINES);
+    let long = "word ".repeat(30);
+    let lines: String = (0..WRAPPED_LINES)
+        .map(|n| format!("let v{n} = \"{}\";\n", if n % 7 == 3 { &long } else { "" }))
+        .collect();
+    scratch.write("src/huge.rs", lines);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    vigia::arm_frame(&mut frame, &vigia::Config::default());
+    settle(&mut frame);
+    let mut app = App::past_first_paint();
+    let mut highlighter = Highlighter::eager();
+    let history = History::new();
+    let theme = Theme::default();
+    let files = frame.files().len();
+    let height = body(&app, files);
+    app.apply(Action::ToggleWrap, &mut frame, height)
+        .expect("wrap");
+
+    let mut at = 0usize;
+    let mut next = || {
+        at += 1;
+        // Each width is one the last frames were not laid out at.
+        let pane = Rect {
+            width: area().width - (at / 25 % 9) as u16,
+            ..area()
+        };
+        let mut buf = Buffer::empty(pane);
+        let screen = layout_of(&app, pane, files);
+        let step = match at % 50 {
+            0 => Action::DiffTo(vigia::TRACK_SCALE / 97 * (at / 50 % 97) as u32),
+            1..=30 => Action::Scroll(1),
+            31..=40 => Action::Scroll(-7),
+            _ => Action::Page(1),
+        };
+        time_cpu(|| {
+            app.apply(step, &mut frame, height).expect("step");
+            frame_body(
+                &mut frame,
+                &mut app,
+                &mut highlighter,
+                &history,
+                &mut buf,
+                &theme,
+                screen,
+            );
+        })
+    };
+    for _ in 0..WARMUP_FRAMES {
+        next();
+    }
+    let mut first = Samples::new(SAMPLED_FRAMES);
+    for _ in 0..SAMPLED_FRAMES {
+        first.push(next().0);
+    }
+    holds_p99(
+        "I9: a wrapped scroll over 250,000 rows",
+        budget(I9_FRAME),
+        &first,
+        || format!("({} samples)", first.len()),
+        next,
+    );
+}
+
 /// Changed files the hot-set gates write, more than any pane here draws.
 const HOT_FILES: usize = 60;
 const HOT_FRAMES: usize = 60;

@@ -206,7 +206,7 @@ fn a_long_line_is_readable_to_its_end_only_when_wrapping_is_on() {
 }
 
 #[test]
-fn a_mark_means_the_line_is_taller_than_the_pane_and_nothing_else() {
+fn wrapped_lines_carry_no_mark() {
     // `›` says *rightward*, and there is nothing to the right of a row whose
     // content is on the row below. So no row that continues downward carries
     // it.
@@ -233,24 +233,11 @@ fn a_mark_means_the_line_is_taller_than_the_pane_and_nothing_else() {
         rows[head + 1]
     );
 
-    // The huge line is four hundred columns of `y` against a pane of eighty, so
-    // it is taller than the region and its last drawn row says so.
+    // The huge line is taller than the region, and a step reaches each row of it.
     assert!(
-        rows.iter().any(|row| row.ends_with('›')),
-        "a line taller than the pane was cut with no row saying so, and nothing \
-         scrolls to its middle:\n{}",
-        rows.join("\n")
-    );
-    // And the rows above that one continue downward without claiming to continue
-    // rightward.
-    let marked = rows
-        .iter()
-        .position(|row| row.ends_with('›'))
-        .expect("a marked row");
-    assert!(
-        rows[..marked].iter().all(|row| !row.ends_with('›')),
+        rows.iter().all(|row| !row.ends_with('›')),
         "a row that continues downward is marked as continuing rightward:\n{}",
-        rows[..marked].join("\n")
+        rows.join("\n")
     );
 }
 
@@ -1049,12 +1036,9 @@ fn the_bar_is_drawn_from_the_travel_a_drag_is_resolved_against() {
     // Kept, because the gesture below is resolved against the screenful this frame
     // leaves behind rather than against the one it lands in.
     let (before, _) = drawn(&mut app, &mut frame, &mut highlighter, &history);
-    let screenful = before.shown().min(height);
     assert!(
-        screenful < height,
-        "the departing screen held {screenful} rows of the diff in a region of \
-         {height}, so the screenful and the region agree and a bar drawn from \
-         either would pass this"
+        before.shown() < height,
+        "nothing on the departing screen wraps, so a bar counting lines would pass this"
     );
 
     let middle = TRACK_SCALE / 2;
@@ -1068,18 +1052,16 @@ fn the_bar_is_drawn_from_the_travel_a_drag_is_resolved_against() {
         view.total_rows > 0,
         "the frame measured no total, so there is no bar to be dragged"
     );
-    // Where the thumb sits, in the same units the painter draws it in: rows above
-    // over the diff's own rows, the thumb spanning a screenful. `SPEC.md` §11.1
-    // rules the travel is the total less a screenful, which is the region's height
-    // only while nothing wraps.
-    let travel = view.total_rows.saturating_sub(screenful);
+    // Where the thumb sits, in the units the painter draws it in: rows of the
+    // screen, the thumb spanning the region.
+    let travel = view.bar_total() - height;
     let want = travel / 2;
     assert!(
-        view.rows_above.abs_diff(want) <= 1,
+        view.bar_above().abs_diff(want) <= 1,
         "a drag to the middle of the track resolved to row {} where the thumb is \
          drawn at {want} of a travel of {travel}, so the bar and the drag are two \
          different arithmetics",
-        view.rows_above
+        view.bar_above()
     );
 }
 
@@ -1766,7 +1748,7 @@ fn a_drag_to_the_end_of_the_bar_reaches_the_end_when_the_density_varies() {
 }
 
 #[test]
-fn wrapped_line_one_step() {
+fn wrapped_line_row_by_row() {
     let scratch = tall("shell-wrap-one-step", 40);
     let (mut highlighter, history) = (Highlighter::eager(), History::new());
     let worktree = scratch.worktree();
@@ -1790,11 +1772,11 @@ fn wrapped_line_one_step() {
     let (past, _) = drawn(&mut app, &mut frame, &mut highlighter, &history);
     assert_eq!(
         (past.top.row, past.top.under),
-        (on.top.row + 1, 0),
-        "one step did not pass the wrapped line whole"
+        (on.top.row, 1),
+        "one step did not pass one row of the wrapped line"
     );
     assert!(
-        !past.rows[0].is_wrap(),
-        "one step opened the screen on a continuation"
+        past.rows[0].is_wrap(),
+        "one step did not open the screen on the line's second row"
     );
 }

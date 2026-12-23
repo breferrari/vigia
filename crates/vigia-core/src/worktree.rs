@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use gix::bstr::{BString, ByteSlice};
 use gix::status::index_worktree::{Item, iter::Summary};
 
+use crate::breadth::Gauge;
 use crate::change::{ChangeKind, FileChange, Origin, PathKey, Side};
 use crate::error::{Error, Result};
 use crate::frame::{Fingerprint, Frame, config_moved, fingerprint, followed_print, settled};
@@ -2439,21 +2440,26 @@ impl Worktree {
         let (before, after) = self.sides(change, probes)?;
         let mut diff = hunk::compute(change.path.clone(), &before, &after, diff);
         if diff.binary {
-            let mut cost = 0;
-            let named = Format::named(&change.path);
-            let before = change
-                .before
-                .map(|_| self.held_side(&before, named, &mut cost));
-            let after = change
-                .after
-                .map(|_| self.held_side(&after, named, &mut cost));
-            diff.bytes += cost;
-            diff.picture = Picture::of(before, after);
+            diff.picture = self.held_picture(change, &before, &after, &mut diff.bytes);
             if let Some(picture) = diff.picture.as_mut() {
                 self.stamp(change, picture);
             }
         }
         Ok(diff)
+    }
+
+    /// The picture of a change whose sides are both in memory.
+    fn held_picture(
+        &self,
+        change: &FileChange,
+        before: &[u8],
+        after: &[u8],
+        cost: &mut u64,
+    ) -> Option<Picture> {
+        let named = Format::named(&change.path);
+        let before = change.before.map(|_| self.held_side(before, named, cost));
+        let after = change.after.map(|_| self.held_side(after, named, cost));
+        Picture::of(before, after)
     }
 
     /// The picture of a change found binary before its sides were read. The new
@@ -2751,33 +2757,55 @@ impl Worktree {
     ///
     /// Either side cannot be read, as [`Worktree::diff`].
     pub fn measure(&self, change: &FileChange) -> Result<hunk::FileSpan> {
-        self.measure_counted(change, true, &mut 0)
+        self.measure_counted(change, true, None, &mut 0)
+            .map(|outline| outline.span)
     }
 
-    /// [`Worktree::measure`], reporting the type probes it spent.
+    /// [`Worktree::measure`] with how wide each row is and an image's picture,
+    /// where a `gauge` asks for them, reporting the type probes it spent.
     pub(crate) fn measure_counted(
         &self,
         change: &FileChange,
         svg: bool,
+        gauge: Option<Gauge>,
         probes: &mut u64,
-    ) -> Result<hunk::FileSpan> {
+    ) -> Result<hunk::Outline> {
         if !change.is_diffable() {
-            return Ok(hunk::FileSpan::default());
+            return Ok(hunk::Outline::default());
         }
+        self.lfs_missing.borrow_mut().clear();
 
         let diff = self.diff_attribute(change)?;
-        if let Some((_, cost)) = self.drawn_vector(change, svg, diff) {
-            let mut drawn = hunk::measure(&[], &[], Text::BINARY);
-            drawn.bytes = cost;
+        let stamped = |mut picture: Picture| {
+            self.stamp(change, &mut picture);
+            picture
+        };
+        if let Some((picture, cost)) = self.drawn_vector(change, svg, diff) {
+            let mut drawn = hunk::measure(&[], &[], Text::BINARY, None);
+            drawn.span.bytes = cost;
+            drawn.picture = gauge.map(|_| stamped(picture));
             return Ok(drawn);
         }
         if let Some(window) = self.early_binary(change, diff) {
-            let mut binary = hunk::measure(&[], &[], Text::BINARY);
-            binary.bytes = window.len() as u64;
+            let mut binary = hunk::measure(&[], &[], Text::BINARY, None);
+            binary.span.bytes = window.len() as u64;
+            if gauge.is_some() {
+                let sniffed = (!diff.unset()).then_some(window.as_slice());
+                binary.picture = self
+                    .early_picture(change, sniffed, &mut binary.span.bytes)
+                    .map(stamped);
+            }
             return Ok(binary);
         }
         let (before, after) = self.sides(change, probes)?;
-        Ok(hunk::measure(&before, &after, diff))
+        let mut outline = hunk::measure(&before, &after, diff, gauge);
+        if outline.span.binary && gauge.is_some() {
+            let cost = &mut outline.span.bytes;
+            outline.picture = self
+                .held_picture(change, &before, &after, cost)
+                .map(stamped);
+        }
+        Ok(outline)
     }
 
     /// The bytes read to learn a change is binary before reading all of it, or

@@ -1,3 +1,4 @@
+use crate::breadth::{Breadths, Gauge};
 use crate::notes::Side;
 use crate::picture::Picture;
 
@@ -341,6 +342,16 @@ impl From<&FileDiff> for FileSpan {
     }
 }
 
+/// What one read of a file counts of its diff without building it.
+#[derive(Debug, Default)]
+pub(crate) struct Outline {
+    pub(crate) span: FileSpan,
+    /// How wide its rows are, where a gauge measured them.
+    pub(crate) breadths: Option<Breadths>,
+    /// Its picture, for a changed image, asked for with the gauge.
+    pub(crate) picture: Option<Picture>,
+}
+
 /// Merge raw changes into the hunks a reader sees.
 fn groups(raw: impl Iterator<Item = gix::diff::blob::Hunk>) -> Vec<Vec<gix::diff::blob::Hunk>> {
     let mut out: Vec<Vec<gix::diff::blob::Hunk>> = Vec::new();
@@ -377,14 +388,18 @@ fn bounds(
     )
 }
 
-/// How tall this file's diff is, without building any of it.
-pub(crate) fn measure(before: &[u8], after: &[u8], diff: Text) -> FileSpan {
+/// How tall this file's diff is, without building any of it, and how wide its
+/// rows are where a `gauge` measures them.
+pub(crate) fn measure(before: &[u8], after: &[u8], diff: Text, gauge: Option<Gauge>) -> Outline {
     let bytes = (before.len() + after.len()) as u64;
     if binary(before, after, diff) {
-        return FileSpan {
-            binary: true,
-            bytes,
-            ..FileSpan::default()
+        return Outline {
+            span: FileSpan {
+                binary: true,
+                bytes,
+                ..FileSpan::default()
+            },
+            ..Outline::default()
         };
     }
 
@@ -396,8 +411,9 @@ pub(crate) fn measure(before: &[u8], after: &[u8], diff: Text) -> FileSpan {
         bytes,
         ..FileSpan::default()
     };
+    let mut breadths = gauge.map(|gauge| (gauge, Breadths::default()));
     for group in groups(diff.hunks()) {
-        let (old_start, old_end, _, _) = bounds(&group, before_len, after_len);
+        let (old_start, old_end, new_start, new_end) = bounds(&group, before_len, after_len);
         let (added, removed) = group.iter().fold((0u32, 0u32), |(added, removed), raw| {
             (
                 added + (raw.after.end - raw.after.start),
@@ -410,8 +426,37 @@ pub(crate) fn measure(before: &[u8], after: &[u8], diff: Text) -> FileSpan {
         span.lines += (old_end - old_start) + added;
         span.added += added;
         span.removed += removed;
+        if let Some((gauge, breadths)) = &mut breadths {
+            breadths.header();
+            let mut line = |token| {
+                let text = String::from_utf8_lossy(strip_eol(input.interner[token]));
+                breadths.line(gauge(&text));
+            };
+            // In [`compute`]'s order.
+            let mut o = old_start;
+            for raw in &group {
+                (o..raw.before.end).for_each(|at| line(input.before[at as usize]));
+                raw.after
+                    .clone()
+                    .for_each(|at| line(input.after[at as usize]));
+                o = raw.before.end;
+            }
+            (o..old_end).for_each(|at| line(input.before[at as usize]));
+            // Every new row is drawn, and the last removal has the largest old
+            // number, both counted from one.
+            if new_end > new_start {
+                breadths.number(new_end);
+            }
+            for raw in group.iter().filter(|raw| !raw.before.is_empty()) {
+                breadths.number(raw.before.end);
+            }
+        }
     }
-    span
+    Outline {
+        span,
+        breadths: breadths.map(|(_, breadths)| breadths),
+        picture: None,
+    }
 }
 
 pub(crate) fn compute(path: String, before: &[u8], after: &[u8], diff: Text) -> FileDiff {
@@ -786,7 +831,7 @@ c"
 
         for (label, before, after) in cases {
             let computed = compute("src/lib.rs".to_owned(), &before, &after, Text::default());
-            let measured = measure(&before, &after, Text::default());
+            let measured = measure(&before, &after, Text::default(), None).span;
             assert_eq!(
                 (measured.hunks, measured.lines),
                 rows(&computed),
@@ -796,6 +841,16 @@ c"
             assert_eq!(
                 measured.binary, computed.binary,
                 "{label}: binary disagrees"
+            );
+            let widths = |text: &str| crate::Breadth {
+                columns: text.len(),
+                indent: text.bytes().filter(|byte| *byte == b'n').count(),
+            };
+            let kept = measure(&before, &after, Text::default(), Some(widths)).breadths;
+            let drawn = (!computed.binary).then(|| Breadths::of(&computed, widths));
+            assert_eq!(
+                kept, drawn,
+                "{label}: the rows are not as wide as the diff's"
             );
         }
     }

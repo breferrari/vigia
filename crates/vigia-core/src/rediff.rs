@@ -5,10 +5,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::breadth::{Breadths, Gauge};
 use crate::change::{FileChange, Origin, PathKey};
 use crate::error::Result;
 use crate::frame::{Cache, Fingerprint, fingerprint};
-use crate::hunk::{FileDiff, FileSpan};
+use crate::hunk::{FileDiff, Outline};
 use crate::worktree::Worktree;
 
 /// The size past which a changed file is diffed by the worker, both sides
@@ -46,6 +47,8 @@ pub(crate) struct Ask {
     pub(crate) change: FileChange,
     pub(crate) want: Want,
     pub(crate) svg: bool,
+    /// What measures how wide each row is, if anything does.
+    pub(crate) gauge: Option<Gauge>,
     /// The walk this was asked after. The clean filter is built once per walk.
     pub(crate) walk: u64,
     /// The comparison this belongs to. An answer to an older one is dropped.
@@ -58,8 +61,8 @@ pub(crate) struct Ask {
 
 /// What a read found.
 pub(crate) enum Found {
-    Span(FileSpan),
-    Diff(Box<FileDiff>, Box<dyn Any + Send + Sync>),
+    Span(Outline),
+    Diff(Box<FileDiff>, Box<dyn Any + Send + Sync>, Option<Breadths>),
 }
 
 /// What the worker made of one [`Ask`].
@@ -449,7 +452,11 @@ fn serve(shared: &Shared, workdir: &std::path::Path, derive: Derive, wake: &dyn 
 
 fn read(worktree: &Worktree, ask: Ask, derive: Derive) -> Answer {
     let Ask {
-        change, want, svg, ..
+        change,
+        want,
+        svg,
+        gauge,
+        ..
     } = ask;
     let path = change.disk_path(worktree.workdir());
     let print = || {
@@ -462,12 +469,13 @@ fn read(worktree: &Worktree, ask: Ask, derive: Derive) -> Answer {
     let read_started = SystemTime::now();
     let found: Result<Found> = match want {
         Want::Span => worktree
-            .measure_counted(&change, svg, &mut 0)
+            .measure_counted(&change, svg, gauge, &mut 0)
             .map(Found::Span),
         Want::Diff => worktree.diff_counted(&change, svg, &mut 0).map(|mut diff| {
             diff.hunks.iter_mut().for_each(crate::Hunk::digest);
             let derived = derive(&diff);
-            Found::Diff(Box::new(diff), derived)
+            let breadths = gauge.map(|gauge| Breadths::of(&diff, gauge));
+            Found::Diff(Box::new(diff), derived, breadths)
         }),
     };
     Answer {
@@ -502,6 +510,7 @@ mod tests {
             },
             want,
             svg: true,
+            gauge: None,
             walk: 0,
             epoch: 0,
             window: 0,

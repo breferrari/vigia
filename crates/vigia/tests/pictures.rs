@@ -2191,11 +2191,7 @@ fn thumb_reaches_end() {
     let mut last = None;
     for _ in 0..400 {
         let view = pane.settled(&mut frame);
-        let at = (
-            view.top,
-            view.bar_above() + view.bar_shown(),
-            view.bar_total(),
-        );
+        let at = (view.top, view.bar_above() + view.region, view.bar_total());
         if last == Some(at) {
             break;
         }

@@ -1071,9 +1071,9 @@ fn dragging_the_diff_bar_resolves_to_a_row_and_reaches_the_end() {
     for file in 0..end.file {
         rows_above += frame.rows_of(file, vigia::rows_of).expect("rows");
     }
-    assert_eq!(
-        rows_above + end.row,
-        total - HEIGHT,
+    // Past it, since only a collect knows the rows hung under the last lines.
+    assert!(
+        rows_above + end.row >= total - HEIGHT,
         "the bottom of the track landed at {end:?}, which is row {} of {total}",
         rows_above + end.row
     );
@@ -1894,9 +1894,9 @@ fn drag_travel_logical() {
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
     let mut highlighter = Highlighter::eager();
-    let top = stepped(&mut app, &mut frame, &mut highlighter, Action::Top);
+    stepped(&mut app, &mut frame, &mut highlighter, Action::Top);
     let half = vigia::TRACK_SCALE / 2;
-    let travel = TOTAL - top.shown();
+    let travel = TOTAL - body();
     let target = usize::try_from(u64::from(half) * travel as u64 / u64::from(vigia::TRACK_SCALE))
         .expect("row");
     let dragged = stepped(&mut app, &mut frame, &mut highlighter, Action::DiffTo(half));

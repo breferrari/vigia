@@ -489,6 +489,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ✅ | Follow a removed folder on a busy Windows machine. **Found in CI on #1066** | [#1074](https://github.com/breferrari/vigia/issues/1074) |
 | ⬜ | Arm the notes watch again when its folder is removed. **Found while fixing #1074** | [#1078](https://github.com/breferrari/vigia/issues/1078) |
 | ✅ | Show an agent in the worktree it works in by path. **Reported by the reader** | [#1084](https://github.com/breferrari/vigia/issues/1084) |
+| ✅ | Scroll wrapped lines one row at a time and keep the thumb's length. **Asked by the reader, 2026-12-23** | [#1083](https://github.com/breferrari/vigia/issues/1083) |
 
 ## Phase 13 — testable by construction
 

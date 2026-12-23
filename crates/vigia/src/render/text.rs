@@ -134,10 +134,14 @@ pub(crate) fn span(start: u32, lines: u32) -> String {
     }
 }
 
-/// Digits to reserve for line numbers, or zero to draw none.
+/// Digits to reserve for the line numbers of `rows`, or zero to draw none.
 pub(crate) fn gutter_width(rows: &[Row], width: usize) -> usize {
-    let largest = rows
-        .iter()
+    digits_for(largest_in(rows), width)
+}
+
+/// The largest line number `rows` draw, or zero for none.
+pub(crate) fn largest_in(rows: &[Row]) -> u32 {
+    rows.iter()
         .filter_map(|row| match row {
             Row::Line { number, .. } => Some(*number),
             // A continuation carries no number, named rather than swept up by the arm
@@ -147,8 +151,11 @@ pub(crate) fn gutter_width(rows: &[Row], width: usize) -> usize {
             _ => None,
         })
         .max()
-        .unwrap_or(0);
+        .unwrap_or(0)
+}
 
+/// Digits to reserve for line numbers up to `largest`, or zero to draw none.
+pub(crate) fn digits_for(largest: u32, width: usize) -> usize {
     let digits = largest.max(1).ilog10() as usize + 1;
     // Through [`line_origin`] rather than a literal: `digits + 2` is exact while the
     // sigil stands alone and a column behind the moment it gets its gap, so the gutter
@@ -276,6 +283,15 @@ pub(crate) fn breaks_of(text: &str, room: usize, limit: usize) -> Vec<usize> {
     let tail = room.saturating_sub(indent_of(text, room)).max(1);
     while cuts.len() < limit {
         cuts.push(at);
+        // A line can be a whole minified file, so a plain piece is not walked
+        // a character at a time.
+        if let Some(piece) = text.as_bytes().get(at..at + tail)
+            && at + tail < text.len()
+            && plain(piece)
+        {
+            at += tail;
+            continue;
+        }
         match split_at(&text[at..], tail) {
             // `+ at` because the split is measured from the tail's own start, and
             // every offset this returns is into the whole line.
@@ -284,6 +300,40 @@ pub(crate) fn breaks_of(text: &str, room: usize, limit: usize) -> Vec<usize> {
         }
     }
     cuts
+}
+
+/// Whether every byte is a character of one column.
+fn plain(bytes: &[u8]) -> bool {
+    // No early exit, so this runs many bytes at a time.
+    bytes
+        .iter()
+        .fold(true, |plain, byte| plain & matches!(byte, b' '..=b'~'))
+}
+
+/// How wide `text` is, which is what [`breaks_of`] breaks it by. A wide character
+/// or a tab inside the line can break it a column early, which this cannot say.
+pub(crate) fn breadth_of(text: &str) -> vigia_core::Breadth {
+    let mut indent = 0usize;
+    let mut from = text.len();
+    for (at, byte) in text.bytes().enumerate() {
+        match byte {
+            b'\t' => indent += TAB_STOP - (indent % TAB_STOP),
+            b' ' => indent += 1,
+            _ => {
+                from = at;
+                break;
+            }
+        }
+    }
+    let rest = &text[from..];
+    let columns = if plain(rest.as_bytes()) {
+        indent + rest.len()
+    } else {
+        let mut column = 0;
+        walk_printable(text, &mut column, usize::MAX, None, 0);
+        column
+    };
+    vigia_core::Breadth { columns, indent }
 }
 
 /// Columns a wrapped line's continuation stands in by, so a block keeps its shape.
@@ -390,5 +440,52 @@ fn walk_printable(
         // still overflows is a two-column glyph that straddled the last cell.
         clipped: *column > room,
         examined,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lines at every width around each break, plain and indented.
+    #[test]
+    fn breadth_counts_the_breaks() {
+        for lead in ["", "  ", "\t", "\t\t  ", "            "] {
+            for length in 0..140 {
+                let text = format!("{lead}{}", "x".repeat(length));
+                for content in [8, 20, 33, 80] {
+                    assert_eq!(
+                        breadth_of(&text).rows(content),
+                        1 + breaks_of(&text, content, usize::MAX).len(),
+                        "{lead:?} and {length} characters at {content} columns"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A character at a time and a piece at a time break a line alike.
+    #[test]
+    fn plain_pieces_break_alike() {
+        let walked = |text: &str, room: usize| {
+            let tail = room - indent_of(text, room);
+            let mut cuts: Vec<usize> = split_at(text, room).into_iter().collect();
+            while let Some(&at) = cuts.last()
+                && let Some(next) = split_at(&text[at..], tail)
+            {
+                cuts.push(at + next);
+            }
+            cuts
+        };
+        for text in [
+            "a plain line of words ".repeat(40),
+            format!("    {}", "indented and long ".repeat(30)),
+            format!("{}漢字{}", "x".repeat(95), "y".repeat(300)),
+            format!("{}\t{}", "x".repeat(130), "y".repeat(90)),
+        ] {
+            for room in [10, 33, 64, 100] {
+                assert_eq!(breaks_of(&text, room, usize::MAX), walked(&text, room));
+            }
+        }
     }
 }

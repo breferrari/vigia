@@ -769,6 +769,8 @@ fn collect_resolves_every_degenerate_viewport() {
                                 single: false,
                                 pictures: None,
                                 rise: None,
+                                fall: 0,
+                                cut: None,
                                 // This sweep is about where the two regions land, which
                                 // is decided before anything is coloured.
                                 highlight: true,

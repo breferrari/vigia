@@ -5,10 +5,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::breadth::{Breadths, Gauge};
 use crate::change::{ChangeKind, FileChange, Origin, PathKey, Side};
 use crate::error::Result;
 use crate::hidden::Hidden;
-use crate::hunk::{FileDiff, FileSpan, Freshness};
+use crate::hunk::{FileDiff, FileSpan, Freshness, Outline};
 use crate::rediff::{
     Answer, Ask, Asked, DRAWN_SHARE, Found, HANDED_BYTES, HANDED_WAIT, Rediff, Want,
 };
@@ -296,6 +297,10 @@ struct Measured {
     /// produced it failed.
     taken: Option<Taken>,
     span: FileSpan,
+    /// How wide its rows are, or `None` where nothing measured them.
+    breadths: Option<Breadths>,
+    /// Its picture, for an image counted and not diffed.
+    picture: Option<crate::Picture>,
     /// Whether this tick has asked about this span: proved it, or deliberately
     /// kept it while its file is inside the settle margin.
     answered: bool,
@@ -514,6 +519,8 @@ pub struct Frame<'w> {
     renames: bool,
     /// Whether a changed SVG is drawn as pictures rather than diffed as text.
     svg: bool,
+    /// What measures how wide each row is, once a pane asked for it.
+    gauge: Option<Gauge>,
     /// The sizes the worker found for sides the frame path left unsized, by
     /// their stamp.
     sizes: HashMap<u64, (u32, u32)>,
@@ -576,6 +583,7 @@ impl<'w> Frame<'w> {
             staged: false,
             renames: true,
             svg: true,
+            gauge: None,
             sizes: HashMap::new(),
             standing: Standing::default(),
             hide: None,
@@ -730,6 +738,7 @@ impl<'w> Frame<'w> {
             change: change.clone(),
             want,
             svg: self.svg,
+            gauge: self.gauge,
             walk: self.stats.walks,
             epoch: self.epoch,
             window: if want == Want::Diff { self.window } else { 0 },
@@ -787,35 +796,41 @@ impl<'w> Frame<'w> {
                 no_earlier(&mut self.settles_at, until);
             }
         }
-        let (diff, derived) = match found {
-            Ok(Found::Span(span)) => {
+        let (diff, derived, breadths) = match found {
+            Ok(Found::Span(mut outline)) => {
+                if let Some(picture) = outline.picture.as_mut() {
+                    apply_sizes(&self.sizes, picture);
+                }
                 self.stats.measured += 1;
-                self.stats.measured_bytes += span.bytes;
+                self.stats.measured_bytes += outline.span.bytes;
                 self.spans.put(
                     &change,
                     Measured {
                         taken: Some(taken),
-                        span,
+                        span: outline.span,
+                        breadths: outline.breadths,
+                        picture: outline.picture,
                         answered: true,
                     },
                 );
                 return Ok(true);
             }
-            Ok(Found::Diff(diff, derived)) => {
+            Ok(Found::Diff(diff, derived, breadths)) => {
                 self.stats.computed += 1;
                 self.stats.bytes += diff.bytes;
                 self.stats.derived += 1;
-                (*diff, Some(derived))
+                (*diff, Some(derived), breadths)
             }
             Err(e) => {
                 let reason = e.of_one_file().ok_or(e)?;
                 (
                     FileDiff::without_hunks(change.path.clone(), Some(reason)),
                     None,
+                    None,
                 )
             }
         };
-        self.keep(index, taken, diff, derived, true);
+        self.keep(index, taken, diff, derived, breadths, true);
         Ok(true)
     }
 
@@ -827,6 +842,7 @@ impl<'w> Frame<'w> {
         taken: Taken,
         mut diff: FileDiff,
         derived: Option<Box<dyn Any + Send + Sync>>,
+        breadths: Option<Breadths>,
         answered: bool,
     ) {
         let change = &self.files[index];
@@ -842,6 +858,8 @@ impl<'w> Frame<'w> {
                 // A failed read is evidence about nothing.
                 taken: diff.unreadable.is_none().then(|| taken.clone()),
                 span: FileSpan::from(&diff),
+                breadths,
+                picture: None,
                 answered: true,
             },
         );
@@ -895,6 +913,8 @@ impl<'w> Frame<'w> {
                     Measured {
                         taken: None,
                         span: FileSpan::from(&pending),
+                        breadths: None,
+                        picture: None,
                         // Its count is still to be asked for.
                         answered: false,
                     },
@@ -1133,6 +1153,11 @@ impl<'w> Frame<'w> {
                 cached.derived = None;
             }
         }
+        for held in self.spans.runs.iter_mut().flat_map(HashMap::values_mut) {
+            if let Some(picture) = held.picture.as_mut() {
+                apply_sizes(&self.sizes, picture);
+            }
+        }
     }
 
     /// [`Frame::advance`] for a caller with no worker: the walk reads up to a
@@ -1203,6 +1228,55 @@ impl<'w> Frame<'w> {
         self.svg = svg;
         self.expire();
         self.settles_at = None;
+    }
+
+    /// Measure how wide each row is with every count from now on, for
+    /// [`Self::breadths`], and read an image's size with its count, for
+    /// [`Self::picture`]. A file counted before and not diffed is counted again,
+    /// so a pane asks before its first.
+    pub fn measure_rows(&mut self, gauge: Gauge) {
+        if self.gauge.replace(gauge).is_some() {
+            return;
+        }
+        for (spans, cached) in self.spans.runs.iter_mut().zip(&self.cached.runs) {
+            for (key, held) in spans {
+                if let Some(cached) = cached.get(key) {
+                    held.breadths = Some(Breadths::of(&cached.diff, gauge));
+                } else {
+                    held.taken = None;
+                    held.answered = false;
+                }
+            }
+        }
+    }
+
+    /// How wide the rows of the file at `index` are, as of the last count of it:
+    /// `None` for one not counted, or with no lines to measure.
+    pub fn breadths(&mut self, index: usize) -> Option<&mut Breadths> {
+        let change = self.files.get(index)?;
+        self.spans.get_mut(change)?.breadths.as_mut()
+    }
+
+    /// The picture of the changed image at `index`, as of the last read of it,
+    /// drawn or only counted. Reads nothing.
+    #[must_use]
+    pub fn picture(&self, index: usize) -> Option<&crate::Picture> {
+        let change = self.files.get(index)?;
+        match self.cached.get(change) {
+            Some(cached) => cached.diff.picture.as_ref(),
+            None => self.spans.get(change)?.picture.as_ref(),
+        }
+    }
+
+    /// The largest line number any file's diff draws, as of the last count.
+    #[must_use]
+    pub fn largest_number(&self) -> u32 {
+        self.files
+            .iter()
+            .filter_map(|change| self.spans.get(change)?.breadths.as_ref())
+            .map(Breadths::largest)
+            .max()
+            .unwrap_or(0)
     }
 
     /// The worktree this frame walks.
@@ -1439,6 +1513,8 @@ impl<'w> Frame<'w> {
                             pending: true,
                             ..FileSpan::default()
                         },
+                        breadths: None,
+                        picture: None,
                         answered: true,
                     },
                 ),
@@ -1454,21 +1530,26 @@ impl<'w> Frame<'w> {
         // folded into the same counter as the fingerprints. Added before the
         // `match`, so a failed read still reports the probe it took.
         let mut probes = 0;
-        let measured = self.worktree.measure_counted(change, self.svg, &mut probes);
+        let measured = self
+            .worktree
+            .measure_counted(change, self.svg, self.gauge, &mut probes);
         self.stats.probes += probes;
         if known {
             self.share_left = self.share_left.saturating_sub(began.elapsed());
         }
-        let (span, taken) = match measured {
-            Ok(span) => {
+        let (outline, taken) = match measured {
+            Ok(mut outline) => {
+                if let Some(picture) = outline.picture.as_mut() {
+                    apply_sizes(&self.sizes, picture);
+                }
                 self.stats.measured += 1;
-                self.stats.measured_bytes += span.bytes;
+                self.stats.measured_bytes += outline.span.bytes;
                 let worktree = if change.reads_worktree() {
                     observe(&mut self.stats, &mut self.ahead, &path, read_started)
                 } else {
                     None
                 };
-                (span, Some(Taken::of(change, worktree, Vec::new())))
+                (outline, Some(Taken::of(change, worktree, Vec::new())))
             }
             // A failed read describes nothing, so it is recorded with no evidence at
             // all and [`Measured::taken`] carries why that matters. The flag keeps
@@ -1481,16 +1562,21 @@ impl<'w> Frame<'w> {
             // total that nothing can draw when the reader scrolls to them.
             Err(e) if e.of_one_file().is_none() => return Err(e),
             Err(_) => (
-                FileSpan {
-                    unreadable: true,
-                    ..FileSpan::default()
+                Outline {
+                    span: FileSpan {
+                        unreadable: true,
+                        ..FileSpan::default()
+                    },
+                    ..Outline::default()
                 },
                 None,
             ),
         };
         let measured = Measured {
             taken,
-            span,
+            span: outline.span,
+            breadths: outline.breadths,
+            picture: outline.picture,
             answered: true,
         };
         self.spans.put(change, measured);
@@ -1614,7 +1700,8 @@ impl<'w> Frame<'w> {
         self.stats.computed += 1;
         self.stats.bytes += diff.bytes;
         let taken = Taken::of(change, worktree, self.worktree.take_lfs_missing());
-        self.keep(index, taken, diff, None, false);
+        let breadths = self.gauge.map(|gauge| Breadths::of(&diff, gauge));
+        self.keep(index, taken, diff, None, breadths, false);
         let change = &self.files[index];
         let diff = &self.cached.get(change).expect("just inserted").diff;
         Ok((change, diff))

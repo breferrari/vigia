@@ -152,8 +152,8 @@ impl Painter<'_> {
                 let offset = usize::from(y - area.y);
                 view.rows.get(offset).and_then(|row| match row {
                     Row::Line { .. } => Some(offset),
-                    Row::Wrap { .. } => Some(view.head_of(offset))
-                        .filter(|head| matches!(view.rows[*head], Row::Line { .. })),
+                    // The screen's first row where the line's own is above it.
+                    Row::Wrap { .. } => Some(view.head_of(offset)),
                     _ => None,
                 })
             }
@@ -835,7 +835,7 @@ impl Painter<'_> {
             // becomes the icon; on a line with a note under it the number keeps the
             // icon's ink, so the anchored line can be found from across the pane.
             let numbered = match number {
-                Some(_) if mark.is_icon() => format!("{NOTE_ICON:>gutter$} "),
+                _ if mark.is_icon() => format!("{NOTE_ICON:>gutter$} "),
                 Some(number) => format!("{number:>gutter$} "),
                 None => " ".repeat(gutter + 1),
             };
