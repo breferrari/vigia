@@ -420,6 +420,7 @@ pub fn sweep_displaced() {}
 /// which comparisons it makes and `hide` which of their answers it keeps.
 #[doc(hidden)]
 pub fn arm_frame(frame: &mut vigia_core::Frame, config: &crate::Config) {
+    frame.measure_rows(crate::render::breadth_of);
     frame.show_staged(config.staged);
     frame.hide(config.hide.clone());
 }
@@ -3673,6 +3674,7 @@ impl Shell {
         self.more_said = 0;
         self.places_stale = true;
         self.elsewhere_stale = true;
+        frame.measure_rows(crate::render::breadth_of);
         frame.show_staged(self.app.staged());
         frame.hide(self.hide.clone());
         frame.draw_svg(self.app.draws_pictures());

@@ -420,7 +420,8 @@ Milestone: [Phase 11](https://github.com/breferrari/vigia/milestone/12). Ships i
 | ✅ | Measure first paint at ten thousand changed files, renames on and off | [#48](https://github.com/breferrari/vigia/issues/48) |
 | ⬜ | Measure the pane beside real agent sessions on other repositories | [#72](https://github.com/breferrari/vigia/issues/72) |
 | ✅ | Observe what a prompting session does with a posted note **Moved from Phase 12, 2026-10-20, reader: measure first** | [#444](https://github.com/breferrari/vigia/issues/444) |
-| ⬜ | Keep size-proportional work off the frame path | [#666](https://github.com/breferrari/vigia/issues/666) |
+| ✅ | Keep size-proportional work off the frame path. **Not planned.** #1088 holds what is left | [#666](https://github.com/breferrari/vigia/issues/666) |
+| ⬜ | Hash a large rewritten file off the paint. **Taken from #666** | [#1088](https://github.com/breferrari/vigia/issues/1088) |
 | ✅ | Re-diff a large changed file off the paint | [#665](https://github.com/breferrari/vigia/issues/665) |
 | ✅ | Write to the terminal off the event loop **Pulled into 1.2.0 by the reader, 2026-10-20; with #664, #722 and #723 the picture rendering set** | [#721](https://github.com/breferrari/vigia/issues/721) |
 | ✅ | Bound Kitty's first transmit on the paint **Pulled into 1.2.0 by the reader, 2026-10-20** | [#664](https://github.com/breferrari/vigia/issues/664) |
@@ -489,6 +490,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ✅ | Follow a removed folder on a busy Windows machine. **Found in CI on #1066** | [#1074](https://github.com/breferrari/vigia/issues/1074) |
 | ⬜ | Arm the notes watch again when its folder is removed. **Found while fixing #1074** | [#1078](https://github.com/breferrari/vigia/issues/1078) |
 | ✅ | Show an agent in the worktree it works in by path. **Reported by the reader** | [#1084](https://github.com/breferrari/vigia/issues/1084) |
+| ✅ | Scroll wrapped lines one row at a time and keep the thumb's length. **Asked by the reader, 2026-12-23** | [#1083](https://github.com/breferrari/vigia/issues/1083) |
 
 ## Phase 13 — testable by construction
 

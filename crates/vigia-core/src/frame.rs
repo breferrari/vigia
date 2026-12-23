@@ -5,12 +5,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::breadth::{Breadths, Gauge};
 use crate::change::{ChangeKind, FileChange, Origin, PathKey, Side};
 use crate::error::Result;
 use crate::hidden::Hidden;
-use crate::hunk::{FileDiff, FileSpan, Freshness};
+use crate::hunk::{FileDiff, FileSpan, Freshness, Outline};
 use crate::rediff::{
-    Answer, Ask, Asked, DRAWN_SHARE, Found, HANDED_BYTES, HANDED_WAIT, Rediff, Want,
+    Answer, Ask, Asked, DRAWN_SHARE, Found, HANDED_BYTES, HANDED_WAIT, Images, Rediff, Want,
 };
 use crate::standing::Standing;
 use crate::worktree::{ChangeOptions, Worktree};
@@ -296,6 +297,13 @@ struct Measured {
     /// produced it failed.
     taken: Option<Taken>,
     span: FileSpan,
+    /// How wide its rows are, or `None` where nothing measured them.
+    breadths: Option<Breadths>,
+    /// Its picture, for an image. While the worker reads a new one the last
+    /// stands, and with none yet the image counts no rows.
+    picture: Option<crate::Picture>,
+    /// The walk [`Self::picture`] is to be read after, while it is.
+    picture_due: Option<u64>,
     /// Whether this tick has asked about this span: proved it, or deliberately
     /// kept it while its file is inside the settle margin.
     answered: bool,
@@ -514,6 +522,8 @@ pub struct Frame<'w> {
     renames: bool,
     /// Whether a changed SVG is drawn as pictures rather than diffed as text.
     svg: bool,
+    /// What measures how wide each row is, once a pane asked for it.
+    gauge: Option<Gauge>,
     /// The sizes the worker found for sides the frame path left unsized, by
     /// their stamp.
     sizes: HashMap<u64, (u32, u32)>,
@@ -546,6 +556,10 @@ pub struct Frame<'w> {
     share_left: Duration,
     /// Whether this paint asked for a count it has not waited for.
     spans_asked: bool,
+    /// Whether an image has a picture to be read, and whether the worker is
+    /// reading some.
+    pictures_due: bool,
+    sizing: bool,
 }
 
 /// What a whole run changed, as one answer, because the header draws two parts of
@@ -576,6 +590,7 @@ impl<'w> Frame<'w> {
             staged: false,
             renames: true,
             svg: true,
+            gauge: None,
             sizes: HashMap::new(),
             standing: Standing::default(),
             hide: None,
@@ -591,6 +606,8 @@ impl<'w> Frame<'w> {
             wait_left: Duration::ZERO,
             share_left: Duration::ZERO,
             spans_asked: false,
+            pictures_due: false,
+            sizing: false,
         }
     }
 
@@ -625,7 +642,11 @@ impl<'w> Frame<'w> {
             self.wait_left = HANDED_WAIT;
             self.share_left = DRAWN_SHARE;
         }
-        for answer in worker.take() {
+        let (answers, sized) = (worker.take(), worker.take_sized());
+        if let Some(sized) = sized {
+            self.put_pictures(sized);
+        }
+        for answer in answers {
             if let Err(e) = self.land(answer) {
                 // Not closed: nothing has been drawn, so nothing queued is
                 // undrawn yet.
@@ -633,7 +654,78 @@ impl<'w> Frame<'w> {
                 return Err(e);
             }
         }
+        if (self.sizing || self.pictures_due) && !self.sizes_aside() {
+            self.recount_unsized();
+        }
         Ok(())
+    }
+
+    /// Hold the pictures the worker read. One the paint has read since stands,
+    /// and one counted again is still due.
+    fn put_pictures(&mut self, sized: Images) {
+        self.sizing = false;
+        let mut found = Cache::default();
+        for (change, picture) in sized.found {
+            found.put(&change.clone(), (change, picture));
+        }
+        for now in &self.files {
+            let Some((asked, mut picture)) = found.remove(now) else {
+                continue;
+            };
+            let held = self.spans.get_mut(now);
+            let Some(held) = held.filter(|_| now.same_sides(&asked)) else {
+                continue;
+            };
+            if let Some(picture) = picture.as_mut() {
+                apply_sizes(&self.sizes, picture);
+            }
+            if let Some(due) = held.picture_due {
+                held.picture = picture;
+                held.picture_due = Some(due).filter(|due| *due > sized.walk);
+            }
+        }
+    }
+
+    /// Count again every image a dead worker left unsized, which reads its size.
+    fn recount_unsized(&mut self) {
+        self.sizing = false;
+        self.pictures_due = false;
+        for held in self.spans.runs.iter_mut().flat_map(HashMap::values_mut) {
+            if held.picture_due.take().is_some() {
+                held.taken = None;
+                held.answered = false;
+            }
+        }
+    }
+
+    /// Ask the worker for every picture due, once it has read every count, so
+    /// the rows they add arrive once and together.
+    fn ask_pictures(&mut self) {
+        let (Some(worker), Some(gauge)) = (&self.rediff, self.gauge) else {
+            return;
+        };
+        if !self.pictures_due || self.sizing || worker.counting() {
+            return;
+        }
+        let due = |change: &&FileChange| {
+            self.spans
+                .get(change)
+                .is_some_and(|held| held.picture_due.is_some())
+        };
+        let left: Vec<_> = self.files.iter().filter(due).cloned().collect();
+        self.pictures_due = false;
+        // Set though the worker may be gone by now, which the next paint asks.
+        self.sizing = !left.is_empty();
+        if self.sizing {
+            worker.size(Images {
+                total: left.len(),
+                found: Vec::with_capacity(left.len()),
+                left,
+                svg: self.svg,
+                gauge,
+                walk: self.stats.walks,
+            });
+        }
     }
 
     /// Whether a paint has begun and not ended.
@@ -645,6 +737,7 @@ impl<'w> Frame<'w> {
     /// End a paint: a diff still queued that it did not ask for is forgotten,
     /// and nothing waits for the worker until the next one.
     pub fn close_window(&mut self) {
+        self.ask_pictures();
         self.open = false;
         self.wait_left = Duration::ZERO;
         self.spans_asked = false;
@@ -695,6 +788,16 @@ impl<'w> Frame<'w> {
         }
     }
 
+    /// Whether images are sized by the worker, and not with their count.
+    fn sizes_aside(&self) -> bool {
+        self.rediff.as_ref().is_some_and(|worker| !worker.dead())
+    }
+
+    /// The picture the last count of `change` left.
+    fn picture_held(&self, change: &FileChange) -> Option<crate::Picture> {
+        self.spans.get(change)?.picture
+    }
+
     /// Whether the file's height was ever read, however old it is now.
     fn counted(&self, change: &FileChange) -> bool {
         self.spans
@@ -730,6 +833,7 @@ impl<'w> Frame<'w> {
             change: change.clone(),
             want,
             svg: self.svg,
+            gauge: self.gauge,
             walk: self.stats.walks,
             epoch: self.epoch,
             window: if want == Want::Diff { self.window } else { 0 },
@@ -787,35 +891,45 @@ impl<'w> Frame<'w> {
                 no_earlier(&mut self.settles_at, until);
             }
         }
-        let (diff, derived) = match found {
-            Ok(Found::Span(span)) => {
+        let (diff, derived, breadths) = match found {
+            Ok(Found::Span(mut outline)) => {
+                if let Some(picture) = outline.picture.as_mut() {
+                    apply_sizes(&self.sizes, picture);
+                }
                 self.stats.measured += 1;
-                self.stats.measured_bytes += span.bytes;
+                self.stats.measured_bytes += outline.span.bytes;
+                self.pictures_due |= outline.unsized_image;
+                let held = self.picture_held(&change).filter(|_| outline.unsized_image);
+                let picture = outline.picture.or(held);
                 self.spans.put(
                     &change,
                     Measured {
                         taken: Some(taken),
-                        span,
+                        span: outline.span,
+                        breadths: outline.breadths,
+                        picture,
+                        picture_due: outline.unsized_image.then_some(self.stats.walks),
                         answered: true,
                     },
                 );
                 return Ok(true);
             }
-            Ok(Found::Diff(diff, derived)) => {
+            Ok(Found::Diff(diff, derived, breadths)) => {
                 self.stats.computed += 1;
                 self.stats.bytes += diff.bytes;
                 self.stats.derived += 1;
-                (*diff, Some(derived))
+                (*diff, Some(derived), breadths)
             }
             Err(e) => {
                 let reason = e.of_one_file().ok_or(e)?;
                 (
                     FileDiff::without_hunks(change.path.clone(), Some(reason)),
                     None,
+                    None,
                 )
             }
         };
-        self.keep(index, taken, diff, derived, true);
+        self.keep(index, taken, diff, derived, breadths, true);
         Ok(true)
     }
 
@@ -827,12 +941,19 @@ impl<'w> Frame<'w> {
         taken: Taken,
         mut diff: FileDiff,
         derived: Option<Box<dyn Any + Send + Sync>>,
+        breadths: Option<Breadths>,
         answered: bool,
     ) {
         let change = &self.files[index];
         if let Some(picture) = diff.picture.as_mut() {
             apply_sizes(&self.sizes, picture);
         }
+        // An image drawn before its size was counted waits with the rest.
+        let aside = self.gauge.is_some()
+            && diff.picture.is_some()
+            && self.sizes_aside()
+            && self.picture_held(change).is_none();
+        self.pictures_due |= aside;
         // The height goes with the diff it was taken from: this read proved both,
         // and a walk that asked the file again would spend a second stat on every
         // drawn file every tick.
@@ -842,6 +963,9 @@ impl<'w> Frame<'w> {
                 // A failed read is evidence about nothing.
                 taken: diff.unreadable.is_none().then(|| taken.clone()),
                 span: FileSpan::from(&diff),
+                breadths,
+                picture: diff.picture.filter(|_| !aside),
+                picture_due: aside.then_some(self.stats.walks),
                 answered: true,
             },
         );
@@ -895,6 +1019,9 @@ impl<'w> Frame<'w> {
                     Measured {
                         taken: None,
                         span: FileSpan::from(&pending),
+                        breadths: None,
+                        picture: None,
+                        picture_due: None,
                         // Its count is still to be asked for.
                         answered: false,
                     },
@@ -1133,6 +1260,11 @@ impl<'w> Frame<'w> {
                 cached.derived = None;
             }
         }
+        for held in self.spans.runs.iter_mut().flat_map(HashMap::values_mut) {
+            if let Some(picture) = held.picture.as_mut() {
+                apply_sizes(&self.sizes, picture);
+            }
+        }
     }
 
     /// [`Frame::advance`] for a caller with no worker: the walk reads up to a
@@ -1203,6 +1335,53 @@ impl<'w> Frame<'w> {
         self.svg = svg;
         self.expire();
         self.settles_at = None;
+    }
+
+    /// Measure how wide each row is with every count from now on, for
+    /// [`Self::breadths`], and read an image's size with its count, for
+    /// [`Self::picture`]. A file counted before and not diffed is counted again,
+    /// so a pane asks before its first.
+    pub fn measure_rows(&mut self, gauge: Gauge) {
+        if self.gauge.replace(gauge).is_some() {
+            return;
+        }
+        for (spans, cached) in self.spans.runs.iter_mut().zip(&self.cached.runs) {
+            for (key, held) in spans {
+                if let Some(cached) = cached.get(key) {
+                    held.breadths = Some(Breadths::of(&cached.diff, gauge));
+                } else {
+                    held.taken = None;
+                    held.answered = false;
+                }
+            }
+        }
+    }
+
+    /// How wide the rows of the file at `index` are, as of the last count of it:
+    /// `None` for one not counted, or with no lines to measure.
+    pub fn breadths(&mut self, index: usize) -> Option<&mut Breadths> {
+        let change = self.files.get(index)?;
+        self.spans.get_mut(change)?.breadths.as_mut()
+    }
+
+    /// The picture of the changed image at `index` as its count has it: none
+    /// until the worker has read every one due, though it is drawn. Reads
+    /// nothing.
+    #[must_use]
+    pub fn picture(&self, index: usize) -> Option<&crate::Picture> {
+        let change = self.files.get(index)?;
+        self.spans.get(change)?.picture.as_ref()
+    }
+
+    /// The largest line number any file's diff draws, as of the last count.
+    #[must_use]
+    pub fn largest_number(&self) -> u32 {
+        self.files
+            .iter()
+            .filter_map(|change| self.spans.get(change)?.breadths.as_ref())
+            .map(Breadths::largest)
+            .max()
+            .unwrap_or(0)
     }
 
     /// The worktree this frame walks.
@@ -1361,6 +1540,7 @@ impl<'w> Frame<'w> {
                 self.fill_span(index, now)?;
             }
         }
+        self.ask_pictures();
         Ok(())
     }
 
@@ -1439,6 +1619,9 @@ impl<'w> Frame<'w> {
                             pending: true,
                             ..FileSpan::default()
                         },
+                        breadths: None,
+                        picture: None,
+                        picture_due: None,
                         answered: true,
                     },
                 ),
@@ -1446,6 +1629,7 @@ impl<'w> Frame<'w> {
             return Ok(());
         }
         let change = &self.files[index];
+        let aside = self.sizes_aside();
         // A first count is not a re-read, and does not take the share from one.
         let known = self.counted(change);
         let began = Instant::now();
@@ -1454,21 +1638,26 @@ impl<'w> Frame<'w> {
         // folded into the same counter as the fingerprints. Added before the
         // `match`, so a failed read still reports the probe it took.
         let mut probes = 0;
-        let measured = self.worktree.measure_counted(change, self.svg, &mut probes);
+        let measured =
+            self.worktree
+                .measure_counted(change, self.svg, self.gauge, aside, &mut probes);
         self.stats.probes += probes;
         if known {
             self.share_left = self.share_left.saturating_sub(began.elapsed());
         }
-        let (span, taken) = match measured {
-            Ok(span) => {
+        let (outline, taken) = match measured {
+            Ok(mut outline) => {
+                if let Some(picture) = outline.picture.as_mut() {
+                    apply_sizes(&self.sizes, picture);
+                }
                 self.stats.measured += 1;
-                self.stats.measured_bytes += span.bytes;
+                self.stats.measured_bytes += outline.span.bytes;
                 let worktree = if change.reads_worktree() {
                     observe(&mut self.stats, &mut self.ahead, &path, read_started)
                 } else {
                     None
                 };
-                (span, Some(Taken::of(change, worktree, Vec::new())))
+                (outline, Some(Taken::of(change, worktree, Vec::new())))
             }
             // A failed read describes nothing, so it is recorded with no evidence at
             // all and [`Measured::taken`] carries why that matters. The flag keeps
@@ -1481,16 +1670,24 @@ impl<'w> Frame<'w> {
             // total that nothing can draw when the reader scrolls to them.
             Err(e) if e.of_one_file().is_none() => return Err(e),
             Err(_) => (
-                FileSpan {
-                    unreadable: true,
-                    ..FileSpan::default()
+                Outline {
+                    span: FileSpan {
+                        unreadable: true,
+                        ..FileSpan::default()
+                    },
+                    ..Outline::default()
                 },
                 None,
             ),
         };
+        self.pictures_due |= outline.unsized_image;
+        let held = self.picture_held(change).filter(|_| outline.unsized_image);
         let measured = Measured {
             taken,
-            span,
+            span: outline.span,
+            breadths: outline.breadths,
+            picture: outline.picture.or(held),
+            picture_due: outline.unsized_image.then_some(self.stats.walks),
             answered: true,
         };
         self.spans.put(change, measured);
@@ -1614,7 +1811,8 @@ impl<'w> Frame<'w> {
         self.stats.computed += 1;
         self.stats.bytes += diff.bytes;
         let taken = Taken::of(change, worktree, self.worktree.take_lfs_missing());
-        self.keep(index, taken, diff, None, false);
+        let breadths = self.gauge.map(|gauge| Breadths::of(&diff, gauge));
+        self.keep(index, taken, diff, None, breadths, false);
         let change = &self.files[index];
         let diff = &self.cached.get(change).expect("just inserted").diff;
         Ok((change, diff))

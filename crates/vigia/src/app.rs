@@ -69,6 +69,8 @@ pub enum Asked {
 pub struct Kept {
     asked: Asked,
     position: Position,
+    /// Where in a wrapped line `position` is, for a pane of another width.
+    cut: Option<(Position, crate::view::Cut)>,
     following: bool,
     seen: Option<vigia_core::Landmark>,
 }
@@ -88,6 +90,7 @@ impl Kept {
     #[must_use]
     pub const fn read_at(mut self, position: Position) -> Self {
         self.position = position;
+        self.cut = None;
         self
     }
 
@@ -207,12 +210,22 @@ struct Sought {
 enum Goal {
     Note(Box<Note>),
     /// A step up that reached the file, from where it began in the file at
-    /// `below`.
+    /// `below`, `above` rows of the screen under the file it reached.
     Rise {
         from: Position,
         below: Option<String>,
+        above: usize,
         rows: usize,
     },
+}
+
+/// Steps the next collect resolves, up when negative.
+#[derive(Debug, Clone, Copy)]
+struct Owed {
+    from: Position,
+    rows: isize,
+    /// Where the pane was put meanwhile. Anywhere else, a jump replaced them.
+    at: Position,
 }
 
 /// The shell's state.
@@ -301,14 +314,13 @@ pub struct App {
     note_count: NoteCount,
     /// Where the last frame stood when it drew the diff's last row.
     end: Option<Position>,
-    /// Logical rows the last frame drew, which the bar's travel is measured in.
-    shown: usize,
-    /// Where each step the last frame drew opens, from its top. A page step is
-    /// measured in them: the display height walks over unwrapped content.
+    /// What the last frame measured the diff by, for a drag on its bar.
+    measure: crate::view::Measure,
+    /// Where each row the last frame drew opens, from its top.
     steps: Vec<Position>,
-    /// A step up the next collect resolves: the top it left, the steps owed
-    /// above it, and the position it left behind.
-    rise: Option<(Position, usize, Position)>,
+    owed: Option<Owed>,
+    /// The top of the last frame, and how it cut the line there.
+    cut: Option<(Position, crate::view::Cut)>,
     /// Where the last scroll step put the top, which later frames keep rather
     /// than trim back to the end of the diff, until one draws that end.
     kept: Option<Position>,
@@ -433,9 +445,10 @@ impl Default for App {
             outbox: crate::outbox::Outbox::default(),
             note_count: NoteCount::default(),
             end: None,
-            shown: 0,
+            measure: crate::view::Measure::default(),
             steps: Vec::new(),
-            rise: None,
+            owed: None,
+            cut: None,
             kept: None,
             icons: false,
             // OSC 8 degrades silently, so it costs nothing where unsupported.
@@ -531,9 +544,10 @@ impl App {
             wrap: config.wrap,
             notes_shown: config.notes,
             auto_send: config.auto_send,
-            shown: 0,
+            measure: crate::view::Measure::default(),
             steps: Vec::new(),
-            rise: None,
+            owed: None,
+            cut: None,
             kept: None,
             staged: config.staged,
             following: config.follow,
@@ -1259,6 +1273,7 @@ impl App {
         Kept {
             asked: self.asked.clone(),
             position: self.position,
+            cut: self.cut,
             following: self.following,
             seen: self.places.seen.clone(),
         }
@@ -1282,6 +1297,7 @@ impl App {
         self.worktree_folded.clear();
         self.worktree_files = None;
         self.unstep();
+        self.cut = None;
     }
 
     /// Put back where the reader stood and read in the worktree the pane is
@@ -1294,6 +1310,7 @@ impl App {
     /// The scroll and follow kept with [`App::restore_asked`]'s standing.
     pub fn restore_place(&mut self, kept: &Kept) {
         self.position = kept.position;
+        self.cut = kept.cut;
         self.following = kept.following;
         self.places.seen.clone_from(&kept.seen);
     }
@@ -1517,17 +1534,20 @@ impl App {
             Goal::Note(note) => {
                 self.show_note(&note, frame)?;
             }
-            Goal::Rise { from, below, rows } => {
-                let now = frame.files().get(from.file).map(|file| &file.path);
-                if now == below.as_ref() && !self.single {
+            Goal::Rise {
+                from,
+                below,
+                above,
+                rows,
+            } => {
+                let (from, rows) = self.climb_from(from, below.as_ref(), above, rows, frame);
+                if let Some(from) = from {
                     self.position = from;
                     self.rise(rows, frame)?;
+                    self.kept = Some(self.position);
                 } else {
-                    // Pinned, or another file came between: counted up from
-                    // the foot of the file it reached.
-                    let above = rows.saturating_sub(from.row).max(1);
                     let foot = rows_in(frame, sought.at.file)?;
-                    self.position.row = foot.saturating_sub(above);
+                    self.position.row = foot.saturating_sub(rows);
                 }
             }
         }
@@ -1886,7 +1906,7 @@ impl App {
             // and is deliberate.
             Action::ToggleSingle => self.single = !self.single,
             Action::ToggleOverview => self.overview = !self.overview,
-            // The reflow changes what a screenful is; see [`Self::screenful`].
+            // The next frame finds the place in the line at the new width.
             Action::ToggleWrap => self.wrap = !self.wrap,
             // Display rows too, and the marks stay: a hidden note is still on its
             // line, and a click there still withdraws it.
@@ -2281,8 +2301,8 @@ impl App {
         self.scroll(count.saturating_mul(step), frame)
     }
 
-    /// The two directions are deliberately not symmetrical, and the signatures
-    /// say so rather than hiding it.
+    /// Move the top by `rows` rows of the screen, from where it stands or from
+    /// what earlier steps still owe: several keys can land between two frames.
     fn scroll(&mut self, rows: isize, frame: &mut Frame) -> Result<()> {
         // At the end a step down has nowhere to go, and taking it backs a short
         // pane up a screenful.
@@ -2290,6 +2310,21 @@ impl App {
             return Ok(());
         }
         self.anchored = true;
+        // No row under the file to count a climb into it from: its foot is
+        // where the steps are taken once it is read.
+        let foot = self.single || self.position.file + 1 >= frame.files().len();
+        if let Some(sought) = &mut self.sought
+            && let Goal::Rise { rows: owed, .. } = &mut sought.goal
+            && foot
+            && rows < 0
+            && sought.at == self.position
+        {
+            *owed += rows.unsigned_abs();
+            return Ok(());
+        }
+        let (from, owed) = self.owed_from(frame)?;
+        self.position = from;
+        let rows = owed.saturating_add(rows);
         match rows.cmp(&0) {
             std::cmp::Ordering::Equal => {}
             std::cmp::Ordering::Greater => self.down(rows.unsigned_abs()),
@@ -2299,113 +2334,137 @@ impl App {
         Ok(())
     }
 
+    /// Where the steps no frame has resolved began, and how many they are. A
+    /// step up into a file still being read is one of them.
+    fn owed_from(&mut self, frame: &mut Frame) -> Result<(Position, isize)> {
+        if let Some(sought) = self.sought.take_if(|sought| sought.at == self.position)
+            && let Goal::Rise {
+                from,
+                below,
+                above,
+                rows,
+            } = sought.goal
+            && let (Some(from), rows) = self.climb_from(from, below.as_ref(), above, rows, frame)
+        {
+            return Ok((from, 0isize.saturating_sub_unsigned(rows)));
+        }
+        Ok(self
+            .take_owed()
+            .map_or((self.position, 0), |owed| (owed.from, owed.rows)))
+    }
+
+    /// Where a climb of `rows` from `from`, in the file at `below`, is counted
+    /// from now, and its rows. With another file there now, it is the foot of
+    /// the file it reached, and with the pin on it or nothing under it there is
+    /// no place to name that.
+    fn climb_from(
+        &self,
+        from: Position,
+        below: Option<&String>,
+        above: usize,
+        rows: usize,
+        frame: &Frame,
+    ) -> (Option<Position>, usize) {
+        let files = frame.files();
+        if !self.single && files.get(from.file).map(|file| &file.path) == below {
+            return (Some(from), rows);
+        }
+        let next = Position {
+            file: self.position.file + 1,
+            ..Position::default()
+        };
+        let next = (!self.single && next.file < files.len()).then_some(next);
+        (next, rows.saturating_sub(above).max(1))
+    }
+
+    /// The steps owed, unless a jump replaced them.
+    fn take_owed(&mut self) -> Option<Owed> {
+        self.owed.take().filter(|owed| owed.at == self.position)
+    }
+
     /// Forget what a scroll step left for the next collect, for a gesture that
     /// puts the viewport somewhere itself.
     fn unstep(&mut self) {
-        self.rise = None;
+        self.owed = None;
         self.kept = None;
     }
 
     /// Step down through the last frame's steps, from wherever among them the
-    /// position is, since several keys can land between two frames. Past them,
-    /// or off them, the rest are logical rows.
+    /// position is. The collect finds the rows past them.
     fn down(&mut self, by: usize) {
-        let Some(at) = self.steps.iter().position(|step| *step == self.position) else {
-            self.position.row = self.position.row.saturating_add(by);
-            self.position.under = 0;
-            return;
-        };
-        if let Some(&step) = self.steps.get(at + by) {
-            self.position = step;
-        } else if let Some(&last) = self.steps.last() {
-            self.position = Position {
-                row: last.row.saturating_add(at + by + 1 - self.steps.len()),
-                under: 0,
-                ..last
-            };
+        let mut left = by;
+        if let Some(at) = self.steps.iter().position(|step| *step == self.position) {
+            let to = (at + by).min(self.steps.len() - 1);
+            self.position = self.steps[to];
+            left -= to - at;
         }
+        self.owed = (left > 0).then(|| Owed {
+            from: self.position,
+            rows: isize::try_from(left).unwrap_or(isize::MAX),
+            at: self.position,
+        });
     }
 
-    /// Step up through the rows hung under the top first. The rest go up as
-    /// logical rows, and the collect finds the step they owe.
+    /// Step up through the rows of the top line first. The rest go up as rows of
+    /// the diff, and the collect finds the step they owe.
     fn rise(&mut self, by: usize, frame: &mut Frame) -> Result<()> {
-        if let Some(Sought {
-            at,
-            goal: Goal::Rise { rows, .. },
-            ..
-        }) = &mut self.sought
-            && *at == self.position
-        {
-            *rows += by;
-            return Ok(());
-        }
         if by <= self.position.under {
             self.position.under -= by;
             return Ok(());
         }
-        let left = by - self.position.under;
+        let from = self.position;
         self.position.under = 0;
-        // A rise no frame has resolved yet is owed from its own anchor.
-        let (anchor, owed) = match self.rise {
-            Some((before, owed, at)) if at == self.position => (before, owed),
-            _ => (self.position, 0),
+        // Rows of the diff are fewer than its wrapped lines take, so the walk back
+        // can reach an unread file the step does not.
+        let unread = self.up(by - from.under, frame)?;
+        let next = self.position.file + 1;
+        let above = match unread {
+            Some(_) => crate::view::rows_between(frame, next, from, self.measure)?,
+            None => 0,
         };
-        let rows = owed + left;
-        if let Some(path) = self.up(left, frame)? {
-            let below = frame.files().get(anchor.file);
-            self.rise = None;
+        if unread.is_some() && by <= above {
+            self.position = Position {
+                file: next,
+                ..Position::default()
+            };
+        } else if let Some(path) = unread {
+            let below = frame.files().get(from.file);
             self.sought = Some(Sought {
                 path,
                 at: self.position,
                 goal: Goal::Rise {
-                    from: anchor,
+                    from,
                     below: below.map(|file| file.path.clone()),
-                    rows,
+                    above,
+                    rows: by,
                 },
             });
             return Ok(());
         }
-        self.rise = Some((anchor, rows, self.position));
+        self.owed = Some(Owed {
+            from,
+            rows: 0isize.saturating_sub_unsigned(by),
+            at: self.position,
+        });
         Ok(())
     }
 
-    /// Resolve a drag on the diff's bar into a position.
+    /// Resolve a drag on the diff's bar into a position: the row of the screen
+    /// whose thumb is under the pointer.
     fn diff_to(&mut self, at: u32, height: usize, frame: &mut Frame) -> Result<()> {
-        self.anchored = false;
         self.unstep();
-        if let Some(file) = self.pinned_file(frame) {
-            let total = crate::view::span_in(frame, file)?;
-            self.position = Position {
-                file,
-                row: self.dragged_to(at, total, height),
-                under: 0,
-            };
-            return Ok(());
-        }
-        let total = crate::view::diff_rows(frame)?;
-        let target = self.dragged_to(at, total, height);
-        let mut seen = 0;
-        let files = frame.files().len();
-        let mut position = Position {
-            file: files.saturating_sub(1),
-            row: 0,
-            under: 0,
+        // As a scroll is, so a drag to the end rests on the last screenful.
+        self.anchored = true;
+        let single = self.pinned_file(frame);
+        let total = crate::view::extent(frame, single, self.measure)?;
+        let target = if at >= crate::input::TRACK_SCALE {
+            // Past the end, which the collect clamps.
+            total
+        } else {
+            scaled(at, total.saturating_sub(height))
         };
-        for file in 0..files {
-            let rows = crate::view::block_rows(frame, file)?;
-            // Written every iteration rather than only on the hit, which is what makes
-            // a target *past* the last row land past the last row.
-            position = Position {
-                file,
-                row: target.saturating_sub(seen),
-                under: 0,
-            };
-            if seen + rows > target {
-                break;
-            }
-            seen += rows;
-        }
-        self.position = position;
+        self.position = crate::view::seek(frame, target, single, self.measure)?;
+        self.kept = Some(self.position);
         Ok(())
     }
 
@@ -2477,11 +2536,14 @@ impl App {
                 self.sheet = Some(page.min(pages - 1));
             }
         }
-        let rise = self
-            .rise
-            .take()
-            .map(|(anchor, by, _)| (anchor, by))
+        let steps = self.take_owed();
+        let fall = steps.map_or(0, |owed| owed.rows.max(0).unsigned_abs());
+        let rise = steps
+            .filter(|owed| owed.rows < 0)
+            .map(|owed| (owed.from, owed.rows.unsigned_abs()))
             .or_else(|| (self.kept == Some(self.position)).then_some((self.position, 0)));
+        let stood = rise.map_or(self.position, |(from, _)| from);
+        let cut = self.cut.filter(|(at, _)| *at == stood).map(|(_, cut)| cut);
         let auto = self.outbox.auto();
         let words = self.outbox.entries().iter();
         // A resolved note's rows are the agent's line, under its own word.
@@ -2526,6 +2588,8 @@ impl App {
                 highlight: self.paint != Paint::Never,
                 pictures: self.pictures.then_some(self.picture_cell),
                 rise,
+                fall,
+                cut,
             },
             crate::view::Placing {
                 notes: &self.notes,
@@ -2576,38 +2640,15 @@ impl App {
         // in the code that knows where the diff landed, and a caller that kept
         // its own answer would be a second rule for the same fact.
         self.list_top = view.list_top;
-        self.shown = view.shown();
+        self.measure = view.measure;
+        self.cut = Some((view.top, view.cut));
         self.steps.clear();
         self.steps.extend_from_slice(view.steps());
         self.kept = (rise.is_some() && !view.ended).then_some(view.top);
         Ok(view)
     }
 
-    /// Where a drag on the diff's bar lands, in rows of the diff.
-    fn dragged_to(&self, at: u32, total: usize, height: usize) -> usize {
-        // Past the end, so the clamp answers and the wrapped bottom's trim runs. A
-        // travel lands on a file's first row, where the clamp stands aside for a jump.
-        if self.wrap && at >= crate::input::TRACK_SCALE {
-            return total;
-        }
-        scaled(at, total.saturating_sub(self.screenful(height)))
-    }
-
-    /// Rows of the diff one screenful holds, which is not `height` when lines wrap,
-    /// and is what the bar's travel is measured in. Read off the last frame rather
-    /// than [`Self::wrap`]: the loop paints once per batch, so turning wrap off
-    /// would otherwise grow the travel under a screen that held less.
-    fn screenful(&self, height: usize) -> usize {
-        if self.shown > 0 {
-            // Clamped by the pane this step is being taken in.
-            self.shown.min(height)
-        } else {
-            height
-        }
-    }
-
-    /// Steps one page moves: the last frame's, which count a note's and a
-    /// picture's rows where [`Self::screenful`] does not.
+    /// Steps one page moves: every row the last frame drew.
     fn page(&self, height: usize) -> usize {
         if self.steps.is_empty() {
             height

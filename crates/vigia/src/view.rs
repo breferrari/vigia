@@ -314,8 +314,8 @@ pub enum Row {
         /// The pictures, once the shell has them built.
         ready: Option<crate::pictures::Ready>,
     },
-    /// One display row of a changed image's pictures, under its size line. A
-    /// display row the bar does not count, as [`Row::Note`] is.
+    /// One display row of a changed image's pictures, under its size line. The
+    /// scrollbar counts it.
     Picture {
         /// The file's index in the frame, for reading its sides when the line
         /// above is off screen.
@@ -331,7 +331,7 @@ pub enum Row {
     },
     /// One display row of a reader's note, under the line it is pinned to or
     /// under the file's heading once that line is gone (`SPEC.md` §11.2 B21).
-    /// A display row the bar does not count, exactly as [`Row::Wrap`] is.
+    /// A display row the scrollbar does not count.
     Note {
         /// The note this row belongs to, by id.
         id: String,
@@ -435,9 +435,8 @@ impl Row {
         matches!(self, Self::Wrap { .. })
     }
 
-    /// Whether this is a display row the bar does not count: a continuation, a
-    /// note row, a row of the box or a picture's. The bar's question and not the copy's: a
-    /// `Wrap` is the line above it cut, and a `Note` is not that line at all.
+    /// Whether this is no row of the diff's own: a continuation, a note row, a
+    /// row of the box or a picture's.
     pub fn is_display(&self) -> bool {
         matches!(
             self,
@@ -1354,9 +1353,21 @@ pub struct Position {
     pub file: usize,
     /// Rows of that file already scrolled past.
     pub row: usize,
-    /// Rows hung under that row already scrolled past: its note box, picture
-    /// and note rows. Zero is the row itself.
+    /// Rows of the screen under that row's first already scrolled past: the
+    /// rest of a wrapped line, then its note box, picture and note rows. Zero is
+    /// the row itself.
     pub under: usize,
+}
+
+/// What [`Position::under`] counted on the frame that resolved it, so another
+/// width finds the same place in the line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Cut {
+    /// Rows the line continued on.
+    pieces: usize,
+    /// The byte the reader last scrolled to. Kept across widths, even where no
+    /// row starts there.
+    byte: usize,
 }
 
 /// The notes a collect places under their lines.
@@ -1418,6 +1429,11 @@ pub struct Viewport {
     /// A step up still owed: the top before it, and the steps above that top
     /// to open on. [`Self::position`] is already that many rows higher.
     pub rise: Option<(Position, usize)>,
+    /// Rows of the screen a step down still owes below [`Self::position`].
+    pub fall: usize,
+    /// How the last frame cut the line [`Self::position`] is inside, or the one
+    /// [`Self::rise`] left.
+    pub cut: Option<Cut>,
 }
 
 impl Default for Viewport {
@@ -1438,6 +1454,8 @@ impl Default for Viewport {
             single: false,
             pictures: None,
             rise: None,
+            fall: 0,
+            cut: None,
         }
     }
 }
@@ -1471,11 +1489,15 @@ pub struct View {
     pub churn: Option<Churn>,
     /// Rows of the whole diff above this screen's top row.
     pub rows_above: usize,
-    /// Every changed image's picture rows, which the scrollbar counts beside
-    /// [`Self::total_rows`], so its thumb is the screen's share.
-    pub pictured_total: usize,
-    /// The picture rows above the screen, beside [`Self::rows_above`].
-    pub pictured_above: usize,
+    /// Rows of the screen the diff takes past [`Self::total_rows`]: its pictures'
+    /// and those its wrapped lines add.
+    pub added_total: usize,
+    /// The same rows above the screen, beside [`Self::rows_above`].
+    pub added_above: usize,
+    /// Rows the diff region has.
+    pub region: usize,
+    /// Whether the region holds the diff whole.
+    pub fits: bool,
     /// Changed files in the whole worktree, not just the visible ones.
     pub files: usize,
     /// Changed files the reader's `hide` pattern kept out of the walk. The header
@@ -1487,6 +1509,15 @@ pub struct View {
     pub top: Position,
     /// See [`Self::steps`].
     steps: Vec<Position>,
+    /// How [`Self::top`]'s line was cut.
+    pub cut: Cut,
+    /// The number of the line the screen opens inside, whose first row is
+    /// above it.
+    opens_in: Option<u32>,
+    /// Where steps down ended in a file whose rows are not known yet.
+    late: Option<Position>,
+    /// What the scrollbar measured this diff by.
+    pub measure: Measure,
     /// Whether this frame resolved the landing [`Viewport::landing`] asked for.
     pub landed: bool,
     /// Whether this frame drew the last row of the diff.
@@ -1657,21 +1688,163 @@ type Room = (u16, u16, crate::pictures::Cell);
 /// Display rows a changed image's pictures take under its size line in `room`.
 fn picture_rows(kind: &ChangeKind, diff: &FileDiff, room: Option<Room>) -> usize {
     match (room, &diff.picture) {
-        (Some((width, rows, cell)), Some(picture)) if noted(kind, diff) => {
-            crate::pictures::shape(picture, width, rows, cell, true)
-                .map_or(0, |shape| usize::from(shape.rows))
-        }
+        (Some(room), Some(picture)) if noted(kind, diff) => shape_rows(picture, room),
         _ => 0,
     }
 }
 
-/// Picture rows the file at `index` draws under its line in `room`, from the
-/// diff the frame already holds: none for a file not read yet, so this reads
-/// nothing outside the window.
+fn shape_rows(picture: &Picture, (width, rows, cell): Room) -> usize {
+    crate::pictures::shape(picture, width, rows, cell, true)
+        .map_or(0, |shape| usize::from(shape.rows))
+}
+
+/// [`picture_rows`] for the file at `index`, from the diff the frame holds or
+/// from its count: none until one of them has read the image, so this reads
+/// nothing.
 fn pictured(frame: &Frame, index: usize, room: Option<Room>) -> usize {
-    frame
-        .cached_diff(index)
-        .map_or(0, |(change, diff)| picture_rows(&change.kind, diff, room))
+    room.zip(frame.picture(index))
+        .map_or(0, |(room, picture)| shape_rows(picture, room))
+}
+
+/// Rows of the screen wrapped lines add to the file at `index`, with `content`
+/// columns for text and none where no line wraps.
+fn wrapped(frame: &mut Frame, index: usize, content: Option<usize>) -> usize {
+    let Some((content, breadths)) = content.zip(frame.breadths(index)) else {
+        return 0;
+    };
+    breadths.total(content) - breadths.len()
+}
+
+/// Rows of the screen the file at `index` takes past its rows of the diff: its
+/// pictures' and those its wrapped lines add.
+fn added(frame: &mut Frame, index: usize, measure: Measure) -> usize {
+    pictured(frame, index, measure.room) + wrapped(frame, index, measure.content)
+}
+
+/// [`added`], of the rows above `at` in its file.
+fn added_above(frame: &mut Frame, at: Position, measure: Measure) -> Result<usize> {
+    let current = pictured(frame, at.file, measure.room);
+    // All of its pictures once `at` is past the file's own rows, else those
+    // hung under it.
+    let own = if current > 0 {
+        span_in(frame, at.file)?
+    } else {
+        0
+    };
+    let passed = if current == 0 {
+        0
+    } else if at.row >= own {
+        current
+    } else if at.row + 1 == own {
+        // The pictures hang under the size line, the file's last row.
+        at.under.min(current)
+    } else {
+        0
+    };
+    // The wrapped lines above, and the pieces passed of the one `at` is in.
+    let folded = match (measure.content, at.row.checked_sub(1)) {
+        (Some(content), Some(row)) => frame.breadths(at.file).map_or(0, |breadths| {
+            breadths.above(row, content) - row.min(breadths.len())
+                + at.under.min(breadths.rows_at(row, content) - 1)
+        }),
+        _ => 0,
+    };
+    Ok(passed + folded)
+}
+
+/// Rows of the screen from the top of the file at `first` to `at`, as far as the
+/// counts know them.
+pub(crate) fn rows_between(
+    frame: &mut Frame,
+    first: usize,
+    at: Position,
+    measure: Measure,
+) -> Result<usize> {
+    let mut rows = at.row + added_above(frame, at, measure)?;
+    // `at` can be past a list that shrank since the last frame.
+    for index in first..at.file.min(frame.files().len()) {
+        rows += block_rows(frame, index)? + added(frame, index, measure);
+    }
+    Ok(rows)
+}
+
+/// The largest line number in the diff, or in the `pinned` file.
+fn largest_in_diff(frame: &mut Frame, pinned: Option<usize>) -> Result<u32> {
+    if let Some(file) = pinned {
+        span_in(frame, file)?;
+        return Ok(frame.breadths(file).map_or(0, |held| held.largest()));
+    }
+    diff_rows(frame)?;
+    Ok(frame.largest_number())
+}
+
+/// The place `target` rows of the screen into the whole diff, or into `single`
+/// alone, counted as the scrollbar counts them. Past the end is a row past the
+/// last, which a collect resolves to the last screenful.
+pub(crate) fn seek(
+    frame: &mut Frame,
+    target: usize,
+    single: Option<usize>,
+    measure: Measure,
+) -> Result<Position> {
+    let files = frame.files().len();
+    let (first, stop) = single.map_or((0, files), |file| (file, file + 1));
+    let mut left = target;
+    for index in first..stop {
+        let own = span_in(frame, index)?;
+        let block = own + gap_rows(index, stop);
+        let hung = pictured(frame, index, measure.room);
+        let rows = block + hung + wrapped(frame, index, measure.content);
+        if left >= rows && index + 1 < stop {
+            left -= rows;
+            continue;
+        }
+        let within = left.checked_sub(1).and_then(|row| {
+            let content = measure.content?;
+            frame.breadths(index)?.at(row, content)
+        });
+        let (row, under) = match within {
+            Some((row, under)) => (row + 1, under),
+            // The pictures hang under the file's last row.
+            None if hung > 0 && left >= own => {
+                if left < own + hung {
+                    (own - 1, left + 1 - own)
+                } else {
+                    (left - hung, 0)
+                }
+            }
+            None => (left - wrapped(frame, index, measure.content).min(left), 0),
+        };
+        return Ok(Position {
+            file: index,
+            row,
+            under,
+        });
+    }
+    Ok(Position::default())
+}
+
+/// Rows of the screen the whole diff takes, or `single` alone: the scrollbar's
+/// total.
+pub(crate) fn extent(frame: &mut Frame, single: Option<usize>, measure: Measure) -> Result<usize> {
+    let files = frame.files().len();
+    let (rows, range) = match single {
+        Some(file) => (span_in(frame, file)?, file..file + 1),
+        None => (diff_rows(frame)?, 0..files),
+    };
+    Ok(rows
+        + range
+            .map(|index| added(frame, index, measure))
+            .sum::<usize>())
+}
+
+/// What a row of the diff takes on the screen, as the last frame laid it out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Measure {
+    /// Columns a content row has for its text, or `None` with wrap off.
+    content: Option<usize>,
+    /// The columns and rows a changed image's pictures may take.
+    room: Option<Room>,
 }
 
 /// Rows the block of the file at `index` occupies: the file's own rows and the
@@ -1846,8 +2019,7 @@ pub fn rows_in(frame: &mut Frame, index: usize) -> Result<usize> {
 }
 
 impl View {
-    /// The position of every row a step can open on, in screen order. A wrapped
-    /// line's continuations are not steps.
+    /// The position of every row of the screen, in order: each is a step.
     pub fn steps(&self) -> &[Position] {
         &self.steps
     }
@@ -1910,22 +2082,58 @@ impl View {
         placing: Placing<'_>,
         note_box: Option<&crate::notes::NoteBox>,
     ) -> Result<Self> {
+        frame.measure_rows(crate::render::breadth_of);
         // `App::view` has opened it already, to choose the position.
         if !frame.window_open() {
             frame.open_window()?;
         }
-        let view = Self::collect_rows(frame, highlighter, history, viewport, placing, note_box)
-            .and_then(|mut view| {
+        let view = Self::settle_steps(frame, history, viewport, placing, note_box).and_then(
+            |(viewport, read)| {
+                let pass = Some(highlighter);
+                let mut view =
+                    Self::collect_rows(frame, pass, history, viewport, placing, note_box)?;
+                view.read += read;
                 view.churn = frame.churn()?;
                 Ok(view)
-            });
+            },
+        );
         frame.close_window();
         view
     }
 
+    /// `viewport` standing where the steps it owes end, and the files read to find
+    /// it. The rows they pass are walked without colour, so a burst of keys parses
+    /// one screen.
+    fn settle_steps(
+        frame: &mut Frame,
+        history: &History,
+        viewport: Viewport,
+        placing: Placing<'_>,
+        note_box: Option<&crate::notes::NoteBox>,
+    ) -> Result<(Viewport, usize)> {
+        let still = viewport.rise.map(|(from, _)| (from, 0));
+        if viewport.fall == 0 && viewport.rise == still {
+            return Ok((viewport, 0));
+        }
+        let walk = Viewport {
+            highlight: false,
+            list_rows: 0,
+            ..viewport
+        };
+        let stood = Self::collect_rows(frame, None, history, walk, placing, note_box)?;
+        let stands = Viewport {
+            position: stood.top,
+            rise: Some((stood.top, 0)),
+            fall: 0,
+            cut: Some(stood.cut),
+            ..viewport
+        };
+        Ok((stands, stood.read))
+    }
+
     fn collect_rows(
         frame: &mut Frame,
-        highlighter: &mut Highlighter,
+        highlighter: Option<&mut Highlighter>,
         history: &History,
         viewport: Viewport,
         placing: Placing<'_>,
@@ -1946,6 +2154,8 @@ impl View {
             single,
             pictures,
             rise,
+            fall,
+            cut,
         } = viewport;
         let Placing {
             notes,
@@ -1962,8 +2172,9 @@ impl View {
         // One pass, dropped at every exit including the `?`s below, which is what keeps
         // the highlight cache bounded by the viewport. The guard rather than a pair of
         // calls is `vigia_core::Highlighter::pass`'s business and its doc says why.
-        let original = highlighter;
-        let mut highlighter = original.pass();
+        let mut original = highlighter;
+        let measured_bar = measured && original.is_some();
+        let mut highlighter = original.as_deref_mut().map(Highlighter::pass);
         let files = frame.files().len();
         // Resolved from the changed set rather than from the toggle, so a reader who
         // asks for the staged run and has nothing staged gets the pane they already had
@@ -1997,8 +2208,10 @@ impl View {
             total_rows: 0,
             churn: None,
             rows_above: 0,
-            pictured_total: 0,
-            pictured_above: 0,
+            added_total: 0,
+            added_above: 0,
+            region: height,
+            fits: true,
             built: 0,
             files,
             hidden: frame.hidden(),
@@ -2010,6 +2223,10 @@ impl View {
                 under: 0,
             },
             steps: Vec::new(),
+            cut: Cut::default(),
+            opens_in: None,
+            late: None,
+            measure: Measure::default(),
             landed: false,
             ended: false,
             read: 0,
@@ -2127,6 +2344,8 @@ impl View {
         let mut aim = Aim {
             under: position.under,
             rise,
+            fall,
+            cut,
         };
         // Whether the position this walk settled on is the diff's *bottom*.
         let landing_content = (wrap && width > 0).then(|| crate::render::content_width(10, width));
@@ -2141,10 +2360,12 @@ impl View {
         let mut kept: Option<Position> = None;
 
         // Restarted at most once, and only from [`Self::last_screenful`] below.
-        loop {
+        let (spread, ends) = loop {
             let mut overshot = false;
+            // Each row owed is a row of the diff at most.
+            let reach = height.saturating_add(aim.owed());
 
-            while index < stop && view.rows.len() < height {
+            while index < stop && view.rows.len() < reach {
                 view.read += 1;
                 let (change, diff, heat) = frame.diff_with(index, heat_of)?;
                 // Both halves of the tuple are immutable borrows of the same
@@ -2165,6 +2386,7 @@ impl View {
                 if !placed && pending && index == view.top.file && skip >= span {
                     kept = Some(Position {
                         file: index,
+                        row: position.row + aim.fall,
                         ..position
                     });
                     aim = Aim::default();
@@ -2218,6 +2440,7 @@ impl View {
                     first: skip,
                     start: before,
                     span,
+                    pending,
                 });
                 let asked = skip.min(span);
                 let mut file_notes = notes_at(change, index, &pinned);
@@ -2247,10 +2470,10 @@ impl View {
                     // The pass is taken whatever this frame does with it, so the sweep
                     // in its `Drop` still runs and the cache stays bounded the way I3
                     // needs.
-                    highlight.then_some(&mut highlighter),
+                    highlighter.as_mut().filter(|_| highlight),
                     history,
                     skip,
-                    height,
+                    reach,
                     &mut walked,
                 );
                 consumed = view.rows.len() - before == span - asked;
@@ -2259,6 +2482,16 @@ impl View {
             }
 
             reword(&mut walked.pins, words);
+            let ends = index >= stop && consumed;
+            let hangs = !walked.pins.is_empty() || walked.boxed.is_some();
+            let whole = (measured && (wrap || hangs))
+                .then(|| largest_in_diff(frame, single.then_some(first)))
+                .transpose()?;
+            view.gutter = view.gutter_for(width, whole.filter(|_| wrap));
+            let columns = [view.gutter, view.gutter_for(width, whole)].map(|gutter| {
+                gutter.map_or(0, |gutter| crate::render::content_width(gutter, width))
+            });
+            let spread = view.spread(columns, wrap, height, &walked, aim, ends);
             // Two ways to finish with a body that is not full, and only one
             // of them is obvious.
             let landed_inside = landing && view.top.row > 0;
@@ -2268,9 +2501,7 @@ impl View {
                 // After the cheap terms, so an ordinary follow frame never pays for it:
                 // this walks every collected row and the three conditions above are
                 // field reads.
-                && view
-                    .display_rows(width, wrap, height, &walked, rows, aim)
-                    < height
+                && view.display_rows(&spread, &walked, rows) < height
                 && view.top
                     != Position {
                         file: first,
@@ -2278,7 +2509,7 @@ impl View {
                         under: 0,
                     };
             if restarted || kept.is_some() || !(overshot || short) {
-                break;
+                break (spread, ends);
             }
             restarted = true;
 
@@ -2298,7 +2529,7 @@ impl View {
             // it does not discard what drawing *cost*, because a hunk's parse lives in
             // the pass rather than in the row.
             drop(highlighter);
-            highlighter = original.pass();
+            highlighter = original.as_deref_mut().map(Highlighter::pass);
 
             // Both ends, because a pin narrows the range this may resolve into.
             view.top =
@@ -2314,7 +2545,7 @@ impl View {
                     row: 0,
                     under: 0,
                 };
-        }
+        };
 
         // And the clamp has to be re-derived, not remembered.
         let floor = Position {
@@ -2323,24 +2554,29 @@ impl View {
             under: 0,
         };
         let at_bottom = at_bottom
-            || (index >= stop
-                && consumed
+            || (ends
                 && (anchored || single || (view.top.row > 0 && !landing))
                 && view.top != floor);
 
-        let trimmed = view.wrap_rows(
+        let content = spread.content;
+        let opens = view.wrap_rows(
             Laid {
-                width,
-                wrap,
+                spread,
                 height,
                 at_bottom,
+                ends,
                 aim,
             },
             &walked,
             rows,
-            highlight.then_some(&mut highlighter),
+            highlighter.as_mut().filter(|_| highlight),
         );
-        view.ended &= index >= stop && consumed;
+        view.ended &= ends;
+        view.fits = opens == floor && view.ended;
+        view.measure = Measure {
+            content: (wrap && content > 0).then_some(content),
+            room,
+        };
 
         // After the walk, because only the walk knows where the diff landed.
         view.take_list(
@@ -2351,9 +2587,11 @@ impl View {
             &walked.drawn,
             &pinned,
         )?;
-        view.measure(frame, measured, single, trimmed, room)?;
-        if let Some(kept) = kept {
+        // The walk that settles steps draws nothing, so it has no bar.
+        view.count(frame, measured_bar, single, opens)?;
+        if let Some(kept) = kept.or(view.late) {
             view.top = kept;
+            view.cut = Cut::default();
         }
 
         Ok(view)
@@ -2370,14 +2608,17 @@ impl View {
             return None;
         }
         let head = self.head_of(offset);
-        let Row::Line { kind, number, .. } = &self.rows[head] else {
-            return None;
+        let (kind, number) = match &self.rows[head] {
+            Row::Line { kind, number, .. } => (kind, *number),
+            // Its first row is above the screen.
+            Row::Wrap { kind, .. } => (kind, self.opens_in?),
+            _ => return None,
         };
         let (path, origin) = self.notes.segment_at(head)?;
         Some(Anchor {
             path: path.to_owned(),
             side: Side::of(*kind),
-            line: *number,
+            line: number,
             text: self.line_at(head),
             first: None,
             origin,
@@ -2466,46 +2707,23 @@ impl View {
         }
     }
 
-    /// Total the diff's rows, and how many are above this screen, the bottom
-    /// clamp's `trimmed` rows counted in so this names the first row *drawn*.
-    fn measure(
+    /// Total the diff's rows, and how many are above `opens`, the first row
+    /// *drawn*.
+    fn count(
         &mut self,
         frame: &mut Frame,
         wanted: bool,
         single: bool,
-        trimmed: usize,
-        room: Option<Room>,
+        opens: Position,
     ) -> Result<()> {
         if !wanted || self.files == 0 {
             return Ok(());
         }
-        let current = if self.top.file < self.files {
-            pictured(frame, self.top.file, room)
-        } else {
-            0
-        };
-        // The top file's picture rows already scrolled past: all of them once
-        // the top row is past the file's own rows, else those hung under it.
-        let own = if current > 0 {
-            span_in(frame, self.top.file)?
-        } else {
-            0
-        };
-        let passed = if current == 0 {
-            0
-        } else if self.top.row >= own {
-            current
-        } else if self.top.row + 1 == own {
-            // Hung under the size line, the line the pictures hang under.
-            self.top.under.min(current)
-        } else {
-            0
-        };
+        self.added_above = added_above(frame, opens, self.measure)?;
         if single {
             self.total_rows = self.current_span;
-            self.rows_above = (self.top.row.min(self.current_span) + trimmed).min(self.total_rows);
-            self.pictured_total = current;
-            self.pictured_above = passed;
+            self.rows_above = opens.row.min(self.total_rows);
+            self.added_total = added(frame, opens.file, self.measure);
             return Ok(());
         }
         self.total_rows = diff_rows(frame)?;
@@ -2514,24 +2732,16 @@ impl View {
         // `frame.height` has already filled the span cache, so this second walk
         // reads nothing.
         let mut above = 0usize;
-        for index in 0..self.top.file.min(self.files) {
-            above += block_rows(frame, index)?;
-        }
-        // Clamped, because a position past the end would invert the bar's travel.
-        self.rows_above =
-            (above + self.top.row.min(self.current_span) + trimmed).min(self.total_rows);
-        let (mut pictured_above, mut pictured_total) = (0usize, 0usize);
-        if room.is_some() {
-            for index in 0..self.files {
-                let rows = pictured(frame, index, room);
-                pictured_total += rows;
-                if index < self.top.file {
-                    pictured_above += rows;
-                }
+        for index in 0..self.files {
+            let rows = added(frame, index, self.measure);
+            self.added_total += rows;
+            if index < opens.file {
+                self.added_above += rows;
+                above += block_rows(frame, index)?;
             }
         }
-        self.pictured_total = pictured_total;
-        self.pictured_above = pictured_above + passed;
+        // Clamped, because a position past the end would invert the bar's travel.
+        self.rows_above = (above + opens.row).min(self.total_rows);
         Ok(())
     }
 
@@ -2606,54 +2816,74 @@ impl View {
             .any(|(held, run)| *run == origin && held == path)
     }
 
-    /// How many rows of the terminal the rows this walk has collected would take,
-    /// from the step `aim` opens on.
-    fn display_rows(
+    /// Digits for the numbers on this screen, and for `whole` where the text
+    /// beside them breaks: a column sized from the screen alone would move the
+    /// breaks as it scrolls.
+    fn gutter_for(&self, width: usize, whole: Option<u32>) -> Option<usize> {
+        // A diff still drawn after its file moved can hold a larger number.
+        let largest = crate::render::largest_in(&self.rows).max(whole.unwrap_or(0));
+        (width > 0).then(|| crate::render::digits_for(largest, width))
+    }
+
+    /// Where each collected row breaks. A line can go on for thousands of rows,
+    /// so where nothing counts the whole of it only a screenful is found.
+    fn spread(
         &self,
-        width: usize,
+        [content, aside]: [usize; 2],
         wrap: bool,
         height: usize,
         walked: &Walked,
-        drawn: bool,
         aim: Aim,
-    ) -> usize {
-        let content = if width == 0 {
-            0
-        } else {
-            let gutter = crate::render::gutter_width(&self.rows, width);
-            crate::render::content_width(gutter, width)
-        };
-        let pieces = |row: &Row| match row {
-            Row::Line { text, .. } if wrap && content > 0 => {
-                crate::render::breaks_of(text, content, height).len()
-            }
-            _ => 0,
-        };
-        let mut under = vec![0usize; self.rows.len()];
-        if drawn {
-            for pin in &walked.pins {
-                under[pin.row] += pin.count(content);
-            }
-        }
-        if let Some(boxed) = &walked.boxed {
-            under[boxed.row] += box_rows(boxed, content).0.len();
-        }
-        for hung in &walked.hung {
-            under[hung.row] += hung.rows;
-        }
-        let costs: Vec<(usize, usize)> = self
+        ends: bool,
+    ) -> Spread {
+        // The rows a step up passes, and the one it left.
+        let whole = aim
+            .rise
+            .and_then(|(from, _)| logical_of(&walked.blocks, self.rows.len(), from))
+            .unwrap_or(0);
+        let screenful = aim.fall.saturating_add(height).saturating_add(1);
+        let breaks = self
             .rows
             .iter()
-            .zip(under)
-            .map(|(row, under)| (pieces(row), under))
+            .enumerate()
+            .map(|(at, row)| match row {
+                Row::Line { text, .. } if wrap && content > 0 => {
+                    let limit = if ends || at <= whole {
+                        usize::MAX
+                    } else {
+                        screenful
+                    };
+                    crate::render::breaks_of(text, content, limit)
+                }
+                _ => Vec::new(),
+            })
             .collect();
-        let total: usize = costs.iter().map(|(pieces, under)| pieces + 1 + under).sum();
-        total.saturating_sub(skipped(&costs, &walked.blocks, aim))
+        Spread {
+            content,
+            aside,
+            breaks,
+        }
     }
 
-    /// Turn logical rows into display rows, record the gutter, and answer the rows
-    /// the bottom clamp trimmed off the front while [`Self::top`] still names the
-    /// first, or zero once it names the step the screen opens on.
+    /// How many rows of the terminal the rows this walk has collected would take.
+    fn display_rows(&self, spread: &Spread, walked: &Walked, drawn: bool) -> usize {
+        let notes: usize = if drawn {
+            let pins = walked.pins.iter();
+            pins.map(|pin| pin.count(spread.aside)).sum()
+        } else {
+            0
+        };
+        let boxed = walked
+            .boxed
+            .as_ref()
+            .map_or(0, |boxed| box_rows(boxed, spread.aside).0.len());
+        let pictures: usize = walked.hung.iter().map(|hung| hung.rows).sum();
+        let lines: usize = spread.breaks.iter().map(|breaks| breaks.len() + 1).sum();
+        lines + notes + boxed + pictures
+    }
+
+    /// Turn logical rows into display rows, and answer the first one drawn, which
+    /// [`Self::top`] names too unless an open note box pulled the screen to it.
     /// The display rows are a line's continuations and, when `drawn`, the rows of
     /// the notes pinned under it, and both are counted in the same unit.
     fn wrap_rows(
@@ -2662,46 +2892,29 @@ impl View {
         walked: &Walked,
         drawn: bool,
         mut pass: Option<&mut Pass<'_>>,
-    ) -> usize {
+    ) -> Position {
         let Laid {
-            width,
-            wrap,
+            spread:
+                Spread {
+                    content,
+                    aside,
+                    breaks,
+                },
             height,
             at_bottom,
+            ends,
             aim,
         } = laid;
         let pins = &walked.pins;
         let blocks = &walked.blocks;
-        // Only where a width was passed, so a caller that named none leaves
-        // the decision where it has always been. See [`View::gutter`].
-        self.gutter = (width > 0).then(|| crate::render::gutter_width(&self.rows, width));
         if height == 0 || self.rows.is_empty() {
-            return 0;
+            return self.top;
         }
-        let content = if width == 0 {
-            0
-        } else {
-            crate::render::content_width(self.gutter.unwrap_or(0), width)
-        };
-        let wrapping = wrap && content > 0;
-
-        // Where each collected row breaks, and how many rows of terminal it therefore
-        // takes.
-        let breaks: Vec<Vec<usize>> = self
-            .rows
-            .iter()
-            .map(|row| match row {
-                Row::Line { text, .. } if wrapping => {
-                    crate::render::breaks_of(text, content, height.saturating_add(1))
-                }
-                _ => Vec::new(),
-            })
-            .collect();
         // Counted here and built below, only as far as the window reaches: a
         // note can be taller than the pane, and the count is what the clamp
         // needs of the rows it drops.
         let sections: Vec<Vec<Section>> = if drawn {
-            pins.iter().map(|pin| pin.sections(content)).collect()
+            pins.iter().map(|pin| pin.sections(aside)).collect()
         } else {
             Vec::new()
         };
@@ -2726,7 +2939,7 @@ impl View {
         let mut caret_at = 0usize;
         let mut box_built: Vec<Row> = Vec::new();
         if let Some(boxed) = &walked.boxed {
-            let (rows, caret) = box_rows(boxed, content);
+            let (rows, caret) = box_rows(boxed, aside);
             boxed_rows = rows.len();
             caret_at = caret;
             under[boxed.row] += boxed_rows;
@@ -2737,8 +2950,20 @@ impl View {
             .collect();
         let cost = |at: usize| costs[at].0 + 1 + costs[at].1;
         let total: usize = (0..breaks.len()).map(cost).sum();
-        let opens_at = skipped(&costs, blocks, aim);
+        let opens_at = skipped(&costs, &breaks, blocks, aim);
         let aiming = opens_at > 0 || aim.rise.is_some();
+        self.late = blocks
+            .iter()
+            .filter(|_| aim.fall > 0)
+            .find(|block| block.pending)
+            .and_then(|block| {
+                let into = opens_at.checked_sub((0..block.start).map(cost).sum())?;
+                Some(Position {
+                    file: block.file,
+                    row: block.first + into,
+                    under: 0,
+                })
+            });
         // Every pinned answer's blocks, whether the window reaches them or not:
         // the pass sweeps what nothing asks for.
         if drawn && let Some(pass) = pass.as_deref_mut() {
@@ -2751,8 +2976,12 @@ impl View {
 
         // Nothing on this screen wraps and nothing sits under a row, so the rows
         // are the display rows and every index already names one.
-        if total == breaks.len() {
-            self.ended = total <= height;
+        if total == breaks.len() && opens_at == 0 && total <= height {
+            self.ended = true;
+            self.cut = Cut {
+                pieces: 0,
+                byte: aim.held().unwrap_or(0),
+            };
             self.steps = (0..breaks.len())
                 .map(|at| position_of(blocks, at))
                 .collect();
@@ -2771,17 +3000,24 @@ impl View {
                 .filter(|boxed| boxed.marks)
                 .map(|boxed| boxed.row);
             self.notes.ranged = ranged_rows(pins, walked.boxed.as_ref());
-            return 0;
+            return self.top;
         }
 
         // Both clamps as display rows dropped off the front, the only thing
         // either can move.
-        // A step's top wins over the clamp: a screen it left short has restarted.
-        let mut dropped = if aiming || !at_bottom {
-            opens_at
-        } else {
-            total.saturating_sub(height)
+        // A step's top wins over the clamp, up to the diff's end.
+        let clamped = |rows: usize, total: usize| {
+            let bottom = total.saturating_sub(height);
+            if !aiming && at_bottom {
+                bottom
+            } else if ends {
+                rows.min(bottom)
+            } else {
+                rows
+            }
         };
+        let mut dropped = clamped(opens_at, total);
+        let mut resolved = dropped;
         // A box the reader cannot see is a mode they cannot leave on purpose,
         // so the window is pulled into the span that shows one.
         if boxed_rows > 0
@@ -2801,30 +3037,57 @@ impl View {
             dropped = dropped
                 .max(ends.saturating_sub(height))
                 .clamp(floor, ceiling);
+            // Where the screen opens once the box is gone, whose rows then
+            // leave the total.
+            let without = opens_at.min(opens).max(opens_at.saturating_sub(boxed_rows));
+            let rests = clamped(without, total - boxed_rows);
+            resolved = if rests == without {
+                opens_at
+            } else {
+                rests + if rests < opens { 0 } else { boxed_rows }
+            };
         }
         // Whether the last collected row is on screen, which `collect` narrows to
         // the diff's last row.
         self.ended = total.saturating_sub(dropped) <= height;
-        let mut from = 0usize;
-        let mut above = dropped;
-        while from < breaks.len() && above >= cost(from) {
-            above -= cost(from);
-            from += 1;
-        }
-        // A trim over hung rows names the step it opens on, so a step up from
-        // the end moves one row; over wrapped lines alone it moves nothing stored.
-        let trims_hung =
-            (0..from).any(|at| costs[at].1 > 0) || above > costs.get(from).map_or(0, |c| c.0);
-        let stored = (aiming || (at_bottom && trims_hung)) && from < breaks.len();
-        if stored {
+        let place = |rows: usize| {
+            let (mut from, mut above) = (0usize, rows);
+            while from < breaks.len() && above >= cost(from) {
+                above -= cost(from);
+                from += 1;
+            }
+            (from, above)
+        };
+        let (from, above) = place(dropped);
+        let opens = Position {
+            under: above,
+            ..position_of(blocks, from)
+        };
+        // Where the screen would open without the note box, so closing it
+        // returns there.
+        let (stood, under) = place(resolved);
+        if stood < breaks.len() {
             self.top = Position {
-                under: above.saturating_sub(breaks[from].len()),
-                ..position_of(blocks, from)
+                under,
+                ..position_of(blocks, stood)
+            };
+            let stands = resolved == aim.placed(aim.under, &breaks[0], costs[0]);
+            let starts = under
+                .min(breaks[stood].len())
+                .checked_sub(1)
+                .map_or(0, |piece| breaks[stood][piece]);
+            self.cut = Cut {
+                pieces: breaks[stood].len(),
+                byte: aim.held().filter(|_| stands).unwrap_or(starts),
             };
             if let Some(block) = blocks.iter().find(|block| block.file == self.top.file) {
                 self.current_span = block.span;
             }
         }
+        self.opens_in = match &self.rows[from] {
+            Row::Line { number, .. } if above > 0 => Some(*number),
+            _ => None,
+        };
 
         let texts: HashMap<&str, (&str, Option<&str>)> = pins
             .iter()
@@ -2838,8 +3101,6 @@ impl View {
                 )
             })
             .collect();
-        // A trim over wrapped lines alone leaves [`Self::top`] where it was,
-        // which keeps the wrapped end of the diff a place a reader can leave.
         let mut out: Vec<Row> = Vec::with_capacity(height);
         // One entry per wrapped line on this screen, which is what bounds the scan
         // `line_at` does over it.
@@ -2858,6 +3119,14 @@ impl View {
             // Display rows of this logical row to pass over, which is the display
             // offset above: its own pieces first, then the note rows under it.
             let mut skip = if at == from { above } else { 0 };
+            let mut under = skip;
+            let mut step = |steps: &mut Vec<Position>| {
+                steps.push(Position {
+                    under,
+                    ..position_of(blocks, at)
+                });
+                under += 1;
+            };
             let head = out.len();
             match row {
                 Row::Line {
@@ -2869,8 +3138,6 @@ impl View {
                 } if !breaks[at].is_empty() => {
                     // The last moment the whole line exists; the kept pieces are not it.
                     let indent = crate::render::indent_of(&text, content);
-                    // A line taller than the pane is the one case a mark is still honest.
-                    let taller_than_pane = breaks[at].len() + 1 > height;
                     let mut start = 0usize;
                     let cuts: Vec<usize> = breaks[at]
                         .iter()
@@ -2886,18 +3153,12 @@ impl View {
                             start = cut;
                             continue;
                         }
-                        let last = out.len() + 1 == height && piece + 1 < cuts.len();
-                        let cut = if last && taller_than_pane {
-                            text.len()
-                        } else {
-                            cut
-                        };
                         let kept = spans_in(&spans, start, cut);
                         let kept_emph = emph_in(&emph, start, cut);
                         let slice = text[start..cut].to_owned();
+                        step(&mut self.steps);
                         if piece == 0 {
                             landed[at] = Some(out.len());
-                            self.steps.push(position_of(blocks, at));
                             out.push(Row::Line {
                                 kind,
                                 number,
@@ -2927,13 +3188,11 @@ impl View {
                         skip -= 1;
                     } else {
                         landed[at] = Some(out.len());
-                        self.steps.push(position_of(blocks, at));
+                        step(&mut self.steps);
                         out.push(row);
                     }
                 }
             }
-            // The first hung row this logical row keeps, counted from one.
-            let mut hung_step = skip + 1;
             // The rows under this line, as far as the window reaches: the box
             // whole and then skipped like any row, each note from the first row
             // it keeps.
@@ -2962,7 +3221,7 @@ impl View {
                 let want = height.saturating_sub(out.len() + pending.len());
                 if from < count && want > 0 {
                     let rows =
-                        pins[i].rows_in(content, &sections[i], from, want, pass.as_deref_mut());
+                        pins[i].rows_in(aside, &sections[i], from, want, pass.as_deref_mut());
                     built += rows.len();
                     pending.extend(rows);
                 }
@@ -2984,13 +3243,13 @@ impl View {
                 {
                     whole.push((out.len(), text));
                 }
-                self.steps.push(Position {
-                    under: hung_step,
-                    ..position_of(blocks, at)
-                });
-                hung_step += 1;
+                step(&mut self.steps);
                 out.push(note_row);
             }
+        }
+        // A line the screen opens inside is marked on the first of its rows here.
+        if above > 0 && above <= breaks[from].len() {
+            landed[from] = Some(0);
         }
         self.rows = out;
         self.whole = whole;
@@ -3025,39 +3284,43 @@ impl View {
                 let end = segments
                     .get(at + 1)
                     .map_or(landed.len(), |(next, _, _)| *next);
-                landed[*first..end]
-                    .iter()
-                    .find_map(|row| *row)
+                // The screen can open inside a line, whose first row is above it.
+                (*first..end)
+                    .contains(&from)
+                    .then_some(0)
+                    .or_else(|| landed[*first..end].iter().find_map(|row| *row))
                     .map(|row| (row, path.clone(), *origin))
             })
             .collect();
-        // A stored top already names the first logical row drawn.
-        if stored { 0 } else { from }
+        opens
     }
 
-    /// The diff's rows with its pictures', which the scrollbar measures.
+    /// The rows of the screen the whole diff takes, which the scrollbar measures:
+    /// its own, those its wrapped lines add and its pictures'. The rows of a note
+    /// are not counted, so where only they push the diff past the screen, the
+    /// total is the region plus one.
     pub fn bar_total(&self) -> usize {
-        self.total_rows + self.pictured_total
+        let rows = self.total_rows + self.added_total;
+        if self.fits {
+            rows.min(self.region)
+        } else {
+            rows.max(self.region + 1)
+        }
     }
 
-    /// [`Self::rows_above`] with the picture rows above the screen.
+    /// [`Self::bar_total`]'s rows above the screen. The bar reaches its end only
+    /// where the diff does.
     pub fn bar_above(&self) -> usize {
-        (self.rows_above + self.pictured_above).min(self.bar_total())
+        let travel = self.bar_total().saturating_sub(self.region);
+        if self.ended {
+            return travel;
+        }
+        (self.rows_above + self.added_above).min(travel.saturating_sub(1))
     }
 
-    /// [`Self::shown`] with the picture rows on screen, the scrollbar's measure.
-    pub fn bar_shown(&self) -> usize {
-        self.shown()
-            + self
-                .rows
-                .iter()
-                .filter(|row| matches!(row, Row::Picture { .. }))
-                .count()
-    }
-
-    /// Rows of the diff this screen holds: §11.1's *screenful*, the line a trimmed
-    /// bottom opens inside counted so this is the trim's exact complement. Only a
-    /// continuation counts: a note over the top edge leaves its line wholly above.
+    /// Rows of the diff this screen holds, the one it opens inside counted. A
+    /// test seam.
+    #[doc(hidden)]
     pub fn shown(&self) -> usize {
         let opens_inside = self.rows.first().is_some_and(Row::is_wrap);
         self.rows.iter().filter(|row| !row.is_display()).count() + usize::from(opens_inside)
@@ -3369,13 +3632,52 @@ struct Aim {
     under: usize,
     /// [`Viewport::rise`].
     rise: Option<(Position, usize)>,
+    /// [`Viewport::fall`].
+    fall: usize,
+    /// [`Viewport::cut`].
+    cut: Option<Cut>,
+}
+
+impl Aim {
+    /// Rows of the diff the walk may have to take past a screenful.
+    fn owed(&self) -> usize {
+        self.fall
+            .saturating_add(self.rise.map_or(0, |(_, rows)| rows))
+    }
+
+    /// The byte a reader scrolled to, on a frame that moves nothing.
+    fn held(&self) -> Option<usize> {
+        self.cut.filter(|_| self.owed() == 0).map(|cut| cut.byte)
+    }
+
+    /// Where `under` is in a row that now breaks at `breaks` and costs so much:
+    /// the same place in its text, or the same row hung under it, and never past
+    /// its last.
+    fn placed(&self, under: usize, breaks: &[usize], (pieces, hung): (usize, usize)) -> usize {
+        let under = match self.cut {
+            Some(cut) if under > cut.pieces => pieces + under - cut.pieces,
+            Some(cut) if under > 0 || cut.byte > 0 => breaks.partition_point(|&at| at <= cut.byte),
+            _ => under,
+        };
+        under.min(pieces + hung)
+    }
+}
+
+/// Where the walked rows break, and the columns they broke for.
+struct Spread {
+    content: usize,
+    /// Columns a note's text and the box's have. The same, unless the screen's
+    /// number column is narrower than the whole diff's.
+    aside: usize,
+    breaks: Vec<Vec<usize>>,
 }
 
 /// What the display pass lays the walked rows out against.
 struct Laid {
-    width: usize,
-    wrap: bool,
+    spread: Spread,
     height: usize,
+    /// Whether the walk took the diff's last row.
+    ends: bool,
     /// Whether the walk reached the end of the diff.
     at_bottom: bool,
     aim: Aim,
@@ -3391,6 +3693,8 @@ struct Block {
     start: usize,
     /// Rows its block has.
     span: usize,
+    /// Whether a worker has yet to say what they are.
+    pending: bool,
 }
 
 /// The position of logical row `at` of a walk.
@@ -3405,6 +3709,7 @@ fn position_of(blocks: &[Block], at: usize) -> Position {
             first: 0,
             start: 0,
             span: 0,
+            pending: false,
         });
     Position {
         file: block.file,
@@ -3424,13 +3729,13 @@ fn logical_of(blocks: &[Block], rows: usize, position: Position) -> Option<usize
 
 /// Display rows above the step `aim` opens on, among walked rows of
 /// `(pieces, hung)` each.
-fn skipped(costs: &[(usize, usize)], blocks: &[Block], aim: Aim) -> usize {
+fn skipped(costs: &[(usize, usize)], breaks: &[Vec<usize>], blocks: &[Block], aim: Aim) -> usize {
     if costs.is_empty() {
         return 0;
     }
     let rise = aim.rise.and_then(|(anchor, by)| {
         let at = logical_of(blocks, costs.len(), anchor)?;
-        Some((at, anchor.under.min(costs[at].1), by))
+        Some((at, aim.placed(anchor.under, &breaks[at], costs[at]), by))
     });
     let (at, under) = match rise {
         Some((mut at, mut under, by)) => {
@@ -3439,20 +3744,20 @@ fn skipped(costs: &[(usize, usize)], blocks: &[Block], aim: Aim) -> usize {
                     under -= 1;
                 } else if at > 0 {
                     at -= 1;
-                    under = costs[at].1;
+                    under = costs[at].0 + costs[at].1;
                 } else {
                     break;
                 }
             }
             (at, under)
         }
-        None => (0, aim.under),
+        None => (0, aim.placed(aim.under, &breaks[0], costs[0])),
     };
     let above: usize = costs[..at]
         .iter()
         .map(|(pieces, hung)| pieces + 1 + hung)
         .sum();
-    above + if under == 0 { 0 } else { costs[at].0 + under }
+    above + under + aim.fall
 }
 
 /// What the walk carries beside the rows.

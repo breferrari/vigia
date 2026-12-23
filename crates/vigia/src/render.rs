@@ -43,7 +43,8 @@ pub use self::overlay::worktrees::worktree_stop;
 use self::overlay::worktrees::worktrees_plan;
 use self::text::{CONTINUES, widest_fitting_or_last};
 pub(crate) use self::text::{
-    breaks_of, clipped, content_width, detabbed, gutter_width, indent_of, span, split_at, width_of,
+    breadth_of, breaks_of, clipped, content_width, detabbed, digits_for, indent_of, largest_in,
+    span, split_at, width_of,
 };
 use crate::app::Voice;
 use crate::glyphs::Glyphs;

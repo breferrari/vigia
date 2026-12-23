@@ -4271,6 +4271,147 @@ fn large_rewrite_budget() {
     );
 }
 
+/// Changed images [`image_count_budget`] opens on, and their bytes past the
+/// header.
+const MANY_IMAGES: [(usize, usize); 2] = [(1000, 100_000), (100, 2_000_000)];
+
+/// The first count of many changed images reads the first bytes of each and no
+/// more, so opening on them stays inside the budget of a first paint.
+#[test]
+fn image_count_budget() {
+    let timed = absolute_gates_apply("cargo test --release -p vigia --test budgets");
+    let _timed = exclusively_timed();
+    for (images, bytes) in MANY_IMAGES {
+        let images = if timed { images } else { 40 };
+        let scratch = Scratch::new(&format!("shell-images-{bytes}"));
+        let write = |seed: u8| {
+            for n in 0..images {
+                // Not compressible, as an image is not.
+                let mut state = (n as u64 + 1) * (u64::from(seed) * 7919 + 1);
+                let mut image = support::png(60 + u32::from(seed), 40, seed);
+                image.extend((0..bytes / 8).flat_map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    state.to_le_bytes()
+                }));
+                scratch.write(&format!("img/{n:04}.png"), image);
+            }
+        };
+        write(1);
+        scratch.commit_all("base");
+        write(2);
+        let worktree = scratch.worktree();
+        let mut best = Duration::MAX;
+        for _ in 0..5 {
+            let mut frame = worktree.frame();
+            frame.hand_to(vigia::rediff_in(scratch.root().to_path_buf(), || {}));
+            vigia::arm_frame(&mut frame, &vigia::Config::default());
+            frame.advance().expect("advance");
+            frame.open_window().expect("open");
+            let counted = time(|| {
+                frame.height(|_, _| 1).expect("height");
+            });
+            frame.close_window();
+            best = best.min(counted);
+            let read = frame.stats().measured_bytes;
+            assert!(
+                read <= (images * 8192) as u64,
+                "{images} images of {bytes} bytes: the count read {read} bytes on the paint"
+            );
+        }
+        eprintln!("{images} images of {bytes} bytes: first count {best:?}");
+        if timed {
+            assert!(
+                best <= budget(I7_STARTUP),
+                "{images} images of {bytes} bytes: the first count took {best:?} of I7's {I7_STARTUP:?}"
+            );
+        }
+    }
+}
+
+/// What a first paint may take.
+const I7_STARTUP: Duration = Duration::from_millis(50);
+
+/// Lines of the file [`wrapped_scroll_budget`] scrolls, one in seven of which
+/// takes several rows.
+const WRAPPED_LINES: usize = 200_000;
+
+/// A wrapped scroll through a large file among a hundred others, both ways and
+/// several rows at once, with the pane resized as it goes: every frame counts
+/// the whole diff's rows at its width.
+#[test]
+fn wrapped_scroll_budget() {
+    if !absolute_gates_apply("cargo test --release -p vigia --test budgets") {
+        return;
+    }
+    let _timed = exclusively_timed();
+    let scratch = Scratch::large_diff("shell-i9-wrapped", FILES, LINES);
+    let long = "word ".repeat(30);
+    let lines: String = (0..WRAPPED_LINES)
+        .map(|n| format!("let v{n} = \"{}\";\n", if n % 7 == 3 { &long } else { "" }))
+        .collect();
+    // Plain text: a jump into the middle of a hunk colours it from its first line,
+    // which is not what this times.
+    scratch.write("src/huge.txt", lines);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    vigia::arm_frame(&mut frame, &vigia::Config::default());
+    settle(&mut frame);
+    let mut app = App::past_first_paint();
+    let mut highlighter = Highlighter::eager();
+    let history = History::new();
+    let theme = Theme::default();
+    let files = frame.files().len();
+    let height = body(&app, files);
+    app.apply(Action::ToggleWrap, &mut frame, height)
+        .expect("wrap");
+
+    let mut at = 0usize;
+    let mut next = || {
+        at += 1;
+        // Each width is one the last frames were not laid out at.
+        let pane = Rect {
+            width: area().width - (at / 25 % 9) as u16,
+            ..area()
+        };
+        let mut buf = Buffer::empty(pane);
+        let screen = layout_of(&app, pane, files);
+        let step = match at % 50 {
+            0 => Action::DiffTo(vigia::TRACK_SCALE / 97 * (at / 50 % 97) as u32),
+            1..=30 => Action::Scroll(1),
+            31..=40 => Action::Scroll(-7),
+            _ => Action::Page(1),
+        };
+        time_cpu(|| {
+            app.apply(step, &mut frame, height).expect("step");
+            frame_body(
+                &mut frame,
+                &mut app,
+                &mut highlighter,
+                &history,
+                &mut buf,
+                &theme,
+                screen,
+            );
+        })
+    };
+    for _ in 0..WARMUP_FRAMES {
+        next();
+    }
+    let mut first = Samples::new(SAMPLED_FRAMES);
+    for _ in 0..SAMPLED_FRAMES {
+        first.push(next().0);
+    }
+    holds_p99(
+        "I9: a wrapped scroll over 250,000 rows",
+        budget(I9_FRAME),
+        &first,
+        || format!("({} samples)", first.len()),
+        next,
+    );
+}
+
 /// Changed files the hot-set gates write, more than any pane here draws.
 const HOT_FILES: usize = 60;
 const HOT_FRAMES: usize = 60;

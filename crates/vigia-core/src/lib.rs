@@ -26,6 +26,7 @@
 #![deny(missing_docs)]
 #![deny(rustdoc::broken_intra_doc_links)]
 
+mod breadth;
 mod catch;
 mod change;
 mod drift;
@@ -50,6 +51,7 @@ mod timing;
 mod watch;
 mod worktree;
 
+pub use breadth::{Breadth, Breadths, Gauge};
 pub use catch::{Stage, armed, catching, caught, left_to_catch, panic_next};
 pub use change::{ChangeKind, FileChange, Origin};
 pub use drift::Drift;

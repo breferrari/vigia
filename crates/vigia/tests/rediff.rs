@@ -557,3 +557,150 @@ fn answer_mid_paint() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// What happens to the list while a climb waits for the file above.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Meanwhile {
+    Nothing,
+    Arrives,
+    Leaves,
+}
+
+/// A climb from inside wrapped lines ends where it would have, though a file
+/// arrives between the two before the one above is read, or its own file goes,
+/// and though the reader steps on meanwhile.
+#[test]
+fn climb_past_an_arrival() {
+    let climb = |between: bool, list: Meanwhile, steps: &[isize], down: isize| {
+        let scratch = fixture(&format!(
+            "pane-climb-{between}-{list:?}-{down}-{}",
+            steps.len()
+        ));
+        let long = "a long new line ".repeat(60) + "\n";
+        scratch.write("z.txt", long.repeat(4) + &"two\n".repeat(60));
+        scratch.write("zz.txt", "new\n".repeat(60));
+        if between {
+            scratch.write("s.txt", "new\n".repeat(10));
+        }
+        let worktree = scratch.worktree();
+        let mut pane = Pane::new(&worktree);
+        pane.act(Action::ToggleWrap);
+        pane.hold(true);
+        pane.act(Action::File(2 + isize::from(between)));
+        pane.paint();
+        pane.act(Action::Scroll(down));
+        let from = pane.paint().top;
+        assert!(from.under > 3, "not inside a line: {from:?}");
+        for (at, &step) in steps.iter().enumerate() {
+            pane.act(Action::Scroll(step));
+            pane.paint();
+            if list != Meanwhile::Nothing && at == 0 {
+                match list {
+                    Meanwhile::Arrives => scratch.write("m.txt", "new\n"),
+                    _ => scratch.write("z.txt", "one\n"),
+                }
+                pane.frame.advance().expect("advance");
+                pane.paint();
+            }
+        }
+        pane.hold(false);
+        let top = pane.land().top;
+        assert_eq!(pane.frame.files()[top.file].path, "large.txt");
+        (top.row, top.under)
+    };
+    for (between, down) in [(false, 9), (false, 40), (true, 9), (true, 40)] {
+        let all = -(down + if between { 20 } else { 7 });
+        let stays = climb(between, Meanwhile::Nothing, &[all], down);
+        for list in [Meanwhile::Arrives, Meanwhile::Leaves] {
+            assert_eq!(
+                climb(between, list, &[all], down),
+                stays,
+                "{list:?}, row {down}"
+            );
+            assert_eq!(
+                climb(between, list, &[all + 2, -2], down),
+                stays,
+                "{list:?}, row {down}, stepping on"
+            );
+        }
+    }
+}
+
+/// A step up into an unread file, on a list that lost the file the reader stood
+/// in since the last paint.
+#[test]
+fn climb_on_a_shorter_list() {
+    for (gone, last) in [("one\n", "large.txt"), ("two\n", "z.txt")] {
+        let scratch = fixture(&format!("pane-climb-shorter-{last}"));
+        for n in 0..4 {
+            scratch.write(&format!("z{n}.txt"), "new\n".repeat(60));
+        }
+        let worktree = scratch.worktree();
+        let mut pane = Pane::new(&worktree);
+        pane.hold(true);
+        pane.act(Action::File(6));
+        assert_eq!(pane.paint().top.file, 6);
+        for n in 0..4 {
+            scratch.remove(&format!("z{n}.txt"));
+        }
+        scratch.write("z.txt", gone);
+        pane.frame.advance().expect("advance");
+        let files = pane.frame.files();
+        assert_eq!(files.last().expect("a file").path, last);
+        pane.act(Action::Scroll(-12));
+        pane.paint();
+        pane.hold(false);
+        assert!(pane.land().top.file < 2, "{last}");
+    }
+}
+
+/// Steps down out of a short file into one the worker still has end as many
+/// rows down as they are.
+#[test]
+fn steps_into_an_unread_file() {
+    let scratch = fixture("pane-steps-unread");
+    scratch.write("a.txt", "new\n".repeat(40));
+    scratch.write("z.txt", "new\n".repeat(200));
+    let worktree = scratch.worktree();
+    let ends = |held: bool| {
+        let mut pane = Pane::new(&worktree);
+        if !held {
+            pane.land();
+        }
+        pane.hold(held);
+        pane.act(Action::Top);
+        pane.paint();
+        for step in [50, 4] {
+            pane.act(Action::Scroll(step));
+            pane.paint();
+        }
+        pane.hold(false);
+        pane.land().top
+    };
+    assert_eq!(ends(true), ends(false));
+}
+
+/// A step up that stays in a file of wrapped lines asks nothing of the unread
+/// file above it.
+#[test]
+fn climb_inside_a_file() {
+    let scratch = fixture("pane-climb-inside");
+    let long = "a long new line ".repeat(60) + "\n";
+    scratch.write("z.txt", long.repeat(4) + &"two\n".repeat(60));
+    let worktree = scratch.worktree();
+    let mut pane = Pane::new(&worktree);
+    pane.act(Action::ToggleWrap);
+    pane.hold(true);
+    pane.act(Action::File(2));
+    pane.paint();
+    pane.act(Action::Scroll(40));
+    pane.paint();
+    pane.act(Action::Scroll(-30));
+    let up = pane.paint().top;
+    assert_eq!(up.file, 2, "the pane left the file: {up:?}");
+    pane.act(Action::Top);
+    pane.act(Action::File(2));
+    pane.paint();
+    pane.act(Action::Scroll(10));
+    assert_eq!(pane.paint().top, up);
+}

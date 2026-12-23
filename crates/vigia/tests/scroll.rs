@@ -1071,9 +1071,9 @@ fn dragging_the_diff_bar_resolves_to_a_row_and_reaches_the_end() {
     for file in 0..end.file {
         rows_above += frame.rows_of(file, vigia::rows_of).expect("rows");
     }
-    assert_eq!(
-        rows_above + end.row,
-        total - HEIGHT,
+    // Past it, since only a collect knows the rows hung under the last lines.
+    assert!(
+        rows_above + end.row >= total - HEIGHT,
         "the bottom of the track landed at {end:?}, which is row {} of {total}",
         rows_above + end.row
     );
@@ -1098,7 +1098,7 @@ fn the_counting_twins_agree_with_the_rows_drawn() {
         "the fixture is one file, so there is no inter-file blank for the two          counts to disagree about"
     );
 
-    // The total the bar is scaled against, blanks included.
+    // The diff's rows, blanks included.
     let total = vigia::diff_rows(&mut frame).expect("total");
 
     // In both modes since `SPEC.md` §11.2 B19, and the claim is the same claim in the
@@ -1143,7 +1143,7 @@ fn the_counting_twins_agree_with_the_rows_drawn() {
         let logical = view.rows.len() - wrapped;
         assert_eq!(
             total, logical,
-            "the scrollbar is scaled against {total} rows and the walk drew \
+            "the diff counts {total} rows and the walk drew \
              {logical} of the diff's own, so the bar cannot reach its own bottom"
         );
     }
@@ -1894,9 +1894,9 @@ fn drag_travel_logical() {
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
     let mut highlighter = Highlighter::eager();
-    let top = stepped(&mut app, &mut frame, &mut highlighter, Action::Top);
+    stepped(&mut app, &mut frame, &mut highlighter, Action::Top);
     let half = vigia::TRACK_SCALE / 2;
-    let travel = TOTAL - top.shown();
+    let travel = TOTAL - body();
     let target = usize::try_from(u64::from(half) * travel as u64 / u64::from(vigia::TRACK_SCALE))
         .expect("row");
     let dragged = stepped(&mut app, &mut frame, &mut highlighter, Action::DiffTo(half));

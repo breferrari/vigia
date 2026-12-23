@@ -118,6 +118,8 @@ fn the_collected_view_carries_what_the_walk_hid() {
         single: false,
         pictures: None,
         rise: None,
+        fall: 0,
+        cut: None,
         highlight: false,
     };
 
