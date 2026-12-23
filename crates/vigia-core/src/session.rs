@@ -1073,7 +1073,7 @@ impl Subagent {
 /// character that turns the direction of text, or that nobody can see, is left out.
 fn one_line(text: &str) -> String {
     let hidden = |c: &char| {
-        matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+        matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
             | '\u{2060}'..='\u{2069}' | '\u{feff}')
     };
     let spaced = text.chars().filter(|c| !hidden(c));

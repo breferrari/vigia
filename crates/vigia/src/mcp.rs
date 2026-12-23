@@ -1884,7 +1884,7 @@ fn agent_steps(
     if let Some(agent) = settled.filter(|it| it.place.cwd == cwd)
         && evidence.is_none()
     {
-        return handed(&root, &tasked(&agents, hook, agent.clone()), TOOL_EVENT);
+        return handed(&root, &tasked(&root, hook, agent.clone()), TOOL_EVENT);
     }
     // It finished while this hook ran, as when its session stops it.
     if known.is_some_and(|it| it.finished.is_some_and(|at| at > began)) {
@@ -1892,7 +1892,7 @@ fn agent_steps(
     }
     start_agent(&root, hook, env, evidence.map(|it| it.workdir));
     let agent = agents.get(id).filter(Subagent::runs)?;
-    handed(&root, &tasked(&agents, hook, agent), TOOL_EVENT)
+    handed(&root, &tasked(&root, hook, agent), TOOL_EVENT)
 }
 
 /// Name the agent that the call of `hook` started by its task. One in the
@@ -1901,21 +1901,27 @@ fn started_agent(root: &Path, hook: &Value) {
     let text = |part: &str, name: &str| hook.get(part)?.get(name)?.as_str();
     let task = text("tool_response", "description").or_else(|| text("tool_input", "description"));
     if let (Some(id), Some(task)) = (text("tool_response", "agentId"), task) {
-        let _ = Subagents::open(root).put_task(id, task);
+        record_task(root, id, task);
     }
+}
+
+fn record_task(root: &Path, id: &str, task: &str) {
+    // The record can be on its way out, and the task would outlive it.
+    let _turn = Lineage::open(root).turn(true, TURN_WAIT);
+    let _ = Subagents::open(root).put_task(id, task);
 }
 
 /// `agent`, with its task from the file Claude Code keeps on it where none is on
 /// record. That file is not there yet when `SubagentStart` runs.
-fn tasked(agents: &Subagents, hook: &Value, agent: Subagent) -> Subagent {
+fn tasked(root: &Path, hook: &Value, agent: Subagent) -> Subagent {
     if agent.task.is_some() {
         return agent;
     }
     let Some(task) = task_on_file(hook, &agent.id) else {
         return agent;
     };
-    let _ = agents.put_task(&agent.id, &task);
-    agents.get(&agent.id).unwrap_or(agent)
+    record_task(root, &agent.id, &task);
+    Subagents::open(root).get(&agent.id).unwrap_or(agent)
 }
 
 /// What Claude Code's own file on the agent `id` says it was started to do.
@@ -2124,10 +2130,11 @@ fn agent_stores(root: &Path, agent: &Subagent) -> Vec<(PathBuf, Store)> {
 fn unread(root: &Path, agent: &Subagent) -> String {
     let size = |text: &str| text.encode_utf16().count();
     let room = HANDED_MAX - size(TO_AGENT);
-    let reader = Holder {
+    // Listing the agents beside it is only worth it for a note to give.
+    let reader = std::cell::LazyCell::new(|| Holder {
         session: agent.id.clone(),
-        name: agent.called().to_owned(),
-    };
+        name: name_beside(root, agent),
+    });
     let mut said = String::new();
     let by_path = holds_git(&agent.place.cwd).is_none_or(|here| here != agent.place.workdir);
     for (workdir, store) in agent_stores(root, agent) {
@@ -2167,6 +2174,19 @@ fn unread(root: &Path, agent: &Subagent) -> String {
         }
     }
     said
+}
+
+/// What the pane calls `agent` among those that work beside it, by its type alone
+/// where no task is known.
+fn name_beside(root: &Path, agent: &Subagent) -> String {
+    let beside = || {
+        let agents = Subagents::open(root).shown_in(&agent.place.workdir);
+        let names = crate::worktrees::Names::of(Vec::new(), Vec::new());
+        let named = crate::worktrees::agents_here(&agents, &names);
+        named.into_iter().find(|it| it.id == agent.id)
+    };
+    let known = agent.task.as_ref().and_then(|_| beside());
+    known.map_or_else(|| agent.called().to_owned(), |it| it.label)
 }
 
 /// `note` with no lines around it and at most [`BODY_MAX`] of its words, for one

@@ -984,7 +984,7 @@ fn agent_task_cleaned() {
         rig.agents.get("a1").expect("there").task
     };
     assert_eq!(named(" \n\u{200b}\u{202e} "), None);
-    let odd = "Fix\r\n the\t\u{1b}[31mred\u{202e} \u{feff}修正 👩\u{200d}🚀 ";
+    let odd = "Fix\r\n the\t\u{1b}[31mred\u{202e}\u{61c} \u{feff}修正 👩\u{200d}🚀 ";
     assert_eq!(
         named(odd).as_deref(),
         Some("Fix the [31mred 修正 👩\u{200d}🚀")

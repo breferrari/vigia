@@ -5280,6 +5280,15 @@ fn claimed_note_named_by_task() {
     assert!(said.is_some());
     let holder = moves.store(&moves.linked).holder("n1").expect("read");
     assert_eq!(holder.expect("a holder").name, "Take issue 19");
+
+    // One beside it that reads alike.
+    assert_eq!(moves.agent("SubagentStart", "a3333", &moves.linked), None);
+    moves.starts("a3333", None, "Take issue 1102");
+    moves.pin(&moves.linked, "n2");
+    let said = moves.agent("PostToolUse", "a3333", &moves.linked);
+    assert!(said.is_some());
+    let holder = moves.store(&moves.linked).holder("n2").expect("read");
+    assert_eq!(holder.expect("a holder").name, "a333 Take issue 1102");
 }
 
 /// Claude Code puts an agent's worktree inside the session's own.

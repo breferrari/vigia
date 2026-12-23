@@ -2734,8 +2734,11 @@ impl Shell {
                     let reader = started
                         .and_then(|it| next_reader(&it, &workdir, aimed.as_deref(), &posted));
                     if let Some(agent) = reader {
-                        let called = agent.task.as_ref().and_then(|_| name(&agent.id));
-                        let said = post::next_step(called.as_deref().unwrap_or(agent.called()));
+                        // The list can be from before its task was known.
+                        let task = agent.task.as_deref();
+                        let listed = name(&agent.id)
+                            .filter(|name| task.is_some_and(|task| name.ends_with(task)));
+                        let said = post::next_step(listed.as_deref().unwrap_or(agent.called()));
                         let _ = tx.send(Wake::Posted(visit, said));
                         return;
                     }

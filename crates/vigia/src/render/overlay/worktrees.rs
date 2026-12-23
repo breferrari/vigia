@@ -57,9 +57,14 @@ const MARKED_NAME: usize = 8;
 /// The narrowest menu drawn at all.
 const WORKTREES_FLOOR: u16 = 20;
 
-/// The agent column's width: the least, which holds `↳ session 3f2a`; what an
-/// agent's name asks for before the counts; and the most it takes of a wide pane.
-const WORKTREES_AGENT: [usize; 3] = [14, crate::outbox::NAME + 2, 40];
+/// The agent column's width at the least, which holds `↳ session 3f2a`.
+const AGENT_LEAST: usize = worktrees::NAME_LEAST + 2;
+
+/// What an agent's name asks for before the counts.
+const AGENT_NAMED: usize = crate::outbox::NAME + 2;
+
+/// The most the agent column takes of a wide pane.
+const AGENT_MOST: usize = 40;
 
 /// Where a file row's letter and path start, from the name's column; `●` sits
 /// one in.
@@ -116,7 +121,7 @@ struct MenuColumns {
     /// Where the agent column starts from the name's, when it is drawn.
     agent: Option<usize>,
     /// How wide the agent column is.
-    label: usize,
+    agent_width: usize,
     /// Where the activity column starts from the name's.
     activity: usize,
     /// Whether activity takes its 40-column form.
@@ -154,18 +159,17 @@ fn menu_columns(rows: &[MenuRow], room: usize) -> MenuColumns {
     let gap = WORKTREES_GAP;
     let [wide, tight] = WORKTREES_ACTIVITY;
     let sessions = rows.iter().any(|row| !row.sessions.is_empty());
-    let [least, named_whole, most] = WORKTREES_AGENT;
-    let labels = || rows.iter().flat_map(|row| &row.sessions);
-    let widest = |labels: &mut dyn Iterator<Item = &String>| {
+    let widest = |wanted: fn(&&String) -> bool| {
+        let labels = rows.iter().flat_map(|row| &row.sessions).filter(wanted);
         let widths = labels.map(|label| width_of(label));
-        widths.max().unwrap_or(0).max(least)
+        widths.max().unwrap_or(0).max(AGENT_LEAST)
     };
-    let started = widest(&mut labels().filter(|it| it.starts_with(worktrees::STARTED_BY)));
-    let fits = |label: usize| longest + gap + label + gap + wide <= room;
-    let agent = sessions && fits(least);
-    let mut label = Some(started.min(named_whole))
-        .filter(|&label| fits(label))
-        .unwrap_or(least);
+    let started = widest(|label| label.starts_with(worktrees::STARTED_BY));
+    let fits = |width: usize| longest + gap + width + gap + wide <= room;
+    let agent = sessions && fits(AGENT_LEAST);
+    let mut agent_width = Some(started.min(AGENT_NAMED))
+        .filter(|&width| fits(width))
+        .unwrap_or(AGENT_LEAST);
     let narrow = longest + gap + wide > room;
     let name = longest.min(room.saturating_sub(gap + tight));
     let marks = named()
@@ -178,19 +182,19 @@ fn menu_columns(rows: &[MenuRow], room: usize) -> MenuColumns {
         .max()
         .unwrap_or(0);
     let counted = gap + width_of(WORKTREES_LABELS[3]) + gap + changes;
-    let before = |label: usize| name + gap + if agent { label + gap } else { 0 };
-    let counts = (agent || !sessions) && before(label) + wide + counted <= room;
+    let before = |width: usize| name + gap + if agent { width + gap } else { 0 };
+    let counts = (agent || !sessions) && before(agent_width) + wide + counted <= room;
     if agent {
-        let taken = before(label) + wide + if counts { counted } else { 0 };
-        let whole = widest(&mut labels()).min(most);
-        label = whole.clamp(label, label + room.saturating_sub(taken));
+        let taken = before(agent_width) + wide + if counts { counted } else { 0 };
+        let whole = widest(|_| true).min(AGENT_MOST);
+        agent_width = whole.clamp(agent_width, agent_width + room.saturating_sub(taken));
     }
-    let activity = before(label);
+    let activity = before(agent_width);
     MenuColumns {
         name,
         marks,
         agent: agent.then_some(name + gap),
-        label,
+        agent_width,
         activity,
         narrow,
         commits: counts.then_some(activity + wide + gap),
@@ -401,7 +405,7 @@ impl Painter<'_> {
         let agent = |painter: &mut Self, label: &str| {
             if let Some(agent) = columns.agent.map(at) {
                 let room = usize::from(end.saturating_sub(agent));
-                painter.put_marked(agent, y, label, columns.label.min(room), dim);
+                painter.put_marked(agent, y, label, columns.agent_width.min(room), dim);
             }
         };
         let row = match line {
@@ -616,7 +620,7 @@ mod menu_tests {
             rows[1].sessions = vec![label.to_owned()];
             let columns = menu_columns(&rows, room);
             (
-                columns.agent.map(|_| columns.label),
+                columns.agent.map(|_| columns.agent_width),
                 columns.commits.is_some(),
             )
         };

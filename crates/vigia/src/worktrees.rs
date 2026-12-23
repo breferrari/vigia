@@ -21,6 +21,9 @@ pub const HERE: [&str; 2] = ["you are here", "here"];
 pub const PREVIOUS: &str = "previous";
 /// Session lines a worktree shows before the rest fold into one. Provisional.
 pub const SESSION_LINES: usize = 3;
+/// The columns of an agent's name in the narrowest agent column. Names that read
+/// alike in these are told apart.
+pub(crate) const NAME_LEAST: usize = 12;
 /// The short id's length, and the most it grows to stay unique.
 const SHORT_ID: (usize, usize) = (4, 8);
 
@@ -285,18 +288,22 @@ pub fn agents_here(agents: &[Subagent], names: &Names) -> Vec<crate::notes::Reci
 /// The name of `agent`, one of those `running`, which was started to do `task`.
 /// The id comes first, because a name is cut at its end.
 fn task_name(agent: &Subagent, task: &str, running: &[&Subagent], names: &Names) -> String {
-    let cut = |name: &str| crate::render::clipped(name, crate::outbox::NAME);
+    let cut = |name: &str| crate::render::clipped(name, NAME_LEAST);
     let shown = cut(task);
     let tasks = running
         .iter()
         .filter(|it| it.task.as_deref().is_some_and(|task| cut(task) == shown));
     let alike: Vec<&str> = tasks.map(|it| it.id.as_str()).collect();
     if alike.len() > 1 || names.named.iter().any(|it| cut(&it.label) == shown) {
-        let id: String = agent.id.chars().take(short_len(&alike)).collect();
-        format!("{id} {task}")
+        format!("{} {task}", short_id(agent, &alike))
     } else {
         task.to_owned()
     }
+}
+
+/// The start of the id of `agent`, as long as tells it apart from those `alike`.
+fn short_id(agent: &Subagent, alike: &[&str]) -> String {
+    agent.id.chars().take(short_len(alike)).collect()
 }
 
 /// The name of `agent`, one of those `running`, by its type and its session.
@@ -307,7 +314,7 @@ fn type_name(agent: &Subagent, running: &[&Subagent], names: &Names) -> String {
         .filter(|it| it.task.is_none() && it.kind == agent.kind && it.session == agent.session);
     let alike: Vec<&str> = alike.map(|it| it.id.as_str()).collect();
     if alike.len() > 1 {
-        let id: String = agent.id.chars().take(short_len(&alike)).collect();
+        let id = short_id(agent, &alike);
         format!("{} {id} of {session}", agent.kind)
     } else {
         format!("{} of {session}", agent.kind)
@@ -560,13 +567,25 @@ mod tests {
     fn task_names() {
         let long = "Take issue 1102: name agents by task";
         let (boxed, menu) = both(&[
-            started("a1111", "s1", Some("Take issue 19")),
+            started("a1111", "s1", Some("Fix issue 19")),
             started("a2222", "s1", Some(long)),
+            started("a4444", "s1", Some("Review the diff")),
             started("a3333", "s1", None),
         ]);
-        assert_eq!(boxed, ["Take issue 19", long, "general-purpose of vigia"]);
+        assert_eq!(
+            boxed,
+            [
+                "Fix issue 19",
+                long,
+                "Review the diff",
+                "general-purpose of vigia"
+            ]
+        );
         let long = format!("↳ {long}");
-        assert_eq!(menu, ["↳ Take issue 19", &*long, "↳ vigia"]);
+        assert_eq!(
+            menu,
+            ["↳ Fix issue 19", &*long, "↳ Review the diff", "↳ vigia"]
+        );
     }
 
     #[test]
