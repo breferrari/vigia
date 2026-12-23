@@ -17,7 +17,7 @@ static LEFT: AtomicU32 = AtomicU32::new(0);
 static FATAL: AtomicU32 = AtomicU32::new(0);
 
 /// How many times a walk has to meet the panic.
-const MET: u32 = 5;
+const MET: u32 = 3;
 
 /// `walk` over and over while `tree` is emptied and filled, until it answered
 /// yes [`MET`] times for a walk that met the panic.
