@@ -370,6 +370,16 @@ pub fn content_away(workdir: &Path) -> String {
     )
 }
 
+/// What is put after [`content_for_agent`] for an agent that works in `workdir`
+/// from another folder, which the note's path does not start from.
+#[must_use]
+pub fn content_by_path(workdir: &Path) -> String {
+    format!(
+        "\nThis is in {}, where you work. Use absolute paths there.\n",
+        crate::mcp::shown(workdir)
+    )
+}
+
 /// What is put after [`content_away`] for the session that started `agent`, which
 /// has finished in the worktree the note is in.
 #[must_use]

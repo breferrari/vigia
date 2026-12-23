@@ -113,6 +113,11 @@ const AGENTS_DIR: &str = "agents";
 /// The first line of every file under [`AGENTS_DIR`].
 const AGENT_LINE: &str = "vigia agent 1";
 
+/// The extension of the file beside an agent's record holding the other worktree
+/// its last work was in. Not a field of the record, which an older pane would then
+/// refuse to read.
+const NEXT_EXT: &str = "next";
+
 /// Reads the directory of the process listening on a session's socket, or
 /// `None` where it cannot be told. Called wherever sessions are listed, so it
 /// must not wait.
@@ -1115,7 +1120,7 @@ impl Subagents {
         if self.is_beside(&session, &place) {
             if before.is_some_and(|it| it.runs()) {
                 lineage.put(id, &session)?;
-                remove_if_present(&self.dir.join(id))?;
+                self.remove(id)?;
             }
             return Ok(false);
         }
@@ -1132,6 +1137,7 @@ impl Subagents {
             started,
             finished: None,
         })?;
+        self.stays(id)?;
         // After the record: until then its notes are its session's, which is there.
         lineage.forget(id)?;
         Ok(true)
@@ -1169,9 +1175,48 @@ impl Subagents {
             if agent.runs() {
                 lineage.put(&agent.id, &lineage.now(session))?;
             }
-            remove_if_present(&self.dir.join(&agent.id))?;
+            self.remove(&agent.id)?;
         }
         Ok(())
+    }
+
+    /// Note that the agent `id`, which is recorded elsewhere, worked in `workdir`,
+    /// and say whether its work before that was there too. One call elsewhere is
+    /// not a move: an agent builds a copy of its worktree to compare with.
+    ///
+    /// # Errors
+    ///
+    /// The id cannot name a file, or the file cannot be written.
+    pub fn moves_to(&self, id: &str, workdir: &Path) -> Result<bool> {
+        checked_id(&self.dir, id)?;
+        let file = self.next_file(id);
+        let key = key(workdir)?;
+        if read_whole(&file).is_some_and(|before| before == key.as_bytes()) {
+            return Ok(true);
+        }
+        write_into(&self.dir, &file, &key)?;
+        Ok(false)
+    }
+
+    /// Note that the agent `id` worked where it is recorded, so work elsewhere
+    /// before that was no move.
+    ///
+    /// # Errors
+    ///
+    /// The id cannot name a file, or the file exists and cannot be removed.
+    pub fn stays(&self, id: &str) -> Result<()> {
+        checked_id(&self.dir, id)?;
+        remove_if_present(&self.next_file(id))
+    }
+
+    fn next_file(&self, id: &str) -> PathBuf {
+        self.dir.join(format!("{id}.{NEXT_EXT}"))
+    }
+
+    /// Forget the agent `id`.
+    fn remove(&self, id: &str) -> Result<()> {
+        remove_if_present(&self.dir.join(id))?;
+        remove_if_present(&self.next_file(id))
     }
 
     /// The agent `id`, if it is recorded.
@@ -1251,7 +1296,7 @@ impl Subagents {
             let older =
                 last.is_some_and(|last| last.id != agent.id && last.place.key == agent.place.key);
             if older || !agent.place.stands() {
-                remove_if_present(&self.dir.join(&agent.id))?;
+                self.remove(&agent.id)?;
             }
         }
         Ok(())

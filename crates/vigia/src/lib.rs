@@ -66,6 +66,9 @@ pub mod theme;
 /// Public for [`theme`]'s reason, and it is where `VIGIA_UPDATE` is read.
 pub mod update;
 mod view;
+/// Public for [`positions`]' reason.
+#[doc(hidden)]
+pub mod worked;
 /// `SPEC.md` §11.1's worktree menu. Public for [`positions`]' reason.
 pub mod worktrees;
 mod writer;

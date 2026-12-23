@@ -103,7 +103,7 @@ The agent gets four tools and one resource:
 | `notes` | Lists what is open, each with its line's current number, the line's text and three lines either side, and marks them `seen` |
 | `reply` | Writes a line under a note and leaves it unresolved |
 | `resolve` | Closes one. Its line is required, because that line is what you watch arrive |
-| `worktree` | Says which worktree the agent is working in, when that is not the one its session started in |
+| `worktree` | Says which worktree the agent is working in, when that is not the one its session started in. An agent that a session started adds `agent: true`, which leaves the session where it is |
 
 The resource is `vigia://notes`, and the server announces every change to the store, so an agent that subscribes hears about a note the moment you send it.
 
@@ -159,8 +159,12 @@ Without the hook a row asks for, the session moves at its next prompt. The serve
 
 <a id="subagents"></a>
 
-**An agent that a session starts gets the notes of its own worktree.** When a session gives an agent a worktree of its own, the worktree menu lists the agent there as `↳` and the session's name. A note you pin there is given to that agent after its next tool call, and only to it. If a session works in that worktree too, the note box offers the session first. The footer says `saved · general-purpose gets it at its next step`, because nothing is posted to an agent directly. `Tab` in the note box picks another.
+**An agent that a session starts gets the notes of its own worktree.** The worktree menu lists the agent there as `↳` and the session's name. A note you pin there is given to that agent after its next tool call, and only to it. If a session works in that worktree too, the note box offers the session first. The footer says `saved · general-purpose gets it at its next step`, because nothing is posted to an agent directly. `Tab` in the note box picks another.
 
+- An agent that has a worktree of its own is listed there from its start.
+- Any other agent starts in its session's folder. It is listed in another worktree once it works there: it edits a file, or runs a command that builds, changes files or commits, such as `cd ../repo.1 && cargo build`. An agent that only reads there is not listed.
+- It moves to a third worktree when two such calls in a row are there, so one build elsewhere does not move it.
+- vigia cannot tell where a script or a command with a variable works, such as `cd $DIR && make`, and does not read PowerShell commands. Such an agent is listed at its next plain command or edit, or when it calls `worktree` with `agent: true`.
 - An agent about to finish with a note unread is given the note first, and goes on.
 - When an agent has finished, the notes it had are its session's. A new note in that worktree goes to that session, with the agent's name, so the session can resume it or do the work itself.
 - An agent that works in the same worktree as its session is not listed. The session gets the notes there.

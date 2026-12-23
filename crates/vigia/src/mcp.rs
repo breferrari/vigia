@@ -24,7 +24,7 @@ use vigia_core::{
 use crate::config::{self, Config};
 use crate::notes;
 use crate::state;
-use crate::{VERSION, post, process};
+use crate::{VERSION, post, process, worked};
 
 /// The handshake revisions this server speaks, oldest first. The shapes it
 /// sends are the same in every one of them.
@@ -45,8 +45,8 @@ const INSTRUCTIONS: &str = "vigia is the live diff monitor in the reader's other
                             session: the reader cannot answer in the pane. When you start work in \
                             a worktree other than the one this session was launched in, call \
                             worktree with its path, and again after a resume: notes pinned there \
-                            then reach you. A subagent must not call worktree: it would move the \
-                            session that started it.";
+                            then reach you. A subagent passes agent: true with it, or it would \
+                            move the session that started it.";
 
 const LIST_CHANGED: &str = r#"{"jsonrpc":"2.0","method":"notifications/resources/list_changed"}"#;
 
@@ -389,6 +389,16 @@ impl Server {
                 path.display()
             ));
         }
+        let agent = match args.get("agent") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(agent)) => *agent,
+            Some(other) => {
+                return failed(&format!(
+                    "worktree takes agent as a boolean and {other} is not one; pass true if \
+                     another session started you, and leave it out if not"
+                ));
+            }
+        };
         let named = match Worktree::discover(&path) {
             Ok(named) => named,
             Err(_) => return failed(&format!("{} is not inside a git worktree", path.display())),
@@ -403,6 +413,19 @@ impl Server {
             ));
         }
         let workdir = named.workdir().to_path_buf();
+        // Which agent called is in the hook after the call and not here, so that
+        // hook does the rest.
+        if agent {
+            let shown = shown(&workdir);
+            return answer(
+                format!(
+                    "Noted for you alone: the session that started you stays where it is. Where \
+                     vigia's hooks are set up, notes pinned in {shown} reach you after your tool \
+                     calls."
+                ),
+                json!({ "worktree": shown, "agent": true }),
+            );
+        }
         let session = self
             .follows
             .as_ref()
@@ -1213,12 +1236,17 @@ fn tools() -> Value {
             "description": "Say which worktree of this repository you are working in, when it is \
                             not the one the session was launched in. The vigia pane watching that \
                             worktree then lists this session, and notes reads the notes pinned \
-                            there. Not for a subagent, which would move the session that \
-                            started it.",
+                            there. A subagent passes agent: true, or it would move the \
+                            session that started it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "The worktree's absolute path." },
+                    "agent": {
+                        "type": "boolean",
+                        "description": "True if you are an agent that another session started. \
+                                        It places you alone, and leaves that session where it is.",
+                    },
                 },
                 "required": ["path"],
                 "additionalProperties": false,
@@ -1789,7 +1817,7 @@ pub fn agent_registers(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> O
     let id = hook.get("agent_id").and_then(Value::as_str)?;
     match hook_event(hook)? {
         "SubagentStart" => {
-            start_agent(&root, hook);
+            start_agent(&root, hook, env, None);
             None
         }
         event @ "SubagentStop" => {
@@ -1824,18 +1852,135 @@ fn agent_steps(
     let cwd = hook_cwd(hook)?;
     let agents = Subagents::open(&root).reading(process::directories());
     let known = agents.get(id);
+    let evidence = evidence(hook, env);
     let placed = |it: &&Subagent| {
         it.runs() && it.place.cwd == cwd && it.place.stands() && !agents.is_beside_session(it)
     };
-    if let Some(agent) = known.as_ref().filter(placed) {
+    if let Some(agent) = known.as_ref().filter(placed)
+        && !moves(&agents, agent, evidence.as_ref(), env)
+    {
         return handed(&root, agent, TOOL_EVENT);
     }
     // It finished while this hook ran, as when its session stops it.
     if known.is_some_and(|it| it.finished.is_some_and(|at| at > began)) {
         return None;
     }
-    start_agent(&root, hook);
+    start_agent(&root, hook, env, evidence);
     handed(&root, &agents.get(id).filter(Subagent::runs)?, TOOL_EVENT)
+}
+
+/// What an agent's tool call says about where it works.
+struct Evidence {
+    /// The root of the worktree, of whatever repository.
+    workdir: PathBuf,
+    /// Whether the agent named it with the `worktree` tool, rather than worked
+    /// there.
+    said: bool,
+}
+
+/// Where the tool call of `hook` worked, or where it says its agent works. Nothing
+/// where that is no worktree, or more than one.
+fn evidence(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> Option<Evidence> {
+    let tool = hook.get("tool_name").and_then(Value::as_str)?;
+    let input = hook.get("tool_input")?;
+    // The reader names the server, so only the tool's own name is known.
+    if tool.starts_with("mcp__") {
+        let named = tool.ends_with("__worktree") && input.get("agent") == Some(&json!(true));
+        let path = input.get("path").and_then(Value::as_str);
+        let path = path.filter(|it| named && Path::new(it).is_absolute())?;
+        let workdir = holds_git(path)?;
+        return Some(Evidence {
+            workdir,
+            said: true,
+        });
+    }
+    let home = env(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    let paths = worked::Paths {
+        cwd: Path::new(hook_cwd(hook)?),
+        home: home.as_deref().map(Path::new),
+        windows: cfg!(windows),
+    };
+    let mut found: Vec<PathBuf> = Vec::new();
+    for path in worked::worked(tool, input, paths) {
+        if let Some(root) = root_over(&path)
+            && !found.contains(&root)
+        {
+            found.push(root);
+        }
+    }
+    // Another repository's, such as one an agent makes for a test, does not count
+    // against the one that is the session's.
+    if found.len() > 1 {
+        let own = Worktree::discover(hook_cwd(hook)?).ok()?;
+        found.retain(|root| Worktree::discover(root).is_ok_and(|it| it.same_repository(&own)));
+    }
+    let [workdir] = <[PathBuf; 1]>::try_from(found).ok()?;
+    Some(Evidence {
+        workdir,
+        said: false,
+    })
+}
+
+/// Whether `evidence` moves `agent`, which is recorded where it can stay.
+fn moves(
+    agents: &Subagents,
+    agent: &Subagent,
+    evidence: Option<&Evidence>,
+    env: &impl Fn(&str) -> Option<String>,
+) -> bool {
+    let Some(evidence) = evidence else {
+        return false;
+    };
+    if evidence.workdir == agent.place.workdir {
+        let _ = agents.stays(&agent.id);
+        return false;
+    }
+    accepted(agents, &agent.session, &agent.place.cwd, evidence, env)
+        && (evidence.said
+            || agents
+                .moves_to(&agent.id, &evidence.workdir)
+                .unwrap_or(false))
+}
+
+/// Whether `evidence` can say where an agent of `session` in the folder `cwd`
+/// works: it is a worktree of the session's repository, and the agent has none of
+/// its own.
+fn accepted(
+    agents: &Subagents,
+    session: &str,
+    cwd: &str,
+    evidence: &Evidence,
+    env: &impl Fn(&str) -> Option<String>,
+) -> bool {
+    let Some(place) = agents.session_place(session) else {
+        return false;
+    };
+    let kin = || {
+        let own = Worktree::discover(&place.workdir);
+        let named = Worktree::discover(&evidence.workdir);
+        own.is_ok_and(|own| named.is_ok_and(|named| own.same_repository(&named)))
+    };
+    (evidence.said || shares_folder(&place, cwd, env)) && kin()
+}
+
+/// Whether `cwd` is in the worktree of a session placed at `place`, or in one it
+/// was started or is in: the folder of every agent it gives no worktree of its
+/// own, which says nothing of where that agent works.
+fn shares_folder(
+    place: &vigia_core::Place,
+    cwd: &str,
+    env: &impl Fn(&str) -> Option<String>,
+) -> bool {
+    if place.cwd == cwd {
+        return true;
+    }
+    let Some(here) = holds_git(cwd) else {
+        return false;
+    };
+    let started = || project_dir(env).and_then(|dir| holds_git(dir.to_str()?));
+    here == place.workdir
+        || holds_git(&place.cwd).as_ref() == Some(&here)
+        || started().as_ref() == Some(&here)
 }
 
 /// Finish the agent that the `TaskStop` call of `hook` stopped, which reports no
@@ -1850,9 +1995,15 @@ fn stopped_agent(root: &Path, hook: &Value, session: &str) {
     }
 }
 
-/// Record the agent of `hook` where it works. A failed write is tried again at
-/// its next tool call.
-fn start_agent(root: &Path, hook: &Value) {
+/// Record the agent of `hook` where it works: where `evidence` says, else where it
+/// was while its folder is the same, else where its folder is. A failed write is
+/// tried again at its next tool call.
+fn start_agent(
+    root: &Path,
+    hook: &Value,
+    env: &impl Fn(&str) -> Option<String>,
+    evidence: Option<Evidence>,
+) {
     let text = |name: &str| hook.get(name).and_then(Value::as_str);
     let (Some(id), Some(session), Some(cwd)) =
         (text("agent_id"), text("session_id"), hook_cwd(hook))
@@ -1864,19 +2015,32 @@ fn start_agent(root: &Path, hook: &Value) {
         return;
     };
     let agents = Subagents::open(root).reading(process::directories());
-    // Most agents work beside their session and are never recorded, so each of
-    // their tool calls comes here. Opening the repository is the slow part.
-    let beside = agents.session_place(&Lineage::open(root).now(session));
-    if beside.is_some_and(|it| it.cwd == cwd || holds_git(cwd) == Some(it.workdir))
-        && agents.get(id).is_none()
-    {
-        return;
-    }
-    let Ok(worktree) = Worktree::discover(cwd) else {
-        return;
+    let session = Lineage::open(root).now(session);
+    let beside = agents.session_place(&session);
+    let known = agents.get(id);
+    // Most agents work beside their session and are never recorded, so each of their
+    // tool calls comes here. Opening the repository is the slow part.
+    let evidence = evidence.filter(|it| {
+        let there = beside.as_ref().is_some_and(|at| at.workdir == it.workdir);
+        (known.is_some() || !there) && accepted(&agents, &session, cwd, it, env)
+    });
+    let workdir = match evidence {
+        Some(evidence) => evidence.workdir,
+        None => {
+            if known.is_none() && beside.is_some_and(|it| shares_folder(&it, cwd, env)) {
+                return;
+            }
+            let here = holds_git(cwd);
+            let kept = known.filter(|it| it.place.stands() && holds_git(&it.place.cwd) == here);
+            match (kept, Worktree::discover(cwd)) {
+                (Some(known), _) => known.place.workdir,
+                (None, Ok(worktree)) => worktree.workdir().to_path_buf(),
+                (None, Err(_)) => return,
+            }
+        }
     };
     let _turn = Lineage::open(root).turn(true, TURN_WAIT);
-    let _ = agents.start(id, session, kind, worktree.workdir(), cwd);
+    let _ = agents.start(id, &session, kind, &workdir, cwd);
 }
 
 /// The nearest folder at or above `cwd` with a `.git` in it, as a [`Place`] spells
@@ -1884,9 +2048,15 @@ fn start_agent(root: &Path, hook: &Value) {
 ///
 /// [`Place`]: vigia_core::Place
 fn holds_git(cwd: &str) -> Option<PathBuf> {
-    let cwd = std::fs::canonicalize(cwd).ok()?;
+    let cwd = fs::canonicalize(cwd).ok()?;
     let found = cwd.ancestors().find(|dir| dir.join(".git").exists())?;
     Some(found.to_path_buf())
+}
+
+/// [`holds_git`] for a path that need not be there any more.
+fn root_over(path: &Path) -> Option<PathBuf> {
+    let there = path.ancestors().find(|dir| dir.exists())?;
+    holds_git(there.to_str()?)
 }
 
 fn finish_agent(root: &Path, id: &str) {
@@ -1931,6 +2101,7 @@ fn unread(root: &Path, agent: &Subagent) -> String {
         name: agent.kind.clone(),
     };
     let mut said = String::new();
+    let by_path = holds_git(&agent.place.cwd).is_none_or(|here| here != agent.place.workdir);
     for (workdir, store) in agent_stores(root, agent) {
         let Ok(listing) = store.list() else { continue };
         let own = workdir == agent.place.workdir;
@@ -1951,6 +2122,8 @@ fn unread(root: &Path, agent: &Subagent) -> String {
                 }
                 if !own {
                     told.push_str(&post::content_away(&workdir));
+                } else if by_path {
+                    told.push_str(&post::content_by_path(&workdir));
                 }
                 told
             };
