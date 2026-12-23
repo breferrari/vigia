@@ -5104,3 +5104,394 @@ fn nested_worktree_agent() {
     assert!(said.is_some_and(|said| said.contains("look here")));
     assert_eq!(moves.reached(main), ["s1"], "the session moved");
 }
+
+/// Agents that work in a worktree their folder does not name.
+impl Moves {
+    /// The hook after a call of `tool` with `input` by an agent whose folder is its
+    /// session's.
+    fn step(&self, agent: &str, tool: &str, input: Value) -> Option<String> {
+        self.step_from(self.main.root(), agent, tool, input)
+    }
+
+    fn step_from(&self, cwd: &Path, agent: &str, tool: &str, input: Value) -> Option<String> {
+        let mut payload = Self::agent_payload("PostToolUse", agent, "s1", cwd);
+        payload["tool_name"] = json!(tool);
+        payload["tool_input"] = input;
+        self.agent_hook(&payload)
+    }
+
+    fn runs(&self, agent: &str, command: &str) -> Option<String> {
+        self.step(agent, "Bash", json!({ "command": command }))
+    }
+
+    fn edits(&self, agent: &str, file: &Path) -> Option<String> {
+        fs::create_dir_all(file.parent().expect("a folder")).expect("folder");
+        fs::write(file, "").expect("write");
+        self.step(agent, "Edit", json!({ "file_path": file }))
+    }
+
+    /// The worktree the menu shows `agent` in.
+    fn place_of(&self, agent: &str) -> Option<PathBuf> {
+        let shown = self.agents().shown();
+        let found = shown.into_iter().find(|it| it.id == agent)?;
+        Some(found.place.workdir)
+    }
+}
+
+/// `path` as a shell command spells it, Git Bash's too.
+fn typed_path(path: &Path) -> String {
+    shown(path).replace('\\', "/")
+}
+
+fn canonical(path: &Path) -> Option<PathBuf> {
+    Some(fs::canonicalize(path).expect("canonical"))
+}
+
+/// A session in the main worktree, whose agents start in its folder.
+fn by_path(name: &str) -> (Moves, PathBuf) {
+    let moves = Moves::new(name);
+    let second = moves.second();
+    moves.register("SessionStart", "s1", moves.main.root());
+    for agent in ["a1", "a2"] {
+        assert_eq!(moves.agent("SubagentStart", agent, moves.main.root()), None);
+    }
+    assert!(moves.agents().list().is_empty());
+    (moves, second)
+}
+
+#[test]
+fn agent_placed_by_edit() {
+    let (moves, second) = by_path("path-edit");
+    moves.pin(&second, "n1");
+    let file = second.join("src/new/file.rs");
+    fs::create_dir_all(second.join("src/new")).expect("folder");
+    fs::write(&file, "").expect("write");
+    let input = json!({ "file_path": file, "content": "" });
+    let said = moves.step("a1", "Write", input);
+    let said = said.expect("the note pinned where it works");
+    let second = canonical(&second).expect("canonical");
+    let folder = format!("This is in {}, where you work", shown(&second));
+    assert!(said.contains(&folder), "{folder:?} is not in {said}");
+    assert_eq!(moves.place_of("a1"), Some(second.clone()));
+    assert_eq!(moves.edits("a1", &second.join("a.txt")), None, "told twice");
+    assert_eq!(moves.reached(moves.main.root()), ["s1"]);
+    assert!(moves.reached(&second).is_empty(), "the session moved");
+
+    let mut server = moves.server(Some("s1"));
+    let done = json!({ "id": "n1", "note": "done" });
+    let said = call(&mut server, "resolve", done);
+    assert_eq!(said["structuredContent"]["found"], true, "{said}");
+    assert_eq!(moves.status(&second, "n1"), Status::Resolved);
+}
+
+#[test]
+fn agent_placed_by_shell() {
+    let (moves, second) = by_path("path-shell");
+    let (first, second) = (typed_path(&moves.linked), typed_path(&second));
+    moves.runs("a1", &format!("cd {first} && cargo build 2>&1 | tail -5"));
+    moves.runs("a2", &format!("git -C \"{second}\" commit -qm 'a change'"));
+    assert_eq!(moves.place_of("a1"), canonical(&moves.linked));
+    assert_eq!(moves.place_of("a2"), canonical(Path::new(&second)));
+    // Its folder is the session's all along, and so is that of what it does next.
+    moves.runs("a1", "ls");
+    assert_eq!(moves.place_of("a1"), canonical(&moves.linked));
+}
+
+#[test]
+fn reading_places_nobody() {
+    let (moves, _) = by_path("path-reads");
+    moves.pin(&moves.linked, "n1");
+    let first = typed_path(&moves.linked);
+    for command in [
+        "cd DIR && grep -rn one . | head",
+        "cd DIR; git status; git diff > /dev/null; git log --oneline 2>&1",
+        "git -C DIR show HEAD; cat DIR/src/lib.rs; sed -n 1,5p DIR/src/lib.rs",
+        "git worktree remove DIR; git worktree add DIR",
+        "for dir in DIR; do cd $dir && cargo build; done",
+    ] {
+        assert_eq!(moves.runs("a1", &command.replace("DIR", &first)), None);
+        assert_eq!(moves.place_of("a1"), None, "{command}");
+    }
+    let file = json!({ "file_path": moves.linked.join("src/lib.rs") });
+    assert_eq!(moves.step("a1", "Read", file), None);
+    let named = json!({ "path": moves.linked });
+    assert_eq!(moves.step("a1", "Grep", named.clone()), None);
+    // The session's own way to say it, which is not an agent's.
+    assert_eq!(moves.step("a1", "mcp__vigia__worktree", named), None);
+    assert_eq!(moves.place_of("a1"), None);
+    assert_eq!(moves.status(&moves.linked, "n1"), Status::Open);
+}
+
+#[test]
+fn reads_one_works_another() {
+    let (moves, second) = by_path("path-both");
+    let (first, other) = (typed_path(&moves.linked), typed_path(&second));
+    let mixed = format!("cd {first} && git diff; cat {other}/a.txt; cd {other} && git add -A");
+    for _ in 0..3 {
+        moves.runs("a1", &format!("cd {first} && git log"));
+        moves.runs("a1", &mixed);
+        moves.runs("a1", &format!("cat {first}/src/lib.rs"));
+        assert_eq!(moves.place_of("a1"), canonical(&second));
+    }
+}
+
+/// Both report the main worktree, and each has its own place and its own notes.
+#[test]
+fn two_agents_one_folder() {
+    let (moves, second) = by_path("path-two");
+    moves.edits("a1", &moves.linked.join("a.txt"));
+    moves.edits("a2", &second.join("a.txt"));
+    assert_eq!(moves.place_of("a1"), canonical(&moves.linked));
+    assert_eq!(moves.place_of("a2"), canonical(&second));
+    moves.pin(&second, "n1");
+    moves.send(&moves.linked, "n2", "a1", "for the first");
+    let first = moves.runs("a1", "true").expect("its note");
+    assert!(first.contains("for the first") && !first.contains("n1"));
+    assert!(moves.runs("a2", "true").is_some_and(|it| it.contains("n1")));
+    assert_eq!(moves.prompt("s1", moves.main.root()), None);
+}
+
+#[test]
+fn two_worktrees_one_command() {
+    let (moves, second) = by_path("path-one-command");
+    let both = format!(
+        "cd {} && git add -A; cd {} && git add -A",
+        typed_path(&moves.linked),
+        typed_path(&second)
+    );
+    moves.runs("a1", &both);
+    assert_eq!(moves.place_of("a1"), None);
+    moves.edits("a1", &second.join("a.txt"));
+    moves.runs("a1", &both);
+    moves.runs("a1", &both);
+    assert_eq!(moves.place_of("a1"), canonical(&second));
+}
+
+/// An agent builds a copy of its worktree to compare with, and stays where it is.
+#[test]
+fn single_call_elsewhere() {
+    let (moves, second) = by_path("path-single");
+    let (first, other) = (moves.linked.join("a.txt"), second.join("a.txt"));
+    moves.edits("a1", &first);
+    for _ in 0..3 {
+        moves.edits("a1", &other);
+        assert_eq!(moves.place_of("a1"), canonical(&moves.linked));
+        moves.runs("a1", "ls");
+        moves.edits("a1", &first);
+    }
+    let files = files_in(moves.agents().dir());
+    assert_eq!(files.len(), 1, "left behind: {files:?}");
+
+    // Nor does one that comes with a change of its folder.
+    let folder = moves.main.root().join("folder");
+    fs::create_dir_all(&folder).expect("a folder");
+    let input = json!({ "file_path": other });
+    moves.step_from(&folder, "a1", "Edit", input.clone());
+    assert_eq!(moves.place_of("a1"), canonical(&moves.linked));
+    moves.step_from(&folder, "a1", "Edit", input);
+    assert_eq!(moves.place_of("a1"), canonical(&second));
+}
+
+/// The second call there moves it, and its notes go along.
+#[test]
+fn agent_moves_on() {
+    let (moves, second) = by_path("path-moves");
+    moves.edits("a1", &moves.linked.join("a.txt"));
+    moves.send(&moves.linked, "n1", "a1", "sent before it moved");
+    moves.pin(&second, "n2");
+    let said = moves.edits("a1", &second.join("a.txt"));
+    let said = said.expect("the note where it was");
+    assert!(said.contains("sent before it moved") && !said.contains("n2"));
+    moves.runs("a1", "ls");
+    let said = moves.edits("a1", &second.join("b.txt"));
+    assert!(said.is_some_and(|it| it.contains("n2")), "the note there");
+    assert_eq!(moves.place_of("a1"), canonical(&second));
+    assert_eq!(moves.holder(&moves.linked, "n1"), "a1");
+    assert_eq!(moves.agent("SubagentStop", "a1", moves.main.root()), None);
+    assert_eq!(moves.holder(&moves.linked, "n1"), "s1");
+    assert_eq!(moves.holder(&second, "n2"), "s1");
+}
+
+/// Back beside its session it is on no record, and the session has its notes.
+#[test]
+fn agent_returns_beside() {
+    let (moves, _) = by_path("path-returns");
+    moves.edits("a1", &moves.linked.join("a.txt"));
+    moves.send(&moves.linked, "n1", "a1", "one");
+    let main = moves.main.root().join("a.txt");
+    moves.edits("a1", &main);
+    assert_eq!(moves.place_of("a1"), canonical(&moves.linked));
+    moves.edits("a1", &main);
+    assert_eq!(moves.place_of("a1"), None);
+    assert!(files_in(moves.agents().dir()).is_empty());
+    assert_eq!(moves.holder(&moves.linked, "n1"), "s1");
+}
+
+#[test]
+fn nested_worktree_by_path() {
+    let (moves, _) = by_path("path-nested");
+    let nested = moves.main.root().join(".claude/worktrees/one");
+    let path = nested.to_str().expect("UTF-8");
+    moves
+        .main
+        .git(&["worktree", "add", "-q", "-b", "nested", path, "HEAD"]);
+    moves.runs("a1", "cd .claude/worktrees/one && git add -A");
+    assert_eq!(moves.place_of("a1"), canonical(&nested));
+    // One made to compare with and removed again was in the session's.
+    moves.edits("a2", &moves.linked.join("a.txt"));
+    let gone = "cd .claude/worktrees/gone && cargo build; git worktree remove .";
+    for _ in 0..3 {
+        moves.runs("a2", gone);
+    }
+    // Nor is it clear which of the two this builds.
+    for _ in 0..3 {
+        moves.runs("a2", "gradle -p .claude/worktrees/one test");
+    }
+    assert_eq!(moves.place_of("a2"), canonical(&moves.linked));
+    moves.agent("SubagentStop", "a2", moves.main.root());
+    // What is around it is the session's.
+    moves.edits("a3", &moves.main.root().join(".claude/settings.json"));
+    assert_eq!(moves.place_of("a3"), None);
+}
+
+#[test]
+fn removed_worktree_agent() {
+    let (moves, second) = by_path("path-removed");
+    moves.edits("a1", &second.join("a.txt"));
+    moves.send(&second, "n1", "a1", "too late");
+    moves.agent("PostToolUse", "a1", moves.main.root());
+    moves.send(&second, "n2", "a1", "later still");
+    fs::remove_dir_all(&second).expect("remove");
+    let gone = typed_path(&second);
+    moves.runs(
+        "a1",
+        &format!("cd {gone} && git commit -m x; git worktree prune"),
+    );
+    assert_eq!(moves.place_of("a1"), None);
+    assert!(moves.agents().list().is_empty());
+    let next = Lineage::open(&state_of(moves.root.path())).now("a1");
+    assert_eq!(next, "s1", "its notes are nobody's");
+}
+
+/// One with a worktree of its own is where its folder is, wherever it writes.
+#[test]
+fn isolated_agent_stays() {
+    let (moves, second) = two_agents("path-isolated");
+    let main = moves.main.root();
+    let session = json!({ "path": main, "agent": true });
+    moves.step_from(&moves.linked, "a1", "mcp__vigia__worktree", session);
+    assert_eq!(moves.place_of("a1"), canonical(&moves.linked));
+    for file in [second.join("a.txt"), main.join("a.txt")] {
+        for _ in 0..3 {
+            fs::write(&file, "").expect("write");
+            let input = json!({ "file_path": file });
+            moves.step_from(&moves.linked, "a1", "Edit", input);
+            assert_eq!(moves.place_of("a1"), canonical(&moves.linked));
+        }
+    }
+}
+
+#[test]
+fn missed_start_by_path() {
+    let (moves, second) = by_path("path-missed");
+    moves.pin(&second, "n1");
+    assert!(moves.edits("a9", &second.join("a.txt")).is_some());
+    assert_eq!(moves.place_of("a9"), canonical(&second));
+    // Nor is one recorded whose session is not.
+    let mut payload = Moves::agent_payload("PostToolUse", "a8", "s8", moves.main.root());
+    payload["tool_name"] = json!("Edit");
+    payload["tool_input"] = json!({ "file_path": second.join("a.txt") });
+    assert!(second.join("a.txt").is_file());
+    assert_eq!(moves.agent_hook(&payload), None);
+    assert_eq!(moves.place_of("a8"), None);
+}
+
+#[test]
+fn resumed_agent_place() {
+    let (moves, second) = by_path("path-resumed");
+    let main = moves.main.root();
+    moves.edits("a1", &second.join("a.txt"));
+    assert_eq!(moves.agent("SubagentStop", "a1", main), None);
+    moves.send(&second, "n1", "a1", "go on with this");
+    assert_eq!(moves.agent("SubagentStart", "a1", main), None);
+    assert!(moves.agents().get("a1").expect("there").runs());
+    let said = moves.runs("a1", "ls").expect("its note");
+    assert!(said.contains("go on with this"));
+}
+
+/// The session went into a worktree, and an agent works on from where it was.
+#[test]
+fn session_left_agent() {
+    let (moves, second) = by_path("path-left");
+    let _ = moves.prompt("s1", &moves.linked);
+    moves.edits("a1", &second.join("a.txt"));
+    assert_eq!(moves.place_of("a1"), canonical(&second));
+    moves.edits("a2", &moves.linked.join("a.txt"));
+    assert_eq!(moves.place_of("a2"), None, "it is beside its session");
+}
+
+#[test]
+fn agent_says_worktree() {
+    let (moves, second) = by_path("path-says");
+    moves.edits("a1", &moves.linked.join("a.txt"));
+    moves.pin(&second, "n1");
+    let mut server = moves.server(Some("s1"));
+    let named = json!({ "path": second, "agent": true });
+    let said = call(&mut server, "worktree", named.clone());
+    assert_eq!(said["isError"], false, "{said}");
+    assert_eq!(said["structuredContent"]["agent"], true);
+    assert_eq!(moves.reached(moves.main.root()), ["s1"]);
+    let served = document(&mut server, false);
+    let served = served["worktree"].as_str().expect("a worktree");
+    assert_eq!(canonical(Path::new(served)), canonical(moves.main.root()));
+
+    // At once, and also from a folder of its own.
+    assert!(
+        moves
+            .step("a1", "mcp__notes__worktree", named.clone())
+            .is_some()
+    );
+    assert_eq!(moves.place_of("a1"), canonical(&second));
+    // What it did there before it said where it is now does not count.
+    let back = json!({ "path": moves.linked, "agent": true });
+    moves.step("a1", "mcp__vigia__worktree", back.clone());
+    moves.edits("a1", &second.join("a.txt"));
+    moves.edits("a1", &second.join("a.txt"));
+    assert_eq!(moves.place_of("a1"), canonical(&second));
+    moves.step("a1", "mcp__vigia__worktree", back);
+    moves.edits("a1", &second.join("a.txt"));
+    assert_eq!(moves.place_of("a1"), canonical(&moves.linked));
+    moves.agent("SubagentStart", "a2", &moves.linked);
+    moves.step_from(&moves.linked, "a2", "mcp__vigia__worktree", named);
+    assert_eq!(moves.place_of("a2"), canonical(&second));
+    moves.step_from(&moves.linked, "a2", "Bash", json!({ "command": "ls" }));
+    assert_eq!(moves.place_of("a2"), canonical(&second));
+
+    for wrong in [
+        json!({ "path": second, "agent": "yes" }),
+        json!({ "path": "relative", "agent": true }),
+        json!({ "path": moves.root.path(), "agent": true }),
+    ] {
+        let said = call(&mut server, "worktree", wrong.clone());
+        assert_eq!(said["isError"], true, "{said}");
+        moves.step("a3", "mcp__vigia__worktree", wrong);
+        assert_eq!(moves.place_of("a3"), None);
+    }
+}
+
+#[test]
+fn other_repository_ignored() {
+    let (moves, second) = by_path("path-other");
+    let other = Scratch::new("path-other-repository");
+    let file = other.root().join("a.txt");
+    moves.edits("a1", &file);
+    assert_eq!(moves.place_of("a1"), None);
+    // Nor does it make work in one worktree unclear.
+    let command = format!(
+        "cd {} && git commit -m x; cd {} && cargo test",
+        typed_path(other.root()),
+        typed_path(&second)
+    );
+    moves.runs("a1", &command);
+    assert_eq!(moves.place_of("a1"), canonical(&second));
+}
