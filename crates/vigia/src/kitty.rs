@@ -106,6 +106,36 @@ fn worth_deflating(rgba: &[u8], width: u32) -> bool {
     zlib(&sample).len() * 2 <= sample.len()
 }
 
+/// The most pixels one image carries, in bytes, where it can be cut. Ghostty
+/// takes in a whole image under the lock its input needs.
+const STRIP: usize = 4 * 1000 * 1000;
+
+/// `image`, drawn over `cells` of `cell` pixels, cut into strips of whole rows
+/// of cells from top to bottom, or `None` when it is small enough whole. Each
+/// strip is filled out to whole cells with clear pixels: a terminal fits an
+/// image to its cells and centres it, so any other size would move the strip.
+pub fn strips(
+    image: &image::RgbaImage,
+    cells: Size,
+    cell: (u16, u16),
+) -> Option<impl Iterator<Item = (image::RgbaImage, Size)>> {
+    let (cell_width, cell_height) = (u32::from(cell.0), u32::from(cell.1));
+    let width = u32::from(cells.width) * cell_width;
+    let row = width as usize * cell_height as usize * 4;
+    if image.as_raw().len() <= STRIP || row == 0 {
+        return None;
+    }
+    let rows = (STRIP / row).max(1) as u16;
+    let tops = (0..cells.height).step_by(usize::from(rows));
+    Some(tops.map(move |top| {
+        let rows = rows.min(cells.height - top);
+        let mut strip = image::RgbaImage::new(width, u32::from(rows) * cell_height);
+        let above = i64::from(top) * i64::from(cell_height);
+        image::imageops::replace(&mut strip, image, 0, -above);
+        (strip, Size::new(cells.width, rows))
+    }))
+}
+
 /// Deflate `raw` into the zlib stream `o=z` names, at the fastest level: the
 /// encode is the cost, not the bytes. `miniz_oxide` itself, because `flate2`
 /// takes the build's backend, and Ghostty 1.3.1 crashes on `zlib-rs`'s stream.
@@ -146,6 +176,8 @@ pub struct Image {
     ends: Arc<[usize]>,
     tmux: bool,
     deflated: bool,
+    /// Bytes of its pixels.
+    unpacked: u64,
     /// [`IDLE`], [`QUEUED`] or [`WRITTEN`] in the low bits, and above them
     /// which upload it is, so a report from one cut off marks no later one.
     state: Arc<AtomicU64>,
@@ -223,6 +255,7 @@ impl Image {
             ends: ends.into(),
             tmux,
             deflated: compress,
+            unpacked: rgba.len() as u64,
             state: Arc::new(AtomicU64::new(IDLE)),
         }
     }
@@ -270,9 +303,14 @@ impl Image {
             .is_ok()
     }
 
-    /// Whether its transmit is deflated.
-    pub fn deflated(&self) -> bool {
-        self.deflated
+    /// Bytes it holds: its unpacked pixels in the terminal, or, sent
+    /// uncompressed, the larger base64 kept for it, four bytes to three.
+    pub fn held(&self) -> u64 {
+        if self.deflated {
+            self.unpacked
+        } else {
+            self.unpacked * 4 / 3
+        }
     }
 
     /// The cells it covers.
@@ -394,6 +432,40 @@ mod tests {
         image::RgbaImage::from_fn(width, height, |x, y| {
             image::Rgba([(x * 7) as u8, (y * 13) as u8, (x ^ y) as u8, 255])
         })
+    }
+
+    #[test]
+    fn strips_rejoin() {
+        // Neither side a whole number of cells.
+        let whole = image(1003, 3990);
+        let (cells, cell) = (Size::new(101, 200), (10, 20));
+        let strips: Vec<_> = strips(&whole, cells, cell).expect("cut").collect();
+        assert!(strips.len() > 1, "it was not cut");
+        let mut joined = Vec::new();
+        for (strip, size) in &strips {
+            assert!(strip.as_raw().len() <= STRIP, "a strip is over the limit");
+            assert_eq!(
+                strip.dimensions(),
+                (1010, u32::from(size.height) * 20),
+                "a strip is not whole cells"
+            );
+            joined.extend_from_slice(strip.as_raw());
+        }
+        let rows: u16 = strips.iter().map(|(_, size)| size.height).sum();
+        assert_eq!(rows, 200, "the strips do not cover the panel");
+        let joined = image::RgbaImage::from_raw(1010, 4000, joined).expect("whole rows");
+        for (x, y, pixel) in joined.enumerate_pixels() {
+            let of = whole.get_pixel_checked(x, y).copied();
+            assert_eq!(*pixel, of.unwrap_or(image::Rgba([0; 4])), "at {x},{y}");
+        }
+    }
+
+    #[test]
+    fn small_uncut() {
+        // Exactly the limit, then one row of pixels over it.
+        let whole = image(1000, 1000);
+        assert!(strips(&whole, Size::new(100, 50), (10, 20)).is_none());
+        assert!(strips(&image(1000, 1001), Size::new(100, 51), (10, 20)).is_some());
     }
 
     /// What `ratatui-image`'s own encoder draws into `area`, `skip` rows above it.

@@ -3,19 +3,35 @@
 use super::*;
 
 /// Only the first page's size of each side, within [`PDF_DECODED`].
-pub(super) fn sized(job: &Job) -> Built {
-    hayro::hayro_syntax::with_decode_limit(PDF_DECODED, || sized_within(job))
-        .unwrap_or_else(|_| undecoded())
+pub(super) fn sized(job: &Job, leave: &Leave<'_>) -> Result<Built, Stop> {
+    within(leave, || sized_within(job).ok_or(Stop::Undrawn))
 }
 
 /// Both sides' pictures of the first changed page, within [`PDF_DECODED`]:
 /// every stream the parse, fingerprint and render decode is held whole, so
 /// they share one limit.
-pub(super) fn drawn(job: &Job) -> Option<PdfDrawn> {
-    hayro::hayro_syntax::with_decode_limit(PDF_DECODED, || drawn_within(job))
-        .ok()
-        .flatten()
+pub(super) fn drawn(job: &Job, leave: &Leave<'_>) -> Result<PdfDrawn, Stop> {
+    within(leave, || drawn_within(job, leave))
 }
+
+/// `work` under the decode limit its charge covers: [`PDF_LIGHT`] until a
+/// document passes it, and then, charged as a large one, [`PDF_DECODED`].
+fn within<T>(leave: &Leave<'_>, work: impl FnOnce() -> Result<T, Stop>) -> Result<T, Stop> {
+    leave.wanted()?;
+    let large = leave.charged >= pool::LARGE;
+    let limit = if large { PDF_DECODED } else { PDF_LIGHT };
+    hayro::hayro_syntax::with_decode_limit(limit, work).unwrap_or(Err(if large {
+        Stop::Undrawn
+    } else {
+        Stop::Dearer(pool::LARGE)
+    }))
+}
+
+/// What a PDF may decode before it is charged as a large job.
+const PDF_LIGHT: u64 = 32 * 1024 * 1024;
+/// What a page takes to draw, for each byte of its content. Measured, 300 for
+/// shapes and 490 for text.
+const PDF_BYTE: u64 = 500;
 
 /// What one PDF page may cost, in bytes of content stream times pixels on
 /// the long side: 1.4 MiB at 1024 pixels. Measured, a page from 3 to 20 MB
@@ -286,7 +302,7 @@ fn chosen_page(
 
 /// Only the first page's size of each side, in points rounded up, for a
 /// picture the frame path left unsized. Nothing is rendered.
-fn sized_within(job: &Job) -> Built {
+fn sized_within(job: &Job) -> Option<Built> {
     let size = |source: &Option<Source>, stamp: Option<u64>| -> Option<Option<(u64, u32, u32)>> {
         let Some(pdf) = open_pdf(source)? else {
             return Some(None);
@@ -296,28 +312,23 @@ fn sized_within(job: &Job) -> Built {
         Some(Some((stamp?, side(width)?, side(height)?)))
     };
     // Every side there is must size, or the picture cannot be drawn.
-    let (Some(old), Some(new)) = (
-        size(&job.sources.before, job.key.before),
-        size(&job.sources.after, job.key.after),
-    ) else {
-        return undecoded();
-    };
-    Built {
+    let old = size(&job.sources.before, job.key.before)?;
+    let new = size(&job.sources.after, job.key.after)?;
+    Some(Built {
         verdict: Verdict::Uncompared,
         sizes: [old, new].into_iter().flatten().collect(),
         ..undecoded()
-    }
+    })
 }
 
 /// Each side of a changed PDF drawn at its first changed page, fitted inside
 /// its first page's shape, both at one long side; with what the line says
 /// about the page.
-fn drawn_within(job: &Job) -> Option<PdfDrawn> {
-    let (old, new) = (
-        open_pdf(&job.sources.before)?,
-        open_pdf(&job.sources.after)?,
-    );
-    let (chosen, note) = chosen_page(old.as_ref(), new.as_ref())?;
+fn drawn_within(job: &Job, leave: &Leave<'_>) -> Result<PdfDrawn, Stop> {
+    let old = open_pdf(&job.sources.before).ok_or(Stop::Undrawn)?;
+    let new = open_pdf(&job.sources.after).ok_or(Stop::Undrawn)?;
+    leave.wanted()?;
+    let (chosen, note) = chosen_page(old.as_ref(), new.as_ref()).ok_or(Stop::Undrawn)?;
     let index = match chosen {
         Chosen::Both(page) | Chosen::Added(page) | Chosen::Removed(page) => page,
     };
@@ -338,24 +349,27 @@ fn drawn_within(job: &Job) -> Option<PdfDrawn> {
         // Decoded once: the render reads the same page's copy.
         let length = page.page_stream().map_or(0, <[u8]>::len);
         if length > refused {
-            return None;
+            return Err(Stop::Undrawn);
         }
         cost = cost.max(length);
     }
     let long = (PDF_BUDGET / cost.max(1) as f64).min(f64::from(LONG_SIDE)) as f32;
     if long < SHORTEST_SIDE {
-        return None;
+        return Err(Stop::Undrawn);
     }
-    let render = |pdf: Option<hayro::hayro_syntax::Pdf>| -> Option<Option<Decoded>> {
+    leave.afford(pool::PDF_BASE + PDF_BYTE * cost as u64)?;
+    let render = |pdf: Option<hayro::hayro_syntax::Pdf>| -> Result<Option<Decoded>, Stop> {
         let Some(pdf) = pdf else {
-            return Some(None);
+            return Ok(None);
         };
+        leave.wanted()?;
         let pages = pdf.pages();
-        let first = pages.first()?;
+        let first = pages.first().ok_or(Stop::Undrawn)?;
         let page = pages.get(index).unwrap_or(first);
-        Some(Some((render_page(first, page, long)?, None)))
+        let image = render_page(first, page, long).ok_or(Stop::Undrawn)?;
+        Ok(Some((image, None)))
     };
-    Some(PdfDrawn {
+    Ok(PdfDrawn {
         old: render(old)?,
         new: render(new)?,
         note,

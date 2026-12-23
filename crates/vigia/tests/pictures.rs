@@ -752,11 +752,11 @@ fn landing_on_heading() {
     );
 }
 
-/// A picture scrolled off screen before the worker reaches it is not built.
+/// A picture scrolled off screen before a builder reaches it is not built.
 #[test]
 fn worker_skips_hidden() {
     let scratch = Scratch::new("pictures-skip");
-    let names: Vec<String> = (0..6).map(|n| format!("s{n}.png")).collect();
+    let names: Vec<String> = (0..12).map(|n| format!("s{n}.png")).collect();
     for (n, name) in names.iter().enumerate() {
         scratch.write(name, png(120, 260, n as u8));
     }
@@ -768,8 +768,8 @@ fn worker_skips_hidden() {
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
     // Tall enough for every picture to be queued at once.
-    let mut pane = Pane::new(100, 400);
-    // The worker waits after its first picture until the screen has been cleared.
+    let mut pane = Pane::new(100, 800);
+    // Each builder waits after its first picture until the screen has been cleared.
     let (release, held) = std::sync::mpsc::channel::<()>();
     let held = std::sync::Mutex::new(held);
     pane.pictures = Pictures::new(
@@ -805,13 +805,14 @@ fn worker_skips_hidden() {
     assert!(
         pane.pictures
             .settle(support::ceiling(Duration::from_secs(60))),
-        "the worker never finished"
+        "the builders never finished"
     );
 
-    assert_eq!(
-        pane.pictures.decodes() - decoded,
-        2,
-        "pictures nobody could see were decoded"
+    // Two sides each for the four builders at most.
+    let decoded = pane.pictures.decodes() - decoded;
+    assert!(
+        (2..=8).contains(&decoded),
+        "{decoded} sides of pictures nobody could see were decoded"
     );
     assert_eq!(pane.pictures.kept(), 0, "a picture off screen was kept");
 }
@@ -1645,6 +1646,83 @@ fn steps_up_past_end() {
         );
         last = up.rows[0].clone();
     }
+}
+
+/// A pane drawing one added image over 4 MB of pixels, on a terminal that
+/// `heard` its cell size asked.
+fn large_pane(name: &str, heard: bool) -> (Scratch, Pane) {
+    let scratch = Scratch::new(name);
+    scratch.write("keep.txt", "x\n");
+    scratch.commit_all("baseline");
+    scratch.write("screen.png", png(1400, 1800, 1));
+    let mut pane = Pane::new(150, 110);
+    let mut picker = Picker::halfblocks();
+    picker.set_protocol_type(ProtocolType::Kitty);
+    pane.pictures = Pictures::unpicked(INKS, Box::new(|| {}));
+    pane.pictures.cell_reported(heard, heard);
+    pane.pictures.pick(picker);
+    (scratch, pane)
+}
+
+#[test]
+fn large_sent_as_strips() {
+    let (scratch, mut pane) = large_pane("pictures-strips", true);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let view = pane.settled(&mut frame);
+    let sent = kitty_ids(&pane.sent());
+    assert!(sent.len() > 1, "10 MB of pixels went as one image");
+    let drawn = pane.draw(&view);
+    let slots: usize = sized_slots(&view).iter().map(|(w, r)| w * r).sum();
+    let placed = cells_with(&drawn, &PLACEHOLDER.to_string());
+    assert!(
+        placed >= slots * 9 / 10 && placed <= slots,
+        "{placed} placeholders for {slots} cells"
+    );
+    pane.view(&mut frame);
+    assert_eq!(pane.sent(), "", "a strip was sent again");
+    pane.pictures.retire_all();
+    let deletes = pane.pictures.retired();
+    for id in &sent {
+        assert!(
+            deletes.contains(&format!("a=d,d=I,i={id},q=2")),
+            "strip {id} was left in the terminal"
+        );
+    }
+}
+
+#[test]
+fn strips_wait_for_all() {
+    // Drawn only once the terminal holds every strip.
+    let (scratch, mut pane) = large_pane("pictures-strips-part", true);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let mut view = built_unsent(&mut pane, &mut frame);
+    let (mut uploads, _) = pane.pictures.uploads();
+    let last = uploads.pop().expect("a strip");
+    for upload in uploads {
+        upload.ticket.written();
+    }
+    pane.pictures.attach(&mut view.rows, &frame);
+    assert!(
+        picture_rows(&view).iter().all(|(_, built)| !built),
+        "it drew with a strip missing"
+    );
+    last.ticket.written();
+    pane.pictures.attach(&mut view.rows, &frame);
+    assert!(picture_rows(&view).iter().all(|(_, built)| *built));
+}
+
+#[test]
+fn unheard_sent_whole() {
+    let (scratch, mut pane) = large_pane("pictures-strips-unheard", false);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    pane.settled(&mut frame);
+    assert_eq!(kitty_ids(&pane.sent()).len(), 1, "it was cut at a guess");
 }
 
 #[test]

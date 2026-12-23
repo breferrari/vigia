@@ -3557,6 +3557,98 @@ fn pdf_stream_bound() {
     );
 }
 
+/// A screenshot under a PDF that takes half a second is built without waiting
+/// for it. Measured 2026-12-23 on macOS, release: 0.065 seconds, and 0.6 when
+/// it waited.
+#[cfg(feature = "pdf")]
+#[test]
+fn picture_beside_slow() {
+    use vigia::pictures::{Inks, Pictures};
+
+    if !absolute_gates_apply("cargo test --release -p vigia --test budgets") {
+        return;
+    }
+    let mut ops = support::icon_ops(200);
+    ops.push(b'\n');
+    while ops.len() < 10_000 {
+        ops.extend_from_slice(b"0.5 0.5 0.5 rg 1 1 3 3 re f\n");
+    }
+    let scratch = Scratch::new("picture-beside-slow");
+    let slow = |repeat| support::pdf_doc(&[(24, 24, &ops)], "", repeat, &[], "");
+    scratch.write("a.pdf", slow(1_900));
+    scratch.write("b.png", support::screen_png(1));
+    scratch.commit_all("baseline");
+    scratch.write("a.pdf", slow(2_000));
+    scratch.write("b.png", support::screen_png(2));
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let mut app = App::new();
+    app.draw_pictures(true);
+    let layout = layout_of(&app, Rect::new(0, 0, 120, 90), frame.files().len());
+    let view = app
+        .view(
+            &mut frame,
+            &mut Highlighter::eager(),
+            &History::new(),
+            layout,
+        )
+        .expect("view");
+    let key = |path: &str| {
+        view.rows
+            .iter()
+            .find_map(|row| match row {
+                Row::Sized { key, .. } if key.path == path => Some(key.clone()),
+                _ => None,
+            })
+            .expect("both pictures are on screen")
+    };
+    let (slow, quick) = (key("a.pdf"), key("b.png"));
+    let _timed = exclusively_timed();
+    let ready = || {
+        let mut pictures = Pictures::new(
+            Inks {
+                canvas: (0x0d, 0x11, 0x17),
+                changed: (0xf8, 0x51, 0x49),
+            },
+            ratatui_image::picker::Picker::halfblocks(),
+            Box::new(|| {}),
+        );
+        let mut rows = view.rows.clone();
+        let began = Instant::now();
+        let limit = support::ceiling(Duration::from_secs(60));
+        while pictures.get(&quick).is_none() {
+            assert!(began.elapsed() < limit, "the screenshot was not built");
+            pictures.attach(&mut rows, &frame);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let took = began.elapsed();
+        assert!(
+            pictures.get(&slow).is_none(),
+            "the PDF was built first, so nothing was waited for"
+        );
+        // Its build ends here rather than beside the next one.
+        pictures.attach(&mut [], &frame);
+        assert!(pictures.settle(limit), "the PDF's build never ended");
+        took
+    };
+    let round = || {
+        let mut waits = Samples::new(PDF_STREAM_BUILDS);
+        for _ in 0..PDF_STREAM_BUILDS {
+            waits.push(ready());
+        }
+        waits
+    };
+    let first = round();
+    holds_p99_rounds(
+        "a screenshot under a slow PDF is built beside it",
+        budget(Duration::from_millis(200)),
+        &first,
+        String::new,
+        || (round(), None),
+    );
+}
+
 /// Builds of the 20 MB page timed per round.
 #[cfg(feature = "pdf")]
 const PDF_STREAM_BUILDS: usize = 3;
