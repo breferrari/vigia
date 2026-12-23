@@ -543,7 +543,7 @@ Milestone: [Phase 16](https://github.com/breferrari/vigia/milestone/17).
 |---|---|---|
 | ✅ | Show ahead and behind marks in the header. **Asked by the reader** | [#1045](https://github.com/breferrari/vigia/issues/1045) |
 | ✅ | Show each worktree's ahead and behind marks in the worktree menu. **Asked by the reader** | [#1046](https://github.com/breferrari/vigia/issues/1046) |
-| ⬜ | Count the menu's commits right with skewed dates. **Found on #1045** | [#1052](https://github.com/breferrari/vigia/issues/1052) |
+| ✅ | Count the menu's commits right with skewed dates. **Found on #1045** | [#1052](https://github.com/breferrari/vigia/issues/1052) |
 
 ## Shelf (retired 2026-10-19)
 
