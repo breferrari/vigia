@@ -1,4 +1,4 @@
-//! The worker that diffs a large changed file, so no paint waits for it.
+//! The worker that diffs the files a paint has no time for.
 
 use std::any::Any;
 use std::path::PathBuf;
@@ -13,11 +13,17 @@ use crate::worktree::Worktree;
 
 /// The size past which a changed file is diffed by the worker, both sides
 /// added. Set by the worst diff measured: cost can grow with the square of size.
-pub const HANDED_BYTES: u64 = 32 * 1024;
+pub const HANDED_BYTES: u64 = 16 * 1024;
 
 /// How long one paint waits for the worker, over every file it draws. An
 /// ordinary edit of a large file lands inside it, and is never seen stale.
 pub const HANDED_WAIT: Duration = Duration::from_millis(5);
+
+/// How long one paint reads files itself before the rest go to the worker,
+/// whatever their size. Asked before each file, so the last one can overrun it
+/// by the worst diff at [`HANDED_BYTES`]. Apart from [`HANDED_WAIT`], or a paint
+/// that waited for a large file would leave every small one to a busy worker.
+pub const DRAWN_SHARE: Duration = Duration::from_millis(2);
 
 /// How often counts of files off screen may wake the pane while more follow,
 /// so a queue of them is one repaint and not one each.
@@ -167,7 +173,7 @@ impl Shared {
     }
 }
 
-/// A thread that diffs large files for a [`Frame`](crate::Frame), handed over
+/// A thread that diffs files for a [`Frame`](crate::Frame), handed over
 /// with [`Frame::hand_to`](crate::Frame::hand_to). It ends when this is
 /// dropped, after the diff it is computing.
 pub struct Rediff {

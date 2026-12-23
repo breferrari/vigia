@@ -3,13 +3,15 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::change::{ChangeKind, FileChange, Origin, PathKey, Side};
 use crate::error::Result;
 use crate::hidden::Hidden;
 use crate::hunk::{FileDiff, FileSpan, Freshness};
-use crate::rediff::{Answer, Ask, Asked, Found, HANDED_BYTES, HANDED_WAIT, Rediff, Want};
+use crate::rediff::{
+    Answer, Ask, Asked, DRAWN_SHARE, Found, HANDED_BYTES, HANDED_WAIT, Rediff, Want,
+};
 use crate::standing::Standing;
 use crate::worktree::{ChangeOptions, Worktree};
 
@@ -530,6 +532,8 @@ pub struct Frame<'w> {
     window: u64,
     open: bool,
     wait_left: Duration,
+    /// How long the paint under way may still read files itself.
+    share_left: Duration,
     /// Whether this paint asked for a count it has not waited for.
     spans_asked: bool,
 }
@@ -575,13 +579,15 @@ impl<'w> Frame<'w> {
             window: 0,
             open: false,
             wait_left: Duration::ZERO,
+            share_left: Duration::ZERO,
             spans_asked: false,
         }
     }
 
-    /// Diff files past [`HANDED_BYTES`] on `worker`. Until its answer lands,
-    /// [`Frame::diff`] gives the last diff marked [`Freshness::Stale`], or one
-    /// with no hunks marked [`Freshness::Pending`].
+    /// Diff files past [`HANDED_BYTES`] on `worker`, and any file past a paint's
+    /// [`DRAWN_SHARE`]. Until its answer lands, [`Frame::diff`] gives the last diff
+    /// marked [`Freshness::Stale`], or one with no hunks marked
+    /// [`Freshness::Pending`].
     pub fn hand_to(&mut self, worker: Rediff) {
         self.rediff = Some(worker);
     }
@@ -605,6 +611,7 @@ impl<'w> Frame<'w> {
         if !std::mem::replace(&mut self.open, true) {
             self.window += 1;
             self.wait_left = HANDED_WAIT;
+            self.share_left = DRAWN_SHARE;
         }
         for answer in worker.take() {
             if let Err(e) = self.land(answer) {
@@ -638,8 +645,8 @@ impl<'w> Frame<'w> {
         self.free(old);
     }
 
-    /// [`Self::forget`], but a large diff is kept to draw until the worker has
-    /// answered: its lines are of the same comparison.
+    /// [`Self::forget`], but a diff with something to draw is kept until it is
+    /// read again: its lines are of the same comparison.
     fn expire(&mut self) {
         if self.rediff.is_none() {
             return self.forget();
@@ -650,7 +657,7 @@ impl<'w> Frame<'w> {
         for (cached, spans) in self.cached.runs.iter_mut().zip(&mut spans.runs) {
             cached.retain(|_, held| {
                 held.taken = None;
-                held.diff.bytes > HANDED_BYTES
+                !held.diff.binary || held.diff.picture.is_some()
             });
             spans.retain(|key, held| {
                 held.taken = None;
@@ -678,8 +685,13 @@ impl<'w> Frame<'w> {
         if worker.keep_queued(change, want, self.window) {
             return Some(Asked::Held);
         }
+        // A file never counted is counted here, or a first paint has no total.
+        let spent = self.open
+            && self.share_left.is_zero()
+            && (want == Want::Diff || self.spans.get(change).is_some());
         self.stats.probes += 1;
-        if !self.worktree.reads_past(change, HANDED_BYTES) {
+        let limit = if spent { 0 } else { HANDED_BYTES };
+        if !self.worktree.reads_past(change, limit) {
             return None;
         }
         let asked = worker.ask(Ask {
@@ -1379,8 +1391,9 @@ impl<'w> Frame<'w> {
             }
         }
 
-        // (2) A read, on the worker for a large file. The height it had stands
-        // until the answer lands, as one inside the settle margin does.
+        // (2) A read, on the worker for a large file or a paint whose share is
+        // spent. The height it had stands until the answer lands, as one inside
+        // the settle margin does.
         if let Some(asked) = self.hand(index, Want::Span) {
             self.spans_asked |= asked == Asked::New;
             let change = &self.files[index];
@@ -1401,6 +1414,8 @@ impl<'w> Frame<'w> {
             return Ok(());
         }
         let change = &self.files[index];
+        let known = self.spans.get(change).is_some();
+        let began = Instant::now();
         let read_started = SystemTime::now();
         // The read reports what it spent deciding *how* to read, and it is
         // folded into the same counter as the fingerprints. Added before the
@@ -1408,6 +1423,9 @@ impl<'w> Frame<'w> {
         let mut probes = 0;
         let measured = self.worktree.measure_counted(change, self.svg, &mut probes);
         self.stats.probes += probes;
+        if known {
+            self.share_left = self.share_left.saturating_sub(began.elapsed());
+        }
         let (span, taken) = match measured {
             Ok(span) => {
                 self.stats.measured += 1;
@@ -1526,12 +1544,14 @@ impl<'w> Frame<'w> {
 
         // Timed from before the read starts, so the window a write would have
         // to land in to be missed is over-stated rather than under-stated.
+        let began = Instant::now();
         let read_started = SystemTime::now();
         // Counted before the `?`, so a failed read still reports the probe it
         // took. See `Worktree::diff_counted`.
         let mut probes = 0;
         let computed = self.worktree.diff_counted(change, self.svg, &mut probes);
         self.stats.probes += probes;
+        self.share_left = self.share_left.saturating_sub(began.elapsed());
         let diff = match computed {
             Ok(diff) => diff,
             // One path's own failure costs that path a note and nothing else: held

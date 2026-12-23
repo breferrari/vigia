@@ -79,7 +79,7 @@ pub use others::{
 };
 pub use picture::{Format, ImageSide, Picture, Source, Sources};
 pub use pulse::{PULSE_CELLS, PULSE_SPAN, ROW_CELLS};
-pub use rediff::{Derive, HANDED_BYTES, HANDED_WAIT, Rediff};
+pub use rediff::{DRAWN_SHARE, Derive, HANDED_BYTES, HANDED_WAIT, Rediff};
 pub use rename::{Candidate, PairKey, Rest, SideSizes, candidate_score, pair_score, pairs};
 pub use session::{
     Directories, Lineage, Place, Registration, Registry, SentFrom, Servers, Subagent, Subagents,

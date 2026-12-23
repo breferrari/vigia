@@ -16,8 +16,8 @@ use vigia::{
     note_cells, opening, regions, render,
 };
 use vigia_core::{
-    CHECKPOINT_STRIDE, Class, Frame, HISTORY_PATHS, HISTORY_SAMPLE, Highlighter, History, LineKind,
-    Note, Others, Samples, Side, Standing, Status,
+    CHECKPOINT_STRIDE, Class, Frame, HANDED_BYTES, HISTORY_PATHS, HISTORY_SAMPLE, Highlighter,
+    History, LineKind, Note, Others, Samples, Side, Standing, Status,
 };
 
 use support::{
@@ -4267,5 +4267,177 @@ fn large_rewrite_budget() {
     assert!(
         landings > 0,
         "no diff ever landed, so every frame drew nothing"
+    );
+}
+
+/// Changed files the hot-set gates write, more than any pane here draws.
+const HOT_FILES: usize = 60;
+const HOT_FRAMES: usize = 60;
+
+/// A file just under the worker's threshold whose diff costs the most of any
+/// shape found: neighbouring lines swapped. Round 0 is the committed side, and
+/// each later one differs in a line.
+fn hot_body(file: usize, round: usize) -> String {
+    let count = usize::try_from(HANDED_BYTES).expect("a size") / 2 / 5;
+    (0..count)
+        .map(|n| {
+            let n = if round > 0 { n ^ 1 } else { n };
+            let mark = if n == round { 15 } else { file % 15 };
+            format!("{n:03x}{mark:x}\n")
+        })
+        .collect()
+}
+
+/// The frame while every file on the screen is rewritten before each paint, so
+/// all of them are inside the settle margin and none can be reused. `drawn` is
+/// how many files the pane has to draw for the gate to mean what it says, and
+/// `large` puts one in front that takes the paint's whole wait for the worker.
+fn hot_set(name: &str, pane: Rect, action: Action, drawn: usize, large: bool) {
+    if !absolute_gates_apply("cargo test --release -p vigia --test budgets") {
+        return;
+    }
+    let _timed = exclusively_timed();
+    let path = |file: usize| format!("src/hot_{file:02}.rs");
+    let huge = |round: usize| -> String {
+        (0..HUGE_LINES)
+            .map(|n| format!("    let value_{n} = compute_{round}({n});\n"))
+            .collect()
+    };
+    let scratch = Scratch::new(name);
+    let rewrite = |round: usize| {
+        for file in 0..HOT_FILES {
+            scratch.write(&path(file), hot_body(file, round));
+        }
+        if large {
+            scratch.write("src/a_large.rs", huge(round));
+        }
+    };
+    rewrite(0);
+    scratch.commit_all("base");
+    rewrite(1);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let (tx, wakes) = std::sync::mpsc::channel();
+    frame.hand_to(vigia::rediff_in(scratch.root().to_path_buf(), move || {
+        let _ = tx.send(());
+    }));
+    frame.advance().expect("advance");
+    let files = frame.files().len();
+    let mut app = App::past_first_paint();
+    app.apply(action, &mut frame, 1).expect("lay the pane out");
+    let screen = layout_of(&app, pane, files);
+    let mut highlighter = Highlighter::eager();
+    let mut history = History::new();
+    let theme = Theme::default();
+    let mut buf = Buffer::empty(pane);
+    let paint = |frame: &mut Frame,
+                 app: &mut App,
+                 highlighter: &mut Highlighter,
+                 history: &mut History,
+                 buf: &mut Buffer| {
+        time_cpu(|| {
+            sample(history, scratch.root(), &path(0));
+            shell_frame(frame, app, highlighter, history, buf, &theme, screen);
+        })
+    };
+
+    let mut round = 1;
+    let mut rounds = |frame: &mut Frame| {
+        let (mut wall, mut cpu) = (Samples::new(HOT_FRAMES * 4), Samples::new(HOT_FRAMES * 4));
+        for _ in 0..HOT_FRAMES {
+            round += 1;
+            rewrite(round);
+            let computed = frame.stats().computed;
+            let mut timed = |frame: &mut Frame| {
+                let (w, c) = paint(frame, &mut app, &mut highlighter, &mut history, &mut buf);
+                wall.push(w);
+                cpu.push(c);
+            };
+            timed(frame);
+            // Every other rewrite is left to land, and the rest overtake it. Each
+            // drawn file is read at least once by then, here or by the worker.
+            while round.is_multiple_of(2) && frame.stats().computed < computed + drawn as u64 {
+                wakes
+                    .recv_timeout(Duration::from_secs(30))
+                    .expect("a drawn file never landed");
+                timed(frame);
+            }
+        }
+        (wall, cpu)
+    };
+    // The grammar and the first diffs, which are not a steady frame's.
+    drop(rounds(&mut frame));
+    let before = frame.stats();
+    let (first, _) = rounds(&mut frame);
+    let cost = delta(before, frame.stats());
+    let frames = first.len() as f64;
+    assert!(cost.handed > 0, "every file was read on the paint");
+    holds_p99_rounds(
+        &format!(
+            "I9: {drawn} drawn files rewritten before every frame on a {}x{} pane",
+            pane.width, pane.height
+        ),
+        budget(I9_FRAME),
+        &first,
+        || format!("({} samples)", first.len()),
+        || {
+            let (wall, cpu) = rounds(&mut frame);
+            (wall, Some(cpu))
+        },
+    );
+    eprintln!(
+        "  a frame: {:.1} diffs landed or read, {:.1} handed over, {:.0} KiB",
+        cost.computed as f64 / frames,
+        cost.handed as f64 / frames,
+        cost.bytes as f64 / frames / 1024.0
+    );
+
+    // The same frame with no worker, or the gate above held nothing.
+    let mut bare = worktree.frame();
+    let (mut app, mut highlighter) = (App::past_first_paint(), Highlighter::eager());
+    app.apply(action, &mut bare, 1).expect("lay the pane out");
+    let (whole, _) = paint(
+        &mut bare,
+        &mut app,
+        &mut highlighter,
+        &mut history,
+        &mut buf,
+    );
+    let read = bare.stats().computed;
+    assert!(
+        read >= drawn as u64,
+        "the pane draws {read} files, not the {drawn} this gate is named for"
+    );
+    assert!(
+        whole > budget(I9_FRAME) * 2,
+        "reading every drawn file on the paint takes {whole:?}, so nothing here \
+         needed a bound"
+    );
+}
+
+/// The most files a pane here draws, all of them hot.
+#[test]
+fn hot_set_budget() {
+    let drawn = usize::from(OVERVIEW_PANE.height) - 6;
+    hot_set(
+        "shell-i9-hot",
+        OVERVIEW_PANE,
+        Action::ToggleOverview,
+        drawn,
+        false,
+    );
+}
+
+/// A paint that spends its wait on a large file, its share on small ones, and
+/// overruns it by the worst diff the share admits.
+#[test]
+fn hot_set_beside_large() {
+    let drawn = usize::from(RAIL_PANE.height) - 6;
+    hot_set(
+        "shell-i9-hot-large",
+        RAIL_PANE,
+        Action::ToggleRail,
+        drawn,
+        true,
     );
 }
