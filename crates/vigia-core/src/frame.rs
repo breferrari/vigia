@@ -14,6 +14,7 @@ use crate::rediff::{
     Answer, Ask, Asked, DRAWN_SHARE, Found, HANDED_BYTES, HANDED_WAIT, Images, Rediff, Want,
 };
 use crate::standing::Standing;
+use crate::watch::Named;
 use crate::worktree::{ChangeOptions, Worktree};
 
 /// What a [`Frame`] has done since it was created.
@@ -62,6 +63,45 @@ pub(crate) struct Fingerprint {
     /// The inode's change time, or NTFS's `ChangeTime`, which a write that
     /// restores `mtime` still moves. `mtime` where there is none.
     changed: SystemTime,
+    /// Whether the file may have a second name. Read on Windows alone, where a
+    /// folder listing misses a write made through one.
+    linked: bool,
+}
+
+/// The `stat` the status walk took of a changed file. On Windows it comes from
+/// a folder listing, which can lag the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WalkStat {
+    len: u64,
+    mtime: SystemTime,
+    /// The change time on Unix, and on Windows the creation time, as git has it.
+    ctime: SystemTime,
+}
+
+impl WalkStat {
+    pub(crate) fn new(len: u32, mtime: SystemTime, ctime: SystemTime) -> Self {
+        Self {
+            len: u64::from(len),
+            mtime,
+            ctime,
+        }
+    }
+
+    /// The file's fingerprint, where `ctime` is its change time.
+    fn print(self) -> Fingerprint {
+        Fingerprint {
+            len: self.len,
+            mtime: self.mtime,
+            changed: self.ctime,
+            linked: false,
+        }
+    }
+
+    /// `held` when nothing here says the file moved since, where `ctime` is not
+    /// its change time. A listing misses a write through a second name.
+    fn confirms(self, held: Fingerprint) -> Option<Fingerprint> {
+        (!held.linked && (held.len, held.mtime) == (self.len, self.mtime)).then_some(held)
+    }
 }
 
 impl Fingerprint {
@@ -304,6 +344,9 @@ struct Measured {
     picture: Option<crate::Picture>,
     /// The walk [`Self::picture`] is to be read after, while it is.
     picture_due: Option<u64>,
+    /// Whether the watcher named the file since a `stat` of its own last proved
+    /// this span, so the walk's cannot.
+    named: bool,
     /// Whether this tick has asked about this span: proved it, or deliberately
     /// kept it while its file is inside the settle margin.
     answered: bool,
@@ -366,6 +409,8 @@ fn print_of(meta: &std::fs::Metadata) -> Option<Fingerprint> {
         len: meta.len(),
         mtime,
         changed,
+        // Not known here, and only Windows asks.
+        linked: cfg!(windows),
     })
 }
 
@@ -548,6 +593,13 @@ pub struct Frame<'w> {
     /// Which comparison the caches describe, for telling an answer to an older
     /// one.
     epoch: u64,
+    /// What the watcher named since the last walk that ended, all of it while
+    /// no watcher reports here.
+    named: Named,
+    /// Whether a watcher reports here.
+    watched: bool,
+    /// Whether the walk's `stat` has the change time.
+    dated: bool,
     /// The paint under way, and how long it may still wait for the worker.
     window: u64,
     open: bool,
@@ -601,6 +653,9 @@ impl<'w> Frame<'w> {
             settles_at: None,
             rediff: None,
             epoch: 0,
+            named: Named::all(),
+            watched: false,
+            dated: cfg!(unix),
             window: 0,
             open: false,
             wait_left: Duration::ZERO,
@@ -609,6 +664,22 @@ impl<'w> Frame<'w> {
             pictures_due: false,
             sizing: false,
         }
+    }
+
+    /// Take what the watcher named since it was last asked, before the walk its
+    /// tick brings. A frame told nothing stats every changed file itself where the
+    /// walk's own `stat` has no change time, and so does the first walk after this
+    /// is first called: a write before the watch was armed was never named.
+    pub fn watcher_named(&mut self, named: Named) {
+        if std::mem::replace(&mut self.watched, true) {
+            self.named.merge(named);
+        }
+    }
+
+    /// Nothing names what moves any more.
+    pub fn watch_lost(&mut self) {
+        self.watched = false;
+        self.named = Named::all();
     }
 
     /// Diff files past [`HANDED_BYTES`] on `worker`, and any file read before once a
@@ -909,6 +980,7 @@ impl<'w> Frame<'w> {
                         breadths: outline.breadths,
                         picture,
                         picture_due: outline.unsized_image.then_some(self.stats.walks),
+                        named: false,
                         answered: true,
                     },
                 );
@@ -966,6 +1038,7 @@ impl<'w> Frame<'w> {
                 breadths,
                 picture: diff.picture.filter(|_| !aside),
                 picture_due: aside.then_some(self.stats.walks),
+                named: false,
                 answered: true,
             },
         );
@@ -1022,6 +1095,7 @@ impl<'w> Frame<'w> {
                         breadths: None,
                         picture: None,
                         picture_due: None,
+                        named: false,
                         // Its count is still to be asked for.
                         answered: false,
                     },
@@ -1157,6 +1231,11 @@ impl<'w> Frame<'w> {
         self.cached.reserve(staged_at, files.len() - staged_at);
         let mut previous_spans = std::mem::take(&mut self.spans);
         self.spans.reserve(staged_at, files.len() - staged_at);
+        let dated = self.dated;
+        let named = std::mem::take(&mut self.named);
+        if !self.watched {
+            self.named = Named::all();
+        }
         for change in &files {
             // `Cache::migrate` moves the key the old map owns rather than cloning
             // it. With two maps that is up to 2N needless `String` allocations a
@@ -1167,6 +1246,7 @@ impl<'w> Frame<'w> {
                 // Carried, and not yet asked. What it described was true of the
                 // previous tick, and `fill_span` is where it is asked again.
                 measured.answered = false;
+                measured.named |= !dated && named.holds(&change.path);
             });
         }
         // Whatever is left is a path that stopped being changed.
@@ -1324,6 +1404,13 @@ impl<'w> Frame<'w> {
     /// pairs by it.
     pub fn learn_pair(&mut self, key: crate::PairKey, score: u64) {
         self.worktree.learn_pair(key, score);
+    }
+
+    /// Take the walk's `stat` as Windows gives it, with no change time. A test
+    /// seam.
+    #[doc(hidden)]
+    pub fn undate_walk(&mut self) {
+        self.dated = false;
     }
 
     /// Draw a changed SVG as pictures, or diff it as text, as a pane that can
@@ -1569,8 +1656,9 @@ impl<'w> Frame<'w> {
 
         // (1) A span carried from an earlier tick, or put beside the diff this tick
         // took. It was true of the file when it was taken, and `advance` migrated it
-        // without asking whether the file moved, so this is where it is asked: one
-        // stat, and no read while the file is still being written. A diff in hand
+        // without asking whether the file moved, so this is where it is asked: the
+        // walk's stat, or one more where that cannot say, and no read while the file
+        // is still being written. A diff in hand
         // is never asked here: every fresh diff puts its span beside it, so a span
         // is at least as fresh as any diff for the same path.
         let what = if let Some(measured) = self.spans.get_mut(change)
@@ -1578,9 +1666,26 @@ impl<'w> Frame<'w> {
         {
             // An arriving object fills only an image side, whose span is `binary`
             // either way; `diff` reads the picture again.
-            let what = verdict(taken, change, now, &mut fresh);
+            let walked = change.walked.and_then(|walked| {
+                if self.dated {
+                    return Some(walked.print());
+                }
+                let held = taken.worktree.filter(|_| !measured.named)?;
+                walked.confirms(held.print)
+            });
+            let what = match walked.map(|print| verdict(taken, change, now, || Some(print))) {
+                Some(what) if what != Verdict::Remeasure => what,
+                // Asked again before a read, since the walk's times are cut to 32
+                // bits and a file outside them never matches.
+                _ => verdict(taken, change, now, &mut fresh),
+            };
             if what != Verdict::Remeasure {
                 measured.answered = true;
+            }
+            // Only then: one kept waiting may differ in its change time alone,
+            // which the walk cannot see.
+            if what == Verdict::Keep {
+                measured.named = false;
             }
             what
         } else {
@@ -1622,6 +1727,7 @@ impl<'w> Frame<'w> {
                         breadths: None,
                         picture: None,
                         picture_due: None,
+                        named: false,
                         answered: true,
                     },
                 ),
@@ -1688,6 +1794,7 @@ impl<'w> Frame<'w> {
             breadths: outline.breadths,
             picture: outline.picture.or(held),
             picture_due: outline.unsized_image.then_some(self.stats.walks),
+            named: false,
             answered: true,
         };
         self.spans.put(change, measured);
@@ -1881,6 +1988,7 @@ mod tests {
             len,
             mtime,
             changed: mtime,
+            linked: false,
         }
     }
 
@@ -1901,6 +2009,7 @@ mod tests {
             maybe_symlink: false,
             regular: true,
             mode_changed: false,
+            walked: None,
             raw: None,
             raw_from: None,
         }
@@ -1917,6 +2026,7 @@ mod tests {
             maybe_symlink: true,
             regular: true,
             mode_changed: false,
+            walked: None,
             raw: None,
             raw_from: None,
         }

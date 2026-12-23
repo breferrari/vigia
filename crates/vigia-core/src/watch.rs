@@ -1,6 +1,6 @@
 //! The watch and coalesce engine: I1.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read, Seek, SeekFrom};
@@ -66,6 +66,76 @@ impl Tick {
     pub fn newest(&self) -> Option<&str> {
         self.paths.last().map(String::as_str)
     }
+}
+
+/// The files a [`Watcher`] saw named, from [`Watcher::take_named`]. A file it
+/// does not hold may still have moved when the event for it was lost.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Named {
+    /// Something moved and no path says what, so any file may have.
+    all: bool,
+    /// Folded, as [`fold`] does.
+    paths: HashSet<String>,
+}
+
+/// How many paths [`Named`] holds before it says any file may have moved.
+const NAMED_PATHS: usize = 4096;
+
+/// Whether the names are taken: only where the walk's `stat` has no change time.
+const NAMES: bool = cfg!(any(windows, test));
+
+impl Named {
+    /// Any file may have moved.
+    pub(crate) fn all() -> Self {
+        Self {
+            all: true,
+            paths: HashSet::new(),
+        }
+    }
+
+    /// The files at `paths` and no other. A test seam.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn of(paths: &[&str]) -> Self {
+        let mut named = Self::default();
+        for path in paths {
+            named.add(path);
+        }
+        named
+    }
+
+    fn add(&mut self, path: &str) {
+        // Windows may give a file's short name, `PROGRA~1`, which no row has.
+        let short = path
+            .split('~')
+            .skip(1)
+            .any(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+        if short || self.paths.len() >= NAMED_PATHS {
+            *self = Self::all();
+        } else if !self.all {
+            self.paths.insert(fold(path));
+        }
+    }
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        if other.all || self.paths.len() + other.paths.len() > NAMED_PATHS {
+            *self = Self::all();
+        } else if !self.all {
+            self.paths.extend(other.paths);
+        }
+    }
+
+    /// Whether the file at `path`, as [`crate::FileChange::path`] spells it, may
+    /// have moved.
+    pub(crate) fn holds(&self, path: &str) -> bool {
+        self.all || !self.paths.is_empty() && self.paths.contains(&fold(path))
+    }
+}
+
+/// `path` with its case gone, since the index can spell a file's name in
+/// another case than the disk does.
+fn fold(path: &str) -> String {
+    path.to_lowercase()
 }
 
 /// The paths accumulated while a burst is still being coalesced.
@@ -257,6 +327,8 @@ pub struct Watcher<'repo> {
     /// An entry in the worktree was created, removed, renamed or had its
     /// metadata changed since the last tick.
     entries_moved: bool,
+    /// Every file named since [`Self::take_named`].
+    named: Named,
     /// When the rules were last refreshed. See [`RULES_EVERY`].
     refreshed_at: Option<Instant>,
     /// Unused. Keeps `Watcher<'repo>` source-compatible.
@@ -405,6 +477,7 @@ impl<'repo> Watcher<'repo> {
             rule_prints,
             stack_stale: false,
             entries_moved: false,
+            named: Named::default(),
             refreshed_at: None,
             _worktree: PhantomData,
             roots,
@@ -576,6 +649,13 @@ impl<'repo> Watcher<'repo> {
         self.delivered.load(Ordering::Relaxed)
     }
 
+    /// The files named since this was last asked, for
+    /// [`Frame::watcher_named`](crate::Frame::watcher_named), or `None` where the
+    /// frame has no use for them. Ask after each tick.
+    pub fn take_named(&mut self) -> Option<Named> {
+        NAMES.then(|| std::mem::take(&mut self.named))
+    }
+
     /// Block until the working tree changes, then return one coalesced tick.
     pub fn next_tick(&mut self) -> Option<Tick> {
         loop {
@@ -665,9 +745,11 @@ impl<'repo> Watcher<'repo> {
                 });
             }
         };
-        // A dropped event may have been a ref's.
-        if event.need_rescan() {
+        // A dropped event may have been a ref's, or a write to any file.
+        let lost = event.need_rescan();
+        if lost {
             self.told_refs();
+            self.named = Named::all();
         }
         // Any `.gitignore` the event names, judged or not: a rename away from one
         // names the new path first, and a hidden one still shapes the rules.
@@ -731,8 +813,31 @@ impl<'repo> Watcher<'repo> {
             self.arm_store();
         }
 
-        let accepted = accept_paths(&event.paths, |path| self.relative(path));
+        let mut folder = false;
+        let mut accepted = accept_paths(&event.paths, |path| {
+            let found = self.relative(path);
+            folder |= found.is_some_and(|(_, dir)| dir);
+            found
+        });
         self.entries_moved |= moved && accepted.in_tree;
+        if NAMES {
+            // An ignored file too: a tracked one can match an ignore rule.
+            for path in &event.paths {
+                if let Some(path) = within(&self.roots, path).and_then(followable) {
+                    self.named.add(&path);
+                }
+            }
+            // A folder moved into place brings files no event names. Windows also
+            // reports a folder modified after any save inside it, which moves none.
+            if folder && moved && !metadata {
+                self.named = Named::all();
+            }
+        }
+        // With no path to judge, the walk is what finds the lost change.
+        if lost && event.paths.is_empty() {
+            accepted.relevant = true;
+            self.entries_moved = true;
+        }
         if !accepted.relevant {
             self.stats.filtered += 1;
         }
@@ -1348,6 +1453,108 @@ mod tests {
             watcher.unentered.is_empty(),
             "the parent's change was missed"
         );
+    }
+
+    /// What one event of `kind` over `paths` makes the watcher name.
+    fn named_by(kind: EventKind, paths: &[&str]) -> Named {
+        let (_base, tree) = fresh_repo("named");
+        std::fs::create_dir_all(tree.join("made")).expect("mkdir");
+        std::fs::write(tree.join(".gitignore"), "*.log\n").expect("write");
+        let repo = gix::open(&tree).expect("open");
+        let mut watcher = watch_with(&tree, &repo, |backend, path, mode| {
+            backend.watch(path, mode)
+        });
+        let mut event = notify::Event::new(kind);
+        for path in paths {
+            event = event.add_path(tree.join(path));
+        }
+        watcher
+            .accept(Message::Event(Box::new(event)))
+            .expect("not a stop");
+        let named = watcher.take_named().expect("names are taken in a test");
+        assert_eq!(
+            watcher.take_named(),
+            Some(Named::default()),
+            "the names were given twice"
+        );
+        named
+    }
+
+    #[test]
+    fn named_files() {
+        use notify::event::{CreateKind, ModifyKind, RenameMode};
+        let modify = EventKind::Modify(ModifyKind::Any);
+        let named = named_by(modify, &["src/Lib.rs"]);
+        assert!(named.holds("src/lib.rs"), "another case is another file");
+        assert!(!named.holds("src/main.rs"), "a file no event named");
+        let ignored = named_by(modify, &["kept.log"]);
+        assert!(
+            ignored.holds("kept.log"),
+            "a tracked file under an ignore rule was not named"
+        );
+        assert_eq!(
+            named_by(modify, &[".git/index"]),
+            Named::default(),
+            "a file of git's own was named"
+        );
+        let any = "src/anything.rs";
+        for kind in [
+            EventKind::Create(CreateKind::Any),
+            EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+        ] {
+            assert!(
+                named_by(kind, &["made"]).holds(any),
+                "{kind:?} of a folder did not say its files moved"
+            );
+        }
+        assert!(
+            !named_by(modify, &["made"]).holds(any),
+            "a save inside a folder said every file moved"
+        );
+        assert!(
+            named_by(modify, &["src/LONGNA~1.RS"]).holds(any),
+            "a short name was taken for a file's own"
+        );
+        assert!(
+            !named_by(modify, &["src/lib.rs~"]).holds(any),
+            "an editor's backup was taken for a short name"
+        );
+    }
+
+    #[test]
+    fn named_bound() {
+        let paths = |from: usize, to: usize| {
+            let paths: Vec<String> = (from..to).map(|n| format!("f{n}")).collect();
+            Named::of(&paths.iter().map(String::as_str).collect::<Vec<_>>())
+        };
+        let mut full = paths(0, NAMED_PATHS);
+        assert!(!full.holds("other"), "the bound was taken early");
+        assert!(paths(0, NAMED_PATHS + 1).holds("other"));
+        full.merge(paths(NAMED_PATHS, NAMED_PATHS + 1));
+        assert_eq!(full, Named::all(), "merging went past the bound");
+        full.merge(Named::default());
+        assert_eq!(full, Named::all(), "merging lost that any file moved");
+        let mut one = paths(0, 1);
+        one.merge(paths(1, 2));
+        assert!(one.holds("f0") && one.holds("f1") && !one.holds("f2"));
+    }
+
+    /// Events the OS dropped can be a write to any file, so they tick and every
+    /// file is asked.
+    #[test]
+    fn rescan_ticks() {
+        let (_base, tree) = fresh_repo("rescan-ticks");
+        let repo = gix::open(&tree).expect("open");
+        let mut watcher = watch_with(&tree, &repo, |backend, path, mode| {
+            backend.watch(path, mode)
+        });
+        let dropped = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        let accepted = watcher
+            .accept(Message::Event(Box::new(dropped)))
+            .expect("not a stop");
+        assert!(accepted.relevant, "dropped events brought no tick");
+        assert!(watcher.entries_moved, "a dropped event moved no entry");
+        assert_eq!(watcher.take_named(), Some(Named::all()));
     }
 
     /// An event the OS dropped may have been a ref's.

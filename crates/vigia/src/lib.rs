@@ -151,6 +151,9 @@ enum Wake {
     /// An entry was created, removed, renamed or had its metadata changed: sent
     /// just before its tick.
     Moved,
+    /// The files the watcher named: sent just before their tick, and only where
+    /// the frame asks.
+    Named(vigia_core::Named),
     /// The watch stopped, so the shell is a still picture.
     WatchLost(String),
     /// Terminal input stopped, so nothing can reach the shell any more.
@@ -1186,6 +1189,7 @@ fn visit<'w>(
                     }
                 }
                 Wake::Moved => worktree.retry_untracked(),
+                Wake::Named(named) => frame.watcher_named(named),
                 Wake::Tick(paths) => {
                     // Before anything reads the burst, because a hidden path is
                     // not a change this pane is having: it must reach neither the
@@ -1247,6 +1251,7 @@ fn visit<'w>(
                 // and goes to the footer, where a notice belongs.
                 Wake::WatchLost(message) => {
                     shell.app.watch_lost();
+                    frame.watch_lost();
                     shell.app.warn(message);
                     if let Some(home) = shell.gone(worktree) {
                         shell.carried.extend(wakes);
@@ -4203,6 +4208,11 @@ fn spawn_watch(
         // missed.
         while let Some(tick) = watcher.next_tick() {
             if tick.entries_moved && !tx.send(Wake::Moved) {
+                return;
+            }
+            if let Some(named) = watcher.take_named()
+                && !tx.send(Wake::Named(named))
+            {
                 return;
             }
             if !tx.send(Wake::Tick(tick.paths)) || !told(&mut watcher) {

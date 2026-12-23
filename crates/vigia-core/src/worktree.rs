@@ -3754,6 +3754,7 @@ fn committed_change(change: &gix::diff::tree_with_rewrites::Change) -> Option<Fi
         maybe_symlink: false,
         regular: change.entry_mode().is_blob(),
         mode_changed: false,
+        walked: None,
         raw,
         raw_from,
     })
@@ -3831,6 +3832,7 @@ fn staged_change(change: &gix::diff::index::ChangeRef<'_, '_>) -> Option<FileCha
         maybe_symlink: true,
         regular: plain_file(mode),
         mode_changed: false,
+        walked: None,
         raw,
         raw_from,
     })
@@ -3864,8 +3866,8 @@ impl Iterator for Inner {
             Self::Collected(iter) => return iter.next().map(Ok),
         };
         loop {
-            let item = match inner.next()? {
-                Ok(item) => item,
+            let (item, walked) = match inner.next()? {
+                Ok(found) => found,
                 Err(e) => return Some(Err(e)),
             };
 
@@ -3905,6 +3907,7 @@ impl Iterator for Inner {
                 before: index_blob,
                 // The working tree, unless there is nothing there to read.
                 after,
+                walked,
                 raw,
                 raw_from: None,
                 maybe_symlink: maybe_symlink(&item, &summary),

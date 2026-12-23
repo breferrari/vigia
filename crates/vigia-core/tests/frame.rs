@@ -521,6 +521,12 @@ fn a_path_that_stops_changing_is_evicted() {
     );
 }
 
+/// The `stat` calls a height walk makes over `files` files the watcher has not
+/// been heard about: none where the status walk's own has the change time.
+const fn own_stats(files: usize) -> u64 {
+    if cfg!(unix) { 0 } else { files as u64 }
+}
+
 /// Total rows over every changed file, from spans alone.
 fn total_height(frame: &mut Frame) -> usize {
     frame.height(|_, span| span.lines as usize).expect("height")
@@ -572,11 +578,11 @@ fn a_carried_span_survives_an_edit_only_until_the_file_settles() {
         "an idle tick armed a settle deadline with nothing waiting"
     );
 
-    // And it proved them with a `stat` each, which nothing else asserts.
+    // And it proved them with the walk's own `stat` where that is enough.
     assert_eq!(
-        idle.probes, FILES as u64,
-        "an idle tick took {} stat calls to re-prove {FILES} carried spans, \
-         so the walk is not counting the syscalls it makes",
+        idle.probes,
+        own_stats(FILES),
+        "an idle tick took {} stat calls to re-prove {FILES} carried spans",
         idle.probes
     );
 
@@ -694,9 +700,10 @@ fn a_height_taken_from_a_diff_waits_for_the_margin_like_a_carried_one() {
 
     for (label, cost) in [("the tick after the rewrite", first), ("the next", second)] {
         assert_eq!(
-            cost.probes, REWRITTEN as u64,
+            cost.probes,
+            own_stats(REWRITTEN),
             "{label} took {} stat calls over {REWRITTEN} files the frame holds diffs \
-             for, so a diff in hand is either trusted by presence or asked twice",
+             for, so a diff in hand is asked twice",
             cost.probes
         );
         assert_eq!(
@@ -749,7 +756,7 @@ fn a_height_taken_from_a_diff_waits_for_the_margin_like_a_carried_one() {
 #[test]
 fn a_file_the_tick_diffed_is_not_asked_again_by_the_height_walk() {
     // The height goes with the diff it was taken from, proved by the same read, so
-    // the walk that follows spends its stats on the other files only.
+    // the walk that follows asks about the other files only.
     let scratch = Scratch::large_diff("frame-diffed-once", FILES, LINES);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
@@ -768,7 +775,7 @@ fn a_file_the_tick_diffed_is_not_asked_again_by_the_height_walk() {
     let walked = delta(before, frame.stats());
     assert_eq!(
         walked.probes,
-        (FILES - 1) as u64,
+        own_stats(FILES - 1),
         "the height walk took {} stat calls after the tick diffed one of {FILES} \
          files, so the file just read is being asked again",
         walked.probes

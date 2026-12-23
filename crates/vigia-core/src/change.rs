@@ -77,6 +77,8 @@ pub struct FileChange {
     pub(crate) regular: bool,
     /// Whether the status walk saw the executable bit change.
     pub(crate) mode_changed: bool,
+    /// The status walk's own `stat` of the working-tree side, where it kept one.
+    pub(crate) walked: Option<crate::frame::WalkStat>,
     /// The path's bytes, kept only where `path` could not spell them.
     pub(crate) raw: Option<PathKey>,
     /// The same for the path a rename or a copy came from.
