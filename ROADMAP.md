@@ -428,7 +428,8 @@ Milestone: [Phase 11](https://github.com/breferrari/vigia/milestone/12). Ships i
 | ✅ | Build pictures on a latest-wins pool **Pulled into 1.2.0 by the reader, 2026-10-20** | [#722](https://github.com/breferrari/vigia/issues/722) |
 | ✅ | Gate a held key over pictures through a slow terminal **Pulled into 1.2.0 by the reader, 2026-10-20** | [#723](https://github.com/breferrari/vigia/issues/723) |
 | ✅ | Prefetch pictures just past the view | [#663](https://github.com/breferrari/vigia/issues/663) |
-| ⬜ | Take change fingerprints from the status walk, not a stat per file | [#19](https://github.com/breferrari/vigia/issues/19) |
+| ✅ | Take change fingerprints from the status walk, not a stat per file | [#19](https://github.com/breferrari/vigia/issues/19) |
+| ⬜ | Avoid a stat per new file on every tick **Found by [#19](https://github.com/breferrari/vigia/issues/19)** | [#1094](https://github.com/breferrari/vigia/issues/1094) |
 | ✅ | Budget the re-diff of drawn files inside the settle margin | [#73](https://github.com/breferrari/vigia/issues/73) |
 | ⬜ | Stop syntect recompiling a fence's closing regex on every search **Ruled 2026-10-20, reader: vendored patch plus upstream; the build is Phase 11's** | [#264](https://github.com/breferrari/vigia/issues/264) |
 | ⬜ | Measure an @ guard on Markdown's email auto-link pattern | [#265](https://github.com/breferrari/vigia/issues/265) |
@@ -687,7 +688,7 @@ Milestone: [Shelf](https://github.com/breferrari/vigia/milestone/5), closed.
 | ✅ | The fingerprint cannot see a timestamp-preserving write. **Moved to Phase 12, 2026-10-19** | [#16](https://github.com/breferrari/vigia/issues/16) |
 | ✅ | Two paths differing outside UTF-8 collapse onto one cache key. **Moved to Phase 12, 2026-10-19** | [#17](https://github.com/breferrari/vigia/issues/17) |
 | ✅ | A frame reads a whole file to discover it is binary | [#18](https://github.com/breferrari/vigia/issues/18) |
-| ⬜ | An idle frame is one `stat` per changed file. **Moved to Phase 11, 2026-10-19** | [#19](https://github.com/breferrari/vigia/issues/19) |
+| ✅ | An idle frame is one `stat` per changed file. **Moved to Phase 11, 2026-10-19** | [#19](https://github.com/breferrari/vigia/issues/19) |
 | ✅ | `take-next`: the pre-flight cannot see an untracked spec prerequisite | [#34](https://github.com/breferrari/vigia/issues/34) |
 | ✅ | The bulk-rewrite I9 gate is flaky on macOS hosted runners | [#36](https://github.com/breferrari/vigia/issues/36) |
 | ✅ | Rename tracking and the non-streaming walk, at ten thousand files. **Moved to Phase 11, 2026-10-19** | [#48](https://github.com/breferrari/vigia/issues/48) |

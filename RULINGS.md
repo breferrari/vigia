@@ -183,7 +183,7 @@ The middle column **is** the floor. One real sibling pays the compile in full. T
 >
 > **What this did not fix**, recorded so the boundary is a decision: the height of a file whose diff *is* in hand was still taken by presence, not by proof. That is [#84](https://github.com/breferrari/vigia/issues/84). That branch was untouched, including the 20.71ms #84 records for proving it. [#101](https://github.com/breferrari/vigia/issues/101).
 >
-> **Fixed 2026-09-04 ([#412](https://github.com/breferrari/vigia/issues/412)), which makes the line above false.** Every fresh diff now puts its height beside it, and the walk asks only the span, with one stat. A print that moved inside the settle margin keeps its height until the file settles, and the walk reads it once then. Re-reading inside the margin was #84's 20.71ms breach of I9. So the in-margin re-measure above became a deferral: one stat per file per tick, and one read when the file settles. That frame is asserted against I9.
+> **Fixed 2026-09-04 ([#412](https://github.com/breferrari/vigia/issues/412)), which makes the line above false.** Every fresh diff now puts its height beside it, and the walk asks only the span. A print that moved inside the settle margin keeps its height until the file settles, and the walk reads it once then. Re-reading inside the margin was #84's 20.71ms breach of I9. So the in-margin re-measure above became a deferral: one read when the file settles. That frame is asserted against I9.
 
 ## I4 — a note's rows and a quoted block's parse follow the window, 2026-09-30
 
