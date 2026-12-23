@@ -97,6 +97,8 @@ pub enum Stage {
     Pairs = 5,
     /// The status walk's thread.
     Walk = 6,
+    /// The worker that diffs large files.
+    Rediff = 7,
 }
 
 /// Make the next picture panic at `stage`, as a malformed file would. A test

@@ -899,6 +899,7 @@ fn every_ruled_format_reaches_a_spread_of_classes() {
                     emph: Vec::new(),
                 })
                 .collect(),
+            digested: Default::default(),
         };
 
         let mut classes: Vec<Class> = Vec::new();

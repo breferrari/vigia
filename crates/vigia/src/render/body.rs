@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
 use vigia_core::{Class, HISTORY_BUCKETS, LineKind, Origin, Recency, Span};
 
 use super::Painter;
@@ -16,6 +16,9 @@ use super::scrollbar::past;
 use super::text::{WRAPPED, elide_head, gutter_width, printable, span, walk_of, width_of};
 use crate::input::Hovered;
 use crate::view::{FileEntry, FileNotes, HEAT_BUCKETS, HeatBucket, NoteMark, Row, Scale, View};
+
+/// Drawn where a file's counts go while a worker reads its diff.
+const REREAD: &str = "…";
 
 /// One file heading's parts, gathered so [`Painter::file_row`] takes a shape
 /// rather than seven positional arguments that a caller could transpose.
@@ -33,12 +36,16 @@ pub(super) struct Heading<'r> {
     heat: &'r [HeatBucket; HEAT_BUCKETS],
     /// What this file's notes put on the row and inside its strip.
     notes: FileNotes,
+    /// Whether a worker is still reading this file's diff.
+    stale: bool,
 }
 
 impl<'r> Heading<'r> {
     /// Borrow a heading from the entry either region holds.
-    pub(super) fn of(entry: &'r FileEntry, grouped: bool) -> Self {
+    pub(super) fn of(entry: &'r FileEntry, view: &View) -> Self {
+        let grouped = view.grouped;
         Self {
+            stale: view.is_stale(&entry.path, entry.origin),
             origin: grouped.then_some(entry.origin),
             kind: entry.kind,
             path: &entry.path,
@@ -185,6 +192,18 @@ impl Painter<'_> {
                 marks
             });
 
+        // The rows of a file a worker is still reading are the last ones known.
+        let stale = |offset: usize| {
+            !view.stale.is_empty()
+                && view
+                    .notes
+                    .segments
+                    .iter()
+                    .rev()
+                    .find(|(first, _, _)| *first <= offset)
+                    .is_some_and(|(_, path, origin)| view.is_stale(path, *origin))
+        };
+
         // And the two are allowed to differ, which is the ruling rather than a gap.
         for (offset, row) in view.rows.iter().take(shown).enumerate() {
             let y = area.y + offset as u16;
@@ -211,7 +230,7 @@ impl Painter<'_> {
                         width: glyphs.width,
                         ..area
                     },
-                    &Heading::of(entry, view.grouped),
+                    &Heading::of(entry, view),
                     view.scale,
                     &columns,
                     // A literal, which is the whole reason this is a parameter. No
@@ -392,6 +411,12 @@ impl Painter<'_> {
                     );
                 }
             }
+            if matches!(row, Row::Hunk { .. } | Row::Line { .. } | Row::Wrap { .. })
+                && stale(offset)
+            {
+                self.buf
+                    .set_style(row_wash, Style::new().add_modifier(Modifier::DIM));
+            }
             // After the row and at its own wash's width: `set_style` patches.
             if self
                 .selected
@@ -429,7 +454,11 @@ impl Painter<'_> {
             // Each half right-anchored in its own sub-column, so the digits change
             // under a reader without moving anything beside them, and an eye running
             // down the additions of three files compares them.
-            let (added, removed) = counts_of(heading.churn, self.theme);
+            let (added, mut removed) =
+                counts_of(heading.churn.filter(|_| !heading.stale), self.theme);
+            if heading.stale {
+                removed.text = REREAD.to_owned();
+            }
             let end = right.x + right.width;
             let field = |width: usize, from_right: usize| Rect {
                 x: end.saturating_sub(from_right as u16),
@@ -583,6 +612,10 @@ impl Painter<'_> {
             x
         };
         let drawn = elide_head(label, room);
+        if heading.stale {
+            self.buf
+                .set_style(area, Style::new().add_modifier(Modifier::DIM));
+        }
         match self.link_root.clone() {
             Some(root) => self.put_linked(x, area.y, &drawn, &root, heading.path, ink),
             None => {

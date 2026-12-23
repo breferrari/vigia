@@ -360,6 +360,9 @@ pub struct App {
     /// Whether the next frame owes the position its row. Following may not diff
     /// or `stat` (I4), so it names the file and [`View::collect`] finds the row.
     landing: bool,
+    /// A note asked for in a file still waiting for its first diff, and where
+    /// the pane was put meanwhile. It is found once there are lines to look in.
+    sought: Option<(Note, Position)>,
     /// First file the pinned list shows. Carried so `J` survives a redraw.
     list_top: usize,
     /// Whether the list's window is still the diff's to move. `J` takes it over
@@ -454,6 +457,7 @@ impl Default for App {
             list_rows: 0,
             newest: None,
             landing: false,
+            sought: None,
             mode: Mode::default(),
             paint: Paint::Never,
             frames: Samples::new(FRAME_SAMPLES),
@@ -1461,8 +1465,28 @@ impl App {
         self.landing = false;
         self.list_follows = true;
         self.jump_to(file);
+        let pending = diff.freshness == vigia_core::Freshness::Pending;
         self.position.row = row.saturating_sub(NOTE_LEAD);
+        self.sought = pending.then(|| (note.clone(), self.position));
         Ok(true)
+    }
+
+    /// Put the pane on the note it was sent to, once its file has a diff, unless
+    /// the reader has moved since.
+    fn find_sought(&mut self, frame: &mut Frame) -> Result<()> {
+        let Some((note, at)) = self.sought.take() else {
+            return Ok(());
+        };
+        let holds = frame
+            .files()
+            .get(at.file)
+            .is_some_and(|file| file.paths().any(|path| path == note.path));
+        if self.position == at && holds {
+            // The answer may be in, and only an open window takes it.
+            frame.open_window();
+            self.show_note(&note, frame)?;
+        }
+        Ok(())
     }
 
     /// Where its caret is, for the shell to resolve a pick against.
@@ -2361,6 +2385,7 @@ impl App {
         history: &History,
         body: Body,
     ) -> Result<View> {
+        self.find_sought(frame)?;
         // Refused is settled, not deferred, and taking it out of the clear below is
         // what makes that true.
         let owed = self.landing && self.still_the_followed_file(frame);

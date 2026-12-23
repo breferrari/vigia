@@ -2794,6 +2794,35 @@ impl Worktree {
         }
     }
 
+    /// Read the configuration and the attributes again if they moved, as a walk
+    /// does, for a reader with no walk of its own.
+    pub(crate) fn follow_sources(&self) {
+        let [config, _] = self.filter_prints();
+        self.follow_config(config);
+        self.invalidate_filter();
+    }
+
+    /// Whether diffing `change` reads more than `limit` bytes, both sides added.
+    /// A binary the first bytes give away does not, whatever its size.
+    pub(crate) fn reads_past(&self, change: &FileChange, limit: u64) -> bool {
+        if !change.is_diffable() {
+            return false;
+        }
+        let blob = |id| git::object_size(&self.repo(), id).unwrap_or(0);
+        let before = change.before.map_or(0, blob);
+        let after = match change.after {
+            Some(Side::Blob(id)) => blob(id),
+            Some(Side::Worktree) => std::fs::symlink_metadata(change.disk_path(&self.workdir))
+                .map_or(0, |meta| meta.len()),
+            None => 0,
+        };
+        if before.saturating_add(after) <= limit {
+            return false;
+        }
+        let diff = self.diff_attribute(change).unwrap_or_default();
+        self.early_binary(change, diff).is_none()
+    }
+
     /// When the last walk's undecided LFS files can be decided, if any are.
     pub(crate) fn lfs_wait(&self) -> Option<std::time::SystemTime> {
         self.lfs_wait.get()

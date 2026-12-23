@@ -619,7 +619,7 @@ impl Painter<'_> {
                     x: origin_x,
                     width: inner,
                 },
-                &Heading::of(entry, view.grouped),
+                &Heading::of(entry, view),
                 view.scale,
                 &columns,
                 current,

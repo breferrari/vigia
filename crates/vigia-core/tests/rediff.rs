@@ -1,0 +1,384 @@
+//! A large changed file is diffed by a worker, and the frame draws what it had
+//! until the answer lands.
+
+mod support;
+
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use support::{Scratch, absolute_gates_apply, exclusively_timed, index_of};
+use vigia_core::{Frame, Freshness, HANDED_BYTES, HANDED_WAIT, Rediff, Standing, Worktree};
+
+/// Lines of a file past the threshold on one side alone.
+const LARGE: usize = 4_000;
+
+/// Longer than any answer here takes, so a missing one fails and not hangs.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+fn lines(count: usize, tag: &str) -> String {
+    (0..count).map(|n| format!("line {n} of {tag}\n")).collect()
+}
+
+/// `large.txt` and `small.txt`, committed, and `large.txt` written again.
+fn large(name: &str) -> Scratch {
+    let scratch = Scratch::new(name);
+    scratch.write("large.txt", lines(LARGE, "a"));
+    scratch.write("small.txt", "one\n");
+    scratch.commit_all("base");
+    edit(&scratch, "first");
+    scratch
+}
+
+fn edit(scratch: &Scratch, text: &str) {
+    let mut body = lines(LARGE, "a");
+    body.push_str(text);
+    body.push('\n');
+    scratch.write("large.txt", body);
+}
+
+/// A frame with a worker, and the wakes it sends.
+fn handing<'w>(worktree: &'w Worktree) -> (Frame<'w>, Receiver<()>) {
+    let (tx, wakes) = channel();
+    let mut frame = worktree.frame();
+    frame.hand_to(Rediff::start(
+        worktree.workdir().to_path_buf(),
+        |diff| Box::new(diff.added),
+        move || {
+            let _ = tx.send(());
+        },
+    ));
+    frame.advance().expect("advance");
+    (frame, wakes)
+}
+
+/// One paint that draws `path`: how fresh its diff was, and the added lines.
+fn paint(frame: &mut Frame, path: &str) -> (Freshness, Vec<String>) {
+    frame.open_window();
+    let at = index_of(frame, path);
+    let (_, diff) = frame.diff(at).expect("diff");
+    let drawn = (
+        diff.freshness,
+        diff.hunks
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .filter(|line| line.kind == vigia_core::LineKind::Added)
+            .map(|line| line.text.clone())
+            .collect(),
+    );
+    frame.close_window();
+    drawn
+}
+
+/// Paint `path` once per wake until its diff is current.
+fn landed(frame: &mut Frame, wakes: &Receiver<()>, path: &str) -> Vec<String> {
+    let until = Instant::now() + PATIENCE;
+    loop {
+        let (freshness, added) = paint(frame, path);
+        if freshness == Freshness::Current {
+            return added;
+        }
+        assert!(Instant::now() < until, "no answer landed");
+        let _ = wakes.recv_timeout(Duration::from_millis(200));
+    }
+}
+
+fn hold(frame: &Frame, held: bool) {
+    frame.worker().expect("a worker").hold(held);
+}
+
+#[test]
+fn small_files_stay_here() {
+    let scratch = large("rediff-small");
+    scratch.write("small.txt", "two\n");
+    let worktree = scratch.worktree();
+    let (mut frame, _wakes) = handing(&worktree);
+    hold(&frame, true);
+    assert_eq!(
+        paint(&mut frame, "small.txt"),
+        (Freshness::Current, vec!["two".to_owned()])
+    );
+    assert_eq!(frame.stats().handed, 0, "a small file went to the worker");
+}
+
+#[test]
+fn threshold_counts_both_sides() {
+    let half = HANDED_BYTES as usize / 2;
+    let scratch = Scratch::new("rediff-threshold");
+    scratch.write("at.txt", "x\n".repeat(half / 2));
+    scratch.write("past.txt", "x\n".repeat(half / 2));
+    scratch.commit_all("base");
+    scratch.write("at.txt", "y\n".repeat(half / 2));
+    scratch.write("past.txt", format!("{}z", "y\n".repeat(half / 2)));
+    let worktree = scratch.worktree();
+    let (mut frame, _wakes) = handing(&worktree);
+    hold(&frame, true);
+    assert_eq!(paint(&mut frame, "at.txt").0, Freshness::Current);
+    assert_eq!(paint(&mut frame, "past.txt").0, Freshness::Pending);
+}
+
+#[test]
+fn large_binary_stays_here() {
+    let scratch = large("rediff-binary");
+    scratch.write("blob.bin", vec![0u8; 1024 * 1024]);
+    let worktree = scratch.worktree();
+    let (mut frame, _wakes) = handing(&worktree);
+    hold(&frame, true);
+    assert_eq!(paint(&mut frame, "blob.bin").0, Freshness::Current);
+}
+
+#[test]
+fn stale_until_landed() {
+    let scratch = large("rediff-stale");
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    hold(&frame, true);
+    assert_eq!(
+        paint(&mut frame, "large.txt"),
+        (Freshness::Pending, vec![]),
+        "a file never read has nothing to draw"
+    );
+    hold(&frame, false);
+    assert_eq!(landed(&mut frame, &wakes, "large.txt"), ["first"]);
+
+    hold(&frame, true);
+    edit(&scratch, "second");
+    frame.advance().expect("advance");
+    for _ in 0..3 {
+        assert_eq!(
+            paint(&mut frame, "large.txt"),
+            (Freshness::Stale, vec!["first".to_owned()]),
+            "the last diff stays, and says it is old"
+        );
+    }
+    let before = frame.stats();
+    hold(&frame, false);
+    assert_eq!(landed(&mut frame, &wakes, "large.txt"), ["second"]);
+    let after = frame.stats();
+    assert_eq!(after.computed - before.computed, 1, "replaced once");
+    assert_eq!(after.handed, 2, "asked for once per version");
+}
+
+#[test]
+fn landed_diff_asks_no_more() {
+    let scratch = large("rediff-loop");
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    landed(&mut frame, &wakes, "large.txt");
+    while wakes.try_recv().is_ok() {}
+    let handed = frame.stats().handed;
+    for _ in 0..20 {
+        assert_eq!(paint(&mut frame, "large.txt").0, Freshness::Current);
+    }
+    assert_eq!(
+        frame.stats().handed,
+        handed,
+        "a paint inside the settle margin asked again, so each answer would \
+         bring the paint that asks for the next"
+    );
+    assert!(
+        wakes.recv_timeout(Duration::from_millis(100)).is_err(),
+        "an idle worker woke the pane"
+    );
+    // Not before the margin ends, and once then.
+    let left = frame
+        .settles_in(std::time::SystemTime::now())
+        .expect("an unsettled read is read again once it settles");
+    std::thread::sleep(left + Duration::from_millis(50));
+    frame
+        .advance_if_settled(std::time::SystemTime::now())
+        .expect("advance");
+    assert_eq!(
+        landed(&mut frame, &wakes, "large.txt"),
+        ["first"],
+        "read again at the margin's end"
+    );
+    assert_eq!(frame.stats().handed, handed + 1);
+    assert_eq!(frame.settles_in(std::time::SystemTime::now()), None);
+}
+
+#[test]
+fn older_version_dropped() {
+    let scratch = large("rediff-older");
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    landed(&mut frame, &wakes, "large.txt");
+    while wakes.try_recv().is_ok() {}
+
+    // Asked for with no paint waiting, so the answer sits until the next one.
+    edit(&scratch, "second");
+    frame.advance().expect("advance");
+    let at = index_of(&frame, "large.txt");
+    frame.diff(at).expect("diff");
+    wakes.recv_timeout(PATIENCE).expect("the second version");
+    edit(&scratch, "third, and longer");
+    let dropped = frame.stats().dropped;
+    hold(&frame, true);
+    assert_eq!(
+        paint(&mut frame, "large.txt"),
+        (Freshness::Stale, vec!["first".to_owned()]),
+        "an answer for a version already replaced was drawn"
+    );
+    assert_eq!(frame.stats().dropped - dropped, 1);
+    hold(&frame, false);
+    frame.advance().expect("advance");
+    assert_eq!(
+        landed(&mut frame, &wakes, "large.txt"),
+        ["third, and longer"]
+    );
+}
+
+#[test]
+fn other_comparison_dropped() {
+    let scratch = large("rediff-standing");
+    scratch.commit_all("second");
+    let worktree = scratch.worktree();
+    edit(&scratch, "on the tree");
+    let (mut frame, wakes) = handing(&worktree);
+    let at = index_of(&frame, "large.txt");
+    frame.diff(at).expect("diff");
+    wakes.recv_timeout(PATIENCE).expect("the tree's diff");
+    let head = scratch.git(&["rev-parse", "HEAD"]);
+    frame.stand(Standing::Only {
+        at: head.trim().parse().expect("an id"),
+        named: "second".to_owned(),
+    });
+    frame.advance().expect("advance");
+    assert_eq!(landed(&mut frame, &wakes, "large.txt"), ["first"]);
+    assert_eq!(frame.stats().dropped, 1);
+}
+
+#[test]
+fn attributes_keep_the_drawn_diff() {
+    let scratch = large("rediff-attributes");
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    landed(&mut frame, &wakes, "large.txt");
+    hold(&frame, true);
+    scratch.write(".gitattributes", "large.txt -diff\n");
+    frame.advance().expect("advance");
+    assert_eq!(
+        paint(&mut frame, "large.txt"),
+        // `-diff` reads nothing, so it is answered here.
+        (Freshness::Current, vec![])
+    );
+    scratch.write(".gitattributes", "*.md -diff\n");
+    frame.advance().expect("advance");
+    assert_eq!(paint(&mut frame, "large.txt").0, Freshness::Pending);
+    hold(&frame, false);
+    assert_eq!(landed(&mut frame, &wakes, "large.txt"), ["first"]);
+    hold(&frame, true);
+    scratch.write(".gitattributes", "*.rs -diff\n");
+    frame.advance().expect("advance");
+    assert_eq!(
+        paint(&mut frame, "large.txt"),
+        (Freshness::Stale, vec!["first".to_owned()]),
+        "new attributes took the diff off the screen"
+    );
+}
+
+#[test]
+fn queue_follows_the_window() {
+    let scratch = large("rediff-window");
+    scratch.write("second.txt", lines(LARGE, "new"));
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    hold(&frame, true);
+    paint(&mut frame, "large.txt");
+    // The next paint draws another file, so the first is not built.
+    paint(&mut frame, "second.txt");
+    hold(&frame, false);
+    landed(&mut frame, &wakes, "second.txt");
+    assert_eq!(frame.stats().computed, 1);
+    let at = index_of(&frame, "large.txt");
+    assert!(frame.cached_diff(at).is_none(), "built and never drawn");
+    let at = index_of(&frame, "second.txt");
+    let (_, diff) = frame.diff(at).expect("diff");
+    assert_ne!(
+        format!("{:?}", diff.hunks[0].digested),
+        format!("{:?}", vigia_core::Digested::default()),
+        "the paint was left to hash the hunk"
+    );
+}
+
+#[test]
+fn heights_come_from_the_worker() {
+    let rows = |_: &vigia_core::FileChange, span: &vigia_core::FileSpan| span.lines as usize;
+    let scratch = large("rediff-heights");
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    hold(&frame, true);
+    frame.open_window();
+    assert_eq!(frame.height(rows).expect("height"), 0);
+    assert_eq!(
+        frame.churn().expect("churn"),
+        None,
+        "a total short of one file was given as the run's"
+    );
+    frame.close_window();
+    hold(&frame, false);
+    wakes.recv_timeout(PATIENCE).expect("the count");
+    frame.open_window();
+    assert_eq!(frame.churn().expect("churn").expect("a total").added, 1);
+    assert_eq!(frame.height(rows).expect("height"), 4, "3 context and 1");
+    frame.close_window();
+    assert_eq!(frame.stats().measured, 1);
+    assert_eq!(frame.stats().computed, 0, "a count built a diff");
+}
+
+#[test]
+fn unreadable_says_so_once() {
+    let scratch = large("rediff-unreadable");
+    scratch.point_at_a_missing_blob("large.txt");
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    landed(&mut frame, &wakes, "large.txt");
+    let at = index_of(&frame, "large.txt");
+    let handed = frame.stats().handed;
+    for _ in 0..5 {
+        frame.open_window();
+        let (_, diff) = frame.diff(at).expect("diff");
+        assert_eq!(
+            diff.unreadable.as_deref(),
+            Some("the index names a missing blob")
+        );
+        assert_eq!(diff.freshness, Freshness::Current);
+        frame.close_window();
+    }
+    assert_eq!(frame.stats().handed, handed, "each paint asked again");
+}
+
+#[test]
+fn wait_is_spent_once() {
+    if !absolute_gates_apply("cargo test --release -p vigia-core --test rediff") {
+        return;
+    }
+    let _timed = exclusively_timed();
+    let scratch = large("rediff-wait");
+    for n in 0..8 {
+        scratch.write(&format!("more_{n}.txt"), lines(LARGE, "new"));
+    }
+    let worktree = scratch.worktree();
+    let (mut frame, _wakes) = handing(&worktree);
+    hold(&frame, true);
+    let files = frame.files().len();
+    let mut draw = || {
+        let began = Instant::now();
+        frame.open_window();
+        for at in 0..files {
+            frame.diff(at).expect("diff");
+        }
+        frame.churn().expect("churn");
+        frame.close_window();
+        began.elapsed()
+    };
+    let asking = draw();
+    let again = (0..5).map(|_| draw()).min().expect("five paints");
+    assert!(
+        asking >= HANDED_WAIT && asking < HANDED_WAIT * 2,
+        "nine files waited {asking:?} between them"
+    );
+    assert!(
+        again < HANDED_WAIT / 2,
+        "a paint that asked for nothing new waited: {again:?}"
+    );
+}

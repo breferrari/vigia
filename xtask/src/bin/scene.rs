@@ -129,6 +129,10 @@ fn states() -> Vec<(String, &'static str)> {
         ("src/small.rs", "a one-line hunk"),
         ("src/medium.rs", "an eight-line hunk"),
         ("src/large.rs", "a forty-line hunk"),
+        (
+            "src/huge.rs",
+            "every line of 60,000: dim or … while it is read",
+        ),
     ]
     .into_iter()
     .map(|(path, shows)| (path.to_owned(), shows))
@@ -221,6 +225,9 @@ fn edited(count: usize, from: usize, edits: usize) -> String {
         }
     })
 }
+
+/// Lines of `src/huge.rs`, enough that reading it takes several frames.
+const HUGE: usize = 60_000;
 
 /// The seed of the LFS object, and of its pointer's oid.
 const LFS_SEED: u8 = 0xab;
@@ -379,6 +386,7 @@ impl Scene {
         for (name, count) in [("small", 20), ("medium", 40), ("large", 80)] {
             self.write(&format!("src/{name}.rs"), edited(count, 0, 0));
         }
+        self.write("src/huge.rs", edited(HUGE, 0, 0));
         self.write("src/feature.rs", "");
         for raster in &RASTERS {
             let format = raster.format;
@@ -453,6 +461,7 @@ impl Scene {
         self.write("src/small.rs", edited(20, 10, 1));
         self.write("src/medium.rs", edited(40, 12, 8));
         self.write("src/large.rs", edited(80, 20, 40));
+        self.write("src/huge.rs", edited(HUGE, 0, HUGE));
         for raster in &RASTERS {
             let format = raster.format;
             // Several times the deleted one's size, so git, and the pane, never
@@ -517,6 +526,12 @@ impl Scene {
         pause(3.0);
         say("png/modified.png rewritten");
         self.write("png/modified.png", assets::png(96, 64, 25));
+        pause(3.0);
+        say("src/huge.rs rewritten five times: dim, with … for its counts, until read");
+        for burst in 0..5 {
+            self.write("src/huge.rs", lines(HUGE, |_| ["one", "two"][burst % 2]));
+            pause(0.4);
+        }
         pause(3.0);
         say("svg/new.svg added");
         self.write("svg/new.svg", assets::icon_svg(4));
@@ -667,6 +682,7 @@ mod tests {
             ("src/small.rs", 1),
             ("src/medium.rs", 8),
             ("src/large.rs", 40),
+            ("src/huge.rs", HUGE as u32),
         ] {
             assert_eq!(at(path).added, count, "{path} has the wrong hunk");
         }

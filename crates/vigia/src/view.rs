@@ -4,9 +4,9 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use vigia_core::{
-    ChangeKind, Churn, FileDiff, Frame, HISTORY_BUCKETS, Highlighter, History, Hunk, ImageSide,
-    LineKind, LineRef, Note, Origin, Pass, Picture, Placement, Recency, Result, SPARK_GROUPS, Side,
-    Span, Status, first_of, resolve, run_of,
+    ChangeKind, Churn, FileDiff, Frame, Freshness, HISTORY_BUCKETS, Highlighter, History, Hunk,
+    ImageSide, LineKind, LineRef, Note, Origin, Pass, Picture, Placement, Recency, Rediff, Result,
+    SPARK_GROUPS, Side, Span, Status, first_of, resolve, run_of,
 };
 
 use crate::quote::{Chunk, CodeRow, Run};
@@ -1316,6 +1316,13 @@ fn heat_of(diff: &FileDiff) -> [HeatBucket; HEAT_BUCKETS] {
     buckets
 }
 
+/// A worker that diffs the large files of `workdir`, and projects each one's
+/// heat strip beside its diff.
+#[must_use]
+pub fn rediff_in(workdir: std::path::PathBuf, wake: impl Fn() + Send + 'static) -> Rediff {
+    Rediff::start(workdir, |diff| Box::new(heat_of(diff)), wake)
+}
+
 /// A short file's map, redrawn so every slice shows the line under its middle.
 ///
 /// With fewer lines than slices, placing each line at one slice leaves the
@@ -1485,6 +1492,9 @@ pub struct View {
     pub scale: Scale,
     /// The reader's notes, as this screen placed them.
     pub notes: Noted,
+    /// The files on this screen whose diff a worker is still reading, by path
+    /// and run. Their rows are the last ones known, and are drawn as such.
+    pub stale: Vec<(String, Origin)>,
 }
 
 /// The letter shown for a kind of change.
@@ -1786,7 +1796,8 @@ fn entry_of(
         origin,
         from: kind.source().map(str::to_owned),
         kind: letter(kind),
-        churn: (!noted(kind, diff)).then_some((diff.added, diff.removed)),
+        churn: (!noted(kind, diff) && diff.freshness != Freshness::Pending)
+            .then_some((diff.added, diff.removed)),
         spark: history
             .and_then(|watch| watch.level(&diff.path))
             .unwrap_or([0; HISTORY_BUCKETS]),
@@ -1888,10 +1899,14 @@ impl View {
         placing: Placing<'_>,
         note_box: Option<&crate::notes::NoteBox>,
     ) -> Result<Self> {
-        let mut view =
-            Self::collect_rows(frame, highlighter, history, viewport, placing, note_box)?;
-        view.churn = frame.churn()?;
-        Ok(view)
+        frame.open_window();
+        let view = Self::collect_rows(frame, highlighter, history, viewport, placing, note_box)
+            .and_then(|mut view| {
+                view.churn = frame.churn()?;
+                Ok(view)
+            });
+        frame.close_window();
+        view
     }
 
     fn collect_rows(
@@ -1990,6 +2005,7 @@ impl View {
                 writable: watched,
                 ..Noted::default()
             },
+            stale: Vec::new(),
         };
         // Keyed by path, so a file the walk draws costs one probe for its notes
         // and a file with none costs nothing more. Empty when there are no notes,
@@ -2106,6 +2122,11 @@ impl View {
         let mut consumed = false;
         // At most one restart, whichever of the two reasons below triggered it.
         let mut restarted = false;
+        // The position asked for, while its file waits for its first diff: a file
+        // of one row cannot hold it, and the reader has not moved.
+        let mut kept: Option<Position> = None;
+        // Whether the walk opened on a landing, served for good or not.
+        let mut landed = false;
 
         // Restarted at most once, and only from [`Self::last_screenful`] below.
         loop {
@@ -2118,14 +2139,26 @@ impl View {
                 // frame, so the kind needs no clone to be read alongside the
                 // diff.
                 let span = block_of(&change.kind, diff, index, stop);
+                view.note_stale(diff, change.origin);
+                let pending = diff.freshness == Freshness::Pending;
 
                 // Here, and not in [`crate::App::follow`], because this is where a
                 // fresh diff exists.
-                if landing && !view.landed {
+                if landing && !view.landed && !placed {
                     skip = landing_of(&change.kind, diff, height, landing_content);
-                    view.landed = true;
+                    // Owed until the worker's answer says where the change is.
+                    view.landed = diff.freshness == Freshness::Current;
+                    landed = true;
                 }
 
+                if !placed && pending && index == view.top.file && skip >= span {
+                    kept = Some(Position {
+                        file: index,
+                        ..position
+                    });
+                    aim = Aim::default();
+                    skip = 0;
+                }
                 if !placed {
                     if skip >= span {
                         // The step named a row this file does not have.
@@ -2217,7 +2250,7 @@ impl View {
             reword(&mut walked.pins, words);
             // Two ways to finish with a body that is not full, and only one
             // of them is obvious.
-            let landed_inside = view.landed && view.top.row > 0;
+            let landed_inside = landed && view.top.row > 0;
             // A screen that is display-full is not short, however few of the diff's own
             // rows it holds.
             let short = (anchored || landed_inside || single)
@@ -2233,7 +2266,7 @@ impl View {
                         row: 0,
                         under: 0,
                     };
-            if restarted || !(overshot || short) {
+            if restarted || kept.is_some() || !(overshot || short) {
                 break;
             }
             restarted = true;
@@ -2281,7 +2314,7 @@ impl View {
         let at_bottom = at_bottom
             || (index >= stop
                 && consumed
-                && (anchored || single || (view.top.row > 0 && !view.landed))
+                && (anchored || single || (view.top.row > 0 && !landed))
                 && view.top != floor);
 
         let trimmed = view.wrap_rows(
@@ -2308,6 +2341,9 @@ impl View {
             &pinned,
         )?;
         view.measure(frame, measured, single, trimmed, room)?;
+        if let Some(kept) = kept {
+            view.top = kept;
+        }
 
         Ok(view)
     }
@@ -2540,6 +2576,7 @@ impl View {
                 Some((_, entry)) => self.list.push(ListRow::from(entry.clone())),
                 None => {
                     let (change, diff, heat) = frame.diff_with(index, heat_of)?;
+                    self.note_stale(diff, change.origin);
                     let notes = notes_of(diff, &notes_at(change, index, pinned));
                     let entry = entry_of(&change.kind, change.origin, diff, history, notes, heat);
                     self.list.push(ListRow::from(entry));
@@ -2547,6 +2584,21 @@ impl View {
             }
         }
         Ok(())
+    }
+
+    /// Record that this screen draws `diff`, when a worker is still reading it.
+    fn note_stale(&mut self, diff: &FileDiff, origin: Origin) {
+        if diff.freshness != Freshness::Current && !self.is_stale(&diff.path, origin) {
+            self.stale.push((diff.path.clone(), origin));
+        }
+    }
+
+    /// Whether a worker is still reading the diff of `path` in this run.
+    #[must_use]
+    pub fn is_stale(&self, path: &str, origin: Origin) -> bool {
+        self.stale
+            .iter()
+            .any(|(held, run)| *run == origin && held == path)
     }
 
     /// How many rows of the terminal the rows this walk has collected would take,
@@ -3765,6 +3817,7 @@ mod tests {
             first_line: None,
             bytes: 0,
             picture: None,
+            freshness: Freshness::Current,
         }
     }
 
@@ -3823,6 +3876,7 @@ mod tests {
             new_start,
             new_lines: kinds.len() as u32,
             lines: kinds.iter().copied().map(line).collect(),
+            digested: Default::default(),
         }
     }
 
