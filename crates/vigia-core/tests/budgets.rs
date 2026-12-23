@@ -228,7 +228,7 @@ const TICKS: usize = 5;
 /// Of `gix`: one walk lists the deletion and the untracked files, so pairing
 /// them needs no second one.
 #[test]
-fn a_lasting_deletion_costs_one_walk_a_tick_not_two() {
+fn deletion_one_walk() {
     let scratch = Scratch::new("budget-renames-deleted");
     for i in 0..TRACKED {
         scratch.write(&format!("src/d{}/f{i}.txt", i % 30), "line\n");

@@ -624,7 +624,7 @@ impl Worktree {
             .enumerate()
             .filter(|(_, change)| change.kind == ChangeKind::Removed)
             .filter_map(|(at, change)| Some((at, change.before?)))
-            .chain(hashed)
+            .chain(hashed.into_iter().filter(|(_, id)| removed.contains(id)))
             .map(|(at, id)| git::ExactSide::new(at, id, &changes[at]));
         // The pairs are lost with the pairing alone; the changes still list.
         let pairs = git::exact_pairs(&self.repo(), sides).unwrap_or_default();
@@ -675,7 +675,7 @@ impl Worktree {
             } else {
                 Self::link_target(&path, &change.path)
                     .ok()
-                    .and_then(|target| git::blob_id(&self.repo(), &target))
+                    .and_then(|target| git::blob_id(self.repo().object_hash(), &target))
             };
             let Some(id) = id else {
                 continue;
@@ -3428,9 +3428,8 @@ fn maybe_symlink(item: &Item, summary: &Summary) -> bool {
     match item {
         Item::Modification { entry, .. } => not_a_plain_file(entry.mode),
         Item::DirectoryContents { entry, .. } => disk_is_not_a_file(entry.disk_kind),
-        // The *destination* of a rewrite is the working-tree side, and it is the
-        // dirwalk entry rather than the index one the source names.
-        Item::Rewrite { dirwalk_entry, .. } => disk_is_not_a_file(dirwalk_entry.disk_kind),
+        // The walk tracks no renames.
+        Item::Rewrite { .. } => true,
     }
 }
 
@@ -3473,7 +3472,7 @@ fn regular(item: &Item, summary: &Summary) -> bool {
         _ if matches!(summary, Summary::IntentToAdd) => true,
         Item::Modification { entry, .. } => plain_file(entry.mode),
         Item::DirectoryContents { entry, .. } => on_disk(entry.disk_kind),
-        Item::Rewrite { dirwalk_entry, .. } => on_disk(dirwalk_entry.disk_kind),
+        Item::Rewrite { .. } => false,
     }
 }
 

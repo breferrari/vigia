@@ -175,27 +175,23 @@ impl Filter {
         })
     }
 
-    /// What decides how git stores `path`, as one number: two that are equal
-    /// store the same bytes the same way under one configuration.
-    pub(crate) fn storing(&mut self, path: &Path) -> Result<u64> {
-        use std::hash::{Hash, Hasher};
+    /// The attributes in [`CONVERTING`] that `path` matches.
+    fn converting(&mut self, path: &Path) -> Result<gix::attrs::search::Outcome> {
         let mut outcome = self.stack.selected_attribute_matches(CONVERTING);
         self.stack
             .at_path(path, None, &self.objects)
             .map_err(|source| Error::filter(&path.to_string_lossy(), source))?
             .matching_attributes(&mut outcome);
+        Ok(outcome)
+    }
+
+    /// What decides how git stores `path`, as one number: two that are equal
+    /// store the same bytes the same way under one configuration.
+    pub(crate) fn storing(&mut self, path: &Path) -> Result<u64> {
+        use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for found in outcome.iter_selected() {
-            found.assignment.name.as_str().hash(&mut hasher);
-            match found.assignment.state {
-                StateRef::Set => 0u8.hash(&mut hasher),
-                StateRef::Unset => 1u8.hash(&mut hasher),
-                StateRef::Unspecified => 2u8.hash(&mut hasher),
-                StateRef::Value(value) => {
-                    3u8.hash(&mut hasher);
-                    value.as_bstr().hash(&mut hasher);
-                }
-            }
+        for found in self.converting(path)?.iter_selected() {
+            found.assignment.hash(&mut hasher);
         }
         Ok(hasher.finish())
     }
@@ -243,20 +239,14 @@ impl Filter {
     /// `path`'s attributes as one line for every path, with its label
     /// swapped, or `None` when its label is not one of [`ALIASES`].
     fn aliased(&mut self, path: &Path) -> Result<Option<gix::attrs::Search>> {
-        let failed = |source| Error::filter(&path.to_string_lossy(), source);
-        let mut outcome = self.stack.selected_attribute_matches(CONVERTING);
-        self.stack
-            .at_path(path, None, &self.objects)
-            .map_err(failed)?
-            .matching_attributes(&mut outcome);
-        let Some(line) = rewritten(&outcome) else {
+        let Some(line) = rewritten(&self.converting(path)?) else {
             return Ok(None);
         };
         let mut collection = self.stack.attributes_collection().clone();
         let mut search = gix::attrs::Search::default();
         search
             .add_patterns_buffer(&line, "aliased".into(), None, &mut collection, false)
-            .map_err(failed)?;
+            .map_err(|source| Error::filter(&path.to_string_lossy(), source))?;
         Ok(Some(search))
     }
 
@@ -328,13 +318,12 @@ fn converted_id(
     hash: gix::hash::Kind,
     outcome: ToGitOutcome<'_, std::fs::File>,
 ) -> Option<gix::ObjectId> {
-    let blob = gix::object::Kind::Blob;
     match outcome {
         ToGitOutcome::Unchanged(mut file) => {
             let len = file.metadata().ok()?.len();
             gix::objs::compute_stream_hash(
                 hash,
-                blob,
+                gix::object::Kind::Blob,
                 &mut file,
                 len,
                 &mut gix::progress::Discard,
@@ -342,7 +331,7 @@ fn converted_id(
             )
             .ok()
         }
-        ToGitOutcome::Buffer(bytes) => gix::objs::compute_hash(hash, blob, bytes).ok(),
+        ToGitOutcome::Buffer(bytes) => super::blob_id(hash, bytes),
         // A driver's, and the pipeline has none.
         ToGitOutcome::Process(_) => None,
     }

@@ -2028,16 +2028,6 @@ fn hashes_bounded() {
     );
 }
 
-/// `path` written with `bytes` and its modification time set to `at`.
-fn write_at(scratch: &Scratch, path: &str, bytes: &[u8], at: SystemTime) {
-    scratch.write(path, bytes);
-    std::fs::File::options()
-        .write(true)
-        .open(scratch.path_of(path))
-        .and_then(|file| file.set_modified(at))
-        .expect("stamp");
-}
-
 /// Two files of one size, so different that neither is a rename of the other.
 fn unlike() -> (Vec<u8>, Vec<u8>) {
     (noise(41, 3_000), noise(42, 3_000))
@@ -2051,14 +2041,14 @@ fn hash_unsettled() {
     let (old, other) = unlike();
     let ahead = SystemTime::now() + Duration::from_secs(3_600);
     let scratch = moved("rename-hash-unsettled", &[("a.bin", old.clone())], &[]);
-    write_at(&scratch, "b.bin", &old, ahead);
+    scratch.write_at("b.bin", &old, ahead);
     let worktree = scratch.worktree();
     assert_eq!(
         kind_of(&changes_sorted(&worktree), "b.bin"),
         &renamed("a.bin")
     );
     assert_eq!(worktree.hashes_kept(), 0, "an unsettled file's id was kept");
-    write_at(&scratch, "b.bin", &other, ahead);
+    scratch.write_at("b.bin", &other, ahead);
     assert_eq!(
         kind_of(&changes_sorted(&worktree), "b.bin"),
         &ChangeKind::Added,
@@ -2089,29 +2079,29 @@ fn hash_of_changed_file() {
     };
 
     kept();
-    write_at(&scratch, "b.bin", &other, stamp);
+    scratch.write_at("b.bin", &other, stamp);
     assert_eq!(kind(), ChangeKind::Added, "rewritten, its time restored");
 
     // Another file moved onto it.
-    write_at(&scratch, "b.bin", &old, stamp);
-    write_at(&scratch, ".git/spare", &other, stamp);
+    scratch.write_at("b.bin", &old, stamp);
+    scratch.write_at(".git/spare", &other, stamp);
     kept();
     std::fs::rename(scratch.path_of(".git/spare"), scratch.path_of("b.bin")).expect("replace");
     assert_eq!(kind(), ChangeKind::Added, "replaced by another file");
 
     // Gone for one walk, then back with other bytes.
-    write_at(&scratch, "b.bin", &old, stamp);
+    scratch.write_at("b.bin", &old, stamp);
     kept();
     scratch.remove("b.bin");
     assert_eq!(changes_sorted(&worktree).len(), 1);
     assert_eq!(worktree.hashes_kept(), 0, "a file gone keeps its id");
-    write_at(&scratch, "b.bin", &other, stamp);
+    scratch.write_at("b.bin", &other, stamp);
     assert_eq!(
         kind(),
         ChangeKind::Added,
         "gone, then back with other bytes"
     );
-    write_at(&scratch, "b.bin", &old, stamp);
+    scratch.write_at("b.bin", &old, stamp);
     assert_eq!(kind(), renamed("a.bin"), "back with the first bytes");
 }
 

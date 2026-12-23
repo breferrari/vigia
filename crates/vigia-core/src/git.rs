@@ -415,13 +415,8 @@ impl CompareBlobs for Aliased {
         if !filter.unresolved_at(rela, entry.mode) {
             return Err(failed);
         }
-        let stored = rela.to_str().ok().and_then(|name| {
-            let content = std::fs::read(workdir.join(name)).ok()?;
-            filter.convert_to_git(name, content).ok()
-        });
-        let same = stored.and_then(|stored| {
-            gix::objs::compute_hash(entry.id.kind(), gix::object::Kind::Blob, &stored).ok()
-        }) == Some(entry.id);
+        let same = path_of(rela).and_then(|path| filter.object_id(path, &workdir.join(path)))
+            == Some(entry.id);
         Ok((!same).then_some(()))
     }
 }
@@ -539,8 +534,8 @@ pub(crate) fn exact_pairs<'c>(
 }
 
 /// The id of a blob holding `bytes`.
-pub(crate) fn blob_id(repo: &gix::Repository, bytes: &[u8]) -> Option<gix::ObjectId> {
-    gix::objs::compute_hash(repo.object_hash(), gix::object::Kind::Blob, bytes).ok()
+pub(crate) fn blob_id(hash: gix::hash::Kind, bytes: &[u8]) -> Option<gix::ObjectId> {
+    gix::objs::compute_hash(hash, gix::object::Kind::Blob, bytes).ok()
 }
 
 /// `repo` with every `filter` section removed from its configuration.
