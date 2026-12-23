@@ -162,7 +162,8 @@ Without the hook a row asks for, the session moves at its next prompt. The serve
 **An agent that a session starts gets the notes of its own worktree.** The worktree menu lists the agent there as `↳` and the session's name. A note you pin there is given to that agent after its next tool call, and only to it. If a session works in that worktree too, the note box offers the session first. The footer says `saved · general-purpose gets it at its next step`, because nothing is posted to an agent directly. `Tab` in the note box picks another.
 
 - An agent that has a worktree of its own is listed there from its start.
-- Any other agent starts in its session's folder. It is listed in another worktree once it works there: it edits a file, or runs a command that builds, changes files or commits, such as `cd ../repo.1 && cargo build`. An agent that only reads there is not listed, and a `git pull` or `git merge` there does not list it.
+- Any other agent starts in its session's folder. It is listed in another worktree once it works there: it edits a file, or runs a command that builds, tests, changes files or commits, such as `cd ../repo.1 && cargo build`.
+- Reading does not list an agent: opening a file, a search, `ls`, `cat`, `git log` or `git diff`. Nor does `git pull`, `git merge` or `git push`, or a command that works in two worktrees at once. So an agent that only reviews a worktree is missing from the menu there.
 - Once listed, it moves when two such calls in a row are in another worktree, so one build elsewhere does not move it. Two in its session's worktree take it off the list.
 - vigia cannot tell where a script or a command with a variable works, such as `cd $DIR && make`, and does not read PowerShell commands. Such an agent is listed at its next plain command or edit. An agent that calls `worktree` with `agent: true` is listed there at once.
 - An agent about to finish with a note unread is given the note first, and goes on.
