@@ -475,6 +475,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ✅ | Include the chosen commit in everything since it. **Asked by the reader, 2026-12-15** | [#1032](https://github.com/breferrari/vigia/issues/1032) |
 | ⬜ | Run the session placement hooks on Windows **Found while building #976** | [#980](https://github.com/breferrari/vigia/issues/980) |
 | ⬜ | Move SVG drawing to resvg 0.51. **Waits for the reader to see the drawing changes** | [#977](https://github.com/breferrari/vigia/issues/977) |
+| ⬜ | Survive a nested worktree removed during a status walk. **Found on #1052** | [#1058](https://github.com/breferrari/vigia/issues/1058) |
 
 ## Phase 13 — testable by construction
 
