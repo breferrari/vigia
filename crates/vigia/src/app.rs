@@ -210,10 +210,11 @@ struct Sought {
 enum Goal {
     Note(Box<Note>),
     /// A step up that reached the file, from where it began in the file at
-    /// `below`.
+    /// `below`, `above` rows of the screen into it.
     Rise {
         from: Position,
         below: Option<String>,
+        above: usize,
         rows: usize,
     },
 }
@@ -1533,8 +1534,13 @@ impl App {
             Goal::Note(note) => {
                 self.show_note(&note, frame)?;
             }
-            Goal::Rise { from, below, rows } => {
-                let (from, rows) = self.climb_from(from, below.as_ref(), rows, frame)?;
+            Goal::Rise {
+                from,
+                below,
+                above,
+                rows,
+            } => {
+                let (from, rows) = self.climb_from(from, below.as_ref(), above, rows, frame);
                 if let Some(from) = from {
                     self.position = from;
                     self.rise(rows, frame)?;
@@ -2332,8 +2338,13 @@ impl App {
     /// step up into a file still being read is one of them.
     fn owed_from(&mut self, frame: &mut Frame) -> Result<(Position, isize)> {
         if let Some(sought) = self.sought.take_if(|sought| sought.at == self.position)
-            && let Goal::Rise { from, below, rows } = sought.goal
-            && let (Some(from), rows) = self.climb_from(from, below.as_ref(), rows, frame)?
+            && let Goal::Rise {
+                from,
+                below,
+                above,
+                rows,
+            } = sought.goal
+            && let (Some(from), rows) = self.climb_from(from, below.as_ref(), above, rows, frame)
         {
             return Ok((from, 0isize.saturating_sub_unsigned(rows)));
         }
@@ -2343,34 +2354,27 @@ impl App {
     }
 
     /// Where a climb of `rows` from `from`, in the file at `below`, is counted
-    /// from now, and its rows. Past a file that arrived between, it is the foot
-    /// of the file it reached, and with the pin on it or nothing under it there
-    /// is no place to name that.
+    /// from now, and its rows. With another file there now, it is the foot of
+    /// the file it reached, and with the pin on it or nothing under it there is
+    /// no place to name that.
     fn climb_from(
         &self,
         from: Position,
         below: Option<&String>,
+        above: usize,
         rows: usize,
-        frame: &mut Frame,
-    ) -> Result<(Option<Position>, usize)> {
+        frame: &Frame,
+    ) -> (Option<Position>, usize) {
         let files = frame.files();
-        let holds = |at: usize| files.get(at).map(|file| &file.path) == below;
-        if !self.single && holds(from.file) {
-            return Ok((Some(from), rows));
+        if !self.single && files.get(from.file).map(|file| &file.path) == below {
+            return (Some(from), rows);
         }
-        let passed = match (0..files.len()).find(|at| holds(*at)) {
-            Some(file) => {
-                let from = Position { file, ..from };
-                crate::view::rows_between(frame, file, from, self.measure)?
-            }
-            None => from.row + from.under,
-        };
         let next = Position {
             file: self.position.file + 1,
             ..Position::default()
         };
-        let next = (!self.single && next.file < frame.files().len()).then_some(next);
-        Ok((next, rows.saturating_sub(passed).max(1)))
+        let next = (!self.single && next.file < files.len()).then_some(next);
+        (next, rows.saturating_sub(above).max(1))
     }
 
     /// The steps owed, unless a jump replaced them.
@@ -2420,6 +2424,7 @@ impl App {
                 ..Position::default()
             };
         } else if let Some(path) = unread {
+            let above = crate::view::rows_between(frame, from.file, from, self.measure)?;
             let below = frame.files().get(from.file);
             self.sought = Some(Sought {
                 path,
@@ -2427,6 +2432,7 @@ impl App {
                 goal: Goal::Rise {
                     from,
                     below: below.map(|file| file.path.clone()),
+                    above,
                     rows: by,
                 },
             });

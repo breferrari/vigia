@@ -830,8 +830,12 @@ fn box_at_the_end() {
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     let mut pane = Pane::open(&mut frame, 40, true);
-    pane.act(&mut frame, Action::Bottom);
-    let end = pane.shot(&mut frame).view;
+    let end = pane.step(&mut frame, 10_000).view;
+    assert!(
+        end.ended && end.top.row > 0,
+        "not at the end: {:?}",
+        end.top
+    );
     for at in [2, end.rows.len() / 2, end.rows.len() - 1] {
         // Without the anchor a follow lands with, no frame pulls it back.
         let anchor = end.anchor_at(at).expect("a line to write on");
@@ -843,6 +847,11 @@ fn box_at_the_end() {
         let back = pane.shot(&mut frame).view;
         assert_eq!((back.top, &back.rows), (end.top, &end.rows), "row {at}");
     }
+    let last = end.anchor_at(end.rows.len() - 1).expect("the last line");
+    pane.app.open_box(last, None);
+    pane.shot(&mut frame);
+    let below = pane.step(&mut frame, 50).view.top;
+    assert_eq!(below, end.top, "a place past the end without the box");
 }
 
 /// The same where the screen opens on a row of a note under the box's line.
@@ -871,6 +880,33 @@ fn box_over_a_note() {
     pane.app.take_box().expect("the box");
     let back = pane.shot(&mut frame).view;
     assert_eq!((back.top, &back.rows), (stood.top, &stood.rows));
+}
+
+/// A note deleted under a screen that opens on its rows leaves the screen on the
+/// line it was pinned to.
+#[test]
+fn deleted_note_keeps_line() {
+    let scratch = long_fixture("walk-note-gone");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let (mut pane, view) = long_line(&scratch, &mut frame, 40);
+    let anchor = view.anchor_at(0).expect("a line to write on");
+    let length = pane.places(&mut frame);
+    let last = length
+        .iter()
+        .rfind(|place| (place.file, place.row) == (view.top.file, view.top.row))
+        .copied();
+    pane.app.set_notes(vec![Note {
+        path: anchor.path.clone(),
+        ..note("n1", anchor.line, &anchor.text, &words(120, "why "))
+    }]);
+    pane.act(&mut frame, Action::Top);
+    let mut stood = pane.shot(&mut frame).view;
+    while !matches!(stood.rows[3], Row::Note { .. }) || !matches!(stood.rows[0], Row::Note { .. }) {
+        stood = pane.step(&mut frame, 1).view;
+    }
+    pane.app.set_notes(Vec::new());
+    assert_eq!(Some(pane.shot(&mut frame).view.top), last);
 }
 
 /// The mark of a note on a line the screen opens inside is on the first row the
@@ -995,10 +1031,19 @@ fn image_edit_settles() {
         pane.shot(frame).view.bar_total()
     };
     let before = settle(&mut pane, &mut frame);
-    scratch.write(&name(0), png(200, 700, 3));
     scratch.write(&name(11), png(200, 700, 3));
     scratch.wait_settled();
     frame.advance().expect("advance");
+    frame.worker().expect("a worker").hold(true);
+    let waiting = pane.shot(&mut frame).view.bar_total();
+    assert_eq!(waiting, before, "the old sizes went before the new came");
+    // Written once more while the worker still has the last edit to size.
+    scratch.write(&name(0), png(200, 700, 3));
+    scratch.write(&name(11), png(200, 900, 4));
+    scratch.wait_settled();
+    frame.advance().expect("advance");
+    pane.shot(&mut frame);
+    frame.worker().expect("a worker").hold(false);
     let grown = settle(&mut pane, &mut frame);
     assert!(grown > before, "{grown} rows, {before} before");
     let mut fresh = worktree.frame();
