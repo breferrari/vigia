@@ -690,6 +690,10 @@ impl Worktree {
                 held.insert(Box::from(change.key()), Hashed { print, stored, id });
             }
         }
+        // A walk that lost its untracked files does not say that they are gone.
+        if self.untracked_lost.borrow().is_some() {
+            held.extend(kept);
+        }
         self.hashes.replace(held);
         ids
     }
@@ -4227,25 +4231,68 @@ mod tests {
 mod record {
     use super::{DatedScore, Worktree};
 
-    /// A full record's stale list, found at the first answer past it, skips a
-    /// score a walk asked for since: that score stays, and the answer goes.
-    #[test]
-    fn stale_list_rechecked() {
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "git {args:?}");
+    }
+
+    /// A new empty repository.
+    fn repository(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "vigia-stale-list-{}-{}",
+            "vigia-{name}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |since| since.as_nanos())
         ));
         std::fs::create_dir_all(&dir).expect("dir");
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&dir)
-            .args(["init", "-q"])
-            .output()
-            .expect("run git");
-        assert!(out.status.success(), "git init");
+        git(&dir, &["init", "-q"]);
+        dir
+    }
+
+    /// A walk that lists no untracked files keeps the ids of those it lost, and
+    /// the next whole walk checks each file against its id again.
+    #[test]
+    fn hashes_outlive_lost_walk() {
+        let dir = repository("lost-walk");
+        std::fs::write(dir.join("gone.txt"), "gone\n").expect("write");
+        git(&dir, &["add", "gone.txt"]);
+        std::fs::remove_file(dir.join("gone.txt")).expect("remove");
+        for name in ["still.txt", "edited.txt"] {
+            std::fs::write(dir.join(name), "one\n").expect("write");
+        }
+        std::thread::sleep(crate::frame::SETTLE_MARGIN + std::time::Duration::from_millis(200));
+        let worktree = Worktree::discover(&dir).expect("discover");
+        let walk = || worktree.changes().expect("walk").count();
+        let whole = walk();
+        assert_eq!((worktree.files_hashed(), worktree.hashes_kept()), (2, 2));
+
+        *worktree.untracked_lost.borrow_mut() = Some("a name gix cannot read".into());
+        assert_eq!(walk(), whole - 2, "the walk listed the untracked files");
+        assert_eq!(
+            worktree.hashes_kept(),
+            2,
+            "files still there lost their ids"
+        );
+
+        std::fs::write(dir.join("edited.txt"), "two\n").expect("write");
+        worktree.retry_untracked();
+        assert_eq!(walk(), whole);
+        assert_eq!(worktree.files_hashed(), 3, "not the edited file alone");
+        drop(worktree);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A full record's stale list, found at the first answer past it, skips a
+    /// score a walk asked for since: that score stays, and the answer goes.
+    #[test]
+    fn stale_list_rechecked() {
+        let dir = repository("stale-list");
         let worktree = Worktree::discover(&dir).expect("discover");
         worktree.keep_pairs(4);
         {

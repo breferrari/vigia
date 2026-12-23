@@ -1997,6 +1997,30 @@ fn hashed_once() {
 }
 
 #[test]
+fn hashes_outlive_failed_walk() {
+    // A walk that fails says nothing of the files: those that stayed are not
+    // read again after it, and one written meanwhile is.
+    let scratch = beside_deletion("rename-hash-failed-walk", 20);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let index = scratch.path_of(".git/index");
+    let whole = std::fs::read(&index).expect("read the index");
+    std::fs::write(&index, b"DIRC not an index").expect("break the index");
+    assert!(frame.advance().is_err(), "the broken index is walked");
+    assert_eq!(worktree.hashes_kept(), 20, "the failed walk dropped ids");
+    scratch.write("new/d1/f1.txt", "gone\n");
+    std::fs::write(&index, whole).expect("restore the index");
+    frame.advance().expect("advance");
+    assert_eq!(worktree.files_hashed(), 21, "not the written file alone");
+    assert_eq!(
+        kind_of(frame.files(), "new/d1/f1.txt"),
+        &renamed("gone.txt"),
+        "the id from before the failed walk was used"
+    );
+}
+
+#[test]
 fn hashes_bounded() {
     // The record holds the walk's own untracked files and no other, past the
     // 4,096 the size caches stop at.
