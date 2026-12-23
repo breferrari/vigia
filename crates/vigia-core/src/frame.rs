@@ -1652,9 +1652,9 @@ impl<'w> Frame<'w> {
         // took. It was true of the file when it was taken, and `advance` migrated it
         // without asking whether the file moved, so this is where it is asked: the
         // walk's stat, or one more where that cannot say, and no read while the file
-        // is still being written. A diff in hand
-        // is never asked here: every fresh diff puts its span beside it, so a span
-        // is at least as fresh as any diff for the same path.
+        // is still being written. A diff in hand is never asked here: every fresh
+        // diff puts its span beside it, so a span is at least as fresh as any diff
+        // for the same path.
         let what = if let Some(measured) = self.spans.get_mut(change)
             && let Some(taken) = measured.taken.as_ref()
         {
