@@ -1721,6 +1721,52 @@ fn added(frame: &mut Frame, index: usize, measure: Measure) -> usize {
     pictured(frame, index, measure.room) + wrapped(frame, index, measure.content)
 }
 
+/// [`added`], of the rows above `at` in its file.
+fn added_above(frame: &mut Frame, at: Position, measure: Measure) -> Result<usize> {
+    let current = pictured(frame, at.file, measure.room);
+    // All of its pictures once `at` is past the file's own rows, else those
+    // hung under it.
+    let own = if current > 0 {
+        span_in(frame, at.file)?
+    } else {
+        0
+    };
+    let passed = if current == 0 {
+        0
+    } else if at.row >= own {
+        current
+    } else if at.row + 1 == own {
+        // The pictures hang under the size line, the file's last row.
+        at.under.min(current)
+    } else {
+        0
+    };
+    // The wrapped lines above, and the pieces passed of the one `at` is in.
+    let folded = match (measure.content, at.row.checked_sub(1)) {
+        (Some(content), Some(row)) => frame.breadths(at.file).map_or(0, |breadths| {
+            breadths.above(row, content) - row.min(breadths.len())
+                + at.under.min(breadths.rows_at(row, content) - 1)
+        }),
+        _ => 0,
+    };
+    Ok(passed + folded)
+}
+
+/// Rows of the screen from the top of the file at `first` to `at`, as far as the
+/// counts know them.
+pub(crate) fn rows_between(
+    frame: &mut Frame,
+    first: usize,
+    at: Position,
+    measure: Measure,
+) -> Result<usize> {
+    let mut rows = at.row + added_above(frame, at, measure)?;
+    for index in first..at.file {
+        rows += block_rows(frame, index)? + added(frame, index, measure);
+    }
+    Ok(rows)
+}
+
 /// The largest line number in the diff, or in the `pinned` file.
 fn largest_in_diff(frame: &mut Frame, pinned: Option<usize>) -> Result<u32> {
     if let Some(file) = pinned {
@@ -2672,35 +2718,7 @@ impl View {
         if !wanted || self.files == 0 {
             return Ok(());
         }
-        let Measure { content, room } = self.measure;
-        let current = pictured(frame, opens.file, room);
-        // The top file's picture rows already scrolled past: all of them once
-        // the top row is past the file's own rows, else those hung under it.
-        let own = if current > 0 {
-            span_in(frame, opens.file)?
-        } else {
-            0
-        };
-        let passed = if current == 0 {
-            0
-        } else if opens.row >= own {
-            current
-        } else if opens.row + 1 == own {
-            // Hung under the size line, the line the pictures hang under.
-            opens.under.min(current)
-        } else {
-            0
-        };
-        // The same for its wrapped lines: those above, and the pieces passed of
-        // the one the screen opens in.
-        let folded = match (content, opens.row.checked_sub(1)) {
-            (Some(content), Some(row)) => frame.breadths(opens.file).map_or(0, |breadths| {
-                breadths.above(row, content) - row.min(breadths.len())
-                    + opens.under.min(breadths.rows_at(row, content) - 1)
-            }),
-            _ => 0,
-        };
-        self.added_above = passed + folded;
+        self.added_above = added_above(frame, opens, self.measure)?;
         if single {
             self.total_rows = self.current_span;
             self.rows_above = opens.row.min(self.total_rows);
@@ -3019,26 +3037,34 @@ impl View {
         // Whether the last collected row is on screen, which `collect` narrows to
         // the diff's last row.
         self.ended = total.saturating_sub(dropped) <= height;
-        let mut from = 0usize;
-        let mut above = dropped;
-        while from < breaks.len() && above >= cost(from) {
-            above -= cost(from);
-            from += 1;
-        }
+        let place = |rows: usize| {
+            let (mut from, mut above) = (0usize, rows);
+            while from < breaks.len() && above >= cost(from) {
+                above -= cost(from);
+                from += 1;
+            }
+            (from, above)
+        };
+        let (from, above) = place(dropped);
         let opens = Position {
             under: above,
             ..position_of(blocks, from)
         };
-        // Not stored while the note box pulls the screen, so closing it returns.
-        if dropped == resolved {
-            self.top = opens;
-            let stands = dropped == aim.placed(aim.under, &breaks[0], costs[0]);
-            let starts = above
-                .min(breaks[from].len())
+        // Where the screen would open without the note box, so closing it
+        // returns there.
+        let (stood, under) = place(resolved);
+        if stood < breaks.len() {
+            self.top = Position {
+                under,
+                ..position_of(blocks, stood)
+            };
+            let stands = resolved == aim.placed(aim.under, &breaks[0], costs[0]);
+            let starts = under
+                .min(breaks[stood].len())
                 .checked_sub(1)
-                .map_or(0, |piece| breaks[from][piece]);
+                .map_or(0, |piece| breaks[stood][piece]);
             self.cut = Cut {
-                pieces: breaks[from].len(),
+                pieces: breaks[stood].len(),
                 byte: aim.held().filter(|_| stands).unwrap_or(starts),
             };
             if let Some(block) = blocks.iter().find(|block| block.file == self.top.file) {
@@ -3207,6 +3233,10 @@ impl View {
                 step(&mut self.steps);
                 out.push(note_row);
             }
+        }
+        // A line the screen opens inside is marked on the first of its rows here.
+        if above > 0 && above <= breaks[from].len() {
+            landed[from] = Some(0);
         }
         self.rows = out;
         self.whole = whole;

@@ -787,6 +787,76 @@ fn anchor_inside_a_line() {
     );
 }
 
+/// A diff of one long line among short ones, and a pane inside it.
+fn long_line<'w>(scratch: &Scratch, frame: &mut Frame<'w>, width: u16) -> (Pane, View) {
+    let mut pane = Pane::open(frame, width, true);
+    let view = inside(&mut pane, frame, 9);
+    assert_eq!(view.top.under, 9, "{}", scratch.root().display());
+    (pane, view)
+}
+
+fn long_fixture(name: &str) -> Scratch {
+    let scratch = Scratch::new(name);
+    scratch.write("a.txt", lines_with(500, 45, 0));
+    scratch.commit_all("base");
+    scratch.write("a.txt", lines_with(40, 90, 200));
+    scratch
+}
+
+/// A note box opened inside a line, wherever it pulls the screen, gives the
+/// place back when it closes.
+#[test]
+fn box_gives_the_place_back() {
+    let scratch = long_fixture("walk-box");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let (mut pane, view) = long_line(&scratch, &mut frame, 40);
+    for at in [0, view.rows.len() - 1] {
+        let anchor = view.anchor_at(at).expect("a line to write on");
+        pane.app.open_box(anchor, None);
+        let pulled = pane.shot(&mut frame).view;
+        assert_eq!(pulled.top, view.top, "row {at}: the box moved the reader");
+        pane.app.take_box().expect("the box");
+        let back = pane.shot(&mut frame).view;
+        assert_eq!((back.top, &back.rows), (view.top, &view.rows), "row {at}");
+    }
+}
+
+/// The mark of a note on a line the screen opens inside is on the first row the
+/// reader sees of it, so a press there finds the note.
+#[test]
+fn mark_inside_a_line() {
+    let scratch = long_fixture("walk-mark");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let (mut pane, view) = long_line(&scratch, &mut frame, 40);
+    let anchor = view.anchor_at(0).expect("a line to write on");
+    pane.app.set_notes(vec![Note {
+        path: anchor.path.clone(),
+        ..note("n1", anchor.line, &anchor.text, "why")
+    }]);
+    let marked = pane.shot(&mut frame).view;
+    assert_eq!(marked.top, view.top);
+    assert_eq!(marked.marked_at(0), ["n1"]);
+}
+
+/// A pane that comes back to a worktree at another width opens on the text it
+/// left.
+#[test]
+fn worktree_keeps_the_place() {
+    let scratch = long_fixture("walk-back");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let (mut pane, _) = long_line(&scratch, &mut frame, 40);
+    let kept = pane.app.kept();
+    pane.area.width = 80;
+    let stayed = pane.shot(&mut frame).view.top;
+    assert_ne!(stayed.under, 9, "the width changed nothing");
+    pane.app.leave_worktree();
+    pane.app.restore_place(&kept);
+    assert_eq!(pane.shot(&mut frame).view.top, stayed);
+}
+
 /// Every image is sized on the worker, and all of them reach the bar in one
 /// paint: before it and after it, no step changes the thumb.
 #[test]
@@ -840,4 +910,37 @@ fn images_settle_once() {
         frame.advance().expect("advance");
         assert_eq!(bar(&pane.shot(&mut frame)), bars[1], "wrap {wrap}: an edit");
     }
+}
+
+/// Images written again count at their new sizes, on the screen and off it.
+#[test]
+fn image_edit_settles() {
+    let scratch = Scratch::new("walk-image-again");
+    let name = |n: u32| format!("img/{n:02}.png");
+    (0..12).for_each(|n| scratch.write(&name(n), png(200, 150, 1)));
+    scratch.commit_all("base");
+    (0..12).for_each(|n| scratch.write(&name(n), png(200, 200, 2)));
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let wakes = hire(&mut frame);
+    let mut pane = Pane::open(&mut frame, 60, false);
+    pane.app.draw_pictures(true);
+    let settle = |pane: &mut Pane, frame: &mut Frame| {
+        pane.shot(frame);
+        while wakes.recv_timeout(Duration::from_secs(1)).is_ok() {
+            pane.shot(frame);
+        }
+        pane.shot(frame).view.bar_total()
+    };
+    let before = settle(&mut pane, &mut frame);
+    scratch.write(&name(0), png(200, 700, 3));
+    scratch.write(&name(11), png(200, 700, 3));
+    scratch.wait_settled();
+    frame.advance().expect("advance");
+    let grown = settle(&mut pane, &mut frame);
+    assert!(grown > before, "{grown} rows, {before} before");
+    let mut fresh = worktree.frame();
+    let mut other = Pane::open(&mut fresh, 60, false);
+    other.app.draw_pictures(true);
+    assert_eq!(other.shot(&mut fresh).view.bar_total(), grown);
 }

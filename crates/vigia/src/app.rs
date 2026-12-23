@@ -69,6 +69,8 @@ pub enum Asked {
 pub struct Kept {
     asked: Asked,
     position: Position,
+    /// Where in a wrapped line `position` is, for a pane of another width.
+    cut: Option<(Position, crate::view::Cut)>,
     following: bool,
     seen: Option<vigia_core::Landmark>,
 }
@@ -88,6 +90,7 @@ impl Kept {
     #[must_use]
     pub const fn read_at(mut self, position: Position) -> Self {
         self.position = position;
+        self.cut = None;
         self
     }
 
@@ -1269,6 +1272,7 @@ impl App {
         Kept {
             asked: self.asked.clone(),
             position: self.position,
+            cut: self.cut,
             following: self.following,
             seen: self.places.seen.clone(),
         }
@@ -1292,6 +1296,7 @@ impl App {
         self.worktree_folded.clear();
         self.worktree_files = None;
         self.unstep();
+        self.cut = None;
     }
 
     /// Put back where the reader stood and read in the worktree the pane is
@@ -1304,6 +1309,7 @@ impl App {
     /// The scroll and follow kept with [`App::restore_asked`]'s standing.
     pub fn restore_place(&mut self, kept: &Kept) {
         self.position = kept.position;
+        self.cut = kept.cut;
         self.following = kept.following;
         self.places.seen.clone_from(&kept.seen);
     }
@@ -1528,27 +1534,14 @@ impl App {
                 self.show_note(&note, frame)?;
             }
             Goal::Rise { from, below, rows } => {
-                let now = frame.files().get(from.file).map(|file| &file.path);
-                if now == below.as_ref() && !self.single {
+                let (from, rows) = self.climb_from(from, below.as_ref(), rows, frame)?;
+                if let Some(from) = from {
                     self.position = from;
                     self.rise(rows, frame)?;
                     self.kept = Some(self.position);
                 } else {
-                    // Pinned, or another file came between: counted up from
-                    // the foot of the file it reached.
-                    let above = rows.saturating_sub(from.row + from.under).max(1);
-                    let next = sought.at.file + 1;
-                    if self.single || next >= frame.files().len() {
-                        let foot = rows_in(frame, sought.at.file)?;
-                        self.position.row = foot.saturating_sub(above);
-                    } else {
-                        self.position = Position {
-                            file: next,
-                            ..Position::default()
-                        };
-                        self.rise(above, frame)?;
-                        self.kept = Some(self.position);
-                    }
+                    let foot = rows_in(frame, sought.at.file)?;
+                    self.position.row = foot.saturating_sub(rows);
                 }
             }
         }
@@ -2311,7 +2304,19 @@ impl App {
             return Ok(());
         }
         self.anchored = true;
-        let (from, owed) = self.owed_from(frame);
+        // No row under the file to count a climb into it from: its foot is
+        // where the steps are taken once it is read.
+        let foot = self.single || self.position.file + 1 >= frame.files().len();
+        if let Some(sought) = &mut self.sought
+            && let Goal::Rise { rows: owed, .. } = &mut sought.goal
+            && foot
+            && rows < 0
+            && sought.at == self.position
+        {
+            *owed += rows.unsigned_abs();
+            return Ok(());
+        }
+        let (from, owed) = self.owed_from(frame)?;
         self.position = from;
         let rows = owed.saturating_add(rows);
         match rows.cmp(&0) {
@@ -2325,15 +2330,47 @@ impl App {
 
     /// Where the steps no frame has resolved began, and how many they are. A
     /// step up into a file still being read is one of them.
-    fn owed_from(&mut self, frame: &Frame) -> (Position, isize) {
+    fn owed_from(&mut self, frame: &mut Frame) -> Result<(Position, isize)> {
         if let Some(sought) = self.sought.take_if(|sought| sought.at == self.position)
             && let Goal::Rise { from, below, rows } = sought.goal
-            && frame.files().get(from.file).map(|file| &file.path) == below.as_ref()
+            && let (Some(from), rows) = self.climb_from(from, below.as_ref(), rows, frame)?
         {
-            return (from, 0isize.saturating_sub_unsigned(rows));
+            return Ok((from, 0isize.saturating_sub_unsigned(rows)));
         }
-        self.take_owed()
-            .map_or((self.position, 0), |owed| (owed.from, owed.rows))
+        Ok(self
+            .take_owed()
+            .map_or((self.position, 0), |owed| (owed.from, owed.rows)))
+    }
+
+    /// Where a climb of `rows` from `from`, in the file at `below`, is counted
+    /// from now, and its rows. Past a file that arrived between, it is the foot
+    /// of the file it reached, and with the pin on it or nothing under it there
+    /// is no place to name that.
+    fn climb_from(
+        &self,
+        from: Position,
+        below: Option<&String>,
+        rows: usize,
+        frame: &mut Frame,
+    ) -> Result<(Option<Position>, usize)> {
+        let files = frame.files();
+        let holds = |at: usize| files.get(at).map(|file| &file.path) == below;
+        if !self.single && holds(from.file) {
+            return Ok((Some(from), rows));
+        }
+        let passed = match (0..files.len()).find(|at| holds(*at)) {
+            Some(file) => {
+                let from = Position { file, ..from };
+                crate::view::rows_between(frame, file, from, self.measure)?
+            }
+            None => from.row + from.under,
+        };
+        let next = Position {
+            file: self.position.file + 1,
+            ..Position::default()
+        };
+        let next = (!self.single && next.file < frame.files().len()).then_some(next);
+        Ok((next, rows.saturating_sub(passed).max(1)))
     }
 
     /// The steps owed, unless a jump replaced them.
@@ -2373,7 +2410,16 @@ impl App {
         }
         let from = self.position;
         self.position.under = 0;
-        if let Some(path) = self.up(by - from.under, frame)? {
+        // Rows of the diff are fewer than its wrapped lines take, so the walk back
+        // can reach an unread file the step does not.
+        let unread = self.up(by - from.under, frame)?;
+        let next = self.position.file + 1;
+        if unread.is_some() && by <= crate::view::rows_between(frame, next, from, self.measure)? {
+            self.position = Position {
+                file: next,
+                ..Position::default()
+            };
+        } else if let Some(path) = unread {
             let below = frame.files().get(from.file);
             self.sought = Some(Sought {
                 path,

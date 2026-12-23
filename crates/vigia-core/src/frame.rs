@@ -657,7 +657,8 @@ impl<'w> Frame<'w> {
         Ok(())
     }
 
-    /// Hold the pictures the worker read. One counted again since is still due.
+    /// Hold the pictures the worker read. One read again since stands, and one
+    /// counted again is still due.
     fn put_pictures(&mut self, sized: Images) {
         self.sizing = false;
         let mut found = Cache::default();
@@ -675,8 +676,8 @@ impl<'w> Frame<'w> {
             if let Some(picture) = picture.as_mut() {
                 apply_sizes(&self.sizes, picture);
             }
-            held.picture = picture;
             if held.picture_due.is_some_and(|due| due <= sized.walk) {
+                held.picture = picture;
                 held.picture_due = None;
             }
         }
@@ -688,8 +689,17 @@ impl<'w> Frame<'w> {
         let (Some(worker), Some(gauge)) = (&self.rediff, self.gauge) else {
             return;
         };
-        if self.sizing && worker.dead() {
-            self.sizing = false;
+        if worker.dead() {
+            // The next paint counts them itself.
+            if std::mem::take(&mut self.sizing) || std::mem::take(&mut self.pictures_due) {
+                for held in self.spans.runs.iter_mut().flat_map(HashMap::values_mut) {
+                    if held.picture_due.take().is_some() {
+                        held.taken = None;
+                        held.answered = false;
+                    }
+                }
+            }
+            return;
         }
         if !self.pictures_due || self.sizing || worker.counting() {
             return;

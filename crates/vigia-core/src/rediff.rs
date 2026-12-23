@@ -484,9 +484,11 @@ fn serve(shared: &Shared, workdir: &std::path::Path, derive: Derive, wake: &dyn 
         }
         if let Some((change, svg, gauge, _)) = image {
             let Some(worktree) = &opened else { return };
-            let Some(picture) = crate::caught(|| worktree.picture_of(&change, svg, gauge)) else {
-                return;
-            };
+            let picture = crate::caught(|| {
+                crate::armed(crate::Stage::Rediff);
+                worktree.picture_of(&change, svg, gauge)
+            });
+            let Some(picture) = picture else { return };
             let mut state = shared.lock();
             let done = state.images.as_mut().is_some_and(|images| {
                 images.found.push((change, picture));
