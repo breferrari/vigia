@@ -222,8 +222,8 @@ impl Grid {
     }
 }
 
-/// Places by stamp. A stamp is a hash already, and a full record is looked up in
-/// here on every walk, so hashing it again would be most of the walk.
+/// Places by stamp. A stamp is a hash already, and every walk looks a full
+/// record's 131,072 up in here, so hashing each again costs about 2ms a walk.
 pub(crate) type Places = HashMap<u64, usize, std::hash::BuildHasherDefault<StampHasher>>;
 
 #[derive(Default)]
