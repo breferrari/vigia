@@ -195,7 +195,7 @@ fn apply_sizes(sizes: &HashMap<u64, (u32, u32)>, picture: &mut crate::Picture) -
 
 /// One cache, split by which run a change came from.
 #[derive(Debug)]
-struct Cache<T> {
+pub(crate) struct Cache<T> {
     runs: [HashMap<PathKey, T>; 2],
 }
 
@@ -219,12 +219,12 @@ impl<T> Cache<T> {
         self.runs[Self::of(change.origin)].get(change.key())
     }
 
-    fn get_mut(&mut self, change: &FileChange) -> Option<&mut T> {
+    pub(crate) fn get_mut(&mut self, change: &FileChange) -> Option<&mut T> {
         self.runs[Self::of(change.origin)].get_mut(change.key())
     }
 
     /// Store `value` for this change, keeping the key the map already owns.
-    fn put(&mut self, change: &FileChange, value: T) {
+    pub(crate) fn put(&mut self, change: &FileChange, value: T) {
         let run = &mut self.runs[Self::of(change.origin)];
         match run.get_mut(change.key()) {
             Some(slot) => *slot = value,
@@ -234,7 +234,17 @@ impl<T> Cache<T> {
         }
     }
 
-    fn remove(&mut self, change: &FileChange) -> Option<T> {
+    pub(crate) fn values(&self) -> impl Iterator<Item = &T> {
+        self.runs.iter().flat_map(HashMap::values)
+    }
+
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&mut T) -> bool) {
+        for run in &mut self.runs {
+            run.retain(|_, value| keep(value));
+        }
+    }
+
+    pub(crate) fn remove(&mut self, change: &FileChange) -> Option<T> {
         self.runs[Self::of(change.origin)].remove(change.key())
     }
 
@@ -248,11 +258,11 @@ impl<T> Cache<T> {
         }
     }
 
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.runs.iter().map(HashMap::len).sum()
     }
 
-    fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         for run in &mut self.runs {
             run.clear();
         }
@@ -523,7 +533,7 @@ pub struct Frame<'w> {
     /// The moment the last height kept waiting inside the settle margin settles,
     /// for a wake at that moment rather than at the next event.
     settles_at: Option<SystemTime>,
-    /// The worker large files are diffed on, or `None` to diff every file here.
+    /// The worker files are diffed on, or `None` to diff every file here.
     rediff: Option<Rediff>,
     /// Which comparison the caches describe, for telling an answer to an older
     /// one.
@@ -532,7 +542,7 @@ pub struct Frame<'w> {
     window: u64,
     open: bool,
     wait_left: Duration,
-    /// How long the paint under way may still read files itself.
+    /// How long the paint under way may still read files again itself.
     share_left: Duration,
     /// Whether this paint asked for a count it has not waited for.
     spans_asked: bool,
@@ -584,15 +594,15 @@ impl<'w> Frame<'w> {
         }
     }
 
-    /// Diff files past [`HANDED_BYTES`] on `worker`, and any file past a paint's
-    /// [`DRAWN_SHARE`]. Until its answer lands, [`Frame::diff`] gives the last diff
+    /// Diff files past [`HANDED_BYTES`] on `worker`, and any file read before once a
+    /// paint has spent its [`DRAWN_SHARE`]. Until its answer lands, [`Frame::diff`] gives the last diff
     /// marked [`Freshness::Stale`], or one with no hunks marked
     /// [`Freshness::Pending`].
     pub fn hand_to(&mut self, worker: Rediff) {
         self.rediff = Some(worker);
     }
 
-    /// The worker large files are diffed on.
+    /// The worker files are diffed on.
     #[doc(hidden)]
     pub fn worker(&self) -> Option<&Rediff> {
         self.rediff.as_ref()
@@ -677,6 +687,13 @@ impl<'w> Frame<'w> {
         }
     }
 
+    /// Whether the file's height was ever read, however old it is now.
+    fn counted(&self, change: &FileChange) -> bool {
+        self.spans
+            .get(change)
+            .is_some_and(|held| !held.span.pending)
+    }
+
     /// Ask the worker for the file at `index`, or `None` where it is read here.
     fn hand(&mut self, index: usize, want: Want) -> Option<Asked> {
         let worker = self.rediff.as_ref()?;
@@ -685,13 +702,20 @@ impl<'w> Frame<'w> {
         if worker.keep_queued(change, want, self.window) {
             return Some(Asked::Held);
         }
-        // A file never counted is counted here, or a first paint has no total.
-        let spent = self.open
-            && self.share_left.is_zero()
-            && (want == Want::Diff || self.spans.get(change).is_some());
-        self.stats.probes += 1;
-        let limit = if spent { 0 } else { HANDED_BYTES };
-        if !self.worktree.reads_past(change, limit) {
+        let spent = self.open && self.share_left.is_zero();
+        let past = match want {
+            // Nothing is opened to decide, for there can be thousands.
+            Want::Span if spent && self.counted(change) => change.is_diffable(),
+            _ => {
+                // A small file with no diff to draw meanwhile is read here: as
+                // two rows it would move the screen under the reader.
+                let rest = spent && want == Want::Diff && self.cached.get(change).is_some();
+                self.stats.probes += 1;
+                self.worktree
+                    .reads_past(change, if rest { 0 } else { HANDED_BYTES })
+            }
+        };
+        if !past {
             return None;
         }
         let asked = worker.ask(Ask {
@@ -1414,7 +1438,8 @@ impl<'w> Frame<'w> {
             return Ok(());
         }
         let change = &self.files[index];
-        let known = self.spans.get(change).is_some();
+        // A first count is not a re-read, and does not take the share from one.
+        let known = self.counted(change);
         let began = Instant::now();
         let read_started = SystemTime::now();
         // The read reports what it spent deciding *how* to read, and it is

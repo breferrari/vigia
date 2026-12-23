@@ -16,14 +16,14 @@ use vigia::{
     note_cells, opening, regions, render,
 };
 use vigia_core::{
-    CHECKPOINT_STRIDE, Class, Frame, HANDED_BYTES, HISTORY_PATHS, HISTORY_SAMPLE, Highlighter,
-    History, LineKind, Note, Others, Samples, Side, Standing, Status,
+    CHECKPOINT_STRIDE, Class, Frame, HISTORY_PATHS, HISTORY_SAMPLE, Highlighter, History, LineKind,
+    Note, Others, Samples, Side, Standing, Status,
 };
 
 use support::{
     PROSE_EXT, PROSE_SPANS, Scratch, WIDE_EXT, WIDE_UNPARSED_EXT, absolute_gates_apply, budget,
     delta, exclusively_timed, generated, highlight_delta, holds_p99, holds_p99_rounds,
-    prose_generated, settle, settle_spans, time, time_cpu, timed_cpu,
+    prose_generated, settle, settle_spans, swapped_lines, time, time_cpu, timed_cpu,
 };
 
 /// I9: steady-state frame time.
@@ -4169,6 +4169,12 @@ fn arming_frame_wait() {
 const HUGE_LINES: usize = 50_000;
 const HUGE_FRAMES: usize = 40;
 
+fn huge_body(tag: usize) -> String {
+    (0..HUGE_LINES)
+        .map(|n| format!("    let value_{n} = compute_{tag}({n}, \"x{n}\");\n"))
+        .collect()
+}
+
 /// A burst that rewrites one large file before every frame. The frame that
 /// asks, the ones that draw the old diff and the one the new diff lands on are
 /// all inside the budget.
@@ -4178,13 +4184,8 @@ fn large_rewrite_budget() {
         return;
     }
     let _timed = exclusively_timed();
-    let body = |tag: usize| -> String {
-        (0..HUGE_LINES)
-            .map(|n| format!("    let value_{n} = compute_{tag}({n}, \"x{n}\");\n"))
-            .collect()
-    };
     let scratch = Scratch::new("shell-i9-large");
-    scratch.write("huge.rs", body(0));
+    scratch.write("huge.rs", huge_body(0));
     scratch.commit_all("base");
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
@@ -4203,7 +4204,7 @@ fn large_rewrite_budget() {
     // The writes are the agent's, so they are outside the clock.
     let mut next = |samples: &mut Samples, cpu: &mut Samples| {
         round += 1;
-        scratch.write("huge.rs", body(round));
+        scratch.write("huge.rs", huge_body(round));
         let computed = frame.stats().computed;
         let mut timed = |frame: &mut Frame, history: &mut History| {
             let (wall, spent) = time_cpu(|| {
@@ -4274,20 +4275,6 @@ fn large_rewrite_budget() {
 const HOT_FILES: usize = 60;
 const HOT_FRAMES: usize = 60;
 
-/// A file just under the worker's threshold whose diff costs the most of any
-/// shape found: neighbouring lines swapped. Round 0 is the committed side, and
-/// each later one differs in a line.
-fn hot_body(file: usize, round: usize) -> String {
-    let count = usize::try_from(HANDED_BYTES).expect("a size") / 2 / 5;
-    (0..count)
-        .map(|n| {
-            let n = if round > 0 { n ^ 1 } else { n };
-            let mark = if n == round { 15 } else { file % 15 };
-            format!("{n:03x}{mark:x}\n")
-        })
-        .collect()
-}
-
 /// The frame while every file on the screen is rewritten before each paint, so
 /// all of them are inside the settle margin and none can be reused. `drawn` is
 /// how many files the pane has to draw for the gate to mean what it says, and
@@ -4298,18 +4285,13 @@ fn hot_set(name: &str, pane: Rect, action: Action, drawn: usize, large: bool) {
     }
     let _timed = exclusively_timed();
     let path = |file: usize| format!("src/hot_{file:02}.rs");
-    let huge = |round: usize| -> String {
-        (0..HUGE_LINES)
-            .map(|n| format!("    let value_{n} = compute_{round}({n});\n"))
-            .collect()
-    };
     let scratch = Scratch::new(name);
     let rewrite = |round: usize| {
         for file in 0..HOT_FILES {
-            scratch.write(&path(file), hot_body(file, round));
+            scratch.write(&path(file), swapped_lines(file, round));
         }
         if large {
-            scratch.write("src/a_large.rs", huge(round));
+            scratch.write("src/a_large.rs", huge_body(round));
         }
     };
     rewrite(0);
@@ -4392,7 +4374,11 @@ fn hot_set(name: &str, pane: Rect, action: Action, drawn: usize, large: bool) {
         cost.bytes as f64 / frames / 1024.0
     );
 
-    // The same frame with no worker, or the gate above held nothing.
+    // The same frame with no worker and no large file, or the gate above held
+    // nothing.
+    if large {
+        scratch.git(&["checkout", "--", "src/a_large.rs"]);
+    }
     let mut bare = worktree.frame();
     let (mut app, mut highlighter) = (App::past_first_paint(), Highlighter::eager());
     app.apply(action, &mut bare, 1).expect("lay the pane out");

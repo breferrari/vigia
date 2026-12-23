@@ -548,6 +548,21 @@ pub fn changes_sorted(worktree: &Worktree) -> Vec<FileChange> {
     all
 }
 
+/// A file whose two versions together are just under the worker's threshold,
+/// with neighbouring lines swapped, which costs the most to diff of any shape
+/// found. Round 0 is the version to commit, and each later one differs from
+/// every other in a line.
+pub fn swapped_lines(file: usize, round: usize) -> String {
+    let count = usize::try_from(vigia_core::HANDED_BYTES).expect("a size") / 2 / 5;
+    (0..count)
+        .map(|n| {
+            let n = if round > 0 { n ^ 1 } else { n };
+            let mark = if n == round { 15 } else { file % 15 };
+            format!("{n:03x}{mark:x}\n")
+        })
+        .collect()
+}
+
 /// `count` lines of `line N`, newline terminated.
 pub fn numbered_lines(count: usize) -> String {
     (1..=count).map(|i| format!("line {i}\n")).collect()
