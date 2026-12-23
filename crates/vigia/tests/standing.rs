@@ -3601,6 +3601,16 @@ fn point_ahead() {
         Some(3),
         "main's own commits past the branch point"
     );
+    let mut tip = "main".to_owned();
+    for _ in 0..vigia_core::AHEAD_CAP {
+        tip = support::apart(&scratch, &tip, "more");
+    }
+    scratch.git(&["update-ref", "refs/heads/main", &tip]);
+    assert_eq!(
+        worktree.point_ahead().ok(),
+        Some(vigia_core::AHEAD_CAP + 1),
+        "one past the cap"
+    );
 }
 
 /// Commit dates out of order on HEAD's side, where a walk that stops on dates

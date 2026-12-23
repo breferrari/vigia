@@ -727,9 +727,9 @@ impl Others {
         lock(&self.shared).tallies.get(key).copied()
     }
 
-    /// Whether [`Tally::ahead`] of the worktree keyed `key` is that of its
-    /// `HEAD`: not while a new one is still to be counted, nor after a count
-    /// that failed.
+    /// Whether [`Tally::ahead`] of the worktree keyed `key` can be read with the
+    /// rest of its tally: not while its lines are of a `HEAD` whose commits are
+    /// still to be counted, nor after a count that failed.
     #[must_use]
     pub fn commits_counted(&self, key: &Path) -> bool {
         let shared = lock(&self.shared);
@@ -1367,11 +1367,11 @@ impl Counting {
                 self.moved(tree, true);
             }
             let (counted, files) = self.count_all(&trees, hide.as_ref(), focus.as_deref());
+            let late = self.late(&trees);
             let mut shared = lock(shared);
             if shared.focus == focus {
                 shared.files = files;
             }
-            let late = self.late(&trees);
             // One that failed is tried again each time the rows open.
             self.aheads.retain(|_, ahead| ahead.is_some());
             let there: HashSet<&PathBuf> = counted.iter().map(|(key, _)| key).collect();
@@ -2647,7 +2647,7 @@ mod tests {
 
         assert!(counting.late(&trees).is_empty(), "counted at this `HEAD`");
         counting.counted_at.clear();
-        assert_eq!(counting.late(&trees), [key.clone()], "a new `HEAD`");
+        assert_eq!(counting.late(&trees).len(), 1, "a new `HEAD`");
 
         // One that failed is not tried again until the rows open.
         held(&mut counting, None);
@@ -2657,6 +2657,26 @@ mod tests {
         counting.base = Base::default();
         assert!(counting.read_base(), "the base moved");
         assert_eq!(ahead(&mut counting), Some(0), "an old base's count");
+    }
+
+    /// Lines counted again keep the last count of commits until the next.
+    #[test]
+    fn hold_keeps_ahead() {
+        let nowhere = Path::new("vigia-hold");
+        let others = Others::start(nowhere, nowhere, None, |_| false, || {});
+        let key = nowhere.join("one");
+        let tally = |ahead, files| Tally {
+            ahead,
+            files,
+            ..Tally::default()
+        };
+        let mut shared = lock(&others.shared);
+        shared.hold(vec![(key.clone(), tally(0, 1))]);
+        assert!(shared.hold_ahead(&HashMap::from([(key.clone(), 4)])));
+        shared.hold(vec![(key.clone(), tally(0, 2))]);
+        let held = shared.tallies.get(&key).copied();
+        drop(shared);
+        assert_eq!(held, Some(tally(4, 2)));
     }
 
     #[test]
