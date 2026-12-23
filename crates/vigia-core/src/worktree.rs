@@ -654,7 +654,8 @@ impl Worktree {
                     left_out.attributes_folders = self.rule_folders();
                     found |= !left_out.attributes_folders.is_empty();
                 }
-                if !found && walk != Walk::Renames {
+                // A worktree emptied under the walk says nothing of pairing.
+                if !found && (walk != Walk::Renames || git::emptied(&failed)) {
                     return Err(failed);
                 }
                 if !found {
@@ -2982,8 +2983,8 @@ pub struct Changes<'h> {
     hidden: usize,
 }
 
-/// How many times a walk is taken while its worktree is emptied under it. More
-/// than two only for one that is removed and made again meanwhile.
+/// How many times in a row a walk is taken while its worktree is emptied under
+/// it. More than two only for one that is removed and made again meanwhile.
 const EMPTIED_TAKES: u32 = 4;
 
 /// `walk(true)`, or `walk(false)` and why when the first fails. A second failure

@@ -288,13 +288,21 @@ fn panic_child() {
             scratch.commit_all("baseline");
             let tree = scratch.bare_tree();
             let worktree = vigia_core::Worktree::discover(&tree).expect("the worktree");
+            // The app's hook, counting what reaches it.
+            static MET: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                MET.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                hook(info);
+            }));
             let _emptying = support::Emptying::start(&tree, scratch.path_of(".git/aside"));
             let began = std::time::Instant::now();
             let mut failed = 0;
-            while began.elapsed() < Duration::from_secs(2) {
+            let met = || MET.load(std::sync::atomic::Ordering::Relaxed);
+            while met() == 0 && began.elapsed() < Duration::from_secs(20) {
                 failed += u32::from(worktree.changes().is_err());
             }
-            println!("survived failed={failed}");
+            println!("survived failed={failed} met={}", met() > 0);
         }
         _ => panic!("the main thread on purpose"),
     }
@@ -373,7 +381,7 @@ fn emptied_walk_keeps_pane() {
     for which in ["emptied", "emptied-base"] {
         let (text, status) = ran(which, pty::Script::default());
         assert!(
-            text.contains("survived failed=0") && status.success(),
+            text.contains("survived failed=0 met=true") && status.success(),
             "{which}: a worktree removed under its walk ended the process or failed \
              the walk: {status:?} {text}"
         );

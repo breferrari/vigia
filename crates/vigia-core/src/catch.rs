@@ -3,8 +3,10 @@
 //!
 //! The release build unwinds so a malformed image cannot close the pane, but
 //! the hook runs before any unwinding: it has to know, on the panicking
-//! thread, that a catch is waiting. A thread name cannot say that, because the
-//! same thread runs work outside the catch too.
+//! thread, that a catch is waiting. For a picture a flag on the thread says so,
+//! and its name cannot, because the same thread runs work outside the catch too.
+//! gix's is raised on a thread that runs nothing of ours, so its message and the
+//! thread's name say it.
 
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, PanicHookInfo};
@@ -61,7 +63,7 @@ pub fn left_to_catch(info: &PanicHookInfo<'_>) -> bool {
 }
 
 /// `walk`, or `None` if a thread gix joined in it panicked. Any other panic goes
-/// on. Under the app's hook the only one that gets here is [`EMPTIED`].
+/// on. Under the app's hook only [`EMPTIED`] can be behind it.
 pub(crate) fn joined<T>(walk: impl FnOnce() -> T) -> Option<T> {
     match std::panic::catch_unwind(AssertUnwindSafe(walk)) {
         Ok(walked) => Some(walked),

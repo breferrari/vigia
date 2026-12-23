@@ -476,7 +476,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ⬜ | Run the session placement hooks on Windows **Found while building #976** | [#980](https://github.com/breferrari/vigia/issues/980) |
 | ✅ | Find why a swept server stays unrecorded on Windows. **Found in CI on `main` after #1053** | [#1055](https://github.com/breferrari/vigia/issues/1055) |
 | ⬜ | Move SVG drawing to resvg 0.51. **Waits for the reader to see the drawing changes** | [#977](https://github.com/breferrari/vigia/issues/977) |
-| 🔨 | Survive a nested worktree removed during a status walk. **Found on #1052**. The pane survives; the report to gitoxide is left | [#1058](https://github.com/breferrari/vigia/issues/1058) |
+| 🔨 | Survive a worktree removed during its status walk. **Found on #1052**. The pane survives; the report to gitoxide is left | [#1058](https://github.com/breferrari/vigia/issues/1058) |
 
 ## Phase 13 — testable by construction
 
