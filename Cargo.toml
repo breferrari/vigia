@@ -271,8 +271,9 @@ lto = "thin"
 # **It is a cliff on Windows only, which is why the number is here and the
 # claim is not universal.** Re-measured on Linux (rustc 1.98.0) interleaved over
 # three rounds against three separately built binaries, 1, 2 and 16 sit within
-# 3% on every fixture, so nothing here buys Linux anything. macOS has never been
-# measured; CI is the only instrument for it. Recording the platform matters
+# 3% on every fixture, so nothing here buys Linux anything. On macOS (1.100.1,
+# aarch64) this profile and cargo's default, 16 units and no thin LTO, sit within
+# 5% on the frame gates. Recording the platform matters
 # because the first write-up of this treated the penalty as a property of the
 # profile, and a profile is shared by four targets (SPEC.md section 9).
 #

@@ -34,7 +34,7 @@ mod notes;
 pub mod notes_list;
 /// Public for the same reason.
 pub mod outbox;
-/// The history list's reads, off the loop thread.
+/// The history list's reads and `b`'s branch point, off the loop thread.
 pub mod pager;
 /// `SPEC.md` §11.1's pictures of a changed image. Public because the suite
 /// builds them as the pane does.
@@ -181,7 +181,7 @@ enum Wake {
     Counted,
     /// The branch moved against its upstream.
     Drifted,
-    /// A read the history list asked for came back.
+    /// A read the history list or `b` asked for came back.
     Paged,
     /// Claude Code's setup was read for the menu, for the request numbered
     /// `.0`, with what a press came to.
@@ -418,31 +418,19 @@ pub fn arm_frame(frame: &mut vigia_core::Frame, config: &crate::Config) {
     frame.hide(config.hide.clone());
 }
 
-/// Where a shell asking to stand at the branch point stands, resolved once.
-///
-/// `held` is the resolution the shell keeps: re-resolving every frame would put a
-/// revision walk on the frame path I9 pays for, and a base that moved under a
-/// reader is a diff that changed while the tree did not. A refusal keeps nothing,
-/// and neither does a walk that fails on what this handed back, so a branch
-/// rewritten under a pane that has been open for days is not a dead end.
-///
-/// # Errors
-///
-/// Nothing on the candidate ladder resolves, which is `Error::NoBranchPoint`.
-#[doc(hidden)]
-pub fn branch_point_of(
-    held: &mut Option<vigia_core::Standing>,
+/// The pager in `slot`, its threads started the first time it is needed.
+fn started<'p>(
+    slot: &'p mut Option<pager::Pager>,
+    wakes: &Sender<Wake>,
+    visit: u64,
     worktree: &Worktree,
-) -> vigia_core::Result<vigia_core::Standing> {
-    match held {
-        Some(standing) => Ok(standing.clone()),
-        None => {
-            let (at, named) = worktree.branch_point()?;
-            Ok(held
-                .insert(vigia_core::Standing::Since { at, named })
-                .clone())
-        }
-    }
+) -> &'p mut pager::Pager {
+    slot.get_or_insert_with(|| {
+        let wakes = TreeWakes::new(wakes, visit);
+        pager::Pager::start(worktree.workdir().to_path_buf(), move || {
+            wakes.send(Wake::Paged);
+        })
+    })
 }
 
 /// Now, in seconds since the epoch, or zero on a clock set before it: every age then
@@ -586,6 +574,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         asked_reread: None,
         counter: None,
         pager: None,
+        returning: None,
         positions_shown: false,
         pulse_due: std::cell::Cell::new(None),
         config_armed: false,
@@ -1259,8 +1248,8 @@ fn visit<'w>(
                 | Wake::Cells
                 | Wake::Others
                 | Wake::Counted
-                | Wake::Drifted
-                | Wake::Paged => {}
+                | Wake::Drifted => {}
+                Wake::Paged => shell.point_landed(frame, worktree),
                 Wake::OutputLost => {
                     return Err(
                         "the terminal stopped taking output, so nothing could be drawn".into(),
@@ -1766,8 +1755,10 @@ struct Shell {
     /// Counts each listed commit while the history list is open, and how many
     /// of its counts the list holds.
     counter: Option<(commits::Counter, u64)>,
-    /// The history list's reads, started when it first opens.
+    /// The history list's reads and `b`'s branch point, started at the first of either.
     pager: Option<pager::Pager>,
+    /// The scroll to restore once the branch point it was read from is found.
+    returning: Option<view::Position>,
     /// Whether the history list was open on the last paint.
     positions_shown: bool,
     /// When the pulse drawn last changes with nothing written, so the wait lapses to a frame.
@@ -2422,22 +2413,42 @@ impl Shell {
             // Already resolved: the walk that drew the row is what found the commit.
             crate::app::Asked::At(standing) => standing.clone(),
             crate::app::Asked::BranchPoint => {
-                match branch_point_of(&mut self.branch_point, worktree) {
-                    Ok(standing) => standing,
+                let pager = started(&mut self.pager, &self.wakes, self.visit, worktree);
+                let waited = pager.waits();
+                match pager.point(&mut self.branch_point) {
+                    // A note or a selection begun since: the lines under it must
+                    // not change.
+                    Ok(Some(_)) if waited && self.marking() => {
+                        self.app.stands(self.asked_of(frame.standing()));
+                        self.returning = None;
+                        return;
+                    }
+                    Ok(Some(standing)) => standing,
+                    // On its way: the pane stays where it is until it lands.
+                    Ok(None) => return,
                     Err(e) => {
-                        self.app.warn(e.to_string());
+                        self.app.warn(e);
                         self.app.stands(crate::app::Asked::Current);
+                        self.returning = None;
                         return;
                     }
                 }
             }
         };
+        if !matches!(self.app.asked(), crate::app::Asked::BranchPoint) {
+            self.returning = None;
+            if let Some(pager) = self.pager.as_mut() {
+                pager.forget_point();
+            }
+        }
         // Against the frame rather than a remembered flag, which is what lets a third
         // place exist: a list of the gestures that move it would go stale.
         if &wanted == frame.standing() {
             return;
         }
         let previous = frame.standing().clone();
+        let returning = self.returning.take();
+        let unread = self.app.position() == view::Position::default();
         // Asked before the walk, because the walk is what can change it.
         let reaching = matches!(self.app.asked(), crate::app::Asked::BranchPoint);
         frame.stand(wanted);
@@ -2446,7 +2457,14 @@ impl Shell {
         // frame whole, so the token goes back with it rather than naming a
         // comparison the body underneath is not drawing.
         match frame.advance() {
-            Ok(()) => self.app.stood(),
+            Ok(()) => {
+                self.app.stood();
+                if let Some(position) = returning
+                    && unread
+                {
+                    self.app.read_at(position);
+                }
+            }
             Err(e) => {
                 self.app.warn(e.to_string());
                 // Taken again on the next press rather than replayed, and only
@@ -2462,6 +2480,18 @@ impl Shell {
                 frame.stand(previous);
             }
         }
+    }
+
+    /// Whether a note or a selection is open on the lines drawn.
+    fn marking(&self) -> bool {
+        self.app.box_open() || self.selected.is_some() || self.noting.is_some()
+    }
+
+    /// Move to the branch point `b` was waiting for, if this read found it.
+    fn point_landed(&mut self, frame: &mut vigia_core::Frame, worktree: &Worktree) {
+        let stood = frame.standing().clone();
+        self.stand(frame, worktree);
+        self.places_stale |= &stood != frame.standing();
     }
 
     /// Drop the wash and the lines it stood for together: clearing one and not the
@@ -2782,12 +2812,7 @@ impl Shell {
             },
             page,
         };
-        let pager = self.pager.get_or_insert_with(|| {
-            let wakes = TreeWakes::new(&self.wakes, self.visit);
-            pager::Pager::start(worktree.workdir().to_path_buf(), move || {
-                wakes.send(Wake::Paged);
-            })
-        });
+        let pager = started(&mut self.pager, &self.wakes, self.visit, worktree);
         if stale && self.app.positions_open() {
             pager.stale();
         }
@@ -3553,7 +3578,12 @@ impl Shell {
         if std::mem::take(&mut self.positions_shown) {
             self.app.mark_seen();
         }
-        let kept = self.app.kept().over(self.kept.get(here));
+        let mut kept = self.app.kept();
+        // The scroll drawn while it waits is the current diff's, not the branch point's.
+        if self.pager.as_ref().is_some_and(pager::Pager::waits) {
+            kept = kept.read_at(self.returning.take().unwrap_or_default());
+        }
+        let kept = kept.over(self.kept.get(here));
         self.kept.insert(here.to_path_buf(), kept);
         self.visit += 1;
         if let Some(stop) = self.watch_stop.take() {
@@ -3639,8 +3669,15 @@ impl Shell {
             .clone();
         self.app.restore_asked(&kept);
         self.stand(frame, worktree);
-        self.app.restore_place(&kept);
         let now = Instant::now();
+        if let Some(pager) = self.pager.as_mut().filter(|pager| pager.waits()) {
+            pager.hold_point(now);
+            self.returning = Some(kept.position());
+            self.app
+                .restore_place(&kept.read_at(view::Position::default()));
+        } else {
+            self.app.restore_place(&kept);
+        }
         self.reload_notes(now);
         self.arm_watches(worktree, tx, now);
         self.request_warm(worktree, tx);
@@ -3929,8 +3966,8 @@ impl Shell {
         chrome.hovered = repainted(chrome.hovered, was, painted);
         chrome.selected = repainted(chrome.selected, was, painted);
         chrome.noting = repainted(chrome.noting, was, painted);
-        // A list that opened short would grow a moment later, so its first draw
-        // waits a little for the rows.
+        // A list that opened short would grow a moment later, and a pane back at
+        // its branch point would show the current diff first, so either waits a little.
         if self.pager.as_mut().is_some_and(|pager| pager.holds(now)) {
             self.settle_marks(&chrome, painted);
             return Ok(());
@@ -4865,23 +4902,25 @@ mod tests {
     fn the_pane_moves_on_the_walk_and_not_on_the_press() {
         let source = include_str!("lib.rs");
         let shipped = source.split("#[cfg(test)]").next().expect("split");
-        let stand = shipped
-            .split("fn stand(&mut self")
-            .nth(1)
-            .expect("`Shell::stand` is gone");
-        let stand = stand
-            .split("\n    }\n")
-            .next()
-            .expect("`stand` never closes");
+        let body = |name: &str| {
+            shipped
+                .split(name)
+                .nth(1)
+                .and_then(|rest| rest.split("\n    }\n").next())
+                .unwrap_or_else(|| panic!("`{name}` is gone"))
+        };
+        let stand = body("fn stand(&mut self");
         for rule in [
             // The move belongs to the walk that succeeded.
-            "Ok(()) => self.app.stood(),",
+            "Ok(()) => {\n                self.app.stood();",
             // A failed one puts the request, the frame and the base back.
             "frame.stand(previous);",
             "self.app.stands(self.asked_of(&previous));",
             "if reaching {\n                    self.branch_point = None;\n                }",
             // A branch with nothing to measure from says so and stays put.
             "self.app.stands(crate::app::Asked::Current);",
+            // A `b` taken back waits for nothing, or leaving loses the scroll.
+            "pager.forget_point();",
             // Compared against the frame, because a list of the actions goes stale.
             "if &wanted == frame.standing() {",
         ] {
@@ -4893,11 +4932,7 @@ mod tests {
         }
         // No history read on the loop thread, which no test can see by driving: a
         // menu that reads there draws exactly what a correct one draws.
-        let refresh = shipped
-            .split("fn refresh_places(")
-            .nth(1)
-            .and_then(|rest| rest.split("\n    }\n").next())
-            .expect("`Shell::refresh_places` is gone");
+        let refresh = body("fn refresh_places(");
         assert!(
             refresh.contains("pager.sync("),
             "the open list no longer takes its rows from the pager"
@@ -4915,28 +4950,14 @@ mod tests {
             "upstream_id(",
         ] {
             assert!(
-                !shipped
-                    .replace("worktree.branch_point()?", "")
-                    .contains(read),
+                !shipped.contains(read),
                 "`{read}` runs on the loop thread, where a slow one freezes the pane"
             );
         }
-        assert_eq!(
-            shipped.matches("branch_point_of(").count(),
-            2,
-            "something other than `b` finds the branch point on the loop thread"
-        );
 
         // A base that goes away under a pane standing at one brings it home, on the
         // walk that runs with nobody there to notice.
-        let failed = shipped
-            .split("fn walk_failed(")
-            .nth(1)
-            .expect("`Shell::walk_failed` is gone");
-        let failed = failed
-            .split("\n    }\n")
-            .next()
-            .expect("`walk_failed` never closes");
+        let failed = body("fn walk_failed(");
         for rule in [
             "comes_home(e, frame.standing())",
             "self.branch_point = None;",
@@ -4958,6 +4979,19 @@ mod tests {
                 && shipped.contains("self.walk_failed(frame, &e);"),
             "a walk that fails no longer routes through `walk_failed`, so the tick \
              warns and parks the pane on a base that is gone"
+        );
+
+        assert!(
+            body("fn marking(").contains("self.selected.is_some()"),
+            "the diff changes under a selection once `b`'s answer lands"
+        );
+        assert!(
+            body("fn enter_worktree<'w>(").contains("pager.hold_point(now);"),
+            "a worktree left at its branch point flashes the current diff first"
+        );
+        assert!(
+            body("fn leave_worktree(&mut self, here").contains("self.returning.take()"),
+            "leaving again before the branch point is found loses the place kept"
         );
 
         // And it is asked after every action rather than for a named one: a list
