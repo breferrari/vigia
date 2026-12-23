@@ -526,13 +526,8 @@ impl Sink {
     }
 
     fn job(&mut self, job: Job) -> io::Result<()> {
-        let queue = self
-            .queue
-            .as_ref()
-            .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
-        queue
-            .send(job)
-            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))
+        let queue = self.queue.as_ref().ok_or_else(stopped)?;
+        queue.send(job).map_err(|_| stopped())
     }
 
     fn hand_over(&mut self, frame: bool) -> io::Result<()> {
@@ -546,7 +541,7 @@ impl Sink {
         };
         let bytes = std::mem::replace(&mut self.pending, Vec::with_capacity(size));
         let Some(queue) = self.queue.as_ref() else {
-            return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+            return Err(stopped());
         };
         self.shared
             .unwritten
@@ -557,9 +552,17 @@ impl Sink {
         let len = bytes.len();
         queue.send(Job::Frame(bytes)).map_err(|_| {
             self.shared.unwritten.fetch_sub(len, Ordering::AcqRel);
-            io::Error::from(io::ErrorKind::BrokenPipe)
+            stopped()
         })
     }
+}
+
+/// What the pane says when its terminal is gone, whether the writer's wake or a
+/// paint on the stopped writer finds out first.
+pub(crate) const STOPPED: &str = "the terminal stopped taking output, so nothing could be drawn";
+
+fn stopped() -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, STOPPED)
 }
 
 /// Something the writer can write the terminal through.
@@ -1480,5 +1483,15 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(2)).is_ok(),
             "a failed write was not reported"
         );
+        // The thread ends just after it says so.
+        let until = Instant::now() + Duration::from_secs(2);
+        let said = loop {
+            sink.write_all(b"frame").expect("write");
+            if let Err(error) = sink.flush() {
+                break error.to_string();
+            }
+            assert!(Instant::now() < until, "a stopped writer took a frame");
+        };
+        assert_eq!(said, STOPPED);
     }
 }

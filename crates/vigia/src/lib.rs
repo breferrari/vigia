@@ -1257,9 +1257,7 @@ fn visit<'w>(
                 | Wake::Drifted => {}
                 Wake::Paged => shell.point_landed(frame, worktree),
                 Wake::OutputLost => {
-                    return Err(
-                        "the terminal stopped taking output, so nothing could be drawn".into(),
-                    );
+                    return Err(writer::STOPPED.into());
                 }
                 // A check turned off in the menu since it was sent says nothing.
                 Wake::Update(_) if !shell.app.settings().updates => {}
