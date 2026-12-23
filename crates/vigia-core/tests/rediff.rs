@@ -690,6 +690,28 @@ fn first_counts_leave_the_share() {
     assert_eq!(frame.stats().handed, 0, "first counts spent the share");
 }
 
+/// A file never counted is counted by the paint however little of its share is
+/// left, or the header would have no total until the worker came to it.
+#[test]
+fn late_first_count() {
+    let scratch = dear("rediff-late-count");
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    all_landed(&mut frame, &wakes);
+    rewrite(&scratch, 2, "three\n");
+    scratch.write("undrawn.txt", "new\n");
+    frame.advance().expect("advance");
+    hold(&frame, true);
+    frame.open_window().expect("open");
+    for at in 0..=DEAR {
+        frame.diff(at).expect("diff");
+    }
+    let total = frame.churn().expect("churn");
+    frame.close_window();
+    assert!(total.is_some());
+    assert_eq!(frame.stats().measured, 1);
+}
+
 /// Nothing says a file inside the settle margin moved, so reading it again on
 /// the worker does not dim it, and the paints it wakes come to an end.
 #[test]
@@ -708,9 +730,10 @@ fn unmoved_small_stays_current() {
             break;
         }
     }
+    // None at all on a runner so slow that the files had settled.
     let asked = frame.stats().handed - handed;
     assert!(
-        (1..=DEAR as u64 + 1).contains(&asked),
+        asked <= DEAR as u64 + 1,
         "{asked} asks for {} files after one walk",
         DEAR + 1
     );
@@ -724,7 +747,7 @@ fn same_size_write_seen() {
     let worktree = scratch.worktree();
     let (mut frame, wakes) = handing(&worktree);
     all_landed(&mut frame, &wakes);
-    scratch.write("small.txt", "six\n");
+    rewrite(&scratch, 2, "six\n");
     frame.advance().expect("advance");
     hold(&frame, true);
     let handed = frame.stats().handed;

@@ -466,3 +466,56 @@ fn read(worktree: &Worktree, ask: Ask, derive: Derive) -> Answer {
         change,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::change::{ChangeKind, Side};
+
+    fn ask(path: &str, want: Want) -> Ask {
+        Ask {
+            change: FileChange {
+                path: path.to_owned(),
+                kind: ChangeKind::Added,
+                origin: Origin::Unstaged,
+                before: None,
+                after: Some(Side::Worktree),
+                maybe_symlink: false,
+                regular: true,
+                mode_changed: false,
+                raw: None,
+                raw_from: None,
+            },
+            want,
+            svg: true,
+            walk: 0,
+            epoch: 0,
+            window: 0,
+            counted: false,
+        }
+    }
+
+    /// Diffs before counts, each in the order asked for, and a file asked for
+    /// again keeps its place.
+    #[test]
+    fn queue_order() {
+        let worker = Rediff {
+            shared: Arc::default(),
+        };
+        for (path, want) in [
+            ("count_1", Want::Span),
+            ("diff_1", Want::Diff),
+            ("count_2", Want::Span),
+            ("diff_2", Want::Diff),
+            ("diff_3", Want::Diff),
+            ("diff_1", Want::Diff),
+        ] {
+            worker.ask(ask(path, want));
+        }
+        let mut state = worker.shared.lock();
+        let order: Vec<_> = std::iter::from_fn(|| state.next())
+            .map(|ask| ask.change.path)
+            .collect();
+        assert_eq!(order, ["diff_1", "diff_2", "diff_3", "count_1", "count_2"]);
+    }
+}
