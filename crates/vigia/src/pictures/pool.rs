@@ -953,4 +953,45 @@ mod tests {
         let claimed = side(Format::Png, u32::MAX, u32::MAX, u64::MAX);
         assert_eq!(priced(claimed), u64::MAX / MIB);
     }
+
+    #[test]
+    fn panels_charged() {
+        // One panel of a million pixels.
+        let mut key = Key::clone(&key("a"));
+        key.shape.slots = vec![Slot {
+            x: 0,
+            width: 1000,
+            rows: 1000,
+        }];
+        let look = Look {
+            cell: Some((1, 1)),
+            ..Look::default()
+        };
+        let job = Job {
+            key: Arc::new(key),
+            sources: Sources {
+                before: None,
+                after: None,
+            },
+            sides: (None, None),
+            look,
+        };
+        assert_eq!(price(&job), 16_000_000, "the panels were built for free");
+        let leave = Leave {
+            charged: 16_000_000,
+            panels: 16_000_000,
+            wanted: &|| true,
+            raise: &|_| false,
+        };
+        assert_eq!(leave.afford(0), Ok(()));
+        assert_eq!(leave.afford(1), Err(Stop::Dearer(16_000_001)));
+        // Not Kitty, so nothing is stored for it.
+        let mut state = State {
+            wanted: HashMap::from([(Arc::clone(&job.key), 0)]),
+            look,
+            ..State::default()
+        };
+        state.finish(1, job, Ok(undecoded()));
+        assert_eq!(state.held(), 4_000_000, "a result was held for free");
+    }
 }

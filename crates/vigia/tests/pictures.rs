@@ -1751,6 +1751,19 @@ fn unheard_sent_whole() {
 }
 
 #[test]
+fn zoomed_sent_whole() {
+    // A cell scaled from the window can be a pixel off the terminal's own.
+    let (scratch, mut pane) = large_pane("pictures-strips-zoomed", true);
+    pane.pictures.window_sized(window(150, 110, 1500, 2200));
+    assert!(pane.pictures.window_sized(window(150, 110, 1650, 2420)));
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    pane.settled(&mut frame);
+    assert_eq!(kitty_ids(&pane.sent()).len(), 1, "it was cut at a guess");
+}
+
+#[test]
 fn kitty_resent_on_refresh() {
     let (scratch, mut pane) = protocol_pane("pictures-kitty-refresh", ProtocolType::Kitty);
     let worktree = scratch.worktree();
