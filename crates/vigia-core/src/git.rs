@@ -242,7 +242,7 @@ enum Sent {
 
 /// Why a walk failed whose worktree was removed while it ran.
 #[derive(Debug)]
-struct Emptied;
+pub(crate) struct Emptied;
 
 impl std::fmt::Display for Emptied {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

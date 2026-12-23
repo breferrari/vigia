@@ -906,8 +906,7 @@ impl Emptying {
                 // Windows refuses a rename while a walk has the file open.
                 std::fs::rename(&git, &aside).ok();
                 std::fs::rename(&aside, &git).ok();
-                // Whole for longer than a walk takes to start, so the walk taken
-                // again after a panic does not meet the empty folder as well.
+                // Whole for a moment, so most walks taken again after a panic end.
                 let whole = std::time::Instant::now();
                 while whole.elapsed() < std::time::Duration::from_millis(1) {
                     std::thread::yield_now();
