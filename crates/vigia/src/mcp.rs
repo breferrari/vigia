@@ -117,36 +117,36 @@ struct Follows {
 
 /// A server recorded as one that answers from any worktree. Dropped, it is not.
 #[derive(Debug)]
-pub struct Offered(Arc<Record>);
+pub struct Offered(Arc<Mutex<Option<Record>>>);
 
-/// The record of a server, which the watch on its place writes again too.
+/// The record of a server, taken when it ends.
+///
+/// Under one lock with the watch on the server's place, which writes it again
+/// too: on Linux and Windows a running callback outlives its watch, and could
+/// write the record after its removal.
 #[derive(Debug)]
 struct Record {
     servers: Servers,
     socket: String,
-    /// Held while the record is written or removed. The process does not wait
-    /// for a running watch callback on Linux or Windows, so without it a write
-    /// could land after the removal and stay.
-    ended: Mutex<bool>,
 }
 
-impl Record {
-    /// Write the record again if it was swept: a busy session can look gone.
-    fn keep(&self) {
-        let ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
-        let process = std::process::id();
-        if !*ended && !self.servers.has(&self.socket, process) {
-            let _ = self.servers.add(&self.socket, process);
-        }
+/// Write the record again if it was swept: a busy session can look gone.
+fn keep(record: &Mutex<Option<Record>>) {
+    let record = record.lock().unwrap_or_else(PoisonError::into_inner);
+    let process = std::process::id();
+    if let Some(Record { servers, socket }) = &*record
+        && !servers.has(socket, process)
+    {
+        let _ = servers.add(socket, process);
     }
 }
 
 impl Drop for Offered {
     fn drop(&mut self) {
-        let record = &self.0;
-        let mut ended = record.ended.lock().unwrap_or_else(PoisonError::into_inner);
-        *ended = true;
-        let _ = record.servers.remove(&record.socket, std::process::id());
+        let mut record = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(Record { servers, socket }) = record.take() {
+            let _ = servers.remove(&socket, std::process::id());
+        }
     }
 }
 
@@ -557,11 +557,10 @@ impl Server {
         let socket = follows.socket.clone()?;
         let servers = Servers::open(&follows.root);
         servers.add(&socket, std::process::id()).ok()?;
-        Some(Offered(Arc::new(Record {
+        Some(Offered(Arc::new(Mutex::new(Some(Record {
             servers,
             socket,
-            ended: Mutex::new(false),
-        })))
+        })))))
     }
 
     /// The file written when a note sent to the session changes, for the loop
@@ -2361,7 +2360,7 @@ pub fn serve() -> ExitCode {
             }
         };
         if let Some(offered) = &offered {
-            offered.0.keep();
+            keep(&offered.0);
         }
         if let Some(reply) = server.handle(&line)
             && emit(&out, &reply).is_err()
@@ -2394,7 +2393,7 @@ pub fn serve() -> ExitCode {
                 let record = offered.as_ref().map(|offered| Arc::clone(&offered.0));
                 let placed = move || {
                     if let Some(record) = &record {
-                        record.keep();
+                        keep(record);
                     }
                     announce();
                 };
@@ -2473,17 +2472,16 @@ mod tests {
         let root = std::env::temp_dir().join(format!("vigia-ended-{}", std::process::id()));
         let servers = Servers::open(&root);
         let socket = "inbox.sock".to_owned();
-        let offered = Offered(Arc::new(Record {
+        let offered = Offered(Arc::new(Mutex::new(Some(Record {
             servers: servers.clone(),
             socket: socket.clone(),
-            ended: Mutex::new(false),
-        }));
+        }))));
         let record = Arc::clone(&offered.0);
-        record.keep();
+        keep(&record);
         assert!(servers.answers(&socket));
 
         // A callback halfway through its write.
-        let writing = record.ended.lock().expect("lock");
+        let writing = record.lock().expect("lock");
         let ending = std::thread::spawn(move || drop(offered));
         std::thread::sleep(Duration::from_millis(50));
         servers.add(&socket, std::process::id()).expect("add");
@@ -2491,7 +2489,7 @@ mod tests {
         ending.join().expect("the server ended");
         assert!(!servers.answers(&socket), "the write outlived the server");
 
-        record.keep();
+        keep(&record);
         let kept = servers.answers(&socket);
         let _ = fs::remove_dir_all(&root);
         assert!(!kept, "written after the server ended");
