@@ -1,7 +1,7 @@
 //! The frame path: I2a.
 
 use std::any::Any;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -115,49 +115,64 @@ const BEHIND_FILES: usize = 64;
 /// event for a write to a file held open, and lists its old length and time.
 #[derive(Debug, Default)]
 struct Rounds {
-    /// Where in the changed files the next turn starts.
-    next: usize,
-    /// Files the listing was behind on, which something holds open. They stay
-    /// until the watcher names them, as it does when they close: one look brings
-    /// the listing up to date, so agreeing once says nothing of the next write.
-    behind: HashSet<String>,
+    /// The file whose turn came last, and its place in the changed files, which
+    /// stands in for one that has left them.
+    last: Option<(String, usize)>,
+    /// Files the listing was behind on, which something holds open, the one seen
+    /// so longest ago first. They stay until the watcher names them, as it does
+    /// when they close: one look brings the listing up to date, so agreeing once
+    /// says nothing of the next write.
+    behind: VecDeque<String>,
 }
 
 impl Rounds {
     /// The places in `files` this tick looks at, `named` aside.
     fn pick(&mut self, files: &[FileChange], named: &Named) -> Vec<usize> {
-        let mut picked = Vec::new();
-        if !self.behind.is_empty() {
-            let mut kept = HashSet::new();
-            for (at, change) in files.iter().enumerate() {
-                if self.behind.contains(&change.path) && !named.names(&change.path) {
-                    kept.insert(change.path.clone());
-                    picked.push(at);
-                }
-            }
-            self.behind = kept;
-        }
-        let turns = picked.len() + ROUND_FILES;
-        let start = self.next;
-        for step in 0..files.len() {
-            if picked.len() == turns {
-                break;
-            }
-            let at = (start + step) % files.len();
-            self.next = at + 1;
-            // One with no `stat` from the walk is looked at on every tick anyway.
-            if files[at].walked.is_some() && !self.behind.contains(&files[at].path) {
-                picked.push(at);
-            }
-        }
+        // One with no `stat` from the walk is looked at on every tick anyway.
+        let undecided = |at: &usize| files[*at].walked.is_some();
+        let behind: HashSet<&str> = self.behind.iter().map(String::as_str).collect();
+        let mut picked: Vec<usize> = if behind.is_empty() {
+            Vec::new()
+        } else {
+            (0..files.len())
+                .filter(undecided)
+                .filter(|at| behind.contains(&*files[*at].path) && !named.names(&files[*at].path))
+                .collect()
+        };
+        let start = self.last.take().map_or(0, |(path, at)| {
+            files
+                .iter()
+                .position(|change| change.path == path)
+                .unwrap_or(at.saturating_sub(1))
+                + 1
+        });
+        let turns: Vec<usize> = (0..files.len())
+            .map(|step| (start + step) % files.len())
+            .filter(undecided)
+            .filter(|at| !behind.contains(&*files[*at].path))
+            .take(ROUND_FILES)
+            .collect();
+        self.last = turns.last().map(|at| (files[*at].path.clone(), *at));
+        let kept: HashSet<&str> = picked.iter().map(|at| &*files[*at].path).collect();
+        self.behind.retain(|path| kept.contains(&**path));
+        picked.extend(turns);
         picked
     }
 
-    /// Look at the file at `path` on every tick from now on.
-    fn keep(&mut self, path: &str) {
-        if self.behind.len() < BEHIND_FILES {
-            self.behind.insert(path.to_owned());
+    /// Take a file's `own` stat. Where the walk's says otherwise the file is held
+    /// open, and is looked at on every tick from now on.
+    fn saw(&mut self, change: &FileChange, own: Option<Fingerprint>) {
+        let (Some(own), Some(walked)) = (own, change.walked) else {
+            return;
+        };
+        if (own.len, own.mtime) == (walked.len, walked.mtime) {
+            return;
         }
+        self.behind.retain(|path| *path != change.path);
+        if self.behind.len() == BEHIND_FILES {
+            self.behind.pop_front();
+        }
+        self.behind.push_back(change.path.clone());
     }
 }
 
@@ -1757,11 +1772,8 @@ impl<'w> Frame<'w> {
         // Counted from whether the closure ran, so `probes` stays a count of
         // syscalls taken rather than of call sites reached.
         self.stats.probes += u64::from(probed);
-        if !self.dated
-            && let (Some(own), Some(walked)) = (own, change.walked)
-            && (own.len, own.mtime) != (walked.len, walked.mtime)
-        {
-            self.rounds.keep(&change.path);
+        if !self.dated {
+            self.rounds.saw(change, own);
         }
         match what {
             Verdict::Remeasure => {}
@@ -1909,13 +1921,14 @@ impl<'w> Frame<'w> {
         // Lazily, for the reason [`reusable`] gives: a `stat` this answer will
         // not read is a syscall bought for nothing, and `probes` should count
         // the ones actually taken.
-        let (mut probed, mut awaited) = (false, 0);
+        let (mut probed, mut awaited, mut own) = (false, 0, None);
         let reuse = match self.cached.get(change) {
             None => false,
             Some(cached) => cached.taken.as_ref().is_some_and(|taken| {
                 let fresh = || {
                     probed = true;
-                    fingerprint(&path)
+                    own = fingerprint(&path);
+                    own
                 };
                 if cached.answered {
                     unmoved(taken, change, fresh)
@@ -1927,6 +1940,9 @@ impl<'w> Frame<'w> {
             }),
         };
         self.stats.probes += u64::from(probed) + awaited;
+        if !self.dated {
+            self.rounds.saw(change, own);
+        }
 
         if reuse {
             self.stats.reused += 1;
@@ -2082,6 +2098,14 @@ mod tests {
                 assert_eq!(seen.len(), count, "lap {lap} of {count} files");
             }
         }
+        // Files that leave or arrive before the next turn skip none and repeat none.
+        let mut files = walked_files(60);
+        let mut rounds = Rounds::default();
+        rounds.pick(&files, &Named::default());
+        files.drain(..10);
+        let next = rounds.pick(&files, &Named::default());
+        assert_eq!(next, (6..22).collect::<Vec<_>>());
+
         let mut files = walked_files(40);
         for change in &mut files[..30] {
             change.walked = None;
@@ -2096,7 +2120,8 @@ mod tests {
     fn behind_every_tick() {
         let mut files = walked_files(200);
         let mut rounds = Rounds::default();
-        rounds.keep("f150");
+        let own = Some(print(2, epoch(1)));
+        rounds.saw(&files[150], own);
         for named in [Named::default(), Named::all(), Named::of(&["f3"])] {
             for _ in 0..20 {
                 let picked = rounds.pick(&files, &named);
@@ -2107,15 +2132,21 @@ mod tests {
         rounds.pick(&files, &Named::of(&["f150"]));
         assert!(rounds.behind.is_empty(), "its close did not end it");
 
-        rounds.keep("f150");
+        rounds.saw(&files[150], own);
         files.remove(150);
         rounds.pick(&files, &Named::default());
         assert!(rounds.behind.is_empty(), "a file out of the diff is kept");
 
-        for change in walked_files(200) {
-            rounds.keep(&change.path);
+        // Past the bound, the one seen behind longest ago goes.
+        for change in &walked_files(BEHIND_FILES + 1) {
+            rounds.saw(change, own);
+            rounds.saw(&files[0], own);
         }
         assert_eq!(rounds.behind.len(), BEHIND_FILES);
+        assert!(rounds.behind.contains(&files[0].path), "a live one went");
+        rounds.behind.clear();
+        rounds.saw(&files[0], Some(print(1, epoch(1))));
+        assert!(rounds.behind.is_empty(), "one that agrees was taken");
     }
 
     fn walked_files(count: usize) -> Vec<FileChange> {

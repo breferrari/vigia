@@ -739,8 +739,12 @@ impl<'repo> Watcher<'repo> {
             Message::Event(event) => event,
             Message::Failed => {
                 self.failed = true;
-                self.stats.filtered += 1;
-                return Some(Accepted::default());
+                // A tick, since the names reach the frame only with one.
+                self.stats.filtered += u64::from(!NAMES);
+                return Some(Accepted {
+                    relevant: NAMES,
+                    ..Accepted::default()
+                });
             }
             Message::Unentered(path) => {
                 // Other watches share the handler; the re-watch walks only the worktree.
@@ -1610,9 +1614,11 @@ mod tests {
         ] {
             watcher.failed = false;
             forward(&tx, Err(notify::Error::io(kind.into())));
-            for message in rx.try_iter() {
-                watcher.accept(message).expect("not a stop");
-            }
+            let ticks = rx
+                .try_iter()
+                .map(|message| watcher.accept(message).expect("not a stop").relevant)
+                .fold(false, |any, one| any | one);
+            assert!(ticks, "{kind:?} brought no tick");
             for _ in 0..2 {
                 assert_eq!(watcher.take_named(), Some(Named::all()), "{kind:?}");
             }

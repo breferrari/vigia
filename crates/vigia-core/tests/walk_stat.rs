@@ -150,13 +150,13 @@ fn named_file_stats_once() {
 /// before the watch was armed was never named.
 #[test]
 fn first_named_asks_all() {
-    let scratch = fixture("walk-stat-first", FILES);
+    let scratch = fixture("walk-stat-first", MANY);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     frame.undate_walk();
     settle_spans(&mut frame);
     let (_, cost) = tick(&mut frame, Named::default());
-    assert_eq!(cost.probes, FILES as u64);
+    assert_eq!(cost.probes, MANY as u64);
 }
 
 /// Apply `edit` to the first file of a proved frame, tick once with what
@@ -214,6 +214,37 @@ fn unnamed_edit_found() {
     let found = (1..=turns).find(|_| tick(&mut frame, Named::default()).0 != before);
     assert!(found.is_some(), "not found in {turns} ticks");
     assert_eq!(rows(&mut frame), truth(&worktree));
+}
+
+/// A file whose own `stat` once differed from the walk's is asked on every tick,
+/// whether a height or a paint asked it, until an event names it.
+#[test]
+fn behind_file_kept() {
+    for drawn in [false, true] {
+        let scratch = fixture("walk-stat-behind", MANY);
+        let worktree = scratch.worktree();
+        let mut frame = primed(&worktree, true);
+        let at = support::index_of(&frame, FIRST);
+        if drawn {
+            frame.diff(at).expect("diff");
+        }
+        frame.watcher_named(Named::of(&[FIRST]));
+        frame.advance().expect("advance");
+        scratch.write(FIRST, text(0..2));
+        if drawn {
+            frame.diff(at).expect("diff");
+        }
+        rows(&mut frame);
+        scratch.wait_settled();
+        tick(&mut frame, Named::default());
+        for _ in 0..2 {
+            let (_, cost) = tick(&mut frame, Named::default());
+            assert_eq!(cost.probes, ROUND + 1, "not kept (drawn: {drawn})");
+        }
+        tick(&mut frame, Named::of(&[FIRST]));
+        let (_, cost) = tick(&mut frame, Named::default());
+        assert_eq!(cost.probes, ROUND, "kept past its event (drawn: {drawn})");
+    }
 }
 
 /// A plain edit of the same length needs no name: its modification time moved.
@@ -461,11 +492,14 @@ fn plain_edits_counted() {
     }
 }
 
+/// Changed files, whose turns take three ticks.
+const HELD_AMONG: usize = 40;
+
 /// A program that holds the file open between its writes. Windows sends no event
 /// for them and lists the old length, so the next tick of any file finds them.
 #[test]
 fn held_open_counted() {
-    let scratch = fixture("walk-stat-held", FILES);
+    let scratch = fixture("walk-stat-held", HELD_AMONG);
     let worktree = scratch.worktree();
     let mut live = Live::new(&worktree);
     let mut held = OpenOptions::new()
@@ -475,9 +509,12 @@ fn held_open_counted() {
     for writes in 1..4 {
         held.write_all(b"more\n").expect("write");
         live.follow(200, QUIET);
-        // Another file's tick, with this one still open.
-        scratch.write(&path(1), text(0..1));
-        live.follow(200, QUIET);
+        // Another file's ticks, with this one still open. Only the first write
+        // waits for the file's turn.
+        for _ in 0..if writes == 1 { 4 } else { 1 } {
+            scratch.write(&path(1), text(0..1));
+            live.follow(1, QUIET);
+        }
         live.settled_rows();
         assert_eq!(live.rows_of(FIRST), 2 + writes, "held open, write {writes}");
     }
@@ -491,7 +528,7 @@ fn held_open_counted() {
 /// folder listing can miss a write made through the other name.
 #[test]
 fn second_name_counted() {
-    let scratch = fixture("walk-stat-linked", FILES);
+    let scratch = fixture("walk-stat-linked", MANY);
     // Outside the worktree, so its events name nothing here.
     let aside = Scratch::new("walk-stat-aside");
     let other = aside.path_of("other.txt");
