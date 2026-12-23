@@ -571,16 +571,22 @@ enum Meanwhile {
 /// and though the reader steps on meanwhile.
 #[test]
 fn climb_past_an_arrival() {
-    let climb = |list: Meanwhile, steps: &[isize], down: isize| {
-        let scratch = fixture(&format!("pane-climb-{list:?}-{down}-{}", steps.len()));
+    let climb = |between: bool, list: Meanwhile, steps: &[isize], down: isize| {
+        let scratch = fixture(&format!(
+            "pane-climb-{between}-{list:?}-{down}-{}",
+            steps.len()
+        ));
         let long = "a long new line ".repeat(60) + "\n";
         scratch.write("z.txt", long.repeat(4) + &"two\n".repeat(60));
         scratch.write("zz.txt", "new\n".repeat(60));
+        if between {
+            scratch.write("s.txt", "new\n".repeat(10));
+        }
         let worktree = scratch.worktree();
         let mut pane = Pane::new(&worktree);
         pane.act(Action::ToggleWrap);
         pane.hold(true);
-        pane.act(Action::File(2));
+        pane.act(Action::File(2 + isize::from(between)));
         pane.paint();
         pane.act(Action::Scroll(down));
         let from = pane.paint().top;
@@ -602,13 +608,17 @@ fn climb_past_an_arrival() {
         assert_eq!(pane.frame.files()[top.file].path, "large.txt");
         (top.row, top.under)
     };
-    for down in [9, 40] {
-        let all = -(down + 7);
-        let stays = climb(Meanwhile::Nothing, &[all], down);
+    for (between, down) in [(false, 9), (false, 40), (true, 9), (true, 40)] {
+        let all = -(down + if between { 20 } else { 7 });
+        let stays = climb(between, Meanwhile::Nothing, &[all], down);
         for list in [Meanwhile::Arrives, Meanwhile::Leaves] {
-            assert_eq!(climb(list, &[all], down), stays, "{list:?}, row {down}");
             assert_eq!(
-                climb(list, &[all + 2, -2], down),
+                climb(between, list, &[all], down),
+                stays,
+                "{list:?}, row {down}"
+            );
+            assert_eq!(
+                climb(between, list, &[all + 2, -2], down),
                 stays,
                 "{list:?}, row {down}, stepping on"
             );

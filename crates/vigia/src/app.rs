@@ -210,7 +210,7 @@ struct Sought {
 enum Goal {
     Note(Box<Note>),
     /// A step up that reached the file, from where it began in the file at
-    /// `below`, `above` rows of the screen into it.
+    /// `below`, `above` rows of the screen under the file it reached.
     Rise {
         from: Position,
         below: Option<String>,
@@ -2418,13 +2418,16 @@ impl App {
         // can reach an unread file the step does not.
         let unread = self.up(by - from.under, frame)?;
         let next = self.position.file + 1;
-        if unread.is_some() && by <= crate::view::rows_between(frame, next, from, self.measure)? {
+        let above = match unread {
+            Some(_) => crate::view::rows_between(frame, next, from, self.measure)?,
+            None => 0,
+        };
+        if unread.is_some() && by <= above {
             self.position = Position {
                 file: next,
                 ..Position::default()
             };
         } else if let Some(path) = unread {
-            let above = crate::view::rows_between(frame, from.file, from, self.measure)?;
             let below = frame.files().get(from.file);
             self.sought = Some(Sought {
                 path,

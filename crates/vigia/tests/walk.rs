@@ -1037,13 +1037,15 @@ fn image_edit_settles() {
     frame.worker().expect("a worker").hold(true);
     let waiting = pane.shot(&mut frame).view.bar_total();
     assert_eq!(waiting, before, "the old sizes went before the new came");
-    // Written once more while the worker still has the last edit to size.
+    // Written once more after the worker sized it and before a paint heard so,
+    // and counted by a drag, which paints nothing.
+    frame.worker().expect("a worker").hold(false);
+    while wakes.recv_timeout(Duration::from_secs(1)).is_ok() {}
     scratch.write(&name(0), png(200, 700, 3));
     scratch.write(&name(11), png(200, 900, 4));
     scratch.wait_settled();
     frame.advance().expect("advance");
-    pane.shot(&mut frame);
-    frame.worker().expect("a worker").hold(false);
+    pane.act(&mut frame, Action::DiffTo(0));
     let grown = settle(&mut pane, &mut frame);
     assert!(grown > before, "{grown} rows, {before} before");
     let mut fresh = worktree.frame();
