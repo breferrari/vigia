@@ -1031,7 +1031,8 @@ fn image_edit_settles() {
         pane.shot(frame).view.bar_total()
     };
     let before = settle(&mut pane, &mut frame);
-    scratch.write(&name(11), png(200, 700, 3));
+    // Small enough to be counted without the worker.
+    scratch.write(&name(11), png(20, 70, 3));
     scratch.wait_settled();
     frame.advance().expect("advance");
     frame.worker().expect("a worker").hold(true);
@@ -1042,7 +1043,7 @@ fn image_edit_settles() {
     frame.worker().expect("a worker").hold(false);
     while wakes.recv_timeout(Duration::from_secs(1)).is_ok() {}
     scratch.write(&name(0), png(200, 700, 3));
-    scratch.write(&name(11), png(200, 900, 4));
+    scratch.write(&name(11), png(20, 200, 4));
     scratch.wait_settled();
     frame.advance().expect("advance");
     pane.act(&mut frame, Action::DiffTo(0));
