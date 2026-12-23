@@ -1,7 +1,7 @@
 //! The frame path: I2a.
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -101,6 +101,63 @@ impl WalkStat {
     /// its change time. A listing misses a write through a second name.
     fn confirms(self, held: Fingerprint) -> Option<Fingerprint> {
         (!held.linked && (held.len, held.mtime) == (self.len, self.mtime)).then_some(held)
+    }
+}
+
+/// How many changed files a tick looks at in turn, where the walk's `stat` has no
+/// change time.
+const ROUND_FILES: usize = 16;
+
+/// How many files [`Rounds`] keeps looking at on every tick.
+const BEHIND_FILES: usize = 64;
+
+/// The files a tick looks at though nothing named them, since Windows sends no
+/// event for a write to a file held open, and lists its old length and time.
+#[derive(Debug, Default)]
+struct Rounds {
+    /// Where in the changed files the next turn starts.
+    next: usize,
+    /// Files the listing was behind on, which something holds open. They stay
+    /// until the watcher names them, as it does when they close: one look brings
+    /// the listing up to date, so agreeing once says nothing of the next write.
+    behind: HashSet<String>,
+}
+
+impl Rounds {
+    /// The places in `files` this tick looks at, `named` aside.
+    fn pick(&mut self, files: &[FileChange], named: &Named) -> Vec<usize> {
+        let mut picked = Vec::new();
+        if !self.behind.is_empty() {
+            let mut kept = HashSet::new();
+            for (at, change) in files.iter().enumerate() {
+                if self.behind.contains(&change.path) && !named.names(&change.path) {
+                    kept.insert(change.path.clone());
+                    picked.push(at);
+                }
+            }
+            self.behind = kept;
+        }
+        let turns = picked.len() + ROUND_FILES;
+        let start = self.next;
+        for step in 0..files.len() {
+            if picked.len() == turns {
+                break;
+            }
+            let at = (start + step) % files.len();
+            self.next = at + 1;
+            // One with no `stat` from the walk is looked at on every tick anyway.
+            if files[at].walked.is_some() && !self.behind.contains(&files[at].path) {
+                picked.push(at);
+            }
+        }
+        picked
+    }
+
+    /// Look at the file at `path` on every tick from now on.
+    fn keep(&mut self, path: &str) {
+        if self.behind.len() < BEHIND_FILES {
+            self.behind.insert(path.to_owned());
+        }
     }
 }
 
@@ -344,8 +401,8 @@ struct Measured {
     picture: Option<crate::Picture>,
     /// The walk [`Self::picture`] is to be read after, while it is.
     picture_due: Option<u64>,
-    /// Whether the watcher named the file since a `stat` of its own last proved
-    /// this span, so the walk's cannot.
+    /// Whether the watcher named the file, or [`Rounds`] picked it, since a `stat`
+    /// of its own last proved this span, so the walk's cannot.
     named: bool,
     /// Whether this tick has asked about this span: proved it, or deliberately
     /// kept it while its file is inside the settle margin.
@@ -596,6 +653,7 @@ pub struct Frame<'w> {
     /// What the watcher named since the last walk that ended, or `None` while no
     /// watcher reports here.
     named: Option<Named>,
+    rounds: Rounds,
     /// Whether the walk's `stat` has the change time.
     dated: bool,
     /// The paint under way, and how long it may still wait for the worker.
@@ -652,6 +710,7 @@ impl<'w> Frame<'w> {
             rediff: None,
             epoch: 0,
             named: None,
+            rounds: Rounds::default(),
             dated: cfg!(unix),
             window: 0,
             open: false,
@@ -1229,6 +1288,7 @@ impl<'w> Frame<'w> {
         let mut previous_spans = std::mem::take(&mut self.spans);
         self.spans.reserve(staged_at, files.len() - staged_at);
         let dated = self.dated;
+        let watched = self.named.is_some();
         let named = self.named.as_mut().map_or_else(Named::all, std::mem::take);
         for change in &files {
             // `Cache::migrate` moves the key the old map owns rather than cloning
@@ -1242,6 +1302,13 @@ impl<'w> Frame<'w> {
                 measured.answered = false;
                 measured.named |= !dated && named.holds(&change.path);
             });
+        }
+        if watched && !dated {
+            for at in self.rounds.pick(&files, &named) {
+                if let Some(measured) = self.spans.get_mut(&files[at]) {
+                    measured.named = true;
+                }
+            }
         }
         // Whatever is left is a path that stopped being changed.
         self.stats.evicted += previous.len() as u64;
@@ -1643,9 +1710,11 @@ impl<'w> Frame<'w> {
         }
         let path = change.disk_path(self.worktree.workdir());
         let mut probed = false;
+        let mut own = None;
         let mut fresh = || {
             probed = true;
-            fingerprint(&path)
+            own = fingerprint(&path);
+            own
         };
 
         // (1) A span carried from an earlier tick, or put beside the diff this tick
@@ -1688,6 +1757,12 @@ impl<'w> Frame<'w> {
         // Counted from whether the closure ran, so `probes` stays a count of
         // syscalls taken rather than of call sites reached.
         self.stats.probes += u64::from(probed);
+        if !self.dated
+            && let (Some(own), Some(walked)) = (own, change.walked)
+            && (own.len, own.mtime) != (walked.len, walked.mtime)
+        {
+            self.rounds.keep(&change.path);
+        }
         match what {
             Verdict::Remeasure => {}
             Verdict::Keep => return Ok(()),
@@ -1988,6 +2063,69 @@ mod tests {
 
     fn epoch(secs: u64) -> SystemTime {
         SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
+    }
+
+    /// Every file gets its turn, sixteen a tick, and one the walk gives no `stat`
+    /// for takes none.
+    #[test]
+    fn rounds_reach_all() {
+        for count in [0, 1, 16, 17, 200] {
+            let files = walked_files(count);
+            let mut rounds = Rounds::default();
+            for lap in 0..3 {
+                let mut seen = HashSet::new();
+                for _ in 0..count.div_ceil(ROUND_FILES) {
+                    let picked = rounds.pick(&files, &Named::default());
+                    assert_eq!(picked.len(), count.min(ROUND_FILES), "{count} files");
+                    seen.extend(picked);
+                }
+                assert_eq!(seen.len(), count, "lap {lap} of {count} files");
+            }
+        }
+        let mut files = walked_files(40);
+        for change in &mut files[..30] {
+            change.walked = None;
+        }
+        let picked = Rounds::default().pick(&files, &Named::default());
+        assert_eq!(picked, (30..40).collect::<Vec<_>>());
+    }
+
+    /// A file the listing was behind on is looked at on every tick, on top of the
+    /// sixteen, until the watcher names it or it leaves the diff.
+    #[test]
+    fn behind_every_tick() {
+        let mut files = walked_files(200);
+        let mut rounds = Rounds::default();
+        rounds.keep("f150");
+        for named in [Named::default(), Named::all(), Named::of(&["f3"])] {
+            for _ in 0..20 {
+                let picked = rounds.pick(&files, &named);
+                assert_eq!(picked.iter().filter(|at| **at == 150).count(), 1);
+                assert_eq!(picked.len(), ROUND_FILES + 1);
+            }
+        }
+        rounds.pick(&files, &Named::of(&["f150"]));
+        assert!(rounds.behind.is_empty(), "its close did not end it");
+
+        rounds.keep("f150");
+        files.remove(150);
+        rounds.pick(&files, &Named::default());
+        assert!(rounds.behind.is_empty(), "a file out of the diff is kept");
+
+        for change in walked_files(200) {
+            rounds.keep(&change.path);
+        }
+        assert_eq!(rounds.behind.len(), BEHIND_FILES);
+    }
+
+    fn walked_files(count: usize) -> Vec<FileChange> {
+        (0..count)
+            .map(|at| FileChange {
+                path: format!("f{at}"),
+                walked: Some(WalkStat::new(1, epoch(1), epoch(1))),
+                ..change(ChangeKind::Modified, blob(1))
+            })
+            .collect()
     }
 
     /// Without a change time the walk keeps a print only while nothing moved.

@@ -128,7 +128,12 @@ impl Named {
     /// Whether the file at `path`, as [`crate::FileChange::path`] spells it, may
     /// have moved.
     pub(crate) fn holds(&self, path: &str) -> bool {
-        self.all || !self.paths.is_empty() && self.paths.contains(&fold(path))
+        self.all || self.names(path)
+    }
+
+    /// Whether an event named the file at `path` itself.
+    pub(crate) fn names(&self, path: &str) -> bool {
+        !self.paths.is_empty() && self.paths.contains(&fold(path))
     }
 }
 

@@ -756,10 +756,11 @@ fn many_files_tick_budget() {
     tick(&mut frame);
     let before = frame.stats();
     tick(&mut frame);
+    // Windows looks at sixteen in turn.
     assert_eq!(
         delta(before, frame.stats()).probes,
-        0,
-        "an unchanged file was asked of the disk again"
+        if cfg!(windows) { 16 } else { 0 },
+        "unchanged files were asked of the disk again"
     );
 
     if !absolute_gates_apply("cargo test --release -p vigia --test budgets") {

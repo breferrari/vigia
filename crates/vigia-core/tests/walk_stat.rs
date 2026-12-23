@@ -12,6 +12,10 @@ use support::{Scratch, delta, settle_spans};
 use vigia_core::{Frame, FrameStats, Named, WatchOptions, Watcher, Worktree};
 
 const FILES: usize = 4;
+/// Enough that a file's turn does not come again within a test.
+const MANY: usize = 200;
+/// The files an undated tick looks at in turn.
+const ROUND: u64 = 16;
 const FIRST: &str = "src/f0.txt";
 
 fn path(file: usize) -> String {
@@ -78,25 +82,23 @@ fn mtime(scratch: &Scratch, file: &str) -> SystemTime {
         .expect("mtime")
 }
 
-/// An idle tick proves every height with no `stat` of the frame's own, on both
-/// kinds of walk, and with no watcher it takes them all where the walk has no
-/// change time.
+/// An idle tick proves every height with no `stat` of the frame's own. Where the
+/// walk has no change time it takes sixteen, and with no watcher all of them.
 #[test]
 fn idle_tick_stats() {
-    let scratch = fixture("walk-stat-idle", FILES);
+    let scratch = fixture("walk-stat-idle", MANY);
     let worktree = scratch.worktree();
     for undated in [false, true] {
         let mut frame = primed(&worktree, undated);
+        let own = undated || cfg!(windows);
         let before = rows(&mut frame);
         let (after, cost) = tick(&mut frame, Named::default());
         assert_eq!(after, before);
         assert_eq!(
             (cost.probes, cost.measured),
-            (0, 0),
-            "an idle tick asked the disk (undated: {undated})"
+            (if own { ROUND } else { 0 }, 0),
+            "an idle tick (undated: {undated})"
         );
-
-        let own = if undated || cfg!(windows) { FILES } else { 0 };
         frame.watch_lost();
         for _ in 0..2 {
             let before = frame.stats();
@@ -104,7 +106,7 @@ fn idle_tick_stats() {
             rows(&mut frame);
             assert_eq!(
                 delta(before, frame.stats()).probes,
-                own as u64,
+                if own { MANY as u64 } else { 0 },
                 "with no watcher (undated: {undated})"
             );
         }
@@ -114,19 +116,23 @@ fn idle_tick_stats() {
 /// The watcher naming one file costs one `stat`, once.
 #[test]
 fn named_file_stats_once() {
-    let scratch = fixture("walk-stat-named", FILES);
+    let scratch = fixture("walk-stat-named", MANY);
     let worktree = scratch.worktree();
     let mut frame = primed(&worktree, true);
     let (_, cost) = tick(&mut frame, Named::of(&[FIRST]));
-    assert_eq!((cost.probes, cost.measured), (1, 0));
+    assert_eq!((cost.probes, cost.measured), (ROUND + 1, 0));
     let (_, cost) = tick(&mut frame, Named::default());
-    assert_eq!(cost.probes, 0, "a file asked once is asked again");
+    assert_eq!(cost.probes, ROUND, "a file asked once is asked again");
 
     // A walk nobody measured after does not spend the name.
     frame.watcher_named(Named::of(&[FIRST]));
     frame.advance().expect("advance");
     let (_, cost) = tick(&mut frame, Named::default());
-    assert_eq!(cost.probes, 1, "a name was lost with the walk that took it");
+    assert_eq!(
+        cost.probes,
+        2 * ROUND + 1,
+        "a name was lost with the walk that took it"
+    );
 
     // Nor does a walk that fails.
     let index = std::fs::read(scratch.path_of(".git/index")).expect("read");
@@ -137,7 +143,7 @@ fn named_file_stats_once() {
     // With its time, which is how git tells an edit made in the commit's second.
     scratch.write_at(".git/index", index, at);
     let (_, cost) = tick(&mut frame, Named::default());
-    assert_eq!(cost.probes, 1, "a name was lost with a failed walk");
+    assert_eq!(cost.probes, ROUND + 1, "a name was lost with a failed walk");
 }
 
 /// The first walk after a watcher is heard from asks every file, since a write
@@ -157,7 +163,7 @@ fn first_named_asks_all() {
 /// `names` gives and once with nothing, then settle. The edit has to be found.
 fn finds(name: &str, names: &[&str], edit: impl Fn(&Scratch)) {
     for undated in [false, true] {
-        let scratch = fixture(name, FILES);
+        let scratch = fixture(name, MANY);
         let worktree = scratch.worktree();
         let mut frame = primed(&worktree, undated);
         let before = rows(&mut frame);
@@ -192,6 +198,22 @@ fn replaced_file() {
         scratch.write_at(".git/new", text(0..2), at);
         std::fs::rename(scratch.path_of(".git/new"), scratch.path_of(FIRST)).expect("rename");
     });
+}
+
+/// An edit the walk's `stat` does not show and no event names is found once the
+/// file's turn comes. This is what a write to a file held open is on Windows.
+#[test]
+fn unnamed_edit_found() {
+    let scratch = fixture("walk-stat-unnamed", MANY);
+    let worktree = scratch.worktree();
+    let mut frame = primed(&worktree, true);
+    let before = rows(&mut frame);
+    scratch.write_at(FIRST, text(0..2), mtime(&scratch, FIRST));
+    scratch.wait_settled();
+    let turns = (MANY as u64).div_ceil(ROUND);
+    let found = (1..=turns).find(|_| tick(&mut frame, Named::default()).0 != before);
+    assert!(found.is_some(), "not found in {turns} ticks");
+    assert_eq!(rows(&mut frame), truth(&worktree));
 }
 
 /// A plain edit of the same length needs no name: its modification time moved.
@@ -439,9 +461,8 @@ fn plain_edits_counted() {
     }
 }
 
-/// A program that holds the file open between its writes. Windows can list the
-/// old length until the file closes; the tick the last write or the close
-/// brings has the count right.
+/// A program that holds the file open between its writes. Windows sends no event
+/// for them and lists the old length, so the next tick of any file finds them.
 #[test]
 fn held_open_counted() {
     let scratch = fixture("walk-stat-held", FILES);
@@ -451,22 +472,17 @@ fn held_open_counted() {
         .append(true)
         .open(scratch.path_of(FIRST))
         .expect("open");
-    let mut seen = Vec::new();
-    for _ in 0..3 {
+    for writes in 1..4 {
         held.write_all(b"more\n").expect("write");
-        let ticks = live.follow(200, QUIET);
-        live.settled_rows();
-        seen.push((ticks, live.rows_of(FIRST)));
+        live.follow(200, QUIET);
         // Another file's tick, with this one still open.
         scratch.write(&path(1), text(0..1));
         live.follow(200, QUIET);
         live.settled_rows();
-        seen.push((0, live.rows_of(FIRST)));
+        assert_eq!(live.rows_of(FIRST), 2 + writes, "held open, write {writes}");
     }
-    eprintln!("note: held open, ticks and rows after each write and each other tick: {seen:?}");
     drop(held);
-    let ticks = live.follow(200, QUIET);
-    eprintln!("note: closed, {ticks} ticks");
+    live.follow(200, QUIET);
     live.settled_rows();
     assert_eq!(live.rows_of(FIRST), 2 + 3, "the count is wrong after close");
 }
@@ -495,8 +511,7 @@ fn second_name_counted() {
     assert_eq!(live.rows_of(FIRST), 3);
 }
 
-/// `SPEC.md` §6's known limit on Windows: a second name made after the file was
-/// last read, and an edit through it. It is found once the file is named.
+/// A second name made after the file was last read, and an edit through it.
 #[test]
 fn late_second_name() {
     let scratch = fixture("walk-stat-late-link", FILES);
@@ -516,12 +531,7 @@ fn late_second_name() {
     scratch.write(&path(1), text(0..1));
     live.follow(200, QUIET);
     live.settled_rows();
-    let found = live.rows_of(FIRST);
-    if cfg!(windows) {
-        eprintln!("note: edited through a late second name, {found} rows of 3");
-    } else {
-        assert_eq!(found, 3);
-    }
+    assert_eq!(live.rows_of(FIRST), 3);
     scratch.write(FIRST, text(0..2));
     live.follow(200, QUIET);
     live.settled_rows();
