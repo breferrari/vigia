@@ -293,12 +293,17 @@ impl Image {
         self.state.load(Ordering::Acquire) & STATE == WRITTEN
     }
 
+    /// Whether it was ever handed to the writer, so the terminal may hold it.
+    pub fn handed(&self) -> bool {
+        self.state.load(Ordering::Acquire) != IDLE
+    }
+
     /// Its upload stops: send it again when next shown. Whether it was still
     /// in flight, so the terminal may hold part of it.
     pub fn unsent(&self) -> bool {
         self.state
             .try_update(Ordering::AcqRel, Ordering::Acquire, |now| {
-                (now & STATE == QUEUED).then_some(now - QUEUED + IDLE)
+                (now & STATE == QUEUED).then(|| now - QUEUED + IDLE)
             })
             .is_ok()
     }

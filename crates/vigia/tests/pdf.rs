@@ -46,7 +46,7 @@ fn view_of(app: &mut App, pictures: &mut Pictures, frame: &mut Frame) -> View {
     let mut view = app
         .view(frame, &mut highlighter, &history, body)
         .expect("view");
-    pictures.attach(&mut view.rows, frame);
+    pictures.attach(&mut view.rows, &view.near, frame);
     view
 }
 
@@ -532,6 +532,39 @@ fn pdf_priced_again() {
     let heavy = drawn("pdf-raised", Some(&icon_pdf(1)), &heavy(100, 200));
     assert_matches!(heavy.verdict, Some(Verdict::Changed { .. }), "{heavy:?}");
     assert_eq!(heavy.decodes, 2, "it was built twice");
+}
+
+#[test]
+fn dear_pdf_waits() {
+    // Near the screen, a page of 200 KB is built and one of 1 MB, which takes
+    // about 500 MB to draw, waits until it is on screen.
+    for (repeat, ahead) in [(20, 1), (100, 0)] {
+        let scratch = Scratch::new(&format!("pdf-ahead-{repeat}"));
+        scratch.write("a.txt", "");
+        scratch.write("doc.pdf", icon_pdf(1));
+        scratch.commit_all("initial");
+        scratch.write("a.txt", support::numbered_lines(30));
+        scratch.write("doc.pdf", heavy(repeat, 200));
+        let worktree = scratch.worktree();
+        let mut frame = worktree.frame();
+        frame.advance().expect("advance");
+        let mut app = App::new();
+        app.draw_pictures(true);
+        let mut pictures = Pictures::new(INKS, Picker::halfblocks(), Box::new(|| {}));
+        view_of(&mut app, &mut pictures, &mut frame);
+        let view = view_of(&mut app, &mut pictures, &mut frame);
+        assert_eq!((picture_rows(&view), view.near.len()), (0, 1));
+        let limit = support::ceiling(Duration::from_secs(120));
+        assert!(pictures.settle(limit), "a page nobody builds is waited for");
+        assert_eq!(pictures.kept(), ahead, "{repeat} times 10 KB");
+        app.apply(vigia::Action::Bottom, &mut frame, 20)
+            .expect("the end");
+        view_of(&mut app, &mut pictures, &mut frame);
+        assert!(pictures.settle(limit));
+        let view = view_of(&mut app, &mut pictures, &mut frame);
+        assert!(picture_rows(&view) > 0);
+        assert_eq!(pictures.kept(), 1, "it was not built on screen");
+    }
 }
 
 #[test]

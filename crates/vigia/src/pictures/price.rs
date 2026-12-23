@@ -3,7 +3,7 @@
 
 use resvg::usvg::filtra_types::Primitive;
 use resvg::usvg::{BlendMode, ClipPath, Group, Mask, Node, NonZeroRect, Paint, Path, Pattern};
-use resvg::usvg::{Size, Transform, Tree};
+use resvg::usvg::{Size, Stop, Transform, Tree};
 
 /// What one SVG's layers and filters may cost, in kernel cells times pixels.
 /// Sixty-four blurs at 362 pixels a side, about 185ms.
@@ -32,6 +32,29 @@ const MOST_CELLS: f64 = BUDGET / (super::SHORTEST_SIDE as f64 * super::SHORTEST_
 /// it once for each use, as the render does.
 const MOST_NODES: u64 = 4_000_000;
 
+/// The most one built before it is on screen may cost, its two sides together,
+/// each drawn twice. Measured, a build within it took 127ms at most.
+const EARLY_BUDGET: f64 = BUDGET / 2.0;
+/// The most nodes the two sides of one may have.
+const EARLY_NODES: u64 = 10_000;
+/// What a pixel of a fill or a stroke costs in one colour, and in a
+/// gradient. Like the ones below it is in the cells a layer costs, not a filter,
+/// which is cheaper than its price.
+const FLAT_CELLS: f64 = 0.25;
+const SHADED_CELLS: f64 = 4.0;
+/// What each stop of a gradient adds.
+const STOP_CELLS: f64 = 0.03;
+/// What a pixel an embedded image or a pattern is drawn over costs.
+const STAMP_CELLS: f64 = 26.0;
+/// What an edge costs for each pixel along it, and what a segment or a dash
+/// costs however short, once a drawing.
+const EDGE_CELLS: f64 = 24.0;
+const SEGMENT_CELLS: f64 = 450.0;
+/// The segments one dash is made of.
+const DASH_SEGMENTS: f64 = 4.0;
+/// What an embedded image's pixel costs to decode, once a drawing.
+const DECODE_CELLS: f64 = 8.0;
+
 /// What one node of a parsed SVG takes. Measured, 1.2 KB in a fan-out of
 /// `<use>` and 0.7 KB in a plain list of paths.
 const NODE_BYTES: u64 = 1200;
@@ -45,6 +68,12 @@ pub(super) struct Price {
     /// The pixels its embedded images decode to.
     pub(super) decoded: u64,
     nodes: u64,
+    /// What its fills, strokes and images cost for each pixel, in kernel cells.
+    paint: f64,
+    /// The length of its edges, in long sides of the page.
+    edges: f64,
+    /// Its paths' segments, those of their dashes included.
+    segments: f64,
     /// The most layers open at once, in [`Walk::pages`].
     open: f64,
 }
@@ -73,6 +102,31 @@ impl Price {
             walk.price.cells = f64::INFINITY;
         }
         walk.price
+    }
+
+    /// What this and `other` cost together.
+    pub(super) fn with(&self, other: &Self) -> Self {
+        Self {
+            cells: self.cells + other.cells,
+            decoded: self.decoded + other.decoded,
+            nodes: self.nodes + other.nodes,
+            paint: self.paint + other.paint,
+            edges: self.edges + other.edges,
+            segments: self.segments + other.segments,
+            open: self.open.max(other.open),
+        }
+    }
+
+    /// Whether it is cheap enough to build before it is on screen, drawn once at
+    /// each of `sides` pixels on its long side.
+    pub(super) fn early(&self, sides: [f32; 2]) -> bool {
+        let sides = sides.map(f64::from);
+        let squares: f64 = sides.iter().map(|side| side * side).sum();
+        let cost = (self.cells + self.paint) * squares
+            + self.edges * EDGE_CELLS * sides.iter().sum::<f64>()
+            + self.segments * SEGMENT_CELLS * sides.len() as f64
+            + self.decoded as f64 * DECODE_CELLS * sides.len() as f64;
+        self.nodes <= EARLY_NODES && cost <= EARLY_BUDGET
     }
 
     /// What the parsed tree takes.
@@ -127,6 +181,9 @@ impl Walk {
                 Node::Image(image) if image.is_visible() => {
                     let size = image.size();
                     self.price.decoded += (size.width() * size.height()) as u64;
+                    let (across, down) = space.to.get_scale();
+                    let pages = self.pages(size.width() * across, size.height() * down);
+                    self.price.paint += pages.min(space.pages) * STAMP_CELLS;
                 }
                 Node::Image(_) => {}
             }
@@ -218,7 +275,8 @@ impl Walk {
         {
             space = self.layer(space, space.pages, LAYER_CELLS);
             self.price.nodes += 1;
-            self.clipped(clip.root(), space);
+            let to = space.to.pre_concat(clip.transform());
+            self.clipped(clip.root(), Space { to, ..space });
             next = clip.clip_path();
         }
     }
@@ -231,15 +289,17 @@ impl Walk {
             }
             match node {
                 Node::Group(child) => {
-                    let mut inside = space;
+                    let to = space.to.pre_concat(child.transform());
+                    let mut inside = Space { to, ..space };
                     if let Some(clip) = child.clip_path() {
-                        inside = self.layer(space, space.pages, LAYER_CELLS);
+                        inside = self.layer(inside, space.pages, LAYER_CELLS);
                         self.clip(clip, inside);
                     }
                     self.clipped(child, inside);
                 }
                 Node::Text(text) => self.clipped(text.flattened(), space),
-                Node::Path(_) | Node::Image(_) => {}
+                Node::Path(path) => self.painted(path, space),
+                Node::Image(_) => {}
             }
         }
     }
@@ -248,6 +308,7 @@ impl Walk {
         if !path.is_visible() {
             return;
         }
+        self.painted(path, space);
         let fill = path.fill().map(|fill| fill.paint());
         let stroke = path.stroke().map(|stroke| stroke.paint());
         for paint in fill.into_iter().chain(stroke) {
@@ -255,6 +316,48 @@ impl Walk {
                 self.pattern(pattern, space);
             }
         }
+    }
+
+    /// Adds what a path costs beside its pattern's tile. Only [`Price::early`]
+    /// counts it.
+    fn painted(&mut self, path: &Path, space: Space) {
+        let (across, down) = space.to.get_scale();
+        let (data, stroke) = (path.data(), path.stroke());
+        let wide = stroke.map_or(0.0, |stroke| stroke.width().get());
+        let bounds = data.bounds();
+        let pages = self
+            .pages(
+                (bounds.width() + wide) * across,
+                (bounds.height() + wide) * down,
+            )
+            .min(space.pages);
+        let fill = path.fill().map(|fill| fill.paint());
+        let shaded = |stops: &[Stop]| SHADED_CELLS + STOP_CELLS * stops.len() as f64;
+        for paint in fill.into_iter().chain(stroke.map(|stroke| stroke.paint())) {
+            self.price.paint += pages
+                * match paint {
+                    Paint::Color(_) => FLAT_CELLS,
+                    Paint::LinearGradient(shade) => shaded(shade.stops()),
+                    Paint::RadialGradient(shade) => shaded(shade.stops()),
+                    Paint::Pattern(_) => STAMP_CELLS,
+                };
+        }
+        let (mut length, mut drawn) = (0.0, 0.0);
+        for ends in data.points().windows(2) {
+            let (x, y) = (ends[1].x - ends[0].x, ends[1].y - ends[0].y);
+            length += f64::from(x.abs() + y.abs());
+            let to = space.to;
+            drawn += f64::from((to.sx * x + to.kx * y).abs() + (to.ky * x + to.sy * y).abs());
+        }
+        let dashes = stroke.and_then(|stroke| stroke.dasharray());
+        let dashes = dashes.map_or(0.0, |dashes| {
+            let round: f32 = dashes.iter().sum();
+            length / f64::from(round) * dashes.len() as f64 / 2.0
+        });
+        // A stroke has an edge on each side.
+        let edges = f64::from(u8::from(fill.is_some()) + 2 * u8::from(stroke.is_some()));
+        self.price.edges += edges * drawn / f64::from(self.page.width().max(self.page.height()));
+        self.price.segments += data.len() as f64 + dashes * DASH_SEGMENTS;
     }
 
     /// resvg draws a pattern's whole tile, however little of it shows, and

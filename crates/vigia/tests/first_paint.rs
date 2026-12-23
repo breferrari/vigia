@@ -547,7 +547,7 @@ fn picture_cold_start(scratch: &Scratch, path: &str, pane: Rect) -> Duration {
         .view(&mut frame, &mut highlighter, &history, body)
         .expect("view");
     let viewed = began.elapsed();
-    pictures.attach(&mut view.rows, &frame);
+    pictures.attach(&mut view.rows, &view.near, &frame);
     let attached = began.elapsed();
     render(
         &mut buf,
@@ -580,7 +580,7 @@ fn picture_cold_start(scratch: &Scratch, path: &str, pane: Rect) -> Duration {
         "the first frame held no rows for the pictures"
     );
     // Its worker finishes here, not beside the next run.
-    pictures.attach(&mut [], &frame);
+    pictures.attach(&mut [], &[], &frame);
     assert!(
         pictures.settle(support::ceiling(Duration::from_secs(60))),
         "a cold start's worker did not finish"

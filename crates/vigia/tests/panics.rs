@@ -46,7 +46,7 @@ fn view_of(app: &mut App, pictures: &mut Pictures, frame: &mut Frame) -> View {
     let mut view = app
         .view(frame, &mut highlighter, &history, body)
         .expect("view");
-    pictures.attach(&mut view.rows, frame);
+    pictures.attach(&mut view.rows, &view.near, frame);
     view
 }
 

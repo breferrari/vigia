@@ -460,7 +460,7 @@ mod tests {
                 let mut drawn = app
                     .view(&mut frame, &mut highlighter, &history, body)
                     .expect("view");
-                pictures.attach(&mut drawn.rows, &frame);
+                pictures.attach(&mut drawn.rows, &drawn.near, &frame);
                 assert!(
                     pictures.settle(Duration::from_secs(60)),
                     "the pictures were not built"
@@ -468,7 +468,7 @@ mod tests {
                 let mut drawn = app
                     .view(&mut frame, &mut highlighter, &history, body)
                     .expect("view");
-                pictures.attach(&mut drawn.rows, &frame);
+                pictures.attach(&mut drawn.rows, &drawn.near, &frame);
                 let sizes = pictures.found_sizes();
                 if sizes.is_empty() {
                     break drawn;

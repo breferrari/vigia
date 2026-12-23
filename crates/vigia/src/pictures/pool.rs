@@ -39,6 +39,8 @@ pub(super) enum Stop {
     Unwanted,
     /// It takes this many bytes, more than it was charged.
     Dearer(u64),
+    /// It takes too long to build before it is on screen.
+    Slow,
     /// It cannot be drawn.
     Undrawn,
 }
@@ -49,6 +51,8 @@ pub(super) struct Leave<'a> {
     /// Bytes its panels take, over what its sides do.
     pub(super) panels: u64,
     pub(super) wanted: &'a dyn Fn() -> bool,
+    /// Whether it is built ahead: near the screen and not on it.
+    pub(super) ahead: &'a dyn Fn() -> bool,
     /// Charge this much instead, if the budget has it now.
     pub(super) raise: &'a dyn Fn(u64) -> bool,
 }
@@ -57,6 +61,11 @@ impl Leave<'_> {
     /// Go on only while somebody wants the picture.
     pub(super) fn wanted(&self) -> Result<(), Stop> {
         (self.wanted)().then_some(()).ok_or(Stop::Unwanted)
+    }
+
+    /// Go on only if it is `cheap`, or is on screen now.
+    pub(super) fn cheap(&self, cheap: bool) -> Result<(), Stop> {
+        (cheap || !(self.ahead)()).then_some(()).ok_or(Stop::Slow)
     }
 
     /// Go on only if `sides` bytes, and the panels', are within what it was
@@ -78,6 +87,25 @@ struct Queued {
     job: Job,
     need: u64,
     passed: u32,
+    /// Found too slow to build ahead, so it waits to be on screen.
+    slow: bool,
+}
+
+impl Queued {
+    fn new(job: Job) -> Self {
+        Self {
+            need: price(&job),
+            job,
+            passed: 0,
+            slow: false,
+        }
+    }
+
+    /// Whether it may be built before it is on screen. A large picture may not:
+    /// it can take more than it is charged.
+    fn can_prebuild(&self) -> bool {
+        !self.slow && self.need < LARGE
+    }
 }
 
 struct Running {
@@ -85,6 +113,8 @@ struct Running {
     key: Arc<Key>,
     look: Look,
     charge: u64,
+    /// Begun before it was on screen.
+    ahead: bool,
 }
 
 /// A picture built, for the pane to take.
@@ -96,11 +126,20 @@ pub(super) struct Finished {
     pub(super) held: u64,
 }
 
+/// A picture's place among those wanted.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    /// On screen, from the top.
+    Shown(usize),
+    /// Near it, the nearest first.
+    Near(usize),
+}
+
 #[derive(Default)]
 struct State {
     queue: Vec<Queued>,
     /// Each picture the pane wants, by its place: the first is built first.
-    wanted: HashMap<Arc<Key>, usize>,
+    wanted: HashMap<Arc<Key>, Place>,
     look: Look,
     running: Vec<Running>,
     done: Vec<Finished>,
@@ -115,29 +154,106 @@ impl State {
         look == self.look && self.wanted.contains_key(key)
     }
 
-    /// Wanted pictures being built. One nobody wants does not hold a place.
+    /// Whether the picture is wanted on screen, and not only near it.
+    fn shows(&self, key: &Arc<Key>, look: Look) -> bool {
+        look == self.look && matches!(self.wanted.get(key), Some(Place::Shown(_)))
+    }
+
+    /// Pictures on screen being built. One nobody wants does not hold a place,
+    /// and neither does one built ahead.
     fn building(&self) -> usize {
         self.running
             .iter()
-            .filter(|run| self.wants(&run.key, run.look))
+            .filter(|run| self.shows(&run.key, run.look))
             .count()
     }
 
+    /// How many more on screen may start on `width` builders: up to twice as many
+    /// run while builds nobody wants run on.
+    fn places(&self, width: usize) -> usize {
+        let here = self.running.iter().filter(|run| !self.apart(run)).count();
+        width
+            .saturating_sub(self.building())
+            .min((2 * width).saturating_sub(here))
+    }
+
+    /// What is held, but for what is built ahead: a picture on screen does not
+    /// wait for that.
     fn held(&self) -> u64 {
+        let running = self.running.iter();
+        let done = self.done.iter();
+        running
+            .filter(|run| !self.apart(run))
+            .map(|run| run.charge)
+            .sum::<u64>()
+            + done
+                .filter(|done| !self.near(&done.key))
+                .map(|done| done.held)
+                .sum::<u64>()
+    }
+
+    /// Whether `run` is the one built ahead, which takes nothing from the screen.
+    /// Not once nobody wants it: it is then counted like any other.
+    fn apart(&self, run: &Running) -> bool {
+        run.ahead && self.near(&run.key) && run.look == self.look
+    }
+
+    fn near(&self, key: &Arc<Key>) -> bool {
+        matches!(self.wanted.get(key), Some(Place::Near(_)))
+    }
+
+    /// Everything held, begun ahead or not.
+    fn held_in_all(&self) -> u64 {
         self.running.iter().map(|run| run.charge).sum::<u64>()
             + self.done.iter().map(|done| done.held).sum::<u64>()
     }
 
-    /// The next job to build, and the entry that says it runs.
-    fn take(&mut self, width: usize) -> Option<(Job, u64, u64, Picker)> {
-        if self.queue.is_empty() || self.picker.is_none() || self.building() >= width {
+    /// Whether the build `serial` goes on. One begun ahead gives way once what is
+    /// on screen needs the memory, on screen itself or not: it then waits its
+    /// turn there. One begun on screen stops once it leaves, near or not.
+    fn goes_on(&self, serial: u64) -> bool {
+        let Some(run) = self.running.iter().find(|run| run.serial == serial) else {
+            return false;
+        };
+        let fits = !run.ahead || self.held_in_all() <= BUDGET;
+        fits && (self.shows(&run.key, run.look) || self.apart(run) && run.charge < LARGE)
+    }
+
+    /// Whether a queued job may start without the view moving.
+    fn can_start(&self, queued: &Queued) -> bool {
+        queued.can_prebuild() || self.shows(&queued.job.key, queued.job.look)
+    }
+
+    /// The queued job to build ahead: the nearest that fits, when nothing on
+    /// screen waits or is being built, one at a time.
+    fn ahead(&self) -> Option<usize> {
+        let busy = self.running.iter().any(|run| run.ahead)
+            || self.building() > 0
+            || self
+                .queue
+                .iter()
+                .any(|queued| self.shows(&queued.job.key, queued.job.look));
+        if busy {
             return None;
         }
+        let held = self.held_in_all();
         self.queue
-            .sort_by_key(|queued| self.wanted.get(&queued.job.key).copied());
+            .iter()
+            .position(|queued| queued.can_prebuild() && held + queued.need <= BUDGET)
+    }
+
+    /// The queued job on screen to build next, on one of `width` builders. Each
+    /// dearer one it goes ahead of is passed over once more.
+    fn next_shown(&mut self, width: usize) -> Option<usize> {
+        if self.places(width) == 0 {
+            return None;
+        }
         let held = self.held();
         let mut at = None;
         for (n, queued) in self.queue.iter().enumerate() {
+            if !self.shows(&queued.job.key, queued.job.look) {
+                break;
+            }
             if held == 0 || held + queued.need.min(LARGE) <= BUDGET {
                 at = Some(n);
                 break;
@@ -146,10 +262,19 @@ impl State {
                 break;
             }
         }
-        let (at, picker) = (at?, self.picker.clone()?);
-        for queued in &mut self.queue[..at] {
+        for queued in &mut self.queue[..at?] {
             queued.passed += 1;
         }
+        at
+    }
+
+    /// The next job to build, and the entry that says it runs.
+    fn take(&mut self, width: usize) -> Option<(Job, u64, u64, Picker)> {
+        let picker = self.picker.clone()?;
+        // What is on screen sorts first.
+        self.queue
+            .sort_by_key(|queued| self.wanted.get(&queued.job.key).copied());
+        let at = self.next_shown(width).or_else(|| self.ahead())?;
         let Queued { job, need, .. } = self.queue.remove(at);
         self.serial += 1;
         let charge = need.min(LARGE);
@@ -158,66 +283,78 @@ impl State {
             key: Arc::clone(&job.key),
             look: job.look,
             charge,
+            ahead: !self.shows(&job.key, job.look),
         });
         Some((job, self.serial, charge, picker))
     }
 
     /// Charge the build `serial` for `need` bytes, if the budget has them.
     fn raise(&mut self, serial: u64, need: u64) -> bool {
-        let held = self.held();
-        let Some(run) = self.running.iter_mut().find(|run| run.serial == serial) else {
+        let Some(at) = self.running.iter().position(|run| run.serial == serial) else {
             return false;
+        };
+        let run = &self.running[at];
+        let shown = !self.apart(run);
+        if !shown && need >= LARGE {
+            return false;
+        }
+        let held = if shown {
+            self.held()
+        } else {
+            self.held_in_all()
         };
         let charge = need.min(LARGE).max(run.charge);
         let fits = held - run.charge + charge <= BUDGET;
         if fits {
-            run.charge = charge;
+            self.running[at].charge = charge;
         }
         fits
     }
 
     /// Take in how the build `serial` of `job` ended: what is left to free, and
-    /// whether the pane has something to draw.
+    /// whether the pane has something to draw. One built ahead is nothing to
+    /// draw, so it waits for a frame that something else brings.
     fn finish(
         &mut self,
         serial: u64,
         job: Job,
         ended: Result<Built, Stop>,
     ) -> (Option<Built>, bool) {
-        self.running.retain(|run| run.serial != serial);
+        let at = self.running.iter().position(|run| run.serial == serial);
+        let charged = at.map_or(0, |at| self.running.swap_remove(at).charge);
         if !self.wants(&job.key, job.look) {
             return (ended.ok(), false);
         }
-        let need = match ended {
+        let shown = self.shows(&job.key, job.look);
+        let mut again = Queued::new(job);
+        let job = &again.job;
+        match ended {
             Ok(built) => {
                 self.done.push(Finished {
                     // Another protocol's cells are counted at the pixels they
                     // were made from.
-                    held: built.stored.max(4 * panels(&job)),
-                    key: job.key,
+                    held: built.stored.max(4 * panels(job)),
+                    key: Arc::clone(&job.key),
                     look: job.look,
                     built,
                 });
-                return (None, true);
+                return (None, shown);
             }
             Err(Stop::Undrawn) => {
                 self.done.push(Finished {
                     held: 0,
-                    key: job.key,
+                    key: Arc::clone(&job.key),
                     look: job.look,
                     built: undecoded(),
                 });
-                return (None, true);
+                return (None, shown);
             }
-            Err(Stop::Dearer(need)) => need,
-            // It left and came back.
-            Err(Stop::Unwanted) => price(&job),
-        };
-        self.queue.push(Queued {
-            job,
-            need,
-            passed: 0,
-        });
+            Err(Stop::Dearer(need)) => again.need = need,
+            Err(Stop::Slow) => again.slow = true,
+            // It left and came back or is near, or it gave way.
+            Err(Stop::Unwanted) => again.need = again.need.max(charged),
+        }
+        self.queue.push(again);
         (None, false)
     }
 }
@@ -283,22 +420,24 @@ impl Pool {
         state.queue.clear();
     }
 
-    /// Want exactly `order`, the first soonest, encoded for `look`. A job for
-    /// anything else does not start, and a build of anything else is dropped.
-    pub(super) fn want(&self, order: &[Arc<Key>], look: Look) {
+    /// Want exactly `order`, the first soonest, and then `near` before it is on
+    /// screen, encoded for `look`. A job for anything else does not start, and a
+    /// build of anything else is dropped.
+    pub(super) fn want(&self, order: &[Arc<Key>], near: &[Arc<Key>], look: Look) {
         let mut state = self.shared.lock();
         let state = &mut *state;
         state.look = look;
         state.wanted.clear();
-        for (at, key) in order.iter().enumerate() {
-            state.wanted.entry(Arc::clone(key)).or_insert(at);
+        let shown = order.iter().zip((0..).map(Place::Shown));
+        for (key, place) in shown.chain(near.iter().zip((0..).map(Place::Near))) {
+            state.wanted.entry(Arc::clone(key)).or_insert(place);
         }
         let wanted = &state.wanted;
         state
             .queue
             .retain(|queued| queued.job.look == look && wanted.contains_key(&queued.job.key));
         // A build this left unwanted makes room for one that waits.
-        if !state.queue.is_empty() {
+        if state.queue.iter().any(|queued| state.can_start(queued)) {
             self.staff(state);
             self.shared.ready.notify_all();
         }
@@ -323,12 +462,7 @@ impl Pool {
     /// there to build it.
     pub(super) fn push(&self, job: Job) -> bool {
         let mut state = self.shared.lock();
-        let need = price(&job);
-        state.queue.push(Queued {
-            job,
-            need,
-            passed: 0,
-        });
+        state.queue.push(Queued::new(job));
         let alive = self.staff(&mut state);
         drop(state);
         self.shared.ready.notify_all();
@@ -345,10 +479,13 @@ impl Pool {
         done
     }
 
-    /// Whether nothing waits and nothing is being built, wanted or not.
+    /// Whether nothing waits and nothing is being built, wanted or not. A job
+    /// that waits to be on screen is not waited for.
     pub(super) fn idle(&self) -> bool {
         let state = self.shared.lock();
-        state.queue.is_empty() && state.running.is_empty() && state.done.is_empty()
+        !state.queue.iter().any(|queued| state.can_start(queued))
+            && state.running.is_empty()
+            && state.done.is_empty()
     }
 
     /// Hand over `finished` as a builder does.
@@ -357,16 +494,18 @@ impl Pool {
         self.shared.lock().done.push(finished);
     }
 
-    /// Start the threads the queue has work for: one for each picture under
-    /// way, up to twice the width while builds nobody wants run on. `false`
-    /// when there is none and none can be started, which empties the queue.
+    /// Start the threads the queue has work for: one for each picture under way
+    /// and each that may start now. `false` when there is none and none can be
+    /// started, which empties the queue.
     fn staff(&self, state: &mut State) -> bool {
         if state.picker.is_none() {
             return true;
         }
-        let room = self.shared.width.saturating_sub(state.building());
-        let needed = (state.running.len() + state.queue.len().min(room)).min(self.shared.width * 2);
-        while state.threads < needed {
+        let places = state.places(self.shared.width);
+        let shown = |queued: &&Queued| state.shows(&queued.job.key, queued.job.look);
+        let starts = state.queue.iter().filter(shown).count().min(places);
+        let starts = starts.max(usize::from(state.ahead().is_some()));
+        while state.threads < state.running.len() + starts {
             let shared = Arc::clone(&self.shared);
             let started = std::thread::Builder::new()
                 .name(WORKER.to_owned())
@@ -376,10 +515,12 @@ impl Pool {
             }
             state.threads += 1;
         }
-        if state.threads == 0 {
+        let staffed =
+            state.threads > 0 || !state.queue.iter().any(|queued| state.can_start(queued));
+        if !staffed {
             state.queue.clear();
         }
-        state.threads > 0
+        staffed
     }
 }
 
@@ -407,7 +548,8 @@ fn serve(shared: &Shared) {
             continue;
         };
         drop(state);
-        let wanted = || shared.lock().wants(&job.key, job.look);
+        let wanted = || shared.lock().goes_on(serial);
+        let ahead = || !shared.lock().shows(&job.key, job.look);
         let raise = |need| shared.lock().raise(serial, need);
         // Everything one picture takes, decode to encode: a file an agent wrote
         // must not be able to close the pane.
@@ -419,6 +561,7 @@ fn serve(shared: &Shared) {
                     charged,
                     panels: panels(&job) * PANEL_PIXEL,
                     wanted: &wanted,
+                    ahead: &ahead,
                     raise: &raise,
                 },
             )
@@ -461,12 +604,27 @@ pub(super) fn price(job: &Job) -> u64 {
 
 /// The pixels of every panel `job` draws.
 fn panels(job: &Job) -> u64 {
-    let (cell_width, cell_height) = job.look.cell.unwrap_or(BEFORE_CELL);
+    panel_pixels(&job.key.shape, job.look)
+}
+
+/// The pixels of every panel of `shape` at `look`.
+pub(super) fn panel_pixels(shape: &Shape, look: Look) -> u64 {
+    let (cell_width, cell_height) = look.cell.unwrap_or(BEFORE_CELL);
     let cell = u64::from(cell_width) * u64::from(cell_height);
-    let slots = job.key.shape.slots.iter();
+    let slots = shape.slots.iter();
     slots
         .map(|slot| u64::from(slot.width) * u64::from(slot.rows) * cell)
         .sum()
+}
+
+/// The longest side of any panel of `shape` at `look`.
+pub(super) fn panel_side(shape: &Shape, look: Look) -> u32 {
+    let (cell_width, cell_height) = look.cell.unwrap_or(BEFORE_CELL);
+    let sides = shape.slots.iter().map(|slot| {
+        let width = u32::from(slot.width) * u32::from(cell_width);
+        width.max(u32::from(slot.rows) * u32::from(cell_height))
+    });
+    sides.max().unwrap_or(0)
 }
 
 /// What a panel's pixel takes while it is encoded: painted, as RGBA, and as the
@@ -584,9 +742,24 @@ mod tests {
         /// Want `names`, first soonest, and send what is not under way, each an
         /// image that is priced at `mib` MiB.
         fn show(&self, names: &[(&str, u64)]) {
-            let keys: Vec<_> = names.iter().map(|(name, _)| key(name)).collect();
-            self.pool.want(&keys, self.look);
-            for (key, (_, mib)) in keys.iter().zip(names) {
+            self.show_near(names, &[]);
+        }
+
+        /// `name` stops between steps once it may not go on.
+        fn stepping(&self, name: &str) {
+            let steps = HashSet::from([name.to_owned()]);
+            self.inside.0.lock().expect("lock").steps = steps;
+        }
+
+        /// The same, with `near` to build ahead.
+        fn show_near(&self, names: &[(&str, u64)], near: &[(&str, u64)]) {
+            let of = |names: &[(&str, u64)]| -> Vec<_> {
+                names.iter().map(|(name, _)| key(name)).collect()
+            };
+            let (shown, ahead) = (of(names), of(near));
+            self.pool.want(&shown, &ahead, self.look);
+            let keys = shown.iter().chain(&ahead);
+            for (key, (_, mib)) in keys.zip(names.iter().chain(near)) {
                 if !self.pool.holds(key) {
                     let side = ImageSide {
                         format: Format::Png,
@@ -747,8 +920,7 @@ mod tests {
     #[test]
     fn stops_between_steps() {
         let bench = Bench::new(2);
-        let steps = HashSet::from(["a".to_owned()]);
-        bench.inside.0.lock().expect("lock").steps = steps;
+        bench.stepping("a");
         bench.show(&[("a", 1)]);
         bench.begins(&["a"]);
         bench.show(&[]);
@@ -842,6 +1014,253 @@ mod tests {
     }
 
     #[test]
+    fn shown_before_ahead() {
+        // One builder, and one built ahead takes no place from it.
+        let bench = Bench::new(1);
+        bench.show_near(&[], &[("n1", 1), ("n2", 1)]);
+        bench.begins(&["n1"]);
+        // Asked again, now that the first is under way.
+        bench.show_near(&[], &[("n1", 1), ("n2", 1)]);
+        bench.rest();
+        bench.begins(&["n1"]);
+        bench.show_near(&[("a", 1), ("b", 1)], &[("n1", 1), ("n2", 1)]);
+        bench.begins(&["n1", "a"]);
+        // What waits on screen goes before the next one ahead.
+        bench.end("n1", Ok(()));
+        bench.rest();
+        bench.begins(&["n1", "a"]);
+        bench.end("a", Ok(()));
+        bench.begins(&["n1", "a", "b"]);
+        bench.rest();
+        bench.begins(&["n1", "a", "b"]);
+        bench.end("b", Ok(()));
+        bench.begins(&["n1", "a", "b", "n2"]);
+    }
+
+    #[test]
+    fn ahead_wakes_nothing() {
+        let bench = Bench::new(2);
+        bench.end("n", Ok(()));
+        bench.show_near(&[], &[("n", 1)]);
+        bench.until("it was never built", |bench| {
+            !bench.pool.shared.lock().done.is_empty()
+        });
+        assert_eq!(bench.wakes.load(Ordering::Relaxed), 0);
+        assert_eq!(bench.landed(), ["n"], "the next frame does not find it");
+    }
+
+    #[test]
+    fn ahead_promoted() {
+        // It comes on screen while it builds: that build is the picture's, and
+        // it wakes the pane.
+        let bench = Bench::new(2);
+        bench.show_near(&[], &[("n", 1)]);
+        bench.begins(&["n"]);
+        bench.show(&[("n", 1)]);
+        bench.end("n", Ok(()));
+        bench.until("the pane was not woken", |bench| {
+            bench.wakes.load(Ordering::Relaxed) == 1
+        });
+        assert_eq!(bench.begun(), ["n"], "it was built twice");
+        assert_eq!(bench.landed(), ["n"]);
+    }
+
+    #[test]
+    fn ahead_yields_memory() {
+        let bench = Bench::new(2);
+        bench.stepping("n");
+        bench.show_near(&[], &[("n", 100)]);
+        bench.begins(&["n"]);
+        // Room for both: it goes on.
+        bench.show_near(&[("small", 100)], &[("n", 100)]);
+        bench.begins(&["n", "small"]);
+        bench.rest();
+        assert_eq!(bench.pool.shared.lock().running.len(), 2);
+        bench.show_near(&[("small", 100), ("big", 150)], &[("n", 100)]);
+        bench.until("a picture on screen waited for one ahead", |bench| {
+            bench.begun().contains(&"big".to_owned())
+        });
+        bench.until("the one ahead held on to the memory", |bench| {
+            bench.pool.shared.lock().running.len() == 2
+        });
+        // It is built once there is room again.
+        bench.end("small", Ok(()));
+        bench.end("big", Ok(()));
+        bench.until("the one ahead was forgotten", |bench| {
+            bench.landed();
+            bench.begun().iter().filter(|name| *name == "n").count() == 2
+        });
+    }
+
+    #[test]
+    fn dear_ahead_waits() {
+        for (mib, stop) in [
+            (LARGE / MIB, None),
+            (1, Some(Stop::Dearer(500 * MIB))),
+            (1, Some(Stop::Slow)),
+        ] {
+            let bench = Bench::new(2);
+            if let Some(stop) = stop {
+                bench.end("n", Err(stop));
+            }
+            bench.show_near(&[], &[("n", mib)]);
+            if stop.is_some() {
+                bench.begins(&["n"]);
+            }
+            bench.until("it is waited for", |bench| bench.pool.idle());
+            bench.show_near(&[], &[("n", mib)]);
+            bench.rest();
+            let before = usize::from(stop.is_some());
+            assert_eq!(bench.begun().len(), before, "{stop:?}: it was built ahead");
+            bench.show(&[("n", mib)]);
+            bench.until("it was not built on screen", |bench| {
+                bench.begun().len() > before
+            });
+            bench.end("n", Ok(()));
+        }
+    }
+
+    #[test]
+    fn left_for_near() {
+        // Off the screen and still near: it stops, and waits for its turn ahead.
+        let bench = Bench::new(2);
+        bench.stepping("n");
+        bench.show(&[("n", 100), ("m", 100)]);
+        bench.begins(&["n", "m"]);
+        bench.show_near(&[("m", 100)], &[("n", 100)]);
+        bench.until("it went on once it had left", |bench| {
+            bench.pool.shared.lock().running.len() == 1
+        });
+        bench.rest();
+        bench.begins(&["n", "m"]);
+        bench.end("n", Ok(()));
+        bench.end("m", Ok(()));
+        bench.until("it was not built again", |bench| {
+            bench.begun().iter().filter(|name| *name == "n").count() == 2
+        });
+    }
+
+    #[test]
+    fn ahead_far_counted() {
+        // Begun ahead, then wanted by nobody: it takes memory like any other.
+        let bench = Bench::new(1);
+        bench.show_near(&[], &[("n", 60)]);
+        bench.begins(&["n"]);
+        let counts = |bench: &Bench| {
+            let state = bench.pool.shared.lock();
+            (state.places(1), state.held() / MIB)
+        };
+        assert_eq!(counts(&bench), (1, 0));
+        bench.show(&[]);
+        assert_eq!(
+            counts(&bench),
+            (1, 60),
+            "a build nobody wants went uncounted"
+        );
+        bench.end("n", Ok(()));
+    }
+
+    #[test]
+    fn ahead_old_look() {
+        // Begun at the last cell size, it is not the one ahead at this one.
+        let bench = Bench::new(1);
+        bench.show_near(&[], &[("n", 60)]);
+        bench.begins(&["n"]);
+        let look = Look {
+            cell: Some((9, 18)),
+            ..bench.look
+        };
+        bench.pool.want(&[], &[key("n")], look);
+        assert_eq!(bench.pool.shared.lock().held(), 60 * MIB);
+        bench.end("n", Ok(()));
+    }
+
+    #[test]
+    fn ahead_beside_left() {
+        // One that left the screen and cannot stop, one ahead, and still a place.
+        let bench = Bench::new(1);
+        bench.show_near(&[], &[("n", 1)]);
+        bench.begins(&["n"]);
+        bench.show_near(&[("a", 1)], &[("n", 1)]);
+        bench.begins(&["n", "a"]);
+        bench.show_near(&[("b", 1)], &[("n", 1)]);
+        bench.begins(&["n", "a", "b"]);
+        for name in ["n", "a", "b"] {
+            bench.end(name, Ok(()));
+        }
+    }
+
+    #[test]
+    fn ahead_keeps_price() {
+        let bench = Bench::new(2);
+        bench.stepping("n");
+        bench.show_near(&[], &[("n", 100)]);
+        bench.begins(&["n"]);
+        assert!(bench.pool.shared.lock().raise(1, 150 * MIB));
+        bench.show_near(&[("big", 150)], &[("n", 100)]);
+        let queued = |bench: &Bench| {
+            let state = bench.pool.shared.lock();
+            let mut jobs = state.queue.iter();
+            jobs.find(|queued| queued.job.key.path == "n")
+                .map(|queued| queued.need)
+        };
+        bench.until("it held on to the memory", |bench| queued(bench).is_some());
+        assert_eq!(queued(&bench), Some(150 * MIB));
+        bench.end("big", Ok(()));
+        bench.end("n", Ok(()));
+    }
+
+    #[test]
+    fn ahead_shown_over() {
+        // Begun ahead, then on screen beside a large one: it waits its turn.
+        let mut state = State::default();
+        let look = state.look;
+        let runs = [(1, "a", 123 * MIB, true), (2, "b", LARGE, false)];
+        for (serial, name, charge, ahead) in runs {
+            state
+                .wanted
+                .insert(key(name), Place::Shown(serial as usize));
+            state.running.push(Running {
+                serial,
+                key: key(name),
+                look,
+                charge,
+                ahead,
+            });
+        }
+        assert!(!state.goes_on(1), "both ran to the end past the budget");
+        assert!(state.goes_on(2), "the one on screen first gave way");
+        state.running.pop();
+        assert!(state.goes_on(1));
+    }
+
+    #[test]
+    fn ahead_raised_within() {
+        let mut state = State::default();
+        let look = state.look;
+        for (serial, charge, ahead) in [(1, 50 * MIB, true), (2, 100 * MIB, false)] {
+            state.running.push(Running {
+                serial,
+                key: key("a"),
+                look,
+                charge,
+                ahead,
+            });
+        }
+        state.wanted.insert(key("a"), Place::Near(0));
+        assert_eq!(state.held(), 100 * MIB, "a picture on screen waits for it");
+        assert!(!state.raise(1, 157 * MIB), "it was charged past the budget");
+        assert!(state.raise(1, 156 * MIB), "room was refused");
+        state.running.pop();
+        assert!(!state.raise(1, LARGE), "a large one was built ahead");
+        state.wanted.insert(key("a"), Place::Shown(0));
+        assert!(state.raise(1, LARGE), "on screen it is one like the others");
+        assert!(state.goes_on(1));
+        state.wanted.insert(key("a"), Place::Near(0));
+        assert!(!state.goes_on(1), "a large one was built off the screen");
+    }
+
+    #[test]
     fn no_thread_says_so() {
         let bench = Bench::new(0);
         let job = Job {
@@ -853,7 +1272,7 @@ mod tests {
             sides: (None, None),
             look: bench.look,
         };
-        bench.pool.want(&[key("a")], bench.look);
+        bench.pool.want(&[key("a")], &[], bench.look);
         assert!(!bench.pool.push(job), "a job nobody will build was taken");
         assert!(bench.pool.idle(), "it was left in the queue");
     }
@@ -878,6 +1297,7 @@ mod tests {
                 key: key("a"),
                 look,
                 charge,
+                ahead: false,
             });
         }
         assert!(!state.raise(1, 500 * MIB), "it was charged past the budget");
@@ -955,6 +1375,40 @@ mod tests {
     }
 
     #[test]
+    fn left_svg_stops() {
+        // On screen when it was priced, and only near by its second side.
+        let path = std::env::temp_dir().join(format!("vigia-left-{}.svg", std::process::id()));
+        let layer = r#"<g opacity=".5"><path d="M0 0H999V999H0z"/><path d="M0 0H9V9z"/></g>"#;
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="999" height="999">{}</svg>"#,
+            layer.repeat(9)
+        );
+        std::fs::write(&path, svg).expect("write");
+        let job = Job {
+            key: key("a"),
+            sources: Sources {
+                before: Some(Source::File(path.clone())),
+                after: Some(Source::File(path.clone())),
+            },
+            sides: (None, None),
+            look: Look::default(),
+        };
+        let asked = std::cell::Cell::new(0);
+        let left = || asked.replace(asked.get() + 1) > 0;
+        let leave = Leave {
+            charged: LARGE,
+            panels: 0,
+            wanted: &|| true,
+            ahead: &left,
+            raise: &|_| true,
+        };
+        let stopped = svg_sides(&job, &leave).err();
+        assert!(matches!(stopped, Some(Stop::Slow)), "it went on ahead");
+        assert_eq!(asked.get(), 2, "it was not asked before each side");
+        std::fs::remove_file(&path).expect("remove");
+    }
+
+    #[test]
     fn svg_charged() {
         let path = std::env::temp_dir().join(format!("vigia-charge-{}.svg", std::process::id()));
         let charged = |body: String| {
@@ -975,6 +1429,7 @@ mod tests {
                 charged: 0,
                 panels: 0,
                 wanted: &|| true,
+                ahead: &|| false,
                 raise: &|_| false,
             };
             match svg_sides(&job, &leave) {
@@ -1039,13 +1494,14 @@ mod tests {
             charged: 16_000_000,
             panels: 16_000_000,
             wanted: &|| true,
+            ahead: &|| false,
             raise: &|_| false,
         };
         assert_eq!(leave.afford(0), Ok(()));
         assert_eq!(leave.afford(1), Err(Stop::Dearer(16_000_001)));
         // Not Kitty, so nothing is stored for it.
         let mut state = State {
-            wanted: HashMap::from([(Arc::clone(&job.key), 0)]),
+            wanted: HashMap::from([(Arc::clone(&job.key), Place::Shown(0))]),
             look,
             ..State::default()
         };

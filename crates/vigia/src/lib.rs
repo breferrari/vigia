@@ -118,7 +118,7 @@ pub use theme::{THEME_FILE, THEME_VAR, Theme, ThemeError};
 pub use update::{UPDATE_VAR, UpdateError};
 pub use view::{
     Anchor, BOX_FRAME, BOX_ROWS, BoxPart, FileEntry, FileNotes, HEAT_BUCKETS, HeatBucket, ListRow,
-    Marked, NoteLead, NoteMark, Noted, Placing, Position, Row, Scale, Slot, View, Viewport,
+    Marked, Near, NoteLead, NoteMark, Noted, Placing, Position, Row, Scale, Slot, View, Viewport,
     block_rows, diff_rows, file_at, last_top, list_plan, list_rows_wanted, rediff_in, rows_in,
     rows_of, span_in,
 };
@@ -3915,7 +3915,8 @@ impl Shell {
         {
             Ok(view) => {
                 self.screen = view;
-                self.pictures.attach(&mut self.screen.rows, frame);
+                self.pictures
+                    .attach(&mut self.screen.rows, &self.screen.near, frame);
                 // A size the worker found lays its file out again, in this frame.
                 let learned = self.pictures.found_sizes();
                 if !learned.is_empty() {
@@ -3927,7 +3928,8 @@ impl Shell {
                             .view(frame, &mut self.highlighter, &self.history, body)
                     {
                         self.screen = view;
-                        self.pictures.attach(&mut self.screen.rows, frame);
+                        self.pictures
+                            .attach(&mut self.screen.rows, &self.screen.near, frame);
                     }
                 }
             }
@@ -5863,7 +5865,7 @@ mod tests {
         // What the walks could not afford to pair goes to the worker after the
         // view is attached, on every paint.
         let attached = paint
-            .rfind("self.pictures.attach(")
+            .rfind(".attach(&mut self.screen.rows, &self.screen.near, frame)")
             .expect("`paint` no longer attaches pictures");
         let sent = paint
             .find("self.pictures.score_pairs(frame)")

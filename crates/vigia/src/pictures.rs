@@ -1,5 +1,5 @@
 //! The pictures of a changed image: where they go on the pane, and how they are
-//! built off the paint and kept while they are on screen. `SPEC.md` §11.1.
+//! built off the paint and kept while they are on or near the screen. `SPEC.md` §11.1.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -14,12 +14,12 @@ use ratatui_image::protocol::halfblocks::Halfblocks;
 use ratatui_image::sliced::SlicedProtocol;
 use vigia_core::{Format, ImageSide, Picture, Source, Sources};
 
-use crate::view::Row;
+use crate::view::{Near, Row};
 
 mod pool;
 mod price;
 
-use pool::{Finished, Leave, Look, Pool, Stop};
+use pool::{Finished, Leave, Look, Pool, Stop, panel_pixels};
 
 #[cfg(feature = "pdf")]
 mod pdf;
@@ -341,6 +341,16 @@ impl Built {
             .iter()
             .flat_map(|(_, panel)| panel.strips())
             .all(crate::kitty::Image::uploaded)
+    }
+
+    /// The Kitty images to delete once it goes: not those never handed to the
+    /// writer, as when it was built ahead and never shown.
+    fn deletes(&self) -> impl Iterator<Item = u32> {
+        let unsent = |id: u32| {
+            let mut strips = self.panels.iter().flat_map(|(_, panel)| panel.strips());
+            strips.any(|image| image.id() == id && !image.handed())
+        };
+        self.kitty.iter().copied().filter(move |&id| !unsent(id))
     }
 
     /// What the size line adds once the comparison is done.
@@ -679,6 +689,8 @@ pub struct Pictures {
     shown: HashSet<Arc<Key>>,
     /// The same, top first.
     order: Vec<Arc<Key>>,
+    /// What is near the screen, built before it is on it.
+    near: HashSet<Arc<Key>>,
     pool: Pool,
     /// Kitty images whose picture is gone, waiting to be deleted.
     retired: Vec<u32>,
@@ -958,6 +970,7 @@ impl Pictures {
             built: HashMap::new(),
             shown: HashSet::new(),
             order: Vec::new(),
+            near: HashSet::new(),
             pool,
             retired: Vec::new(),
             seen: HashMap::new(),
@@ -1179,6 +1192,7 @@ impl Pictures {
         self.queried = (picker.protocol_type() != ProtocolType::Halfblocks).then_some(cell);
         if stale {
             self.shown.clear();
+            self.near.clear();
             self.pool.clear();
         }
         self.given = Some(picker.clone());
@@ -1233,9 +1247,9 @@ impl Pictures {
         true
     }
 
-    /// Keep the pictures in `shown`, and the Kitty pictures that left the
-    /// screen while the terminal still holds them, so coming back sends nothing.
-    /// One whose side is shown under a newer picture is stale, and goes.
+    /// Keep the pictures in `shown`, those near the screen, and the Kitty
+    /// pictures that left it while the terminal still holds them, so coming back
+    /// sends nothing. One whose side is shown under a newer picture is stale, and goes.
     fn keep(&mut self, shown: &HashSet<Arc<Key>>) {
         self.tick += 1;
         for key in shown {
@@ -1245,19 +1259,18 @@ impl Pictures {
         }
         // A file's staged and unstaged pictures share neither side. An edit
         // keeps the old side, and staging keeps the new.
-        let olds: HashSet<(&str, Option<u64>)> = shown
-            .iter()
+        let wanted = || shown.iter().chain(&self.near);
+        let olds: HashSet<(&str, Option<u64>)> = wanted()
             .map(|key| (key.path.as_str(), key.before))
             .collect();
-        let news: HashSet<(&str, Option<u64>)> = shown
-            .iter()
-            .map(|key| (key.path.as_str(), key.after))
-            .collect();
+        let news: HashSet<(&str, Option<u64>)> =
+            wanted().map(|key| (key.path.as_str(), key.after)).collect();
         let doomed: HashSet<Arc<Key>> = self
             .built
             .iter()
             .filter(|(key, ready)| {
                 !shown.contains(*key)
+                    && !self.near.contains(*key)
                     && (ready.0.kitty.is_empty()
                         // Never on screen, so nothing of it is in the terminal.
                         || !self.seen.contains_key(*key)
@@ -1279,16 +1292,19 @@ impl Pictures {
     }
 
     /// Retire the Kitty pictures off screen that were shown longest ago, until
-    /// what the terminal holds for this pane is within [`KITTY_HELD`].
+    /// what the terminal holds for this pane is within [`KITTY_HELD`]. One never
+    /// on screen was not sent, so it is not counted.
     fn evict(&mut self, shown: &HashSet<Arc<Key>>) {
-        let mut held: u64 = self.built.values().map(|ready| ready.0.stored).sum();
+        let sent = |key: &Arc<Key>| shown.contains(key) || self.seen.contains_key(key);
+        let of_sent = self.built.iter().filter(|(key, _)| sent(key));
+        let mut held: u64 = of_sent.map(|(_, ready)| ready.0.stored).sum();
         if held <= KITTY_HELD {
             return;
         }
         let mut off: Vec<(u64, u64, Arc<Key>)> = self
             .built
             .iter()
-            .filter(|(key, ready)| !shown.contains(*key) && ready.0.stored > 0)
+            .filter(|(key, ready)| !shown.contains(*key) && sent(key) && ready.0.stored > 0)
             .map(|(key, ready)| {
                 let seen = self.seen.get(key).copied().unwrap_or(0);
                 (seen, ready.0.stored, Arc::clone(key))
@@ -1312,7 +1328,7 @@ impl Pictures {
         self.built.retain(|key, ready| {
             let dropped = doomed(key, &ready.0);
             if dropped {
-                retired.extend(&ready.0.kitty);
+                retired.extend(ready.0.deletes());
                 seen.remove(key);
             }
             !dropped
@@ -1408,7 +1424,6 @@ impl Pictures {
             // Built at a cell the window has since left, or with a protocol since
             // changed: asked for again.
             if look != now {
-                self.retired.extend(&built.kitty);
                 continue;
             }
             self.found.extend(&built.sizes);
@@ -1426,10 +1441,9 @@ impl Pictures {
         self.built.len()
     }
 
-    /// Bring `rows`' pictures up to date with the pool. Only images on screen
-    /// are ever read past their header.
-    pub fn attach(&mut self, rows: &mut [Row], frame: &vigia_core::Frame<'_>) {
-        self.collect();
+    /// Bring `rows`' pictures up to date with the pool, and have those of `near`
+    /// built ahead. No other image is read past its header.
+    pub fn attach(&mut self, rows: &mut [Row], near: &[Near], frame: &vigia_core::Frame<'_>) {
         // One entry per picture: its rows share one key, side by side.
         let mut hung: Vec<(&Arc<Key>, usize, &Picture)> = Vec::new();
         for row in rows.iter() {
@@ -1448,6 +1462,14 @@ impl Pictures {
         }
         self.order = hung.iter().map(|(key, _, _)| Arc::clone(key)).collect();
         self.shown = self.order.iter().cloned().collect();
+        let near = self.kept_near(near);
+        self.near = near.iter().map(|near| Arc::clone(&near.key)).collect();
+        // Before any job is sent, or the pool can drop one as not on screen.
+        let look = self.look();
+        let ahead: Vec<_> = near.iter().map(|near| Arc::clone(&near.key)).collect();
+        self.pool.want(&self.order, &ahead, look);
+        // After, for one built ahead and done by then woke nothing.
+        self.collect();
         // Once per walk, since this reads every file in the diff.
         let walks = frame.stats().walks;
         if walks != self.walked {
@@ -1467,10 +1489,10 @@ impl Pictures {
             }
         }
         self.keep_shown();
-        // Before any job is sent, or the pool can drop one as not on screen.
-        let look = self.look();
-        self.pool.want(&self.order, look);
-        for (key, file, picture) in hung {
+        let near = near
+            .iter()
+            .map(|near| (&near.key, near.file, &near.picture));
+        for (key, file, picture) in hung.into_iter().chain(near) {
             if self.built.contains_key(&**key) || self.pool.holds(key) {
                 continue;
             }
@@ -1480,7 +1502,7 @@ impl Pictures {
                 sides: (picture.before, picture.after),
                 look,
             };
-            if !self.pool.push(job) {
+            if !self.pool.push(job) && self.shown.contains(key) {
                 // No thread to build it, so it is drawn as one that failed.
                 self.built
                     .insert(Arc::clone(key), Ready(Arc::new(undecoded())));
@@ -1499,6 +1521,31 @@ impl Pictures {
                 *row = Row::Gap;
             }
         }
+    }
+
+    /// Those of `near` whose panels are kept before they are on screen: the
+    /// nearest, while they take [`NEAR_HELD`] at most. One the terminal holds
+    /// is kept for that and takes nothing more.
+    fn kept_near<'n>(&self, near: &'n [Near]) -> Vec<&'n Near> {
+        let look = self.look();
+        let mut held = 0u64;
+        near.iter()
+            .filter(|near| {
+                let sent = self.seen.contains_key(&near.key)
+                    && (self.built.get(&near.key)).is_some_and(|ready| !ready.0.kitty.is_empty());
+                let takes = if sent {
+                    0
+                } else {
+                    // Four bytes a pixel, and four of base64 for each three.
+                    panel_pixels(&near.key.shape, look) * 16 / 3
+                };
+                let kept = held + takes <= NEAR_HELD;
+                if kept {
+                    held += takes;
+                }
+                kept
+            })
+            .collect()
     }
 
     /// Wait up to `limit` for every queued picture, for a caller that cannot
@@ -1521,6 +1568,9 @@ impl Pictures {
 /// kitty and Ghostty each store 320 MB of image data per screen and evict the
 /// oldest past it, which would leave a kept picture blank.
 const KITTY_HELD: u64 = 64 * 1024 * 1024;
+
+/// The most the pictures built ahead and not yet shown may take, encoded.
+const NEAR_HELD: u64 = 64 * 1024 * 1024;
 
 /// The most an image may be, in pixels on a side, before its decode is refused.
 const MAX_SIDE: u32 = 16_384;
@@ -1972,6 +2022,8 @@ struct SvgDrawn {
     new: Option<resvg::usvg::Tree>,
     /// The longest side the filter budget lets either render at.
     long: f32,
+    /// Whether it may be drawn before it is on screen.
+    cheap: bool,
 }
 
 /// Each side of a changed SVG rendered at its own size, no larger than the
@@ -1982,6 +2034,7 @@ fn svg_sides(
 ) -> Result<(Option<Decoded>, Option<Decoded>, SvgDrawn), Stop> {
     let (mut own, mut long, mut taken, mut layered, mut largest) =
         (1.0_f32, LONG_SIDE, pool::SVG_BASE, 0, 0);
+    let mut both = price::Price::default();
     let mut tree = |source: &Option<Source>| -> Result<Option<resvg::usvg::Tree>, Stop> {
         let Some(source) = source else {
             return Ok(None);
@@ -2001,19 +2054,30 @@ fn svg_sides(
         layered = layered.max(price.layer_bytes(side));
         largest = largest.max(image);
         leave.afford(taken + layered + largest * EMBEDDED_PIXEL)?;
+        both = both.with(&price);
         own = own.max(tree.size().width()).max(tree.size().height());
         Ok(Some(tree))
     };
     let (old, new) = (tree(&job.sources.before)?, tree(&job.sources.after)?);
     let compared = long.min(own.ceil());
+    // Each side is drawn to be compared and again for its panel.
+    let panel = pool::panel_side(&job.key.shape, job.look) as f32;
+    let cheap = both.early([compared, panel.min(long)]);
     let render = |tree: &Option<resvg::usvg::Tree>| -> Result<Option<Decoded>, Stop> {
         let Some(tree) = tree else { return Ok(None) };
         leave.wanted()?;
+        leave.cheap(cheap)?;
         let image = render_svg(tree, compared).ok_or(Stop::Undrawn)?;
         Ok(Some((image, None)))
     };
     let (before, after) = (render(&old)?, render(&new)?);
-    Ok((before, after, SvgDrawn { old, new, long }))
+    let drawn = SvgDrawn {
+        old,
+        new,
+        long,
+        cheap,
+    };
+    Ok((before, after, drawn))
 }
 
 /// What a builder draws of a changed PDF.
@@ -2345,6 +2409,9 @@ fn build(job: &Job, inks: Inks, encode: &Encode<'_>, leave: &Leave<'_>) -> Resul
         };
         let image = image.ok_or(Stop::Undrawn)?;
         leave.wanted()?;
+        if let Some(drawn) = &vectors {
+            leave.cheap(drawn.cheap)?;
+        }
         let tree = vectors.as_ref().and_then(|drawn| match side {
             Side::Old => drawn.old.as_ref().map(|tree| (tree, drawn.long)),
             Side::New => drawn.new.as_ref().map(|tree| (tree, drawn.long)),
@@ -2656,6 +2723,60 @@ mod tests {
         pictures.built.insert(key, Ready(Arc::new(built)));
         pictures.keep(&HashSet::new());
         assert_eq!(pictures.kept(), 0, "a picture never on screen was kept");
+    }
+
+    #[test]
+    fn near_held() {
+        let mut pictures = Pictures::unpicked(
+            Inks {
+                canvas: (0, 0, 0),
+                changed: (255, 0, 0),
+            },
+            Box::new(|| {}),
+        );
+        let mut picker = Picker::halfblocks();
+        picker.set_protocol_type(ProtocolType::Kitty);
+        pictures.pick(picker);
+        // At a cell of 10x20, 26 MiB of base64 each, and a small one.
+        let near: Vec<Near> = [128, 128, 128, 1]
+            .into_iter()
+            .enumerate()
+            .map(|(file, rows)| Near {
+                file,
+                picture: both(10, 10),
+                key: Arc::new(Key {
+                    path: format!("{file}.png"),
+                    before: None,
+                    after: Some(1),
+                    shape: Shape {
+                        kind: Kind::Added,
+                        rows,
+                        slots: vec![Slot {
+                            x: 0,
+                            width: 200,
+                            rows,
+                        }],
+                    },
+                }),
+            })
+            .collect();
+        let kept = |pictures: &Pictures| -> Vec<usize> {
+            let kept = pictures.kept_near(&near);
+            kept.iter().map(|near| near.file).collect()
+        };
+        assert_eq!(kept(&pictures), [0, 1, 3], "the nearest that fit");
+        // One the terminal holds takes nothing more.
+        let built = Built {
+            kitty: vec![1],
+            stored: 1,
+            ..undecoded()
+        };
+        let sent = Arc::clone(&near[0].key);
+        pictures
+            .built
+            .insert(Arc::clone(&sent), Ready(Arc::new(built)));
+        pictures.keep(&HashSet::from([sent]));
+        assert_eq!(kept(&pictures), [0, 1, 2, 3]);
     }
 
     #[test]

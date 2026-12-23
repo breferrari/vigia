@@ -1537,6 +1537,34 @@ pub struct View {
     /// The files on this screen whose diff a worker is still reading, by path
     /// and run. They have the rows of the last diff, or none before the first.
     pub stale: Vec<(String, Origin)>,
+    /// The changed images just past this screen, nearest first.
+    pub near: Vec<Near>,
+}
+
+/// A changed image near the screen and not on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Near {
+    /// The file's index in the frame.
+    pub file: usize,
+    /// Both sides, as the core read them.
+    pub picture: vigia_core::Picture,
+    /// What names its pictures.
+    pub key: std::sync::Arc<crate::pictures::Key>,
+}
+
+impl Near {
+    /// The changed image at `file` as its count has it, drawn in `room`: `None`
+    /// for a file that is none, or whose size is not read yet.
+    fn of(frame: &Frame, file: usize, (width, rows, cell): Room) -> Option<Self> {
+        let picture = *frame.picture(file)?;
+        let shape = crate::pictures::shape(&picture, width, rows, cell, true)?;
+        let key = crate::pictures::Key::of(&frame.files()[file].path, &picture, shape);
+        Some(Self {
+            file,
+            picture,
+            key: std::sync::Arc::new(key),
+        })
+    }
 }
 
 /// The letter shown for a kind of change.
@@ -2237,6 +2265,7 @@ impl View {
                 ..Noted::default()
             },
             stale: Vec::new(),
+            near: Vec::new(),
         };
         // Keyed by path, so a file the walk draws costs one probe for its notes
         // and a file with none costs nothing more. Empty when there are no notes,
@@ -2589,6 +2618,10 @@ impl View {
         )?;
         // The walk that settles steps draws nothing, so it has no bar.
         view.count(frame, measured_bar, single, opens)?;
+        // Not on the first frame, whose reads are all the reader waits for.
+        if measured_bar && highlight {
+            view.near = view.nearby(frame, first..stop, opens)?;
+        }
         if let Some(kept) = kept.or(view.late) {
             view.top = kept;
             view.cut = Cut::default();
@@ -2705,6 +2738,60 @@ impl View {
             Row::Note { id, .. } => Some(id.as_str()),
             _ => None,
         }
+    }
+
+    /// The changed images within a screen below this one, which opens on `opens`,
+    /// and half a screen above it, nearest first. Measured as the scrollbar
+    /// measures, from what it has already counted.
+    fn nearby(
+        &self,
+        frame: &mut Frame,
+        files: std::ops::Range<usize>,
+        opens: Position,
+    ) -> Result<Vec<Near>> {
+        let Some(room) = self.measure.room else {
+            return Ok(Vec::new());
+        };
+        let height = self.region as i64;
+        let shown: Vec<usize> = self
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Sized { file, .. } | Row::Picture { file, .. } => Some(*file),
+                _ => None,
+            })
+            .collect();
+        let mut found: Vec<(i64, Near)> = Vec::new();
+        let mut take = |frame: &Frame, file: usize, away: i64| {
+            let near = Near::of(frame, file, room).filter(|_| !shown.contains(&file));
+            found.extend(near.map(|near| (away, near)));
+        };
+        // Where a file begins, in rows of the screen from the first drawn.
+        let top = -((opens.row + added_above(frame, opens, self.measure)?) as i64);
+        let mut at = top;
+        for file in opens.file..files.end {
+            // The size line, under the heading.
+            let line = at + 1;
+            if line >= 2 * height {
+                break;
+            }
+            let hung = pictured(frame, file, self.measure.room) as i64;
+            let above = -(line + 1 + hung);
+            take(frame, file, if above >= 0 { above } else { line - height });
+            at += (block_rows(frame, file)? + added(frame, file, self.measure)) as i64;
+        }
+        at = top;
+        for file in (files.start..opens.file).rev() {
+            // The last row of its pictures is above the blank row between files.
+            let above = 1 - at;
+            if above >= height / 2 {
+                break;
+            }
+            take(frame, file, above);
+            at -= (block_rows(frame, file)? + added(frame, file, self.measure)) as i64;
+        }
+        found.sort_by_key(|(away, _)| *away);
+        Ok(found.into_iter().map(|(_, near)| near).collect())
     }
 
     /// Total the diff's rows, and how many are above `opens`, the first row
