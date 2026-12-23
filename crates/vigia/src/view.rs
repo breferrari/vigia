@@ -1761,7 +1761,8 @@ pub(crate) fn rows_between(
     measure: Measure,
 ) -> Result<usize> {
     let mut rows = at.row + added_above(frame, at, measure)?;
-    for index in first..at.file {
+    // `at` can be past a list that shrank since the last frame.
+    for index in first..at.file.min(frame.files().len()) {
         rows += block_rows(frame, index)? + added(frame, index, measure);
     }
     Ok(rows)
@@ -3005,15 +3006,18 @@ impl View {
         // Both clamps as display rows dropped off the front, the only thing
         // either can move.
         // A step's top wins over the clamp, up to the diff's end.
-        let bottom = total.saturating_sub(height);
-        let mut dropped = if !aiming && at_bottom {
-            bottom
-        } else if ends {
-            opens_at.min(bottom)
-        } else {
-            opens_at
+        let clamped = |rows: usize, total: usize| {
+            let bottom = total.saturating_sub(height);
+            if !aiming && at_bottom {
+                bottom
+            } else if ends {
+                rows.min(bottom)
+            } else {
+                rows
+            }
         };
-        let resolved = dropped;
+        let mut dropped = clamped(opens_at, total);
+        let mut resolved = dropped;
         // A box the reader cannot see is a mode they cannot leave on purpose,
         // so the window is pulled into the span that shows one.
         if boxed_rows > 0
@@ -3033,6 +3037,13 @@ impl View {
             dropped = dropped
                 .max(ends.saturating_sub(height))
                 .clamp(floor, ceiling);
+            // Where the screen opens once the box is gone, whose rows then
+            // leave the total.
+            let without = opens_at.min(opens).max(opens_at.saturating_sub(boxed_rows));
+            resolved = clamped(without, total - boxed_rows);
+            if resolved >= opens {
+                resolved += boxed_rows;
+            }
         }
         // Whether the last collected row is on screen, which `collect` narrows to
         // the diff's last row.

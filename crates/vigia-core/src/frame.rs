@@ -643,8 +643,12 @@ impl<'w> Frame<'w> {
             self.share_left = DRAWN_SHARE;
         }
         let (answers, sized) = (worker.take(), worker.take_sized());
+        let gone = worker.dead();
         if let Some(sized) = sized {
             self.put_pictures(sized);
+        }
+        if gone && (self.sizing || self.pictures_due) {
+            self.recount_unsized();
         }
         for answer in answers {
             if let Err(e) = self.land(answer) {
@@ -657,8 +661,8 @@ impl<'w> Frame<'w> {
         Ok(())
     }
 
-    /// Hold the pictures the worker read. One read again since stands, and one
-    /// counted again is still due.
+    /// Hold the pictures the worker read. One the paint has read since stands,
+    /// and one counted again is still due.
     fn put_pictures(&mut self, sized: Images) {
         self.sizing = false;
         let mut found = Cache::default();
@@ -676,9 +680,21 @@ impl<'w> Frame<'w> {
             if let Some(picture) = picture.as_mut() {
                 apply_sizes(&self.sizes, picture);
             }
-            if held.picture_due.is_some_and(|due| due <= sized.walk) {
+            if let Some(due) = held.picture_due {
                 held.picture = picture;
-                held.picture_due = None;
+                held.picture_due = Some(due).filter(|due| *due > sized.walk);
+            }
+        }
+    }
+
+    /// Count again every image a dead worker left unsized, which reads its size.
+    fn recount_unsized(&mut self) {
+        self.sizing = false;
+        self.pictures_due = false;
+        for held in self.spans.runs.iter_mut().flat_map(HashMap::values_mut) {
+            if held.picture_due.take().is_some() {
+                held.taken = None;
+                held.answered = false;
             }
         }
     }
@@ -689,18 +705,6 @@ impl<'w> Frame<'w> {
         let (Some(worker), Some(gauge)) = (&self.rediff, self.gauge) else {
             return;
         };
-        if worker.dead() {
-            // The next paint counts them itself.
-            if std::mem::take(&mut self.sizing) || std::mem::take(&mut self.pictures_due) {
-                for held in self.spans.runs.iter_mut().flat_map(HashMap::values_mut) {
-                    if held.picture_due.take().is_some() {
-                        held.taken = None;
-                        held.answered = false;
-                    }
-                }
-            }
-            return;
-        }
         if !self.pictures_due || self.sizing || worker.counting() {
             return;
         }

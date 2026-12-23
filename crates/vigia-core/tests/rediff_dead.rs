@@ -81,15 +81,14 @@ fn dead_worker_sizes_nothing() {
     let mut sized = || {
         frame.open_window().expect("open");
         frame.height(|_, _| 1).expect("height");
-        frame.height(|_, _| 1).expect("height");
+        let sized = (0..3).filter(|at| frame.picture(*at).is_some()).count();
         frame.close_window();
-        (0..3).filter(|at| frame.picture(*at).is_some()).count()
+        sized
     };
     assert_eq!(sized(), 0, "sized on the paint");
     wakes
         .recv_timeout(Duration::from_secs(30))
         .expect("the pane is woken, or the sizes stay unread");
     drop(std::panic::take_hook());
-    sized();
-    assert_eq!(sized(), 3);
+    assert_eq!(sized(), 3, "the paint it woke did not size them");
 }

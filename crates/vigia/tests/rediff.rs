@@ -605,6 +605,30 @@ fn climb_past_an_arrival() {
     }
 }
 
+/// A step up into an unread file, on a list that lost the file the reader stood
+/// in since the last paint.
+#[test]
+fn climb_on_a_shorter_list() {
+    let scratch = fixture("pane-climb-shorter");
+    for n in 0..4 {
+        scratch.write(&format!("z{n}.txt"), "new\n".repeat(60));
+    }
+    let worktree = scratch.worktree();
+    let mut pane = Pane::new(&worktree);
+    pane.hold(true);
+    pane.act(Action::File(6));
+    assert_eq!(pane.paint().top.file, 6);
+    for n in 0..4 {
+        scratch.remove(&format!("z{n}.txt"));
+    }
+    scratch.write("z.txt", "one\n");
+    pane.frame.advance().expect("advance");
+    pane.act(Action::Scroll(-12));
+    pane.paint();
+    pane.hold(false);
+    assert!(pane.land().top.file < 2);
+}
+
 /// A step up that stays in a file of wrapped lines asks nothing of the unread
 /// file above it.
 #[test]

@@ -822,6 +822,29 @@ fn box_gives_the_place_back() {
     }
 }
 
+/// The same at the end of the diff, where the box's own rows are gone once it
+/// closes.
+#[test]
+fn box_at_the_end() {
+    let scratch = long_fixture("walk-box-end");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut pane = Pane::open(&mut frame, 40, true);
+    pane.act(&mut frame, Action::Bottom);
+    let end = pane.shot(&mut frame).view;
+    for at in [2, end.rows.len() / 2, end.rows.len() - 1] {
+        // Without the anchor a follow lands with, no frame pulls it back.
+        let anchor = end.anchor_at(at).expect("a line to write on");
+        pane.app.open_box(anchor, None);
+        for _ in 0..3 {
+            assert_eq!(pane.shot(&mut frame).view.top, end.top, "row {at}, open");
+        }
+        pane.app.take_box().expect("the box");
+        let back = pane.shot(&mut frame).view;
+        assert_eq!((back.top, &back.rows), (end.top, &end.rows), "row {at}");
+    }
+}
+
 /// The mark of a note on a line the screen opens inside is on the first row the
 /// reader sees of it, so a press there finds the note.
 #[test]
@@ -884,6 +907,17 @@ fn images_settle_once() {
             let now = bar(&pane.shot(&mut frame));
             assert_eq!(now, was, "wrap {wrap}: step {step} before the sizes");
         }
+        // Counted again while the worker has them, as on the wake that ends the
+        // margin they were written in.
+        scratch.write(&name(2), png(200, 150 + 2 * 9, 2));
+        scratch.write(&name(20), png(200, 150 + 20 * 9, 2));
+        scratch.wait_settled();
+        frame.advance().expect("advance");
+        assert_eq!(
+            bar(&pane.shot(&mut frame)),
+            was,
+            "wrap {wrap}: counted again"
+        );
         frame.worker().expect("a worker").hold(false);
         let mut bars = vec![was];
         while wakes.recv_timeout(Duration::from_secs(2)).is_ok() {
