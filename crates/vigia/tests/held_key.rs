@@ -638,13 +638,14 @@ fn held_key_building() {
     );
 }
 
-/// A diff taller than any screen here, every line `width` cells of three bytes.
-fn text_scene(name: &str, width: usize) -> Scratch {
+/// A diff taller than any screen here, its lines `width` cells of `one` and
+/// `other` in turn, three bytes each.
+fn text_scene(name: &str, width: usize, one: &str, other: &str) -> Scratch {
     let scratch = Scratch::new(name);
     scratch.write("a.txt", "");
     scratch.commit_all("baseline");
     let lines: String = (0..2000)
-        .map(|n| format!("{}\n", if n % 2 == 0 { "─" } else { "═" }.repeat(width)))
+        .map(|n| format!("{}\n", if n % 2 == 0 { one } else { other }.repeat(width)))
         .collect();
     scratch.write("a.txt", lines);
     scratch
@@ -667,7 +668,7 @@ const HELD: Duration = Duration::from_secs(2);
 fn forced_wake() {
     // The terminal stops with less than 256 KB waiting, and a key's frame is
     // held. It is drawn at its deadline, though nothing else wakes the pane.
-    let scratch = text_scene("held-key-forced", 100);
+    let scratch = text_scene("held-key-forced", 100, "─", "═");
     let mut pane = Pane::start(scratch.root(), None, Some("halfblocks"));
     pane.settle();
     pane.terminal.allow(0);
@@ -689,15 +690,19 @@ fn forced_wake() {
 fn ceiling_wake() {
     // More than 256 KB waits behind a small frame. A held frame is due once
     // the terminal has taken enough to be under it, and no more.
-    let scratch = text_scene("held-key-ceiling", 480);
+    let scratch = text_scene("held-key-ceiling", 480, "─", "─");
     let size = (500, 250);
     let mut pane = Pane::sized(scratch.root(), None, Some("halfblocks"), size, (10, 20));
     pane.settle();
     let down_to = |pane: &Pane, bytes: usize| {
         let until = Instant::now() + Duration::from_secs(30);
-        while pane.waiting() > bytes {
+        loop {
+            let over = pane.waiting().saturating_sub(bytes);
+            if over == 0 {
+                break;
+            }
             assert!(Instant::now() < until, "the pane stopped writing");
-            pane.terminal.allow(256);
+            pane.terminal.allow((over / 2).max(256));
             pane.within(Duration::from_millis(20), |pane| pane.terminal.spent());
         }
     };
@@ -713,7 +718,8 @@ fn ceiling_wake() {
         held_back(&mut pane, b"j"),
         "the first key's frame was drawn"
     );
-    // Its frame is small, so it is the next one's threshold.
+    // Every line is the same, so its frame is only line numbers. That small
+    // frame is the next one's threshold, far below the ceiling.
     let drawn = pane.count('d');
     down_to(&pane, SKIP_CEILING);
     assert!(
@@ -741,7 +747,7 @@ fn ceiling_wake() {
 fn redraw_unasked() {
     // `Ctrl+L` draws the screen again without asking the terminal anything,
     // so a terminal that takes nothing does not hold the pane.
-    let scratch = text_scene("held-key-redraw", 100);
+    let scratch = text_scene("held-key-redraw", 100, "─", "═");
     let mut pane = Pane::start(scratch.root(), None, Some("halfblocks"));
     pane.settle();
     pane.terminal.allow(0);
