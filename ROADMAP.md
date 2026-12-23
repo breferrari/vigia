@@ -478,7 +478,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ✅ | Read the history menu off the frame thread | [#974](https://github.com/breferrari/vigia/issues/974) |
 | ✅ | Find the branch point for `b` off the frame thread. **Found while building #974** | [#989](https://github.com/breferrari/vigia/issues/989) |
 | ✅ | Resolve a note posted in a worktree the server never served. **Found while building #976. Fixed by #1019** | [#988](https://github.com/breferrari/vigia/issues/988) |
-| ⬜ | Keep a note with its agent in rare races. **Found by review on #1021 and #1023** | [#1028](https://github.com/breferrari/vigia/issues/1028) |
+| 🔨 | Keep a note with its agent in rare races. **Found by review on #1021 and #1023**. Cases 4, 5 and 6 are fixed; 1, 2 and 3 are left | [#1028](https://github.com/breferrari/vigia/issues/1028) |
 | ✅ | Stop `Esc` from quitting and ask before `q` quits. **Asked by the reader, 2026-12-15** | [#1031](https://github.com/breferrari/vigia/issues/1031) |
 | ✅ | Include the chosen commit in everything since it. **Asked by the reader, 2026-12-15** | [#1032](https://github.com/breferrari/vigia/issues/1032) |
 | ⬜ | Run the session placement hooks on Windows **Found while building #976** | [#980](https://github.com/breferrari/vigia/issues/980) |
@@ -529,6 +529,8 @@ Milestone: [Phase 14](https://github.com/breferrari/vigia/milestone/15). Interna
 | ✅ | Require the latest stable Rust, 1.100 | [#789](https://github.com/breferrari/vigia/issues/789) |
 | ✅ | Refuse a release note that starts with a list marker. **Found in the 1.4.0 notes** | [#975](https://github.com/breferrari/vigia/issues/975) |
 | ⬜ | Read the test registry without curl. **Found on #1049** | [#1051](https://github.com/breferrari/vigia/issues/1051) |
+| ⬜ | Write fewer files in `focus_during_count`. **Found on #1040** | [#1090](https://github.com/breferrari/vigia/issues/1090) |
+| ⬜ | Allow fewer scored pairs in `pair_sides_read_once`. **Found on #1040** | [#1093](https://github.com/breferrari/vigia/issues/1093) |
 
 ## Phase 15 — notes for one agent
 
