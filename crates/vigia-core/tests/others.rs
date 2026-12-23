@@ -2316,8 +2316,9 @@ fn agent_ends_with_session() {
     until(&others, "it did not end", || others.ended().contains("a1"));
     at_work(&state, &one, "live");
     let key = key_of(&others, "one");
+    // A read under way when it ended can still list it, and marks it as ended.
     until(&others, "the session was not resumed", || {
-        others.agents(&key).len() == 1
+        !others.ended().contains("live") && others.agents(&key).len() == 1
     });
     assert_eq!(
         others.went_on("a1"),
