@@ -609,7 +609,9 @@ impl<'w> Frame<'w> {
     }
 
     /// Begin a paint: take what the worker has answered, and allow this paint
-    /// its wait. Opening one already open only takes the answers.
+    /// its wait. Opening one already open only takes the answers, so a paint
+    /// opens once: taken again in the middle, a diff would be drawn at a place
+    /// chosen without it.
     ///
     /// # Errors
     ///
@@ -632,6 +634,12 @@ impl<'w> Frame<'w> {
             }
         }
         Ok(())
+    }
+
+    /// Whether a paint has begun and not ended.
+    #[must_use]
+    pub fn window_open(&self) -> bool {
+        self.open
     }
 
     /// End a paint: a diff still queued that it did not ask for is forgotten,

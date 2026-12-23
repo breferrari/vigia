@@ -1509,8 +1509,6 @@ impl App {
         if self.position != sought.at || !holds {
             return Ok(());
         }
-        // The answer may be in, and only an open window takes it.
-        frame.open_window()?;
         if frame.diff(sought.at.file)?.1.freshness != vigia_core::Freshness::Current {
             self.sought = Some(sought);
             return Ok(());
@@ -2463,6 +2461,7 @@ impl App {
         history: &History,
         body: Body,
     ) -> Result<View> {
+        frame.open_window()?;
         self.find_sought(frame)?;
         // Refused is settled, not deferred, and taking it out of the clear below is
         // what makes that true.

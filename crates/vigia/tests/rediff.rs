@@ -86,6 +86,15 @@ impl<'w> Pane<'w> {
         self.frame.worker().expect("a worker").hold(held);
     }
 
+    /// Let the worker answer, and have the next `late` takes miss it.
+    fn answer(&self, late: usize) {
+        self.hold(false);
+        self.wakes
+            .recv_timeout(Duration::from_secs(30))
+            .expect("an answer");
+        self.frame.worker().expect("a worker").land_late(late);
+    }
+
     fn layout(&self) -> (vigia::Chrome, Body) {
         let files = self.frame.files().len();
         let chrome = self.app.chrome(
@@ -363,6 +372,8 @@ fn climb_waits_for_the_foot() {
             "a long new line ".repeat(40) + "\n"
         ),
     );
+    // Or a slow paint hands the small files over too, to read them again.
+    scratch.wait_settled();
     let worktree = scratch.worktree();
     let climb = |pane: &mut Pane, late: bool, toggle: bool| {
         if toggle {
@@ -445,8 +456,104 @@ fn note_found_once_landed() {
         pane.rows_with("gone")
     );
     assert_eq!(pane.rows_with("look").len(), 1, "the note is not on screen");
-    pane.hold(false);
-    pane.land();
+    pane.answer(1);
     pane.paint();
+    assert_eq!(pane.rows_with("look").len(), 1, "the note left the screen");
+    pane.land();
     assert_eq!(pane.rows_with("line 3900 first").len(), 1);
+}
+
+/// A paint an answer lands in the middle of draws what it would have drawn
+/// without the answer, or with it from the start, whatever move came before.
+#[test]
+fn answer_mid_paint() {
+    let scratch = fixture("pane-mid");
+    scratch.write("z.txt", "two\n".repeat(60));
+    // Its last lines wrap, so a step is not a row of the diff.
+    scratch.write(
+        "large.txt",
+        format!(
+            "{}{}",
+            body("first", 0),
+            "a long new line ".repeat(40) + "\n"
+        ),
+    );
+    // Or a slow paint hands the small files over too, to read them again.
+    scratch.wait_settled();
+    let worktree = scratch.worktree();
+    use Action::{Bottom, DiffTo, File, HalfPage, Page, Redraw, Scroll};
+    let moves: &[&[Action]] = &[
+        &[Redraw],
+        &[File(1)],
+        &[File(1), Scroll(5)],
+        &[File(1), Page(1)],
+        &[File(1), Action::ToggleSingle],
+        &[File(1), Action::ToggleSingle, Scroll(5)],
+        &[File(1), Action::ToggleSingle, Bottom],
+        &[File(1), Action::ToggleWrap],
+        &[File(2), Scroll(-1)],
+        &[File(2), Scroll(-1), Scroll(-2)],
+        &[File(2), HalfPage(-1)],
+        &[File(2), Page(-1)],
+        &[File(2), Page(-1), Page(-1)],
+        &[File(2), File(-1)],
+        &[File(2), Scroll(-1), Scroll(3)],
+        &[File(2), Scroll(-1), Action::ToggleSingle],
+        &[File(2), Scroll(-1), Action::ToggleWrap],
+        &[Bottom],
+        &[Bottom, Page(-1), Page(-1), Page(-1), Page(-1)],
+        &[Bottom, Action::Top],
+        &[DiffTo(0)],
+        &[DiffTo(vigia::TRACK_SCALE / 2)],
+        &[DiffTo(vigia::TRACK_SCALE)],
+        &[Action::ToggleFollow, Redraw],
+    ];
+    let mut wrong = Vec::new();
+    for (moves, wrap) in moves.iter().flat_map(|it| [(it, false), (it, true)]) {
+        // `late` is how many takes of the last paint the answer misses, and
+        // `None` never lets it land.
+        let drawn = |late: Option<usize>| {
+            let mut pane = Pane::new(&worktree);
+            if wrap {
+                pane.act(Action::ToggleWrap);
+            }
+            pane.hold(true);
+            pane.paint();
+            for action in *moves {
+                pane.act(*action);
+                if *action == Action::ToggleFollow {
+                    pane.app.follow("large.txt", &pane.frame);
+                }
+                pane.paint();
+            }
+            if let Some(late) = late {
+                pane.answer(late);
+            }
+            let view = pane.paint();
+            let first = (view.top, pane.buf.clone());
+            pane.frame.worker().expect("a worker").land_late(0);
+            let last = late.map(|_| (pane.paint().top, pane.buf.clone()));
+            (first, last)
+        };
+        let (waiting, _) = drawn(None);
+        for late in 0..2 {
+            let (first, last) = drawn(Some(late));
+            if late == 0 {
+                assert_eq!(
+                    Some(&first),
+                    last.as_ref(),
+                    "{moves:?} was not read in time"
+                );
+            }
+            if first != waiting && Some(&first) != last.as_ref() {
+                wrong.push(format!(
+                    "{moves:?} wrap {wrap} late {late}: {:?}, waiting {:?}, read {:?}",
+                    first.0,
+                    waiting.0,
+                    last.map(|it| it.0)
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
