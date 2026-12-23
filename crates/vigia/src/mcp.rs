@@ -1804,6 +1804,9 @@ pub const HANDED_MAX: usize = 9_000;
 /// [`HANDED_MAX`].
 const BODY_MAX: usize = 6_000;
 
+/// The tool an agent gives its report with, as its last call.
+const REPORT_TOOL: &str = "SubagentHandback";
+
 /// What an agent is told after its notes.
 const TO_AGENT: &str = "\nYou are an agent that another session started. Do not call vigia's notes \
                         tool: it lists that session's notes. Without the resolve tool, give the \
@@ -1841,10 +1844,13 @@ fn agent_steps(
     began: SystemTime,
 ) -> Option<String> {
     let session = hook.get("session_id").and_then(Value::as_str)?;
-    if hook.get("tool_name").and_then(Value::as_str) == Some("TaskStop") {
+    let tool = hook.get("tool_name").and_then(Value::as_str);
+    if tool == Some("TaskStop") {
         stopped_agent(&state::state_root(cfg!(windows), env)?, hook, session);
     }
-    if !of_agent(hook) {
+    // Its stop can be reported before this call, so the call is no sign that it
+    // works, and a note given now would be given to one that reads no more.
+    if !of_agent(hook) || tool == Some(REPORT_TOOL) {
         return None;
     }
     let root = state::state_root(cfg!(windows), env)?;

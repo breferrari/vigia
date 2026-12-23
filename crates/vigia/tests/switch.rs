@@ -1365,6 +1365,65 @@ fn finished_agent_posts_to_session() {
     quit(&mut child, &mut keys);
 }
 
+/// An agent that gave its report is offered nowhere, though it was the last to
+/// start, and with none left the note is for their session.
+#[test]
+fn reported_agent_not_offered() {
+    let scratch = fixture("agent-reported");
+    let home = TempDir::new("agent-reported-home");
+    let state = home.path().join("state/vigia");
+    let started = Started::new(&state, &scratch, "zd11");
+    started.start("a5678", "Explore");
+    started.start("a9012", "Plan");
+    started.start("a1234", "general-purpose");
+    let env = |name: &str| match name {
+        "HOME" => Some(home.path().to_str()?.to_owned()),
+        "XDG_STATE_HOME" => Some(home.path().join("state").to_str()?.to_owned()),
+        _ => None,
+    };
+    let reports = |agent: &str, kind: &str| {
+        let payload = |event: &str| {
+            serde_json::json!({
+                "hook_event_name": event,
+                "session_id": "zd11",
+                "agent_id": agent,
+                "agent_type": kind,
+                "cwd": scratch.root(),
+                "tool_name": "SubagentHandback",
+                "tool_input": { "message": "done" },
+            })
+            .to_string()
+        };
+        let _ = vigia::mcp::register_with(&payload("SubagentStop"), env);
+        assert_eq!(vigia::mcp::pending_with(&payload("PostToolUse"), env), None);
+    };
+    reports("a1234", "general-purpose");
+
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    let row = on_screen(&seen, "alpha_edit");
+    let click = format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m");
+    keys.write_all(click.as_bytes()).expect("click");
+    on_screen(&seen, "to Plan of session zd11");
+    keys.write_all(b"\t").expect("next");
+    on_screen(&seen, "to Explore of session zd11");
+    for _ in 0..3 {
+        keys.write_all(b"\t").expect("next");
+        std::thread::sleep(Duration::from_millis(300));
+        let lines = screen(&seen).join("\n");
+        assert!(!lines.contains("to general-purpose"), "{lines}");
+    }
+    keys.write_all(b"\x1b").expect("close");
+
+    reports("a5678", "Explore");
+    reports("a9012", "Plan");
+    std::thread::sleep(Duration::from_millis(1500));
+    keys.write_all(click.as_bytes()).expect("click");
+    on_screen(&seen, " to session zd11 ");
+    keys.write_all(b"\x1b").expect("close");
+    std::thread::sleep(Duration::from_millis(500));
+    quit(&mut child, &mut keys);
+}
+
 /// Wait until no row of the screen holds `needle`.
 fn off_screen(seen: &Arc<Mutex<Vec<u8>>>, needle: &str) {
     support::wait_for(&format!("{needle:?} stayed on screen"), || {

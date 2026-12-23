@@ -4858,6 +4858,95 @@ fn stop_hands_notes() {
     assert_eq!(moves.holder(&moves.linked, "n1"), "a1");
 }
 
+impl Moves {
+    /// The hook after `agent` gave its report.
+    fn reports(&self, agent: &str, cwd: &Path) -> Option<String> {
+        let input = json!({ "message": "done" });
+        self.step_from(cwd, agent, "SubagentHandback", input)
+    }
+}
+
+/// Claude Code can run the hook of an agent's last call before, after or beside
+/// the one of its stop.
+#[test]
+fn reported_agent_stays_finished() {
+    let (moves, second) = two_agents("agents-reported");
+    let finished = |agent: &str| moves.agents().get(agent).expect("there").finished;
+
+    assert_eq!(moves.agent("SubagentStop", "a1", &moves.linked), None);
+    let at = finished("a1");
+    assert_eq!(moves.reports("a1", &moves.linked), None);
+    assert!(at.is_some());
+    assert_eq!(finished("a1"), at, "its last call started it again");
+
+    assert_eq!(moves.reports("a2", &second), None);
+    assert_eq!(finished("a2"), None, "it has not stopped");
+    assert_eq!(moves.agent("SubagentStop", "a2", &second), None);
+    assert!(finished("a2").is_some());
+
+    for round in 0..20 {
+        moves.agent("SubagentStart", "a1", &moves.linked);
+        assert_eq!(finished("a1"), None, "a resumed one works, round {round}");
+        thread::scope(|scope| {
+            scope.spawn(|| moves.reports("a1", &moves.linked));
+            scope.spawn(|| moves.agent("SubagentStop", "a1", &moves.linked));
+        });
+        assert!(finished("a1").is_some(), "in round {round}");
+    }
+}
+
+/// The note goes to the session, and to the agent again once it is resumed.
+#[test]
+fn reported_agent_resumes() {
+    let (moves, _) = two_agents("agents-report-resumed");
+    moves.agent("SubagentStop", "a1", &moves.linked);
+    moves.reports("a1", &moves.linked);
+    moves.send(&moves.linked, "n1", "a1", "for the next run");
+    assert_eq!(moves.holder(&moves.linked, "n1"), "s1");
+    assert_eq!(moves.status(&moves.linked, "n1"), Status::Open);
+
+    moves.agent("SubagentStart", "a1", &moves.linked);
+    assert!(moves.agents().get("a1").expect("there").runs());
+    let said = moves.agent("PostToolUse", "a1", &moves.linked);
+    assert!(said.is_some_and(|said| said.contains("for the next run")));
+}
+
+/// A note it has not read waits for its stop, which gives it and lets it go on.
+#[test]
+fn report_leaves_note() {
+    let (moves, _) = two_agents("agents-report-note");
+    moves.send(&moves.linked, "n1", "a1", "one more thing");
+    assert_eq!(moves.reports("a1", &moves.linked), None);
+    assert_eq!(moves.status(&moves.linked, "n1"), Status::Open);
+    let said = moves.agent("SubagentStop", "a1", &moves.linked);
+    assert!(said.is_some_and(|said| said.contains("one more thing")));
+    assert!(moves.agents().get("a1").expect("there").runs());
+
+    assert_eq!(moves.reports("a1", &moves.linked), None);
+    assert_eq!(moves.agent("SubagentStop", "a1", &moves.linked), None);
+    assert!(!moves.agents().get("a1").expect("there").runs());
+}
+
+/// Another hook can refuse a stop, and the agent goes on with no start reported.
+#[test]
+fn refused_stop_returns() {
+    let (moves, _) = two_agents("agents-stop-refused");
+    moves.agent("SubagentStop", "a1", &moves.linked);
+    moves.agent("PostToolUse", "a1", &moves.linked);
+    assert!(moves.agents().get("a1").expect("there").runs());
+}
+
+/// An agent whose start was missed is recorded by its work, not by its report.
+#[test]
+fn report_records_nobody() {
+    let moves = Moves::new("agents-report-missed");
+    moves.register("SessionStart", "s1", moves.main.root());
+    assert_eq!(moves.reports("a1", &moves.linked), None);
+    assert!(moves.agents().list().is_empty());
+    moves.agent("PostToolUse", "a1", &moves.linked);
+    assert!(moves.agents().get("a1").expect("there").runs());
+}
+
 /// Claude Code can report a stop under an id it never started, with no type.
 #[test]
 fn unknown_stop_ignored() {
