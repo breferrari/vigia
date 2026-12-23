@@ -375,26 +375,21 @@ pub enum Source {
 }
 
 impl Source {
-    /// The file this side's bytes are in: the LFS object for a stored pointer.
-    pub(crate) fn file(&self) -> Option<std::path::PathBuf> {
-        match self {
-            Self::File(path) => Some(path.clone()),
-            Self::Blob { git_dir, id, store } => {
-                let repo = crate::git::open(git_dir).ok()?;
-                let bytes = crate::git::blob_bytes(&repo, *id)?;
-                lfs_oid(&bytes).map(|oid| lfs_object(store, oid))
-            }
-        }
-    }
-
     /// This side's bytes, read on the calling thread. `None` when they cannot be.
     pub fn read(&self) -> Option<Vec<u8>> {
         match self {
             Self::File(path) => read_file(path),
-            Self::Blob { git_dir, id, store } => {
-                // Opened per read, so a builder keeps no repository handle of its own.
-                let repo = crate::git::open(git_dir).ok()?;
-                let bytes = crate::git::blob_bytes(&repo, *id)?;
+            // Opened per read, so a builder keeps no repository handle of its own.
+            Self::Blob { git_dir, .. } => self.read_with(&crate::git::open(git_dir).ok()?),
+        }
+    }
+
+    /// [`Source::read`], a blob from `repo`, which its git directory names.
+    pub(crate) fn read_with(&self, repo: &gix::Repository) -> Option<Vec<u8>> {
+        match self {
+            Self::File(path) => read_file(path),
+            Self::Blob { id, store, .. } => {
+                let bytes = crate::git::blob_bytes(repo, *id)?;
                 match lfs_oid(&bytes) {
                     Some(oid) => read_file(&lfs_object(store, oid)),
                     None => Some(bytes),

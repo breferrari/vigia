@@ -1749,6 +1749,7 @@ fn refactor_renames() {
     assert_eq!(renames, 100, "the fixture is wrong: {git:?}");
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
+    let mut scorer = vigia_core::Scorer::default();
     for _ in 0..80 {
         frame.advance().expect("advance");
         let listed = frame.unscored_pairs();
@@ -1756,7 +1757,7 @@ fn refactor_renames() {
             break;
         }
         for candidate in listed {
-            frame.learn_pair(candidate.key, vigia_core::candidate_score(&candidate));
+            frame.learn_pair(candidate.key, scorer.score(&candidate));
         }
     }
     let shown = frame
@@ -1765,6 +1766,108 @@ fn refactor_renames() {
         .filter(|change| matches!(change.kind, ChangeKind::Renamed { .. }))
         .count();
     assert_eq!(shown, 100, "{shown} of 100 moves showed as renames");
+}
+
+/// The pairs a fresh frame of `scratch` lists for the worker.
+fn listed(scratch: &Scratch) -> Vec<vigia_core::Candidate> {
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    frame.unscored_pairs()
+}
+
+/// The sides `pairs` name, by stamp.
+fn sides_of(pairs: &[vigia_core::Candidate]) -> u64 {
+    let mut stamps: Vec<u64> = pairs
+        .iter()
+        .flat_map(|pair| [pair.key.0, pair.key.1])
+        .collect();
+    stamps.sort_unstable();
+    stamps.dedup();
+    stamps.len() as u64
+}
+
+#[test]
+fn scorer_reads_once() {
+    let scratch = refactor("rename-scorer", 40);
+    let pairs = listed(&scratch);
+    let sides = sides_of(&pairs);
+    assert!(
+        pairs.len() as u64 > 2 * sides,
+        "the fixture shares too few sides: {} pairs of {sides}",
+        pairs.len()
+    );
+    let mut scorer = vigia_core::Scorer::default();
+    for pair in &pairs {
+        assert_eq!(
+            scorer.score(pair),
+            vigia_core::candidate_score(pair),
+            "{:?} scored differently beside others",
+            pair.sides
+        );
+    }
+    assert_eq!(scorer.reads(), sides, "a side was read twice");
+}
+
+#[test]
+fn scorer_sources_differ() {
+    // Two repositories in turn, each read from its own.
+    let pairs = [43, 44].map(|seed| {
+        let old = noise(seed, 300 * 1024);
+        let new = tail_changed(&old, 0.1);
+        let scratch = moved(
+            &format!("rename-scorer-{seed}"),
+            &[("a.bin", old)],
+            &[("b.bin", new)],
+        );
+        let pair = listed(&scratch).pop().expect("a pair for the worker");
+        (scratch, pair)
+    });
+    let mut scorer = vigia_core::Scorer::default();
+    for (_, pair) in pairs.iter().chain(&pairs) {
+        assert!(scorer.score(pair) > 30_000, "{:?} was not read", pair.sides);
+    }
+    assert_eq!(scorer.reads(), 4, "a side was read twice");
+}
+
+#[test]
+fn scorer_later_object() {
+    // The repository was opened before the object was written and packed.
+    let file = |seed| noise(seed, 300 * 1024);
+    let scratch = moved(
+        "rename-scorer-later",
+        &[("a.bin", file(45))],
+        &[("b.bin", tail_changed(&file(45), 0.1))],
+    );
+    let mut scorer = vigia_core::Scorer::default();
+    let first = listed(&scratch).pop().expect("a pair for the worker");
+    assert!(scorer.score(&first) > 30_000);
+    scratch.write("c.bin", file(46));
+    scratch.commit_all("later");
+    scratch.git(&["gc", "-q"]);
+    std::fs::remove_file(scratch.path_of("c.bin")).expect("remove");
+    scratch.write("d.bin", tail_changed(&file(46), 0.1));
+    let later = listed(&scratch).pop().expect("a pair for the worker");
+    assert!(scorer.score(&later) > 30_000, "{:?}", later.sides);
+}
+
+#[test]
+fn scorer_unread_retried() {
+    // A file that cannot be read when a pair is scored counts as 0 for that
+    // pair and is read for the next one.
+    let old = noise(42, 300 * 1024);
+    let new = tail_changed(&old, 0.1);
+    let scratch = moved(
+        "rename-scorer-retry",
+        &[("a.bin", old)],
+        &[("b.bin", new.clone())],
+    );
+    let pair = listed(&scratch).pop().expect("a pair for the worker");
+    let mut scorer = vigia_core::Scorer::default();
+    std::fs::remove_file(scratch.path_of("b.bin")).expect("remove");
+    assert_eq!(scorer.score(&pair), 0, "a file that is gone scored");
+    scratch.write("b.bin", &new);
+    assert!(scorer.score(&pair) > 30_000, "the file was not read again");
 }
 
 /// Two removals and one addition where git and `gix` choose differently:

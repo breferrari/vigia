@@ -439,7 +439,7 @@ Milestone: [Phase 11](https://github.com/breferrari/vigia/milestone/12). Ships i
 | ✅ | Ask the LFS attribute before reading the blob **Found by [#48](https://github.com/breferrari/vigia/issues/48)** | [#1060](https://github.com/breferrari/vigia/issues/1060) |
 | ⬜ | Hold the frame budget with staged and unstaged changes shown **Found by [#736](https://github.com/breferrari/vigia/issues/736)** | [#1076](https://github.com/breferrari/vigia/issues/1076) |
 | ⬜ | Tell the worker which pairs a full record dropped **Approved by the PO, 2026-10-21** | [#740](https://github.com/breferrari/vigia/issues/740) |
-| ⬜ | Find why the rename refactor budget takes minutes on Windows | [#755](https://github.com/breferrari/vigia/issues/755) |
+| ✅ | Find why the rename refactor budget takes minutes on Windows | [#755](https://github.com/breferrari/vigia/issues/755) |
 | ⬜ | Keep scrolling over pictures smooth inside herdr without blinking them | [#759](https://github.com/breferrari/vigia/issues/759) |
 
 ## Phase 12 — correct at the edges
@@ -487,6 +487,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ✅ | Find why a remade worktree keeps no marks. **Found in CI on #1058** | [#1068](https://github.com/breferrari/vigia/issues/1068) |
 | ✅ | Go to the end of a file in the paint that reads it. **Found in CI on #1080** | [#1082](https://github.com/breferrari/vigia/issues/1082) |
 | ✅ | Follow a removed folder on a busy Windows machine. **Found in CI on #1066** | [#1074](https://github.com/breferrari/vigia/issues/1074) |
+| ⬜ | Arm the notes watch again when its folder is removed. **Found while fixing #1074** | [#1078](https://github.com/breferrari/vigia/issues/1078) |
 
 ## Phase 13 — testable by construction
 

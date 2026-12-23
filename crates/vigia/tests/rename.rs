@@ -598,9 +598,14 @@ fn unreadable_side_quiet() {
 
 /// `side` unrelated text files removed, and as many added.
 fn unrelated(name: &str, side: usize) -> Scratch {
+    unrelated_of(name, side, 120)
+}
+
+/// [`unrelated`], of files `lines` long.
+fn unrelated_of(name: &str, side: usize, lines: usize) -> Scratch {
     let scratch = Scratch::new(name);
     let body = |seed: usize| -> String {
-        (0..120)
+        (0..lines)
             .map(|line| format!("{seed:04} {line:03} {}\n", "x".repeat(seed % 7 + line % 5)))
             .collect()
     };
@@ -643,22 +648,71 @@ fn drain(pictures: &mut Pictures) -> usize {
 }
 
 #[test]
+fn pair_sides_read_once() {
+    // 1,600 pairs share 80 sides. The thread may run out of pairs between the
+    // walks, and then reads a side again.
+    const SIDE: usize = 40;
+    let scratch = Scratch::new("rename-sides-read");
+    moved_edited(&scratch, "old", "new", SIDE, 1);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut pictures = pictures();
+    frame.hand_sides(true);
+    frame.advance().expect("advance");
+    let walked = settle(&mut frame, &mut pictures, Duration::from_secs(60));
+    assert_eq!(frame.files().len(), SIDE, "a move was not paired");
+    assert!(walked.answered > 1_000, "the thread scored {walked:?}");
+    let read = pictures.sides_read();
+    assert!(
+        read * 4 < walked.answered as u64,
+        "{read} sides read for {} pairs",
+        walked.answered
+    );
+}
+
+#[test]
+fn idle_sides_dropped() {
+    // Once every pair is answered the thread holds no side, so the next pair
+    // reads both of its own.
+    let scratch = Scratch::new("rename-sides-idle");
+    scratch.write("a.bin", noise(31, 300 * 1024));
+    scratch.commit_all("initial");
+    std::fs::remove_file(scratch.path_of("a.bin")).expect("remove");
+    scratch.write("b.bin", noise(32, 300 * 1024));
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut pictures = pictures();
+    frame.advance().expect("advance");
+    pictures.score_pairs(&frame);
+    assert_eq!((drain(&mut pictures), pictures.sides_read()), (1, 2));
+    std::thread::sleep(Duration::from_millis(200));
+    scratch.write("c.bin", noise(33, 300 * 1024));
+    frame.advance().expect("advance");
+    pictures.score_pairs(&frame);
+    assert_eq!((drain(&mut pictures), pictures.sides_read()), (1, 4));
+}
+
+#[test]
 fn superseded_rest_dropped() {
-    // The tree is put back while the worker scores a walk's rest: the next
-    // walk hands on nothing, and nothing of the old rest is left queued.
-    let scratch = unrelated("rename-rest-superseded", 100);
+    // While the worker scores a walk's rest, the pane moves to a tree with no
+    // change: that walk hands on nothing, and nothing of the old rest is left
+    // queued. The files are long, so the worker is still at it.
+    let scratch = unrelated_of("rename-rest-superseded", 100, 3_000);
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
+    let clean = Scratch::new("rename-rest-clean");
+    clean.write("a.txt", "one\n");
+    clean.commit_all("initial");
+    let clean_worktree = clean.worktree();
+    let mut clean_frame = clean_worktree.frame();
+    clean_frame.advance().expect("advance");
+    assert!(clean_frame.files().is_empty(), "the tree is not clean");
     let mut pictures = pictures();
     pictures.score_pairs(&frame);
     let sent = pictures.pairs_waiting();
     assert!(sent > 1_000, "the walk handed on {sent} pairs");
-    scratch.git(&["checkout", "-q", "--", "."]);
-    scratch.git(&["clean", "-qfd"]);
-    frame.advance().expect("advance");
-    assert!(frame.files().is_empty(), "the tree is not back");
-    pictures.score_pairs(&frame);
+    pictures.score_pairs(&clean_frame);
     let answered = drain(&mut pictures);
     assert!(
         answered < sent,

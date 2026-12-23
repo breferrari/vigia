@@ -1658,6 +1658,7 @@ fn rename_frame_refactor() {
         let worktree = Worktree::discover(scratch.path_of(".")).expect("discover");
         let mut frame = worktree.frame();
         let mut slowest = (Duration::ZERO, Duration::ZERO);
+        let mut scorer = vigia_core::Scorer::default();
         for frames in 1.. {
             let took = time_cpu(|| frame.advance().expect("advance"));
             if took.0 > slowest.0 {
@@ -1668,7 +1669,7 @@ fn rename_frame_refactor() {
                 break;
             }
             for candidate in listed {
-                frame.learn_pair(candidate.key, vigia_core::candidate_score(&candidate));
+                frame.learn_pair(candidate.key, scorer.score(&candidate));
             }
             assert!(frames < 80, "the move still wakes after {frames} frames");
         }

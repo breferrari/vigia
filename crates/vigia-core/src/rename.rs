@@ -5,9 +5,10 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Mutex;
 
-use crate::picture::Sources;
+use crate::picture::{Source, Sources, lfs_object, lfs_oid};
 
 /// Git's scale for a similarity score.
 const MAX_SCORE: u64 = 60_000;
@@ -60,7 +61,7 @@ pub struct Candidate {
 #[derive(Debug, Default)]
 pub struct Rest {
     /// Each side the pairs name.
-    sides: Vec<Option<crate::picture::Source>>,
+    sides: Vec<Option<Source>>,
     /// Each pair of a shared file name, by its key and its two sides' places in
     /// `sides`. No side is in two of them.
     pairs: Vec<(PairKey, u32, u32)>,
@@ -375,7 +376,7 @@ impl Rest {
         let (key, before, after) = self.pair(at)?;
         Some(Candidate {
             key,
-            sides: crate::picture::Sources {
+            sides: Sources {
                 before: self.sides[before as usize].clone(),
                 after: self.sides[after as usize].clone(),
             },
@@ -384,7 +385,7 @@ impl Rest {
     }
 
     /// Hold `source`, and say where.
-    pub(crate) fn side(&mut self, source: Option<crate::picture::Source>) -> u32 {
+    pub(crate) fn side(&mut self, source: Option<Source>) -> u32 {
         self.sides.push(source);
         u32::try_from(self.sides.len() - 1).expect("at most git's limit of sides")
     }
@@ -438,7 +439,7 @@ impl Rest {
                     .take(crate::picture::POINTER_MAX as u64)
                     .read_to_end(&mut read)
                     .ok()?;
-                Some((*stamp, crate::picture::lfs_oid(&read).is_some()))
+                Some((*stamp, lfs_oid(&read).is_some()))
             })
             .collect();
         SideSizes { blobs, pointers }
@@ -514,10 +515,17 @@ impl Spans {
                 _ => counts.push((hash, length)),
             }
         }
+        // Kept for as long as pairs are left, so no more than it uses.
+        counts.shrink_to_fit();
         Self {
             len: data.len() as u64,
             counts,
         }
+    }
+
+    /// What it holds in memory, in bytes.
+    fn size(&self) -> usize {
+        size_of::<Self>() + self.counts.len() * size_of::<(u32, u64)>()
     }
 
     /// Git's score of this side, the old one, against `new`.
@@ -546,26 +554,102 @@ fn hash(first: u32, second: u32) -> u32 {
 }
 
 /// [`pair_score`] of a candidate's two sides, read on the calling thread; 0
-/// when either cannot be read.
+/// when either cannot be read. A [`Scorer`] is for more than one.
 pub fn candidate_score(candidate: &Candidate) -> u64 {
-    let read = |side: &Option<crate::picture::Source>| side.as_ref().and_then(|s| s.read());
-    if let Some(differ) = candidate.differ_score {
-        // Compared a chunk at a time, however large the object.
-        let same = || {
-            let old = candidate.sides.before.as_ref()?.file()?;
-            let new = candidate.sides.after.as_ref()?.file()?;
-            let len = std::fs::metadata(&new).ok()?.len();
-            crate::worktree::same_bytes(&old, &new, len)
-        };
-        return if same() == Some(true) {
-            MAX_SCORE
-        } else {
-            differ
-        };
+    Scorer::default().score(candidate)
+}
+
+/// The most bytes of cut sides a [`Scorer`] holds. One side is 1.7 MB at most,
+/// since a chunk's hash has 107,927 values.
+const HELD_MAX: usize = 16 * 1024 * 1024;
+
+/// Scores candidates that share sides: the repository is opened once and each
+/// side read once. Drop it when no pair is left, since it keeps pack files open.
+#[derive(Default)]
+pub struct Scorer {
+    /// The repository last read from, by its git directory.
+    repo: Option<(std::path::PathBuf, gix::Repository)>,
+    /// The sides read, by stamp.
+    sides: HashMap<u64, Rc<Spans>>,
+    /// What `sides` holds, in bytes.
+    held: usize,
+    /// Sides read so far.
+    reads: u64,
+}
+
+impl Scorer {
+    /// [`candidate_score`], from what earlier calls read where they read it.
+    pub fn score(&mut self, candidate: &Candidate) -> u64 {
+        let sides = &candidate.sides;
+        if let Some(differ) = candidate.differ_score {
+            // Compared a chunk at a time, however large the object.
+            let mut same = || {
+                let old = self.file(sides.before.as_ref()?)?;
+                let new = self.file(sides.after.as_ref()?)?;
+                let len = std::fs::metadata(&new).ok()?.len();
+                crate::worktree::same_bytes(&old, &new, len)
+            };
+            return if same() == Some(true) {
+                MAX_SCORE
+            } else {
+                differ
+            };
+        }
+        let (from, to) = candidate.key;
+        let old = self.side(from, sides.before.as_ref());
+        let new = self.side(to, sides.after.as_ref());
+        match (old, new) {
+            (Some(old), Some(new)) => old.score(&new),
+            _ => 0,
+        }
     }
-    match (read(&candidate.sides.before), read(&candidate.sides.after)) {
-        (Some(old), Some(new)) => pair_score(&old, &new),
-        _ => 0,
+
+    /// How many sides were read. A test seam.
+    #[doc(hidden)]
+    pub fn reads(&self) -> u64 {
+        self.reads
+    }
+
+    /// The side of `stamp`, cut. One that cannot be read is tried again by the
+    /// next pair that has it.
+    fn side(&mut self, stamp: u64, source: Option<&Source>) -> Option<Rc<Spans>> {
+        if let Some(spans) = self.sides.get(&stamp) {
+            return Some(Rc::clone(spans));
+        }
+        let source = source?;
+        self.reads += 1;
+        let bytes = match source {
+            Source::Blob { git_dir, .. } => source.read_with(self.repo(git_dir)?),
+            Source::File(_) => source.read(),
+        }?;
+        let spans = Rc::new(Spans::of(&bytes));
+        let size = spans.size();
+        if self.held + size > HELD_MAX {
+            self.sides.clear();
+            self.held = 0;
+        }
+        self.held += size;
+        self.sides.insert(stamp, Rc::clone(&spans));
+        Some(spans)
+    }
+
+    /// The file a side's bytes are in: the LFS object for a stored pointer.
+    fn file(&mut self, source: &Source) -> Option<std::path::PathBuf> {
+        match source {
+            Source::File(path) => Some(path.clone()),
+            Source::Blob { git_dir, id, store } => {
+                let bytes = crate::git::blob_bytes(self.repo(git_dir)?, *id)?;
+                Some(lfs_object(store, lfs_oid(&bytes)?))
+            }
+        }
+    }
+
+    /// The repository at `git_dir`, opened if the last one read was another.
+    fn repo(&mut self, git_dir: &std::path::Path) -> Option<&gix::Repository> {
+        if self.repo.as_ref().is_none_or(|(at, _)| at != git_dir) {
+            self.repo = Some((git_dir.to_owned(), crate::git::open(git_dir).ok()?));
+        }
+        self.repo.as_ref().map(|(_, repo)| repo)
     }
 }
 
@@ -581,7 +665,7 @@ pub(crate) fn pairs_by_name(score: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Grid, sizes_fit};
+    use super::{Candidate, Grid, HELD_MAX, Scorer, Source, Sources, candidate_score, sizes_fit};
 
     /// The next of a fixed run of numbers under `below`.
     fn draw(state: &mut u64, below: u64) -> u64 {
@@ -638,5 +722,46 @@ mod tests {
             assert_eq!(given, listed, "round {round}");
             assert_eq!(grid.left(), 0, "round {round}");
         }
+    }
+
+    /// Past the ceiling the scorer lets go of what it holds, and scores the
+    /// same.
+    #[test]
+    fn scorer_ceiling() {
+        let dir = std::env::temp_dir().join(format!("vigia-scorer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create");
+        // About 100,000 lines and as many chunks, some 1.4 MiB cut.
+        let sides: Vec<Source> = (0..14)
+            .map(|n| {
+                let path = dir.join(format!("{n}.txt"));
+                let text: String = (0..100_000).map(|line| format!("{line}\n")).collect();
+                std::fs::write(&path, text + &"more\n".repeat(n * 9_000)).expect("write");
+                Source::File(path)
+            })
+            .collect();
+        let mut scorer = Scorer::default();
+        let mut most = 0;
+        for (n, after) in (1..).zip(&sides[1..]) {
+            let pair = Candidate {
+                key: (0, n),
+                sides: Sources {
+                    before: Some(sides[0].clone()),
+                    after: Some(after.clone()),
+                },
+                differ_score: None,
+            };
+            let score = scorer.score(&pair);
+            assert_eq!(score, candidate_score(&pair), "side {n}");
+            assert!(score > 0, "side {n} was not read");
+            let held: usize = scorer.sides.values().map(|spans| spans.size()).sum();
+            assert_eq!(held, scorer.held, "side {n}: the count of bytes held");
+            assert!(held <= HELD_MAX, "side {n}: {held} bytes held");
+            most = most.max(scorer.sides.len());
+        }
+        std::fs::remove_dir_all(&dir).expect("clean up");
+        assert!(
+            most > 2 && scorer.sides.len() < most,
+            "the ceiling was not reached: at most {most} sides"
+        );
     }
 }
