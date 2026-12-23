@@ -1327,8 +1327,8 @@ fn heat_of(diff: &FileDiff) -> [HeatBucket; HEAT_BUCKETS] {
     buckets
 }
 
-/// A worker that diffs the large files of `workdir`, and projects each one's
-/// heat strip beside its diff.
+/// A worker that diffs the files of `workdir` a paint has no time for, and
+/// projects each one's heat strip beside its diff.
 #[must_use]
 pub fn rediff_in(workdir: std::path::PathBuf, wake: impl Fn() + Send + 'static) -> Rediff {
     Rediff::start(workdir, |diff| Box::new(heat_of(diff)), wake)

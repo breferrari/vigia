@@ -97,7 +97,7 @@ pub enum Stage {
     Pairs = 5,
     /// The status walk's thread.
     Walk = 6,
-    /// The worker that diffs large files.
+    /// The worker that diffs files.
     Rediff = 7,
 }
 

@@ -1,4 +1,4 @@
-//! The worker that diffs a large changed file, so no paint waits for it.
+//! The worker that diffs the files a paint has no time for.
 
 use std::any::Any;
 use std::path::PathBuf;
@@ -7,17 +7,23 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::change::{FileChange, Origin, PathKey};
 use crate::error::Result;
-use crate::frame::{Fingerprint, fingerprint};
+use crate::frame::{Cache, Fingerprint, fingerprint};
 use crate::hunk::{FileDiff, FileSpan};
 use crate::worktree::Worktree;
 
 /// The size past which a changed file is diffed by the worker, both sides
 /// added. Set by the worst diff measured: cost can grow with the square of size.
-pub const HANDED_BYTES: u64 = 32 * 1024;
+pub const HANDED_BYTES: u64 = 16 * 1024;
 
 /// How long one paint waits for the worker, over every file it draws. An
 /// ordinary edit of a large file lands inside it, and is never seen stale.
 pub const HANDED_WAIT: Duration = Duration::from_millis(5);
+
+/// How long one paint reads again the files it has read before. Past it, the
+/// rest of them go to the worker, whatever their size. Asked before each file, so the last one can overrun it
+/// by the worst diff at [`HANDED_BYTES`]. Apart from [`HANDED_WAIT`], or a paint
+/// that waited for a large file would leave every small one to a busy worker.
+pub const DRAWN_SHARE: Duration = Duration::from_millis(2);
 
 /// How often counts of files off screen may wake the pane while more follow,
 /// so a queue of them is one repaint and not one each.
@@ -95,7 +101,10 @@ pub(crate) enum Asked {
 
 #[derive(Default)]
 struct State {
-    asks: Vec<Ask>,
+    /// Each with its turn. By file, so a paint that asks for thousands does not
+    /// search the queue for each.
+    asks: Cache<(u64, Ask)>,
+    turn: u64,
     running: Option<(FileId, Want)>,
     answers: Vec<Answer>,
     /// Old diffs, freed on the worker: a million lines take tens of
@@ -134,7 +143,7 @@ impl State {
     }
 
     fn spans_owed(&self) -> bool {
-        self.asks.iter().any(|ask| ask.want == Want::Span)
+        self.asks.values().any(|(_, ask)| ask.want == Want::Span)
             || matches!(self.running, Some((_, Want::Span)))
     }
 
@@ -143,12 +152,12 @@ impl State {
         if self.held {
             return None;
         }
-        let at = self
+        let (_, first) = self
             .asks
-            .iter()
-            .position(|ask| ask.want == Want::Diff)
-            .or((!self.asks.is_empty()).then_some(0))?;
-        Some(self.asks.remove(at))
+            .values()
+            .min_by_key(|(turn, ask)| (ask.want != Want::Diff, *turn))?;
+        let change = first.change.clone();
+        self.asks.remove(&change).map(|(_, ask)| ask)
     }
 }
 
@@ -167,7 +176,7 @@ impl Shared {
     }
 }
 
-/// A thread that diffs large files for a [`Frame`](crate::Frame), handed over
+/// A thread that diffs files for a [`Frame`](crate::Frame), handed over
 /// with [`Frame::hand_to`](crate::Frame::hand_to). It ends when this is
 /// dropped, after the diff it is computing.
 pub struct Rediff {
@@ -218,11 +227,11 @@ impl Rediff {
         if state.dead {
             return false;
         }
-        if let Some(queued) = state.asks.iter_mut().find(|queued| {
-            queued.want >= want
-                && queued.change.same_file(change)
-                && queued.change.same_sides(change)
-        }) {
+        if let Some((_, queued)) = state
+            .asks
+            .get_mut(change)
+            .filter(|(_, queued)| queued.want >= want && queued.change.same_sides(change))
+        {
             match want {
                 Want::Span => queued.counted = true,
                 Want::Diff => queued.window = window,
@@ -240,11 +249,7 @@ impl Rediff {
         if state.under_way(&ask.change, ask.want) {
             return Asked::Held;
         }
-        if let Some(queued) = state
-            .asks
-            .iter_mut()
-            .find(|queued| queued.change.same_file(&ask.change))
-        {
+        if let Some((_, queued)) = state.asks.get_mut(&ask.change) {
             *queued = Ask {
                 want: queued.want.max(ask.want),
                 counted: queued.counted || ask.counted,
@@ -253,7 +258,9 @@ impl Rediff {
             };
             return Asked::Held;
         }
-        state.asks.push(ask);
+        state.turn += 1;
+        let turn = state.turn;
+        state.asks.put(&ask.change.clone(), (turn, ask));
         drop(state);
         self.shared.ready.notify_all();
         Asked::New
@@ -319,7 +326,7 @@ impl Rediff {
     /// Forget every queued diff that paint `window` did not ask for, down to
     /// its count where that is still wanted.
     pub(crate) fn drop_undrawn(&self, window: u64) {
-        self.shared.lock().asks.retain_mut(|ask| {
+        self.shared.lock().asks.retain(|(_, ask)| {
             if ask.want == Want::Diff && ask.window != window {
                 ask.want = Want::Span;
                 return ask.counted;
@@ -331,7 +338,7 @@ impl Rediff {
     /// Forget every queued count, which the next frame asks for again if it
     /// still needs it.
     pub(crate) fn drop_counts(&self) {
-        self.shared.lock().asks.retain_mut(|ask| {
+        self.shared.lock().asks.retain(|(_, ask)| {
             ask.counted = false;
             ask.want == Want::Diff
         });
@@ -407,7 +414,7 @@ fn serve(shared: &Shared, workdir: &std::path::Path, derive: Derive, wake: &dyn 
             let mut state = shared.lock();
             state.running = None;
             let awaited = state.awaited(&answer.change, answer.want);
-            let more = answer.want == Want::Span && !state.asks.is_empty();
+            let more = answer.want == Want::Span && state.asks.len() > 0;
             state.answers.push(answer);
             drop(state);
             shared.landed.notify_all();
@@ -457,5 +464,58 @@ fn read(worktree: &Worktree, ask: Ask, derive: Derive) -> Answer {
         read_started,
         awaiting: worktree.take_lfs_missing(),
         change,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::change::{ChangeKind, Side};
+
+    fn ask(path: &str, want: Want) -> Ask {
+        Ask {
+            change: FileChange {
+                path: path.to_owned(),
+                kind: ChangeKind::Added,
+                origin: Origin::Unstaged,
+                before: None,
+                after: Some(Side::Worktree),
+                maybe_symlink: false,
+                regular: true,
+                mode_changed: false,
+                raw: None,
+                raw_from: None,
+            },
+            want,
+            svg: true,
+            walk: 0,
+            epoch: 0,
+            window: 0,
+            counted: false,
+        }
+    }
+
+    /// Diffs before counts, each in the order asked for, and a file asked for
+    /// again keeps its place.
+    #[test]
+    fn queue_order() {
+        let worker = Rediff {
+            shared: Arc::default(),
+        };
+        for (path, want) in [
+            ("count_1", Want::Span),
+            ("diff_1", Want::Diff),
+            ("count_2", Want::Span),
+            ("diff_2", Want::Diff),
+            ("diff_3", Want::Diff),
+            ("diff_1", Want::Diff),
+        ] {
+            worker.ask(ask(path, want));
+        }
+        let mut state = worker.shared.lock();
+        let order: Vec<_> = std::iter::from_fn(|| state.next())
+            .map(|ask| ask.change.path)
+            .collect();
+        assert_eq!(order, ["diff_1", "diff_2", "diff_3", "count_1", "count_2"]);
     }
 }

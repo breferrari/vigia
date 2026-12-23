@@ -1,13 +1,13 @@
-//! A large changed file is diffed by a worker, and the frame draws what it had
-//! until the answer lands.
+//! A file a paint has no time for is diffed by a worker, and the frame draws
+//! what it had until the answer lands.
 
 mod support;
 
 use std::sync::mpsc::{Receiver, channel};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-use support::{Scratch, absolute_gates_apply, exclusively_timed, index_of};
-use vigia_core::{Frame, Freshness, HANDED_BYTES, HANDED_WAIT, Rediff, Standing, Worktree};
+use support::{Scratch, absolute_gates_apply, exclusively_timed, index_of, swapped_lines};
+use vigia_core::{Churn, Frame, Freshness, HANDED_BYTES, HANDED_WAIT, Rediff, Standing, Worktree};
 
 /// Lines of a file past the threshold on one side alone.
 const LARGE: usize = 4_000;
@@ -182,12 +182,9 @@ fn landing_asks_once() {
         "an idle worker woke the pane"
     );
     // Not before the margin ends, and once then.
-    let left = frame
-        .settles_in(std::time::SystemTime::now())
-        .expect("an unsettled read is read again once it settles");
-    std::thread::sleep(left + Duration::from_millis(50));
+    past_margin(&frame);
     frame
-        .advance_if_settled(std::time::SystemTime::now())
+        .advance_if_settled(SystemTime::now())
         .expect("advance");
     assert_eq!(
         landed(&mut frame, &wakes, "large.txt"),
@@ -195,7 +192,7 @@ fn landing_asks_once() {
         "read again at the margin's end"
     );
     assert_eq!(frame.stats().handed, handed + 1);
-    assert_eq!(frame.settles_in(std::time::SystemTime::now()), None);
+    assert_eq!(frame.settles_in(SystemTime::now()), None);
 }
 
 #[test]
@@ -375,7 +372,7 @@ fn undrawn(walked: bool) {
     );
     assert_eq!(after.measured - before.measured, 1);
     assert!(
-        frame.settles_in(std::time::SystemTime::now()).is_some(),
+        frame.settles_in(SystemTime::now()).is_some(),
         "an unsettled count is never read again"
     );
 }
@@ -548,4 +545,283 @@ fn wait_is_spent_once() {
         again < HANDED_WAIT / 2,
         "a paint that asked for nothing new waited: {again:?}"
     );
+}
+
+/// Files that sort before `small.txt` and cost several times a paint's share
+/// between them, in release too.
+const DEAR: usize = 5;
+
+fn rewrite(scratch: &Scratch, round: usize, small: &str) {
+    for file in 0..DEAR {
+        scratch.write(&format!("dear_{file}.txt"), swapped_lines(file, round));
+    }
+    scratch.write("small.txt", small);
+}
+
+/// `DEAR` files at the threshold and `small.txt`, all committed and changed.
+fn dear(name: &str) -> Scratch {
+    let scratch = Scratch::new(name);
+    rewrite(&scratch, 0, "one\n");
+    scratch.commit_all("base");
+    rewrite(&scratch, 1, "two\n");
+    scratch
+}
+
+/// One paint of every file, in order: how fresh each was, and the total.
+fn paint_all(frame: &mut Frame) -> (Vec<Freshness>, Option<Churn>) {
+    frame.open_window().expect("open");
+    let drawn = (0..frame.files().len())
+        .map(|at| frame.diff(at).expect("diff").1.freshness)
+        .collect();
+    let total = frame.churn().expect("churn");
+    frame.close_window();
+    (drawn, total)
+}
+
+fn all_current(frame: &mut Frame) -> bool {
+    paint_all(frame)
+        .0
+        .iter()
+        .all(|it| *it == Freshness::Current)
+}
+
+/// Paint every file once per wake until all are current.
+fn all_landed(frame: &mut Frame, wakes: &Receiver<()>) {
+    let until = Instant::now() + PATIENCE;
+    while !all_current(frame) {
+        assert!(Instant::now() < until, "a file never landed");
+        wakes.recv_timeout(PATIENCE).expect("a file with no wake");
+    }
+}
+
+fn past_margin(frame: &Frame) {
+    let left = frame
+        .settles_in(SystemTime::now())
+        .expect("an unsettled read is read again once it settles");
+    std::thread::sleep(left + Duration::from_millis(50));
+}
+
+#[test]
+fn first_reads_stay_here() {
+    let scratch = dear("rediff-first");
+    let worktree = scratch.worktree();
+    let (mut frame, _wakes) = handing(&worktree);
+    hold(&frame, true);
+    let (drawn, total) = paint_all(&mut frame);
+    assert_eq!(drawn, [Freshness::Current; DEAR + 1]);
+    assert!(
+        total.is_some(),
+        "a small file left the header with no total"
+    );
+    assert_eq!(frame.stats().handed, 0);
+}
+
+#[test]
+fn spent_paint_hands_small() {
+    let scratch = dear("rediff-spent");
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    all_landed(&mut frame, &wakes);
+    hold(&frame, true);
+    rewrite(&scratch, 2, "three\n");
+    scratch.write("tiny.txt", "new\n");
+    frame.advance().expect("advance");
+    let (drawn, total) = paint_all(&mut frame);
+    assert_eq!(drawn[0], Freshness::Current, "the share is there to use");
+    assert_eq!(
+        drawn[DEAR],
+        Freshness::Stale,
+        "a paint past its share read another file again"
+    );
+    assert_eq!(
+        drawn[DEAR + 1],
+        Freshness::Current,
+        "a small file with nothing to draw was sent away"
+    );
+    assert!(total.is_some(), "the total went blank");
+    let small = index_of(&frame, "small.txt");
+    let (_, diff) = frame.diff(small).expect("diff");
+    assert_eq!(
+        diff.freshness,
+        Freshness::Stale,
+        "queued already, so not read twice"
+    );
+    hold(&frame, false);
+    all_landed(&mut frame, &wakes);
+    assert_eq!(paint(&mut frame, "small.txt").1, ["three"]);
+}
+
+/// A jump or a step reads one file between two paints, and needs it now.
+#[test]
+fn between_paints_read_here() {
+    let scratch = dear("rediff-between");
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    all_landed(&mut frame, &wakes);
+    rewrite(&scratch, 2, "three\n");
+    frame.advance().expect("advance");
+    hold(&frame, true);
+    // Spends the share, and asks for nothing of `small.txt`.
+    frame.open_window().expect("open");
+    for at in 0..DEAR {
+        frame.diff(at).expect("diff");
+    }
+    frame.close_window();
+    let small = index_of(&frame, "small.txt");
+    let (_, diff) = frame.diff(small).expect("diff");
+    assert_eq!(diff.freshness, Freshness::Current);
+}
+
+/// A burst of new files is counted first, and the files read again after it
+/// still have the paint's share.
+#[test]
+fn first_counts_leave_the_share() {
+    let scratch = dear("rediff-counts-first");
+    let worktree = scratch.worktree();
+    let (mut frame, _wakes) = handing(&worktree);
+    hold(&frame, true);
+    let small = index_of(&frame, "small.txt");
+    frame.diff(small).expect("diff");
+    frame.open_window().expect("open");
+    frame.churn().expect("churn");
+    let (_, diff) = frame.diff(small).expect("diff");
+    assert_eq!(diff.freshness, Freshness::Current);
+    frame.close_window();
+    assert_eq!(frame.stats().handed, 0, "first counts spent the share");
+}
+
+/// A file never counted is counted by the paint however little of its share is
+/// left, or the header would have no total until the worker came to it.
+#[test]
+fn late_first_count() {
+    let scratch = dear("rediff-late-count");
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    all_landed(&mut frame, &wakes);
+    rewrite(&scratch, 2, "three\n");
+    scratch.write("undrawn.txt", "new\n");
+    frame.advance().expect("advance");
+    hold(&frame, true);
+    frame.open_window().expect("open");
+    for at in 0..=DEAR {
+        frame.diff(at).expect("diff");
+    }
+    let total = frame.churn().expect("churn");
+    frame.close_window();
+    assert!(total.is_some());
+    assert_eq!(frame.stats().measured, 1);
+}
+
+/// Nothing says a file inside the settle margin moved, so reading it again on
+/// the worker does not dim it, and the paints it wakes come to an end.
+#[test]
+fn unmoved_small_stays_current() {
+    let scratch = dear("rediff-unmoved");
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    all_landed(&mut frame, &wakes);
+    frame.advance().expect("advance");
+    let handed = frame.stats().handed;
+    let until = Instant::now() + PATIENCE;
+    loop {
+        assert!(all_current(&mut frame), "a file nobody wrote was drawn old");
+        assert!(Instant::now() < until, "each answer brought another ask");
+        if wakes.recv_timeout(Duration::from_millis(500)).is_err() {
+            break;
+        }
+    }
+    // None at all on a runner so slow that the files had settled.
+    let asked = frame.stats().handed - handed;
+    assert!(
+        asked <= DEAR as u64 + 1,
+        "{asked} asks for {} files after one walk",
+        DEAR + 1
+    );
+}
+
+/// The write the settle margin is there for: the same length, moments after
+/// the read. The walk it brings has the worker read the file again.
+#[test]
+fn same_size_write_seen() {
+    let scratch = dear("rediff-same-size");
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    all_landed(&mut frame, &wakes);
+    rewrite(&scratch, 2, "six\n");
+    frame.advance().expect("advance");
+    hold(&frame, true);
+    let handed = frame.stats().handed;
+    let (drawn, _) = paint_all(&mut frame);
+    assert_eq!(drawn[DEAR], Freshness::Stale);
+    assert!(frame.stats().handed > handed);
+    hold(&frame, false);
+    all_landed(&mut frame, &wakes);
+    assert_eq!(paint(&mut frame, "small.txt").1, ["six"]);
+}
+
+#[test]
+fn wait_leaves_small_files() {
+    let scratch = large("rediff-apart");
+    scratch.write("small.txt", "two\n");
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    all_landed(&mut frame, &wakes);
+    hold(&frame, true);
+    edit(&scratch, "second");
+    scratch.write("small.txt", "three\n");
+    frame.advance().expect("advance");
+    assert_eq!(
+        paint_all(&mut frame).0,
+        [Freshness::Stale, Freshness::Current],
+        "a paint that waited for a large file sent a small one away"
+    );
+}
+
+/// Heights kept inside the settle margin are all read again when it ends. Past
+/// the paint's share they go to the worker, and stand until it answers.
+#[test]
+fn settled_heights_handed() {
+    let scratch = dear("rediff-heights");
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    let count = |frame: &mut Frame| {
+        frame.open_window().expect("open");
+        let total = frame.churn().expect("churn");
+        frame.close_window();
+        total.expect("a total")
+    };
+    let first = count(&mut frame);
+    // A walk that finds them unsettled arms the wake.
+    rewrite(&scratch, 1, "two\n");
+    frame.advance().expect("advance");
+    assert_eq!(count(&mut frame), first, "kept while the files settle");
+    assert_eq!(frame.stats().handed, 0);
+    past_margin(&frame);
+    hold(&frame, true);
+    frame.advance().expect("advance");
+    assert_eq!(count(&mut frame), first, "the counts it had stand");
+    let handed = frame.stats().handed;
+    assert!(
+        (1..=DEAR as u64).contains(&handed),
+        "{handed} counts went to the worker"
+    );
+    hold(&frame, false);
+    wakes.recv_timeout(PATIENCE).expect("a count");
+}
+
+/// New attributes make every diff stale at once. A small one past the paint's
+/// share is drawn as it was, and not taken off the screen.
+#[test]
+fn attributes_keep_small() {
+    let scratch = dear("rediff-small-attributes");
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    all_landed(&mut frame, &wakes);
+    hold(&frame, true);
+    scratch.write(".gitattributes", "*.rs -diff\n");
+    frame.advance().expect("advance");
+    paint_all(&mut frame);
+    let small = index_of(&frame, "small.txt");
+    let (_, diff) = frame.diff(small).expect("diff");
+    assert_eq!((diff.freshness, diff.added), (Freshness::Stale, 1));
 }

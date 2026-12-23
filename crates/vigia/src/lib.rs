@@ -156,7 +156,7 @@ enum Wake {
     Signalled,
     /// A warm finished, so a hunk that drew plain can draw in colour.
     Warmed,
-    /// A large file was diffed, or a queue of them counted.
+    /// The worker diffed a file, or a queue of them counted.
     Rediffed,
     /// A changed image's pictures were built, so the rows held for them can draw.
     Pictured,
@@ -1363,7 +1363,7 @@ impl TreeWakes {
     }
 }
 
-/// The worker `frame` hands its large files to, which wakes the loop for the
+/// The worker `frame` hands files to, which wakes the loop for the
 /// visit `wakes` belongs to.
 fn hand_over(frame: &mut vigia_core::Frame<'_>, wakes: TreeWakes) {
     let workdir = frame.worktree().workdir().to_path_buf();
