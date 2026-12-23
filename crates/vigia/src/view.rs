@@ -3608,8 +3608,9 @@ impl Aim {
         self.cut.filter(|_| self.owed() == 0).map(|cut| cut.byte)
     }
 
-    /// Where `under` is in a row that now breaks at `breaks` and costs so much: the same place in its text, or the same row hung under it, and
-    /// never past its last.
+    /// Where `under` is in a row that now breaks at `breaks` and costs so much:
+    /// the same place in its text, or the same row hung under it, and never past
+    /// its last.
     fn placed(&self, under: usize, breaks: &[usize], (pieces, hung): (usize, usize)) -> usize {
         let under = match self.cut {
             Some(cut) if under > cut.pieces => pieces + under - cut.pieces,

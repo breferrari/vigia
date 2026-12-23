@@ -2471,9 +2471,9 @@ impl App {
                 self.sheet = Some(page.min(pages - 1));
             }
         }
-        let owed = self.take_owed();
-        let fall = owed.map_or(0, |owed| owed.rows.max(0).unsigned_abs());
-        let rise = owed
+        let steps = self.take_owed();
+        let fall = steps.map_or(0, |owed| owed.rows.max(0).unsigned_abs());
+        let rise = steps
             .filter(|owed| owed.rows < 0)
             .map(|owed| (owed.from, owed.rows.unsigned_abs()))
             .or_else(|| (self.kept == Some(self.position)).then_some((self.position, 0)));
