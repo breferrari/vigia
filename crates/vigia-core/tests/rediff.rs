@@ -843,6 +843,7 @@ fn behind_after_worker() {
     for file in 0..100 {
         scratch.write(&small(file), "two\n");
     }
+    scratch.wait_settled();
     let worktree = scratch.worktree();
     let (mut frame, wakes) = handing(&worktree);
     frame.undate_walk();
