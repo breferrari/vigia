@@ -1,5 +1,7 @@
 //! The footer: the key hints, the notice, and which of them gets the row.
 
+use std::borrow::Cow;
+
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 
@@ -39,7 +41,7 @@ pub(super) struct Footer<'a> {
     /// Columns the state may take on its line.
     reserved: usize,
     /// The hints rung, or the notice.
-    pub(super) left: &'a str,
+    pub(super) left: Cow<'a, str>,
     /// Whether `left` is a notice, which is what decides its colour.
     voice: Option<Voice>,
     /// Whether a rule is drawn above the footer's text.
@@ -66,7 +68,7 @@ impl<'a> Footer<'a> {
             return Self {
                 rows: 0,
                 reserved: 0,
-                left: "",
+                left: Cow::Borrowed(""),
                 voice: None,
                 rule: false,
                 diagnostics: String::new(),
@@ -121,14 +123,6 @@ impl<'a> Footer<'a> {
         // A notice is one token: it takes whatever room the line gives it and
         // marks the cut. The hints are a list, so they drop whole rungs instead.
         let hints = widest_fitting(&HINT_RUNGS, room);
-        let (left, voice) = match (&chrome.notice, &chrome.notice_narrow) {
-            (Some(notice), Some(narrow)) if width_of(notice) > room => {
-                (narrow.as_str(), chrome.voice)
-            }
-            (Some(notice), _) => (notice.as_str(), chrome.voice),
-            (None, _) => (hints, None),
-        };
-
         // Last, and out of what is left over, which is the whole design.
         let occupied = taken + CELL_GAP.len() + if grows { 0 } else { width_of(hints) };
         let diagnostics = widest_fitting(
@@ -136,6 +130,23 @@ impl<'a> Footer<'a> {
             width.saturating_sub(occupied),
         )
         .to_owned();
+
+        // The readouts are sized beside the hints, so they can leave less.
+        let beside = match width_of(&diagnostics) {
+            readouts if grows || readouts == 0 => room,
+            readouts => room.saturating_sub(readouts + CELL_GAP.len()),
+        };
+        let (left, voice) = match (&chrome.notice, &chrome.notice_narrow) {
+            (Some(notice), narrow) => {
+                let narrow = narrow.as_ref().filter(|_| width_of(notice) > room);
+                let left = crate::post::next_step_within(notice, beside).map_or_else(
+                    || Cow::Borrowed(narrow.unwrap_or(notice).as_str()),
+                    Cow::Owned,
+                );
+                (left, chrome.voice)
+            }
+            (None, _) => (Cow::Borrowed(hints), None),
+        };
 
         Self {
             rows,
@@ -222,11 +233,11 @@ impl Painter<'_> {
             // The inset row for the reason `placed` uses one: the walk is bounded
             // by its `row`'s right edge, and the text's edge is not the pane's.
             self.tint_readouts(Rect { y: upper.y, ..text }, placed, readouts);
-            self.status_line(bottom, &[footer.left], style, &[]);
+            self.status_line(bottom, &[footer.left.as_ref()], style, &[]);
         } else {
             self.status_line(
                 bottom,
-                &[footer.left],
+                &[footer.left.as_ref()],
                 style,
                 &[(right.as_str(), self.theme.chrome_dim)],
             );

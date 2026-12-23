@@ -8485,8 +8485,41 @@ fn agent_footer_short() {
     assert_eq!(said, "saved · general-purpose gets it at its next step");
     let short = vigia::post::shown(&said);
     assert_eq!(short, Some(("saved for the agent", false)));
-    let said = vigia::post::next_step("Take issue 1102: name agents by task");
-    assert_eq!(said, "saved · Take issue 1102› gets it at its next step");
+}
+
+/// The footer never cuts the sentence: it takes a shorter one, then cuts the name.
+#[test]
+fn agent_footer_ladder() {
+    let view = a_list_of(3, 3, 0);
+    let mut chrome = pulsed("⣤⣶⣿⣤", true);
+    let name = "a5a5 Review the unread fixes";
+    let said = vigia::post::next_step(name);
+    chrome.notice_narrow = vigia::post::shown(&said).map(|(narrow, _)| narrow.to_owned());
+    chrome.notice = Some(said.clone());
+    chrome.voice = Some(vigia::Voice::Said);
+    let short = format!("saved for {name}");
+    let mut rungs = Vec::new();
+    for width in (24..=140).rev() {
+        let backend = screen_on(Glyphs::Braille, width, 24, &view, &chrome);
+        let row = row_text(&backend, 23);
+        let rung = if row.contains(&said) {
+            "whole"
+        } else if row.contains(&short) {
+            "short"
+        } else if row.contains("saved for a5a5 ") && row.contains('›') {
+            "cut"
+        } else {
+            assert!(row.contains("saved for the agent"), "{width}: {row:?}");
+            "nobody"
+        };
+        if width == 80 {
+            assert_eq!(rung, "short", "{row:?}");
+        }
+        rungs.push(rung);
+    }
+    for rung in ["whole", "short", "cut"] {
+        assert!(rungs.contains(&rung), "no pane is wide enough for {rung}");
+    }
 }
 
 /// A menu whose longest name takes `name` cells, on a row that is marked in

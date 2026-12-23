@@ -200,8 +200,27 @@ const NEXT_STEP: (&str, &str) = (" gets it at its next step", "saved for the age
 /// posted to one, and its own hook gives it the note.
 #[must_use]
 pub fn next_step(name: &str) -> String {
-    let name = crate::render::clipped(name, crate::outbox::NAME);
-    format!("saved · {name}{}", NEXT_STEP.0)
+    format!("{}{name}{}", SAVED_FOR.0, NEXT_STEP.0)
+}
+
+/// What [`next_step`] starts with, and what its short form does.
+const SAVED_FOR: (&str, &str) = ("saved · ", "saved for ");
+
+/// The most of `message`, one of [`next_step`], that is whole in `room` columns:
+/// the sentence, a short one with the name, the same with the name cut, then one
+/// that names nobody. `None` for any other message.
+pub(crate) fn next_step_within(message: &str, room: usize) -> Option<String> {
+    use crate::render::{clipped, width_of};
+    let named = message.strip_suffix(NEXT_STEP.0)?;
+    let name = named.strip_prefix(SAVED_FOR.0)?;
+    if width_of(message) <= room {
+        return Some(message.to_owned());
+    }
+    let left = room.saturating_sub(width_of(SAVED_FOR.1));
+    if width_of(name) > left && left < crate::outbox::NAME_ROOM {
+        return Some(NEXT_STEP.1.to_owned());
+    }
+    Some(format!("{}{}", SAVED_FOR.1, clipped(name, left)))
 }
 
 /// `said` of a note in a worktree the pane has left: its advice was for there.
