@@ -350,6 +350,8 @@ pub(crate) struct Outline {
     pub(crate) breadths: Option<Breadths>,
     /// Its picture, for a changed image, asked for with the gauge.
     pub(crate) picture: Option<Picture>,
+    /// Whether it can be an image, and its picture was left unread.
+    pub(crate) unsized_image: bool,
 }
 
 /// Merge raw changes into the hunks a reader sees.
@@ -456,6 +458,7 @@ pub(crate) fn measure(before: &[u8], after: &[u8], diff: Text, gauge: Option<Gau
         span,
         breadths: breadths.map(|(_, breadths)| breadths.trimmed()),
         picture: None,
+        unsized_image: false,
     }
 }
 

@@ -2757,17 +2757,20 @@ impl Worktree {
     ///
     /// Either side cannot be read, as [`Worktree::diff`].
     pub fn measure(&self, change: &FileChange) -> Result<hunk::FileSpan> {
-        self.measure_counted(change, true, None, &mut 0)
+        self.measure_counted(change, true, None, false, &mut 0)
             .map(|outline| outline.span)
     }
 
     /// [`Worktree::measure`] with how wide each row is and an image's picture,
-    /// where a `gauge` asks for them, reporting the type probes it spent.
+    /// where a `gauge` asks for them, reporting the type probes it spent. With
+    /// `aside`, an image's picture is left for [`Self::picture_of`]: its old side
+    /// is read whole.
     pub(crate) fn measure_counted(
         &self,
         change: &FileChange,
         svg: bool,
         gauge: Option<Gauge>,
+        aside: bool,
         probes: &mut u64,
     ) -> Result<hunk::Outline> {
         if !change.is_diffable() {
@@ -2791,21 +2794,43 @@ impl Worktree {
             binary.span.bytes = window.len() as u64;
             if gauge.is_some() {
                 let sniffed = (!diff.unset()).then_some(window.as_slice());
-                binary.picture = self
-                    .early_picture(change, sniffed, &mut binary.span.bytes)
-                    .map(stamped);
+                if aside {
+                    let named = Format::named(&change.path);
+                    binary.unsized_image =
+                        sniffed.map_or(named.is_some(), |head| picture::may_be(head, named));
+                } else {
+                    binary.picture = self
+                        .early_picture(change, sniffed, &mut binary.span.bytes)
+                        .map(stamped);
+                }
             }
             return Ok(binary);
         }
         let (before, after) = self.sides(change, probes)?;
         let mut outline = hunk::measure(&before, &after, diff, gauge);
         if outline.span.binary && gauge.is_some() {
+            if aside {
+                outline.unsized_image = true;
+                return Ok(outline);
+            }
             let cost = &mut outline.span.bytes;
             outline.picture = self
                 .held_picture(change, &before, &after, cost)
                 .map(stamped);
         }
         Ok(outline)
+    }
+
+    /// The picture a count of `change` left unread.
+    pub(crate) fn picture_of(
+        &self,
+        change: &FileChange,
+        svg: bool,
+        gauge: Gauge,
+    ) -> Option<Picture> {
+        self.measure_counted(change, svg, Some(gauge), false, &mut 0)
+            .ok()?
+            .picture
     }
 
     /// The bytes read to learn a change is binary before reading all of it, or

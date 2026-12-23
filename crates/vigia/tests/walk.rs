@@ -763,3 +763,58 @@ fn anchor_inside_a_line() {
         "a copy is a piece of the line"
     );
 }
+
+/// Every image is sized on the worker, and all of them reach the bar in one
+/// paint: before it and after it, no step changes the thumb.
+#[test]
+fn images_settle_once() {
+    const IMAGES: u32 = 30;
+    for wrap in [false, true] {
+        let scratch = Scratch::new(&format!("walk-images-{wrap}"));
+        let name = |n: u32| format!("img/{n:02}.png");
+        (0..IMAGES).for_each(|n| scratch.write(&name(n), png(200 + n, 150, 1)));
+        scratch.write("z.txt", lines_with(60, 0, 0));
+        scratch.commit_all("base");
+        (0..IMAGES).for_each(|n| scratch.write(&name(n), png(200, 150 + n * 9, 2)));
+        scratch.write("z.txt", lines_with(60, 9, 40));
+        let worktree = scratch.worktree();
+        let mut frame = worktree.frame();
+        let wakes = hire(&mut frame);
+        frame.worker().expect("a worker").hold(true);
+        let mut pane = Pane::open(&mut frame, 60, wrap);
+        pane.app.draw_pictures(true);
+
+        let bar = |shot: &Shot| (shot.view.bar_total(), shot.thumb.map(|(_, length)| length));
+        let was = bar(&pane.shot(&mut frame));
+        for step in 0..60 {
+            pane.act(&mut frame, Action::Scroll(1));
+            let now = bar(&pane.shot(&mut frame));
+            assert_eq!(now, was, "wrap {wrap}: step {step} before the sizes");
+        }
+        frame.worker().expect("a worker").hold(false);
+        let mut bars = vec![was];
+        while wakes.recv_timeout(Duration::from_secs(2)).is_ok() {
+            pane.act(&mut frame, Action::Scroll(1));
+            bars.push(bar(&pane.shot(&mut frame)));
+        }
+        bars.dedup();
+        assert_eq!(bars.len(), 2, "wrap {wrap}: not settled once: {bars:?}");
+
+        pane.act(&mut frame, Action::Top);
+        let mut last = None;
+        while last != Some(pane.app.position()) {
+            last = Some(pane.app.position());
+            assert_eq!(
+                bar(&pane.shot(&mut frame)),
+                bars[1],
+                "wrap {wrap}: {last:?}"
+            );
+            pane.act(&mut frame, Action::Scroll(1));
+            pane.shot(&mut frame);
+        }
+        // An edit keeps the sizes known until the new ones are in.
+        scratch.write(&name(3), png(200, 400, 3));
+        frame.advance().expect("advance");
+        assert_eq!(bar(&pane.shot(&mut frame)), bars[1], "wrap {wrap}: an edit");
+    }
+}

@@ -10,6 +10,7 @@ use crate::change::{FileChange, Origin, PathKey};
 use crate::error::Result;
 use crate::frame::{Cache, Fingerprint, fingerprint};
 use crate::hunk::{FileDiff, Outline};
+use crate::picture::Picture;
 use crate::worktree::Worktree;
 
 /// The size past which a changed file is diffed by the worker, both sides
@@ -57,6 +58,18 @@ pub(crate) struct Ask {
     pub(crate) window: u64,
     /// Whether the file's count is wanted too, whatever becomes of the diff.
     pub(crate) counted: bool,
+}
+
+/// Changed images whose sizes are wanted, answered all at once: one at a time
+/// each would move the scrollbar.
+pub(crate) struct Images {
+    pub(crate) left: Vec<FileChange>,
+    pub(crate) found: Vec<(FileChange, Option<Picture>)>,
+    pub(crate) total: usize,
+    pub(crate) svg: bool,
+    pub(crate) gauge: Gauge,
+    /// The walk they were asked after, as [`Ask::walk`].
+    pub(crate) walk: u64,
 }
 
 /// What a read found.
@@ -110,6 +123,8 @@ struct State {
     turn: u64,
     running: Option<(FileId, Want)>,
     answers: Vec<Answer>,
+    /// The images being sized, or sized and not taken yet.
+    images: Option<Images>,
     /// Old diffs, freed on the worker: a million lines take tens of
     /// milliseconds to free.
     spent: Vec<Box<dyn Any + Send>>,
@@ -150,6 +165,16 @@ impl State {
     fn spans_owed(&self) -> bool {
         self.asks.values().any(|(_, ask)| ask.want == Want::Span)
             || matches!(self.running, Some((_, Want::Span)))
+    }
+
+    /// The next image to size, once no file is left to read.
+    fn next_image(&mut self) -> Option<(FileChange, bool, Gauge, u64)> {
+        if self.held {
+            return None;
+        }
+        let images = self.images.as_mut()?;
+        let change = images.left.pop()?;
+        Some((change, images.svg, images.gauge, images.walk))
     }
 
     /// The next file to read: one the window draws before one it only counts.
@@ -204,6 +229,7 @@ impl Rediff {
                 state.dead = true;
                 state.running = None;
                 state.asks.clear();
+                state.images = None;
                 let closed = state.closed;
                 drop(state);
                 theirs.landed.notify_all();
@@ -286,6 +312,35 @@ impl Rediff {
             return Vec::new();
         }
         std::mem::take(&mut state.answers)
+    }
+
+    /// Size `images` once every file asked for is read, in place of any asked
+    /// before. Whether there is a worker to do it.
+    pub(crate) fn size(&self, images: Images) -> bool {
+        let mut state = self.shared.lock();
+        if state.dead {
+            return false;
+        }
+        state.images = Some(images);
+        drop(state);
+        self.shared.ready.notify_all();
+        true
+    }
+
+    /// The images sized, once all of them are.
+    pub(crate) fn take_sized(&self) -> Option<Images> {
+        let mut state = self.shared.lock();
+        let done = |images: &mut Images| images.found.len() == images.total;
+        state.images.take_if(done)
+    }
+
+    /// Whether counts asked for are still to be read.
+    pub(crate) fn counting(&self) -> bool {
+        self.shared.lock().spans_owed()
+    }
+
+    pub(crate) fn dead(&self) -> bool {
+        self.shared.lock().dead
     }
 
     /// The diff of `change`, waiting up to `left` for it and taking off `left`
@@ -388,7 +443,7 @@ fn serve(shared: &Shared, workdir: &std::path::Path, derive: Derive, wake: &dyn 
     // An answer landed with no wake, because more were queued behind it.
     let mut owed = false;
     loop {
-        let (ask, spent) = {
+        let (ask, image, spent) = {
             let mut state = shared.lock();
             loop {
                 if state.closed {
@@ -397,8 +452,9 @@ fn serve(shared: &Shared, workdir: &std::path::Path, derive: Derive, wake: &dyn 
                 let spent = std::mem::take(&mut state.spent);
                 let ask = state.next();
                 state.running = ask.as_ref().map(|ask| (FileId::of(&ask.change), ask.want));
-                if ask.is_some() || !spent.is_empty() {
-                    break (ask, spent);
+                let image = ask.is_none().then(|| state.next_image()).flatten();
+                if ask.is_some() || image.is_some() || !spent.is_empty() {
+                    break (ask, image, spent);
                 }
                 if std::mem::take(&mut owed) && !state.answers.is_empty() {
                     drop(state);
@@ -412,15 +468,37 @@ fn serve(shared: &Shared, workdir: &std::path::Path, derive: Derive, wake: &dyn 
                     .unwrap_or_else(PoisonError::into_inner);
             }
         };
-        let answer = ask.map(|ask| {
+        let asked = ask
+            .as_ref()
+            .map(|ask| ask.walk)
+            .or(image.as_ref().map(|image| image.3));
+        if let Some(asked) = asked {
             if opened.is_none() {
                 opened = Worktree::discover(workdir).ok();
             }
-            let worktree = opened.as_ref()?;
-            if walk != Some(ask.walk) {
-                walk = Some(ask.walk);
+            let Some(worktree) = &opened else { return };
+            if walk != Some(asked) {
+                walk = Some(asked);
                 worktree.follow_sources();
             }
+        }
+        if let Some((change, svg, gauge, _)) = image {
+            let Some(worktree) = &opened else { return };
+            let Some(picture) = crate::caught(|| worktree.picture_of(&change, svg, gauge)) else {
+                return;
+            };
+            let mut state = shared.lock();
+            let done = state.images.as_mut().is_some_and(|images| {
+                images.found.push((change, picture));
+                images.found.len() == images.total
+            });
+            drop(state);
+            if done {
+                wake();
+            }
+        }
+        let answer = ask.map(|ask| {
+            let worktree = opened.as_ref()?;
             crate::caught(|| {
                 crate::armed(crate::Stage::Rediff);
                 read(worktree, ask, derive)
@@ -469,7 +547,7 @@ fn read(worktree: &Worktree, ask: Ask, derive: Derive) -> Answer {
     let read_started = SystemTime::now();
     let found: Result<Found> = match want {
         Want::Span => worktree
-            .measure_counted(&change, svg, gauge, &mut 0)
+            .measure_counted(&change, svg, gauge, true, &mut 0)
             .map(Found::Span),
         Want::Diff => worktree.diff_counted(&change, svg, &mut 0).map(|mut diff| {
             diff.hunks.iter_mut().for_each(crate::Hunk::digest);
