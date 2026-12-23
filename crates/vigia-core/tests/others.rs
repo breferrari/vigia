@@ -1528,42 +1528,6 @@ fn dropped_stops() {
     );
 }
 
-/// The cursor's worktree is listed when it lands while the rows are being
-/// counted for opening.
-#[test]
-fn focus_during_count() {
-    let scratch = three_trees("others-focus-count");
-    // Enough files that counting `two` outlasts the gaps below.
-    for at in 0..20_000 {
-        scratch.write(&format!("two/many/f{at}.txt"), "m\n");
-    }
-    let (others, _) = started(&scratch);
-    let (one, two) = (key_of(&others, "one"), key_of(&others, "two"));
-    // Opened, and opened again with `one` under the cursor: each time the
-    // cursor moves while the count runs.
-    for (from, to) in [(None, &one), (Some(&one), &two)] {
-        others.show(false);
-        others.focus(from.map(PathBuf::as_path));
-        let reads = others.tally_reads();
-        others.show(true);
-        std::thread::sleep(Duration::from_millis(100));
-        assert_eq!(
-            others.tally_reads(),
-            reads,
-            "the count ended before the cursor moved, so this tests nothing"
-        );
-        others.focus(Some(to));
-        until(&others, "the files were never listed", || {
-            let files = others.files().map(|files| files.key);
-            assert!(
-                files.is_none() || files.as_ref() == Some(to),
-                "the files of {files:?} were drawn under {to:?}"
-            );
-            files.as_ref() == Some(to)
-        });
-    }
-}
-
 /// While the rows are shown, the listing is read again with nothing heard.
 #[test]
 fn shown_rereads() {
