@@ -2144,6 +2144,8 @@ mod tests {
         }
         assert_eq!(rounds.behind.len(), BEHIND_FILES);
         assert!(rounds.behind.contains(&files[0].path), "a live one went");
+        assert!(!rounds.behind.contains(&files[1].path), "the oldest stayed");
+        assert!(rounds.behind.contains(&files[2].path), "a later one went");
         rounds.behind.clear();
         rounds.saw(&files[0], Some(print(1, epoch(1))));
         assert!(rounds.behind.is_empty(), "one that agrees was taken");
