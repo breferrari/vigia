@@ -12,11 +12,11 @@ authors.workspace = true
 keywords = ["git", "diff", "tui", "monitor", "terminal"]
 categories = ["command-line-utilities", "development-tools"]
 
-# `SPEC.md` section 9 counts forty-six *files* here that read outside this
-# package: forty-three reach `vigia-core/tests/support` by `#[path]`, and six read
+# `SPEC.md` section 9 counts forty-seven *files* here that read outside this
+# package: forty-four reach `vigia-core/tests/support` by `#[path]`, and six read
 # repository documents through `CARGO_MANIFEST_DIR`, of which `soak.rs`,
 # `sheet.rs` and `frames.rs` are in both groups, which is what makes the total
-# forty-six rather than forty-nine. No destination is inside this directory, so a packaged
+# forty-seven rather than fifty. No destination is inside this directory, so a packaged
 # copy carries a test suite that cannot compile.
 #
 # Excluding the tests is section 9's own resolution, and the direction is the

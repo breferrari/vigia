@@ -57,6 +57,13 @@ jobs:
         run: cargo test --release --test first_paint -- --nocapture
         env:
           VIGIA_BUDGET_SLACK: "3"
+      # Unix only: it runs the pane in a pty. One test at a time, since each
+      # times a whole pane.
+      - name: a key held over pictures
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        run: cargo test --release -p vigia --test held_key -- --test-threads=1 --nocapture
+        env:
+          VIGIA_BUDGET_SLACK: "3"
       # A pull request runs 16 oracle cases on Windows; this runs the full count.
       - name: the oracle at its full count
         if: ${{ !cancelled() && runner.os == 'Windows' }}
@@ -64,6 +71,35 @@ jobs:
         env:
           PROPTEST_CASES: "64"
           VIGIA_BUDGET_SLACK: "3"
+
+  # The same motion through a real herdr, which draws every picture again. It
+  # prints what that costs and herdr's CPU time.
+  herdr:
+    name: a key held inside herdr
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: herdr 0.9.5
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -LsSf --retry 3 -o "$RUNNER_TEMP/herdr" \
+            https://github.com/ogulcancelik/herdr/releases/download/v0.9.5/herdr-linux-x86_64
+          echo "14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d  $RUNNER_TEMP/herdr" \
+            | sha256sum --check
+          chmod +x "$RUNNER_TEMP/herdr"
+      - name: a key held over pictures
+        run: |
+          VIGIA_HERDR="$RUNNER_TEMP/herdr" cargo test --release -p vigia --test held_key \
+            -- --ignored --exact held_key_herdr --nocapture
 
   benches:
     name: benches compile
