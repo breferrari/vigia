@@ -459,6 +459,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ⬜ | Wake the staged count until every staged side is weighed **Found by review on #675** | [#686](https://github.com/breferrari/vigia/issues/686) |
 | ⬜ | Weigh pending rename sides without a fresh status walk **Found by review on #675** | [#687](https://github.com/breferrari/vigia/issues/687) |
 | ✅ | Text renames by git's rule | [#734](https://github.com/breferrari/vigia/issues/734) |
+| ⬜ | Offer unscored removals to git's rename slots **Found by [#736](https://github.com/breferrari/vigia/issues/736)** | [#1075](https://github.com/breferrari/vigia/issues/1075) |
 | ⬜ | Bound the cost of text-heavy PDF and many-path SVG pictures **Found by #722** | [#1065](https://github.com/breferrari/vigia/issues/1065) |
 | ⬜ | Compress Kitty pictures to Ghostty again once a release carries the new decoder | [#756](https://github.com/breferrari/vigia/issues/756) |
 | ✅ | Move the caret with the wheel in every menu | [#981](https://github.com/breferrari/vigia/issues/981) |
