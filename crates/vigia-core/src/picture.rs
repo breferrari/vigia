@@ -93,7 +93,7 @@ pub struct ImageSide {
 
 impl ImageSide {
     /// Whether its size is known: a PDF side the frame path left to the
-    /// worker is not, until the worker has sized it.
+    /// builders is not, until one has sized it.
     pub fn sized(&self) -> bool {
         self.width > 0
     }
@@ -119,10 +119,10 @@ pub(crate) const PDF_LIMIT: u64 = 16 * 1024 * 1024;
 const PDF_DECODED_HERE: u64 = 16 * 1024 * 1024;
 
 /// The largest PDF the frame path reads and sizes itself. A larger one is
-/// sized on the worker, and its line names only its bytes until then.
+/// sized on a builder, and its line names only its bytes until then.
 pub(crate) const PDF_SIZED_HERE: u64 = 1024 * 1024;
 
-/// A PDF side the worker sizes: its bytes known, its size not yet.
+/// A PDF side a builder sizes: its bytes known, its size not yet.
 pub(crate) fn pdf_unsized(bytes: u64) -> ImageSide {
     ImageSide {
         format: Format::Pdf,
@@ -392,7 +392,7 @@ impl Source {
         match self {
             Self::File(path) => read_file(path),
             Self::Blob { git_dir, id, store } => {
-                // Opened per read, so the worker keeps no repository handle of its own.
+                // Opened per read, so a builder keeps no repository handle of its own.
                 let repo = crate::git::open(git_dir).ok()?;
                 let bytes = crate::git::blob_bytes(&repo, *id)?;
                 match lfs_oid(&bytes) {

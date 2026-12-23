@@ -1,4 +1,4 @@
-//! The worker's half of a changed PDF: which page to draw, and drawing it.
+//! A builder's half of a changed PDF: which page to draw, and drawing it.
 
 use super::*;
 
@@ -35,12 +35,12 @@ const PDF_BYTE: u64 = 500;
 
 /// What one PDF page may cost, in bytes of content stream times pixels on
 /// the long side: 1.4 MiB at 1024 pixels. Measured, a page from 3 to 20 MB
-/// of content takes 0.29 to 0.51 seconds on the worker.
+/// of content takes 0.29 to 0.51 seconds on a builder.
 const PDF_BUDGET: f64 = 1.4 * 1024.0 * 1024.0 * 1024.0;
 /// The most objects one page may reach before it is refused: the walk that
 /// fingerprints it reads each.
 const PDF_OBJECTS: usize = 100_000;
-/// The most stream data the worker lets one PDF decode, its two sides
+/// The most stream data a builder lets one PDF decode, its two sides
 /// together, while it sizes, fingerprints and draws them.
 const PDF_DECODED: u64 = 256 * 1024 * 1024;
 

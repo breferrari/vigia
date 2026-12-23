@@ -1073,7 +1073,7 @@ impl<'w> Frame<'w> {
         self.renames = renames;
     }
 
-    /// Give an unsized picture side the size the worker found for it, by its
+    /// Give an unsized picture side the size a builder found for it, by its
     /// stamp. What was derived from its diff goes, so its rows are laid out
     /// again.
     pub fn learn_size(&mut self, stamp: u64, width: u32, height: u32) {

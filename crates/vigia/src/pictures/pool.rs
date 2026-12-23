@@ -46,6 +46,8 @@ pub(super) enum Stop {
 /// What a build checks as it goes.
 pub(super) struct Leave<'a> {
     pub(super) charged: u64,
+    /// Bytes its panels take, over what its sides do.
+    pub(super) panels: u64,
     pub(super) wanted: &'a dyn Fn() -> bool,
     /// Charge this much instead, if the budget has it now.
     pub(super) raise: &'a dyn Fn(u64) -> bool,
@@ -57,9 +59,11 @@ impl Leave<'_> {
         (self.wanted)().then_some(()).ok_or(Stop::Unwanted)
     }
 
-    /// Go on only if `need` bytes are within what it was charged, or can be now.
+    /// Go on only if `sides` bytes, and the panels', are within what it was
+    /// charged, or can be now.
     /// It never waits for them: two builds could wait for each other.
-    pub(super) fn afford(&self, need: u64) -> Result<(), Stop> {
+    pub(super) fn afford(&self, sides: u64) -> Result<(), Stop> {
+        let need = sides + self.panels;
         if need > self.charged && self.charged < LARGE && !(self.raise)(need) {
             return Err(Stop::Dearer(need));
         }
@@ -88,6 +92,8 @@ pub(super) struct Finished {
     pub(super) key: Arc<Key>,
     pub(super) look: Look,
     pub(super) built: Built,
+    /// What it holds until the pane takes it.
+    pub(super) held: u64,
 }
 
 #[derive(Default)]
@@ -102,8 +108,6 @@ struct State {
     serial: u64,
     threads: usize,
     closed: bool,
-    /// No thread could be started.
-    dead: bool,
 }
 
 impl State {
@@ -121,13 +125,12 @@ impl State {
 
     fn held(&self) -> u64 {
         self.running.iter().map(|run| run.charge).sum::<u64>()
-            + self.done.iter().map(|done| done.built.stored).sum::<u64>()
+            + self.done.iter().map(|done| done.held).sum::<u64>()
     }
 
     /// The next job to build, and the entry that says it runs.
     fn take(&mut self, width: usize) -> Option<(Job, u64, u64, Picker)> {
-        let picker = self.picker.clone()?;
-        if self.building() >= width {
+        if self.queue.is_empty() || self.picker.is_none() || self.building() >= width {
             return None;
         }
         self.queue
@@ -143,7 +146,7 @@ impl State {
                 break;
             }
         }
-        let at = at?;
+        let (at, picker) = (at?, self.picker.clone()?);
         for queued in &mut self.queue[..at] {
             queued.passed += 1;
         }
@@ -182,12 +185,15 @@ impl State {
         ended: Result<Built, Stop>,
     ) -> (Option<Built>, bool) {
         self.running.retain(|run| run.serial != serial);
-        if self.closed || !self.wants(&job.key, job.look) {
+        if !self.wants(&job.key, job.look) {
             return (ended.ok(), false);
         }
         let need = match ended {
             Ok(built) => {
                 self.done.push(Finished {
+                    // Another protocol's cells are counted at the pixels they
+                    // were made from.
+                    held: built.stored.max(4 * panels(&job)),
                     key: job.key,
                     look: job.look,
                     built,
@@ -196,6 +202,7 @@ impl State {
             }
             Err(Stop::Undrawn) => {
                 self.done.push(Finished {
+                    held: 0,
                     key: job.key,
                     look: job.look,
                     built: undecoded(),
@@ -291,8 +298,10 @@ impl Pool {
             .queue
             .retain(|queued| queued.job.look == look && wanted.contains_key(&queued.job.key));
         // A build this left unwanted makes room for one that waits.
-        self.staff(state);
-        self.shared.ready.notify_all();
+        if !state.queue.is_empty() {
+            self.staff(state);
+            self.shared.ready.notify_all();
+        }
     }
 
     /// Whether `key` is waiting, being built or built and not yet taken.
@@ -320,8 +329,7 @@ impl Pool {
             need,
             passed: 0,
         });
-        self.staff(&mut state);
-        let alive = !state.dead;
+        let alive = self.staff(&mut state);
         drop(state);
         self.shared.ready.notify_all();
         alive
@@ -350,10 +358,11 @@ impl Pool {
     }
 
     /// Start the threads the queue has work for: one for each picture under
-    /// way, up to twice the width while builds nobody wants run on.
-    fn staff(&self, state: &mut State) {
+    /// way, up to twice the width while builds nobody wants run on. `false`
+    /// when there is none and none can be started, which empties the queue.
+    fn staff(&self, state: &mut State) -> bool {
         if state.picker.is_none() {
-            return;
+            return true;
         }
         let room = self.shared.width.saturating_sub(state.building());
         let needed = (state.running.len() + state.queue.len().min(room)).min(self.shared.width * 2);
@@ -367,10 +376,10 @@ impl Pool {
             }
             state.threads += 1;
         }
-        state.dead = state.threads == 0 && needed > 0;
-        if state.dead {
+        if state.threads == 0 {
             state.queue.clear();
         }
+        state.threads > 0
     }
 }
 
@@ -408,6 +417,7 @@ fn serve(shared: &Shared) {
                 &picker,
                 &Leave {
                     charged,
+                    panels: panels(&job) * PANEL_PIXEL,
                     wanted: &wanted,
                     raise: &raise,
                 },
@@ -429,34 +439,34 @@ fn serve(shared: &Shared) {
 /// and a document by its length, which is a guess its build corrects.
 pub(super) fn price(job: &Job) -> u64 {
     let sides = || [job.sides.0, job.sides.1].into_iter().flatten();
-    let (cell_width, cell_height) = job.look.cell.unwrap_or(BEFORE_CELL);
-    let panels: u64 = job
-        .key
-        .shape
-        .slots
-        .iter()
-        .map(|slot| {
-            u64::from(slot.width)
-                * u64::from(slot.rows)
-                * u64::from(cell_width)
-                * u64::from(cell_height)
-        })
-        .sum();
     let bytes = sides().map(|side| side.bytes).max().unwrap_or(0);
     let of = |format| sides().any(|side| side.format == format);
+    // Saturating: a header may claim any size.
     let document = if of(Format::Pdf) {
-        PDF_BASE + 2 * bytes
+        PDF_BASE.saturating_add(bytes.saturating_mul(2))
     } else if of(Format::Svg) {
-        SVG_BASE + SVG_BYTE * bytes
+        SVG_BASE.saturating_add(bytes.saturating_mul(SVG_BYTE))
     } else {
         let pixels = |side: ImageSide| u64::from(side.width) * u64::from(side.height);
-        let sum: u64 = sides().map(pixels).sum();
         let most = sides().map(pixels).max().unwrap_or(0);
         // Four bytes a pixel for each side kept, and for the one being decoded
         // its decoder's own copy too.
-        4 * sum + 8 * most + bytes
+        sides()
+            .map(|side| pixels(side).saturating_mul(4))
+            .fold(most.saturating_mul(8), u64::saturating_add)
+            .saturating_add(bytes)
     };
-    document + PANEL_PIXEL * panels
+    document.saturating_add(PANEL_PIXEL * panels(job))
+}
+
+/// The pixels of every panel `job` draws.
+fn panels(job: &Job) -> u64 {
+    let (cell_width, cell_height) = job.look.cell.unwrap_or(BEFORE_CELL);
+    let cell = u64::from(cell_width) * u64::from(cell_height);
+    let slots = job.key.shape.slots.iter();
+    slots
+        .map(|slot| u64::from(slot.width) * u64::from(slot.rows) * cell)
+        .sum()
 }
 
 /// What a panel's pixel takes while it is encoded: painted, as RGBA, and as the
@@ -808,25 +818,44 @@ mod tests {
     #[test]
     fn large_not_passed_forever() {
         let bench = Bench::new(2);
+        let runs = |bench: &Bench, name: &str| {
+            let state = bench.pool.shared.lock();
+            state.running.iter().any(|run| run.key.path == name)
+        };
         bench.show(&[("s0", 100)]);
         bench.begins(&["s0"]);
         // One of the small ones is always under way, so the large never fits.
-        let names: Vec<String> = (1..=PASSES + 4).map(|n| format!("s{n}")).collect();
         let mut last = "s0".to_owned();
-        for name in &names {
-            bench.show(&[(&last, 100), ("large", 190), (name, 100)]);
-            bench.rest();
-            if !bench.begun().contains(name) {
-                bench.end(&last, Ok(()));
-                bench.until("the large one never began", |bench| {
-                    bench.begun().contains(&"large".to_owned())
-                });
-                return;
-            }
+        for n in 1..=PASSES {
+            let name = format!("s{n}");
+            bench.show(&[(&last, 100), ("large", 190), (&name, 100)]);
+            bench.until("a small one was held back", |bench| runs(bench, &name));
             bench.end(&last, Ok(()));
-            last = name.clone();
+            bench.until("a small one never ended", |bench| !runs(bench, &last));
+            last = name;
         }
-        panic!("the large one was passed over every time");
+        bench.show(&[(&last, 100), ("large", 190), ("late", 100)]);
+        bench.rest();
+        assert!(!runs(&bench, "late"), "the large one was passed again");
+        bench.end(&last, Ok(()));
+        bench.until("the large one never began", |bench| runs(bench, "large"));
+    }
+
+    #[test]
+    fn no_thread_says_so() {
+        let bench = Bench::new(0);
+        let job = Job {
+            key: key("a"),
+            sources: Sources {
+                before: None,
+                after: None,
+            },
+            sides: (None, None),
+            look: bench.look,
+        };
+        bench.pool.want(&[key("a")], bench.look);
+        assert!(!bench.pool.push(job), "a job nobody will build was taken");
+        assert!(bench.pool.idle(), "it was left in the queue");
     }
 
     #[test]
@@ -862,12 +891,11 @@ mod tests {
     fn untaken_counted() {
         // A result the pane has not taken still holds its bytes.
         let bench = Bench::new(2);
-        let mut built = undecoded();
-        built.stored = 200 * MIB;
         bench.pool.land(Finished {
             key: key("done"),
             look: bench.look,
-            built,
+            built: undecoded(),
+            held: 200 * MIB,
         });
         bench.show(&[("a", 100)]);
         bench.rest();
@@ -921,5 +949,8 @@ mod tests {
         assert_eq!(priced(side(Format::Jpeg, 4000, 4000, 0)), 244);
         assert_eq!(priced(side(Format::Pdf, 0, 0, MIB)), 50);
         assert_eq!(priced(side(Format::Svg, 100, 100, 4 * MIB)), 160);
+        // A header can claim anything, and is priced on the frame path.
+        let claimed = side(Format::Png, u32::MAX, u32::MAX, u64::MAX);
+        assert_eq!(priced(claimed), u64::MAX / MIB);
     }
 }

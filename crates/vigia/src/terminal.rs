@@ -671,7 +671,7 @@ pub fn picker(ask: bool) -> (ratatui_image::picker::Picker, crate::pictures::Ans
         #[cfg(unix)]
         stdio: query_stdio(),
         // The terminal's parse of a transmit is what a scroll waits on, and the
-        // deflate runs on the picture worker.
+        // deflate runs on a picture builder.
         kitty_compression: true,
         ..QueryStdioOptions::default()
     };

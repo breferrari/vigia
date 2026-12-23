@@ -175,7 +175,7 @@ pub fn shape(
     if !truecolour {
         return None;
     }
-    // A side the worker has yet to size reserves nothing, and still asks it.
+    // A side no builder has sized yet reserves nothing, and still asks for it.
     if [picture.before, picture.after]
         .iter()
         .flatten()
@@ -804,7 +804,7 @@ fn undecoded() -> Built {
 }
 
 impl Pictures {
-    /// A cache whose threads build in `inks`, encodes for `picker`, and calls
+    /// A cache whose threads build in `inks`, encode for `picker`, and call
     /// `wake` after each picture.
     pub fn new(inks: Inks, picker: Picker, wake: Box<dyn Fn() + Send>) -> Self {
         let mut pictures = Self::unpicked(inks, wake);
@@ -1381,7 +1381,10 @@ impl Pictures {
     /// Take in what the pool built since the last call.
     fn collect(&mut self) {
         let now = self.look();
-        for Finished { key, look, built } in self.pool.done() {
+        for Finished {
+            key, look, built, ..
+        } in self.pool.done()
+        {
             // Built at a cell the window has since left, or with a protocol since
             // changed: asked for again.
             if look != now {
@@ -2404,6 +2407,7 @@ mod tests {
             key: Arc::clone(&key),
             look: pictures.look(),
             built: undecoded(),
+            held: 0,
         });
         pictures.repick(ProtocolType::Kitty);
         pictures.collect();

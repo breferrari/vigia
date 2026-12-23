@@ -817,6 +817,31 @@ fn worker_skips_hidden() {
     assert_eq!(pane.pictures.kept(), 0, "a picture off screen was kept");
 }
 
+#[test]
+fn rewritten_while_building() {
+    // Rewritten twice with no wait: only the last version is kept.
+    let scratch = changed(
+        "pictures-rewritten",
+        "a.png",
+        &png(600, 600, 1),
+        &png(600, 600, 2),
+    );
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut pane = Pane::new(100, 30);
+    for size in [610, 620] {
+        frame.advance().expect("advance");
+        pane.view(&mut frame);
+        scratch.write("a.png", png(size, 600, 3));
+    }
+    frame.advance().expect("advance");
+    let view = pane.settled(&mut frame);
+    let (line, ..) = sized(&view).expect("a size line");
+    assert!(line.contains("620"), "an older version was drawn: {line}");
+    assert!(picture_rows(&view).iter().all(|(_, built)| *built));
+    assert_eq!(pane.pictures.kept(), 1, "an older version was kept");
+}
+
 /// The Kitty placeholder every cell of a Kitty picture carries.
 const PLACEHOLDER: char = '\u{10EEEE}';
 

@@ -108,7 +108,7 @@ fn worth_deflating(rgba: &[u8], width: u32) -> bool {
 
 /// The most pixels one image carries, in bytes, where it can be cut. Ghostty
 /// takes in a whole image under the lock its input needs.
-const STRIP: usize = 4 * 1000 * 1000;
+const CUT: usize = 4 * 1000 * 1000;
 
 /// `image`, drawn over `cells` of `cell` pixels, cut into strips of whole rows
 /// of cells from top to bottom, or `None` when it is small enough whole. Each
@@ -122,10 +122,10 @@ pub fn strips(
     let (cell_width, cell_height) = (u32::from(cell.0), u32::from(cell.1));
     let width = u32::from(cells.width) * cell_width;
     let row = width as usize * cell_height as usize * 4;
-    if image.as_raw().len() <= STRIP || row == 0 {
+    if image.as_raw().len() <= CUT || row == 0 {
         return None;
     }
-    let rows = (STRIP / row).max(1) as u16;
+    let rows = (CUT / row).max(1) as u16;
     let tops = (0..cells.height).step_by(usize::from(rows));
     Some(tops.map(move |top| {
         let rows = rows.min(cells.height - top);
@@ -443,7 +443,7 @@ mod tests {
         assert!(strips.len() > 1, "it was not cut");
         let mut joined = Vec::new();
         for (strip, size) in &strips {
-            assert!(strip.as_raw().len() <= STRIP, "a strip is over the limit");
+            assert!(strip.as_raw().len() <= CUT, "a strip is over the limit");
             assert_eq!(
                 strip.dimensions(),
                 (1010, u32::from(size.height) * 20),
