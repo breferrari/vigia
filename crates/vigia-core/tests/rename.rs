@@ -7,6 +7,9 @@ use std::time::{Duration, SystemTime};
 use support::{Scratch, changes_sorted, noise, refactor_files, tail_changed};
 use vigia_core::{ChangeKind, ChangeOptions, FileChange, Frame, Origin, Standing, pair_score};
 
+/// Files by path.
+type Files = Vec<(String, Vec<u8>)>;
+
 /// `list` with each path borrowed.
 fn refs(list: &[(String, Vec<u8>)]) -> Vec<(&str, Vec<u8>)> {
     list.iter().map(|(p, b)| (p.as_str(), b.clone())).collect()
@@ -992,6 +995,167 @@ fn limit_after_basename() {
     );
 }
 
+/// The next of a fixed run of numbers under `below`.
+fn draw(state: &mut u64, below: usize) -> usize {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    (*state % below as u64) as usize
+}
+
+/// The renames of `removed` and `added` by `SPEC.md` §11.1's rule, every pair
+/// scored and nothing kept, as (from, to), sorted.
+fn ruled(removed: &Files, added: &Files) -> Vec<(String, String)> {
+    let name = |path: &str| path.rsplit('/').next().expect("a name").to_owned();
+    let holding = |side: &Files, of: &str| side.iter().filter(|(p, _)| name(p) == of).count();
+    let mut left: (Vec<_>, Vec<_>) = (removed.iter().collect(), added.iter().collect());
+    let mut pairs = Vec::new();
+    for from in removed {
+        let of = name(&from.0);
+        if holding(removed, &of) != 1 || holding(added, &of) != 1 {
+            continue;
+        }
+        let to = added.iter().find(|to| name(&to.0) == of).expect("counted");
+        if pair_score(&from.1, &to.1) >= 45_000 {
+            left.0.retain(|side| side.0 != from.0);
+            left.1.retain(|side| side.0 != to.0);
+            pairs.push((from.0.clone(), to.0.clone()));
+        }
+    }
+    let mut ranked = Vec::new();
+    for to in &left.1 {
+        // An empty slot ranks under any score, a pair whose sizes git does not
+        // score is not offered unless it shares the name.
+        let mut slots: [(i64, &str); 4] = [(-1, ""); 4];
+        for from in &left.0 {
+            let same = name(&from.0) == name(&to.0);
+            let (small, large) = (from.1.len().min(to.1.len()), from.1.len().max(to.1.len()));
+            if small * 2 < large && !same {
+                continue;
+            }
+            let rank = pair_score(&from.1, &to.1) as i64 * 2 + i64::from(same);
+            let lowest = slots.iter().map(|slot| slot.0).min().expect("four");
+            if lowest < rank {
+                let at = slots.iter().position(|slot| slot.0 == lowest);
+                slots[at.expect("the lowest")] = (rank, from.0.as_str());
+            }
+        }
+        ranked.extend(slots.map(|(rank, from)| (rank, from, to.0.as_str())));
+    }
+    ranked.sort_by_key(|&(rank, ..)| std::cmp::Reverse(rank));
+    let mut used = std::collections::HashSet::new();
+    for (_, from, to) in ranked.into_iter().filter(|pair| pair.0 >= 60_000) {
+        if !used.contains(from) && !used.contains(to) {
+            used.extend([from, to]);
+            pairs.push((from.to_owned(), to.to_owned()));
+        }
+    }
+    pairs.sort();
+    pairs
+}
+
+/// The renames of `changes`, as [`ruled`] gives them.
+fn renames_of(changes: &[FileChange]) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = changes
+        .iter()
+        .filter_map(|change| match &change.kind {
+            ChangeKind::Renamed { from } => Some((from.clone(), change.path.clone())),
+            _ => None,
+        })
+        .collect();
+    pairs.sort();
+    pairs
+}
+
+/// Moves of files cut from few lines, so many are the same, many score the same
+/// and many share a name, pair by the rule: in a settled frame, whatever the
+/// frame scored itself and whatever it left to the worker, and in a library
+/// walk. Where every size fits every other, they are git's pairs too.
+#[test]
+fn random_moves() {
+    let mut paired = 0;
+    for seed in 1..=16u64 {
+        let state = &mut (seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        // Even seeds hold sizes git scores against each other.
+        let even = seed % 2 == 0;
+        let (lines, names) = (3 + draw(state, 8), 4 + draw(state, 60));
+        let mut side = |folder: &str, last: &str| -> Files {
+            let mut files: Files = (0..12 + draw(state, 28))
+                .map(|n| {
+                    let count = if even {
+                        8 + draw(state, 6)
+                    } else {
+                        draw(state, 24)
+                    };
+                    let mut body: String = (0..count)
+                        .map(|_| format!("line {:013}\n", draw(state, lines)))
+                        .collect();
+                    // No addition holds a removal's bytes, which pair first.
+                    body.push_str(last);
+                    let path = format!("{folder}{n:02}/f{}.txt", draw(state, names));
+                    (path, body.into_bytes())
+                })
+                .collect();
+            // A fifth of them hold another's bytes.
+            for _ in 0..files.len() / 5 {
+                let (from, to) = (draw(state, files.len()), draw(state, files.len()));
+                files[to].1 = files[from].1.clone();
+            }
+            files
+        };
+        let (removed, added) = (side("a", "old\n"), side("b", "new\n"));
+        let scratch = moved(
+            &format!("rename-random-{seed}"),
+            &refs(&removed),
+            &refs(&added),
+        );
+        let want = ruled(&removed, &added);
+        if even {
+            let git: Vec<(String, String)> = git_unstaged(&scratch)
+                .into_iter()
+                .filter_map(|(status, to)| Some((status.strip_prefix("R ")?.to_owned(), to)))
+                .collect();
+            let mut git = git;
+            git.sort();
+            assert_eq!(git, want, "seed {seed}: the rule here is not git's");
+        }
+        let worktree = scratch.worktree();
+        let listed: Vec<FileChange> = worktree
+            .changes()
+            .expect("walk")
+            .map(|change| change.expect("change"))
+            .collect();
+        assert_eq!(renames_of(&listed), want, "seed {seed}: a library walk");
+        let worktree = scratch.worktree();
+        let mut frame = worktree.frame();
+        frame.hand_sides(true);
+        let mut settled = false;
+        for _ in 0..20 {
+            frame.advance().expect("advance");
+            let rest = frame.take_rest().expect("a rest");
+            frame.learn_sides(rest.size_sides());
+            let asked: Vec<_> = frame
+                .unscored_pairs()
+                .into_iter()
+                .chain((0..rest.len()).map(|at| rest.candidate(at).expect("a pair")))
+                .collect();
+            let mut keys = std::collections::HashSet::new();
+            for candidate in &asked {
+                assert!(keys.insert(candidate.key), "seed {seed}: a pair sent twice");
+                frame.learn_pair(candidate.key, vigia_core::candidate_score(candidate));
+            }
+            if asked.is_empty() && !rest.has_sides() {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled, "seed {seed}: pairs are still asked for");
+        assert_eq!(renames_of(frame.files()), want, "seed {seed}: a frame");
+        paired += want.len();
+    }
+    assert!(paired > 100, "{paired} pairs: the fixtures are too unlike");
+}
+
 #[test]
 fn tie_to_same_name() {
     // Two removals score the same against x.bin, under the file-name bar, and
@@ -1766,6 +1930,78 @@ fn listing_ends() {
     let mut frame = worktree.frame();
     frame.advance_whole().expect("advance");
     assert_eq!(frame.files().len(), 5_001);
+}
+
+/// The listing full of large files that share a name: the frame still scores a
+/// small move itself, and hands the thread the other pairs without the LFS
+/// ones, which only a frame weighs.
+#[test]
+fn listing_full_of_large() {
+    let large = noise(140, 140_000);
+    let body = |n: usize| [format!("{n}\n").as_bytes(), &large].concat();
+    let mut files: Files = (0..257)
+        .map(|n| (format!("old/{n:03}.bin"), body(n)))
+        .collect();
+    let mut written: Files = (0..257)
+        .map(|n| {
+            (
+                format!("new/{n:03}.bin"),
+                [&body(n)[..], b"edited"].concat(),
+            )
+        })
+        .collect();
+    // More of these than one frame affords.
+    for n in 0..12 {
+        files.push((format!("old/i{n}.png"), noise(200 + n, 3_000)));
+        written.push((format!("new/j{n}.png"), noise(300 + n, 3_000)));
+    }
+    // The next smallest, and more than one frame affords, so the frame stops
+    // before the LFS pairs.
+    for n in 0..20 {
+        let lines = |tag: &str| format!("{tag} {n:02} of the lot\n").repeat(4).into_bytes();
+        files.push((format!("old/t{n}.txt"), lines("ta")));
+        written.push((format!("new/u{n}.txt"), lines("ub")));
+    }
+    // Smaller than all of those, so the first the frame weighs.
+    let small: String = (0..10).map(|n| format!("ln {n}\n")).collect();
+    files.push(("small.txt".to_owned(), small.clone().into_bytes()));
+    written.push(("tiny.txt".to_owned(), small.replace('4', "x").into_bytes()));
+    files.push(("one.bin".to_owned(), body(900)));
+    written.push(("other.bin".to_owned(), [&body(900)[..], b"edited"].concat()));
+    let Some(scratch) = lfs_moved("rename-listing-full", &refs(&files), &refs(&written)) else {
+        return;
+    };
+    let worktree = scratch.worktree();
+    worktree.keep_pairs(5_000);
+    let mut frame = worktree.frame();
+    frame.hand_sides(true);
+    frame.advance().expect("advance");
+    let sizes = frame.take_rest().expect("a rest").size_sides();
+    frame.learn_sides(sizes);
+    frame.advance().expect("advance");
+    assert_eq!(frame.unscored_pairs().len(), 256, "the fixture is wrong");
+    assert_eq!(
+        kind_of(frame.files(), "tiny.txt"),
+        &renamed("small.txt"),
+        "a small move waits behind the large ones"
+    );
+    let rest = frame.take_rest().expect("a rest");
+    let listed = frame.unscored_pairs();
+    assert_eq!(
+        frame.stats().pairs_scored as usize + listed.len() + rest.len(),
+        5_000,
+        "the pairs handed on do not fill the record's room"
+    );
+    let mut keys: std::collections::HashSet<_> = listed.iter().map(|pair| pair.key).collect();
+    for at in 0..rest.len() {
+        let candidate = rest.candidate(at).expect("a pair short of the length");
+        assert!(keys.insert(candidate.key), "a listed pair was handed on");
+        let after = format!("{:?}", candidate.sides.after);
+        assert!(
+            !after.contains(".png"),
+            "an LFS pair was handed on: {after}"
+        );
+    }
 }
 
 #[cfg(unix)]

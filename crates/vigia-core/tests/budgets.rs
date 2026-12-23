@@ -1784,6 +1784,8 @@ fn fenced_markdown_budget() {
 /// Removals and additions with nothing in common, as many as git's rename
 /// limit allows on each side.
 const UNPAIRED: usize = 1_000;
+/// Frames timed in each state of the budget.
+const LIMIT_FRAMES: usize = 40;
 /// Frames timed on each side of the ratchet.
 const UNPAIRED_FRAMES: usize = 15;
 
@@ -1810,10 +1812,85 @@ fn unpaired_frame(scratch: &Scratch, binary: bool) {
     }
 }
 
-/// A ratchet, not I9: weighing unpaired text costs no more than weighing the
-/// same number of binary files, which every release has weighed. At this size
-/// neither holds I9; that absolute gate is the open issue on weighing rename
-/// candidates without the full matrix every walk.
+/// I9 over a frame at git's rename limit where nothing pairs, before the worker
+/// has answered and then with as many scores as the record holds, which is the
+/// frame an agent's move leaves for as long as the files stand.
+///
+/// Of `gix`: a status walk of two thousand changed files fits in the frame
+/// budget.
+#[test]
+fn unpaired_text_budget() {
+    let scratch = Scratch::new("budget-unpaired-limit");
+    unpaired_frame(&scratch, false);
+    // A file written inside the settle margin is hashed on every walk, whatever
+    // its pairs cost.
+    std::thread::sleep(support::SETTLE_WAIT);
+    let _timed = support::exclusively_timed();
+    for full in [false, true] {
+        let tree = scratch.worktree();
+        let mut frame = tree.frame();
+        frame.hand_sides(true);
+        frame.advance().expect("advance");
+        let rest = frame.take_rest().expect("a rest");
+        frame.learn_sides(rest.size_sides());
+        frame.advance().expect("advance");
+        let rest = frame.take_rest().expect("a rest");
+        // The scores are not what is timed, so none is read for.
+        let listed = frame.unscored_pairs();
+        assert_eq!(
+            frame.stats().pairs_scored as usize + listed.len() + rest.len(),
+            frame.pairs_kept(),
+            "the fixture does not fill the record"
+        );
+        if full {
+            for candidate in listed {
+                frame.learn_pair(candidate.key, 0);
+            }
+            for at in 0..rest.len() {
+                let candidate = rest
+                    .candidate(at)
+                    .expect("a pair short of the rest's length");
+                frame.learn_pair(candidate.key, 0);
+            }
+            frame.advance().expect("advance");
+            assert!(
+                frame.unscored_pairs().is_empty(),
+                "a full record still lists pairs"
+            );
+        }
+        assert_eq!(frame.files().len(), 2 * UNPAIRED, "something paired");
+        if !absolute_gates_apply("cargo test --release -p vigia-core --test budgets") {
+            continue;
+        }
+        let mut next = || {
+            let took = time_cpu(|| frame.advance().expect("advance"));
+            // Dropped untimed, as the pane's rename thread drops it.
+            drop(frame.take_rest());
+            took
+        };
+        let mut samples = Samples::new(LIMIT_FRAMES);
+        for _ in 0..LIMIT_FRAMES {
+            samples.push(next().0);
+        }
+        holds_p99(
+            &format!(
+                "I9: a frame over {UNPAIRED} removals and additions that do not pair, {}",
+                if full {
+                    "the record full"
+                } else {
+                    "no answer yet"
+                }
+            ),
+            budget(I9_FRAME),
+            &samples,
+            String::new,
+            next,
+        );
+    }
+}
+
+/// A ratchet beside [`unpaired_text_budget`]: weighing unpaired text costs no
+/// more than weighing the same number of binary files.
 ///
 /// Of `gix`: nothing. Both sides read the same blobs; the ratchet is on this
 /// crate's weighing.
