@@ -394,6 +394,35 @@ fn climb_waits_for_the_foot() {
     }
 }
 
+/// A climb still ends in the file it reached when a file appears below that one,
+/// or the reader pins it, before it lands.
+#[test]
+fn climb_keeps_its_file() {
+    for pinned in [false, true] {
+        let scratch = fixture(&format!("pane-climb-file-{pinned}"));
+        scratch.write("z.txt", "two\n".repeat(60));
+        let worktree = scratch.worktree();
+        let mut pane = Pane::new(&worktree);
+        pane.hold(true);
+        pane.act(Action::File(2));
+        pane.paint();
+        pane.act(Action::Scroll(-3));
+        pane.paint();
+        if pinned {
+            pane.act(Action::ToggleSingle);
+        } else {
+            scratch.write("m.txt", "new\n".repeat(60));
+            pane.frame.advance().expect("advance");
+        }
+        pane.paint();
+        pane.hold(false);
+        let top = pane.land().top;
+        let path = &pane.frame.files()[top.file].path;
+        assert_eq!(path, "large.txt", "pinned: {pinned}");
+        assert!(top.row > 5, "pinned: {pinned}, {top:?}");
+    }
+}
+
 #[test]
 fn note_found_once_landed() {
     let scratch = fixture("pane-note");

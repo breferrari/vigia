@@ -206,9 +206,11 @@ struct Sought {
 #[derive(Debug, Clone)]
 enum Goal {
     Note(Box<Note>),
-    /// A step up that reached the file, from where it began.
+    /// A step up that reached the file, from where it began in the file at
+    /// `below`.
     Rise {
         from: Position,
+        below: Option<String>,
         rows: usize,
     },
 }
@@ -1517,9 +1519,18 @@ impl App {
             Goal::Note(note) => {
                 self.show_note(&note, frame)?;
             }
-            Goal::Rise { from, rows } => {
-                self.position = from;
-                self.rise(rows, frame)?;
+            Goal::Rise { from, below, rows } => {
+                let now = frame.files().get(from.file).map(|file| &file.path);
+                if now == below.as_ref() && !self.single {
+                    self.position = from;
+                    self.rise(rows, frame)?;
+                } else {
+                    // Pinned, or another file came between: counted up from
+                    // the foot of the file it reached.
+                    let above = rows.saturating_sub(from.row).max(1);
+                    let foot = rows_in(frame, sought.at.file)?;
+                    self.position.row = foot.saturating_sub(above);
+                }
             }
         }
         Ok(())
@@ -2343,11 +2354,16 @@ impl App {
         };
         let rows = owed + left;
         if let Some(path) = self.up(left, frame)? {
+            let below = frame.files().get(anchor.file);
             self.rise = None;
             self.sought = Some(Sought {
                 path,
                 at: self.position,
-                goal: Goal::Rise { from: anchor, rows },
+                goal: Goal::Rise {
+                    from: anchor,
+                    below: below.map(|file| file.path.clone()),
+                    rows,
+                },
             });
             return Ok(());
         }

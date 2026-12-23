@@ -605,7 +605,9 @@ impl<'w> Frame<'w> {
         }
         for answer in worker.take() {
             if let Err(e) = self.land(answer) {
-                self.close_window();
+                // Not closed: nothing has been drawn, so nothing queued is
+                // undrawn yet.
+                self.open = false;
                 return Err(e);
             }
         }
