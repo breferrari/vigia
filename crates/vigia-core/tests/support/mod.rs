@@ -1098,6 +1098,16 @@ impl Scratch {
         format!("file:///{}", root.trim_start_matches('/'))
     }
 
+    /// Take `rev`'s loose object out of the store, and return where it was. It is
+    /// kept at `.git/aside`.
+    pub fn lose(&self, rev: &str) -> std::path::PathBuf {
+        let id = self.git(&["rev-parse", rev]);
+        let (folder, file) = id.trim().split_at(2);
+        let object = self.path_of(&format!(".git/objects/{folder}/{file}"));
+        std::fs::rename(&object, self.path_of(".git/aside")).expect("take the object away");
+        object
+    }
+
     /// Seven commits on `HEAD` dated 1990, older than all under them: a walk
     /// that goes by date gives up before it reaches what they stand on.
     pub fn commit_1990(&self) {

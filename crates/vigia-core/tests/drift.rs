@@ -272,10 +272,7 @@ fn missing_commit() {
     let worktree = scratch.worktree();
     assert_eq!(drift(&worktree), (2, 0));
 
-    let lost = scratch.git(&["rev-parse", "HEAD~1"]);
-    let (folder, file) = lost.trim().split_at(2);
-    let object = scratch.path_of(&format!(".git/objects/{folder}/{file}"));
-    std::fs::rename(&object, scratch.path_of(".git/aside")).expect("take it away");
+    scratch.lose("HEAD~1");
     let said = scratch.git_may_fail(&["rev-list", "--count", "@{upstream}...HEAD"]);
     assert_eq!(said, "", "git counted past it");
     assert_eq!(scratch.worktree().drift(None), None, "it was counted");

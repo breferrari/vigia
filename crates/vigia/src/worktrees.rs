@@ -60,8 +60,8 @@ pub struct MenuRow {
     pub tally: Option<Tally>,
     /// Its branch against its upstream, once counted.
     pub drift: Option<Drift>,
-    /// Whether that count is still to come, so no marks does not mean
-    /// level.
+    /// Whether that count or its commits' is still to come, or failed, so none
+    /// drawn does not mean none.
     pub uncounted: bool,
     /// Whether it is the pane's own worktree.
     pub own: bool,
@@ -89,7 +89,7 @@ impl MenuRow {
         });
         let counted = others.drift_of(&self.key);
         let counted = counted.filter(|it| it.branch.as_deref() == branch);
-        self.uncounted = counted.is_none();
+        self.uncounted = counted.is_none() || !others.commits_counted(&self.key);
         self.drift = counted
             .and_then(|it| it.drift)
             .filter(|_| self.reason.is_none());

@@ -47,7 +47,7 @@ struct Done {
     generation: u64,
     ahead: Option<u32>,
     /// Bumped when `ahead` is dropped, so a count begun before that is too.
-    aheads: u64,
+    ahead_generation: u64,
 }
 
 /// The counts done so far, and the workers counting the ones asked for.
@@ -78,7 +78,7 @@ impl Counter {
         let (at, shared, woken) = (workdir.clone(), Arc::clone(&done), Arc::clone(&wake));
         let _ = std::thread::Builder::new()
             .name("vigia-ahead".to_owned())
-            .spawn(move || count_ahead(&at, &ahead_asked, &shared, &*woken));
+            .spawn(move || count_point(&at, &ahead_asked, &shared, &*woken));
         let shared = Arc::clone(&done);
         let _ = std::thread::Builder::new()
             .name("vigia-commits".to_owned())
@@ -105,7 +105,7 @@ impl Counter {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         done.counted.clear();
         done.ahead = None;
-        done.aheads += 1;
+        done.ahead_generation += 1;
         done.generation += 1;
     }
 
@@ -139,7 +139,7 @@ impl Counter {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             done.ahead = None;
-            done.aheads += 1;
+            done.ahead_generation += 1;
             drop(done);
             let _ = self.ahead_asks.send(());
         }
@@ -175,7 +175,7 @@ impl Counter {
 }
 
 /// Count how far the branch point's ref has moved, once for every ask waiting.
-fn count_ahead(
+fn count_point(
     workdir: &std::path::Path,
     asked: &Receiver<()>,
     done: &Mutex<Done>,
@@ -187,12 +187,12 @@ fn count_ahead(
     };
     while asked.recv().is_ok() {
         while asked.try_recv().is_ok() {}
-        let aheads = lock().aheads;
+        let generation = lock().ahead_generation;
         // Opened for one count, or the packs a long history maps stay in memory.
         let opened = vigia_core::Worktree::discover(workdir);
         let count = opened.and_then(|worktree| worktree.point_ahead()).ok();
         let mut done = lock();
-        if done.aheads == aheads {
+        if done.ahead_generation == generation {
             done.ahead = count;
             done.counts += 1;
             drop(done);

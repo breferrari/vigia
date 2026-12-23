@@ -3630,10 +3630,7 @@ fn point_ahead_missing() {
     scratch.git(&["merge", "-q", "--no-ff", "-m", "merge", "side"]);
     scratch.git(&["checkout", "-q", "work"]);
     assert_eq!(scratch.worktree().point_ahead().ok(), Some(6));
-    let lost = scratch.git(&["rev-parse", "side~1"]);
-    let (folder, file) = lost.trim().split_at(2);
-    let object = scratch.path_of(&format!(".git/objects/{folder}/{file}"));
-    std::fs::rename(&object, scratch.path_of(".git/aside")).expect("take it away");
+    scratch.lose("side~1");
     assert_eq!(scratch.worktree().point_ahead().ok(), None);
 }
 

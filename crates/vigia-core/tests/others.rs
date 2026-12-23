@@ -1070,6 +1070,25 @@ fn commits_no_ancestor() {
     assert_eq!(ahead_in(&others, "one"), Some(1), "the one beside it");
 }
 
+/// A count that fails is not none: a row would fold on it.
+#[test]
+fn commits_failed_count() {
+    let scratch = three_trees("others-commits-missing");
+    commit_in(&scratch, "one");
+    commit_in(&scratch, "one");
+    let object = scratch.lose("one~1");
+    let others = commits_shown(&scratch, &["one", "two"]);
+    let counted = |tree: &str| others.commits_counted(&key_of(&others, tree));
+    assert!(counted("two") && !counted("one"), "it read as counted");
+
+    std::fs::rename(scratch.path_of(".git/aside"), object).expect("bring it back");
+    others.show(false);
+    others.show(true);
+    until(&others, "the failed count was never taken again", || {
+        counted("one") && ahead_in(&others, "one") == Some(2)
+    });
+}
+
 /// Past the cap a count reads one more than it, however many there are.
 #[test]
 fn commits_past_cap() {
@@ -1944,11 +1963,7 @@ fn marks_follow_shallow() {
 fn marks_failed_count() {
     let scratch = tracked_trees("others-marks-missing");
     commit_in(&scratch, "up");
-    let broken = scratch.git(&["rev-parse", "up~1"]);
-    let (folder, file) = broken.trim().split_at(2);
-    let object = scratch.path_of(&format!(".git/objects/{folder}/{file}"));
-    let aside = scratch.path_of(".git/aside");
-    std::fs::rename(&object, &aside).expect("take the commit away");
+    let object = scratch.lose("up~1");
     std::fs::write(&object, "not a commit").expect("break it");
     let (others, _) = started(&scratch);
     others.show(true);
@@ -1958,7 +1973,7 @@ fn marks_failed_count() {
     looked(&others, 1);
     assert_eq!(drift_in(&others, "up"), None, "a failed count read as done");
     std::fs::remove_file(&object).expect("clear it");
-    std::fs::rename(&aside, &object).expect("bring it back");
+    std::fs::rename(scratch.path_of(".git/aside"), &object).expect("bring it back");
     until(&others, "the failed count was never taken again", || {
         drift_in(&others, "up") == Some(Some((2, 0)))
     });
