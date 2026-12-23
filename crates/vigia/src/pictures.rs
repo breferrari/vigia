@@ -16,20 +16,24 @@ use vigia_core::{Format, ImageSide, Picture, Source, Sources};
 
 use crate::view::Row;
 
+mod pool;
+
+use pool::{Finished, Leave, Look, Pool, Stop};
+
 #[cfg(feature = "pdf")]
 mod pdf;
 
 /// Without PDF support the core makes no PDF picture, so neither is reached.
 #[cfg(not(feature = "pdf"))]
 mod pdf {
-    use super::{Built, Job, PdfDrawn, undecoded};
+    use super::{Built, Job, Leave, PdfDrawn, Stop};
 
-    pub(super) fn sized(_: &Job) -> Built {
-        undecoded()
+    pub(super) fn sized(_: &Job, _: &Leave<'_>) -> Result<Built, Stop> {
+        Err(Stop::Undrawn)
     }
 
-    pub(super) fn drawn(_: &Job) -> Option<PdfDrawn> {
-        None
+    pub(super) fn drawn(_: &Job, _: &Leave<'_>) -> Result<PdfDrawn, Stop> {
+        Err(Stop::Undrawn)
     }
 }
 
@@ -171,7 +175,7 @@ pub fn shape(
     if !truecolour {
         return None;
     }
-    // A side the worker has yet to size reserves nothing, and still asks it.
+    // A side no builder has sized yet reserves nothing, and still asks for it.
     if [picture.before, picture.after]
         .iter()
         .flatten()
@@ -256,8 +260,9 @@ pub enum Verdict {
 
 /// One panel, encoded for the terminal.
 pub enum Panel {
-    /// A Kitty image, which this pane encodes itself.
-    Kitty(crate::kitty::Image),
+    /// Kitty images, which this pane encodes itself: one, or strips of one from
+    /// top to bottom.
+    Kitty(Vec<crate::kitty::Image>),
     /// Anything else, which `ratatui-image` encodes.
     Sliced(SlicedProtocol),
 }
@@ -269,21 +274,33 @@ impl Panel {
         !matches!(self, Self::Sliced(SlicedProtocol::Halfblocks(_)))
     }
 
-    /// What a Kitty image of `pixels` holds: its unpacked pixels in the
-    /// terminal, or, sent uncompressed, the larger base64 kept for it, four
-    /// bytes to three.
-    pub fn held(&self, pixels: u64) -> u64 {
+    /// Its Kitty images, from top to bottom.
+    fn strips(&self) -> &[crate::kitty::Image] {
         match self {
-            Self::Kitty(image) if image.deflated() => pixels * 4,
-            Self::Kitty(_) => pixels * 16 / 3,
-            Self::Sliced(_) => 0,
+            Self::Kitty(strips) => strips,
+            Self::Sliced(_) => &[],
         }
     }
 
     /// Draw it into `area`, its first `above` rows scrolled off the top.
     pub fn render(&self, area: Rect, buf: &mut Buffer, above: u16) {
         match self {
-            Self::Kitty(image) => image.render(area, buf, above),
+            Self::Kitty(strips) => {
+                let mut top = 0;
+                for image in strips {
+                    let rows = image.size().height;
+                    let down = top.max(above) - above;
+                    if top + rows > above && down < area.height {
+                        let room = Rect {
+                            y: area.y + down,
+                            height: area.height - down,
+                            ..area
+                        };
+                        image.render(room, buf, above.saturating_sub(top));
+                    }
+                    top += rows;
+                }
+            }
             Self::Sliced(protocol) => {
                 let above = i16::try_from(above).unwrap_or(i16::MAX);
                 ratatui_image::sliced::SlicedImage::new(protocol, (0, -above).into())
@@ -319,10 +336,10 @@ impl Built {
     /// Whether every Kitty image of it is in the terminal, so its cells place
     /// it.
     pub fn placed(&self) -> bool {
-        self.panels.iter().all(|(_, panel)| match panel {
-            Panel::Kitty(image) => image.uploaded(),
-            Panel::Sliced(_) => true,
-        })
+        self.panels
+            .iter()
+            .flat_map(|(_, panel)| panel.strips())
+            .all(crate::kitty::Image::uploaded)
     }
 
     /// What the size line adds once the comparison is done.
@@ -583,17 +600,13 @@ fn protocol_by_name(lookup: &impl Fn(&str) -> Option<String>) -> Option<Protocol
 struct Job {
     key: Arc<Key>,
     sources: Sources,
-    formats: (Option<Format>, Option<Format>),
-    /// The cell size in pixels to build at, or `None` for the queried one,
-    /// as a job sent before the picker was given carries.
-    cell: Option<Cell>,
+    /// The old side and the new, as their headers say.
+    sides: (Option<ImageSide>, Option<ImageSide>),
+    look: Look,
 }
 
 /// A cell's width and height in pixels.
 pub type Cell = (u16, u16);
-
-/// What the worker built for a key, at which cell, and with which picker.
-type Finished = (Arc<Key>, Option<Cell>, u64, Option<Built>);
 
 /// A window's size in cells and in pixels, as `crossterm::terminal::window_size`
 /// reports it.
@@ -648,7 +661,7 @@ pub fn scaled_cell(queried: Cell, current: Cell, then: &Window, now: &Window) ->
 /// `base` at `cell`.
 pub fn picker_at(base: &Picker, cell: Cell) -> Picker {
     // Deprecated in `ratatui-image` `=12.0.0-rc.3`, with no other way to a
-    // size. It drops the queried capabilities and background: the worker reads
+    // size. It drops the queried capabilities and background: the pool reads
     // compression from the queried picker, shared memory stays off, Sixel and
     // iTerm2 read only the font size and tmux, and no background is set.
     #[allow(deprecated)]
@@ -657,19 +670,15 @@ pub fn picker_at(base: &Picker, cell: Cell) -> Picker {
     picker
 }
 
-/// Built pictures, kept while their image is on screen, and the worker that
-/// builds them.
+/// Built pictures, kept while their image is on screen, and the threads that
+/// build them.
 pub struct Pictures {
     built: HashMap<Arc<Key>, Ready>,
-    pending: HashSet<Arc<Key>>,
-    /// What is on screen, shared with the worker so it skips a job scrolled away
-    /// before its turn.
-    shown: Arc<Mutex<HashSet<Arc<Key>>>>,
-    /// What is on screen, top first.
+    /// What is on screen.
+    shown: HashSet<Arc<Key>>,
+    /// The same, top first.
     order: Vec<Arc<Key>>,
-    jobs: mpsc::Sender<Job>,
-    /// Each finished job, with `None` for one skipped.
-    done: mpsc::Receiver<Finished>,
+    pool: Pool,
     /// Kitty images whose picture is gone, waiting to be deleted.
     retired: Vec<u32>,
     /// When each kept picture was last on screen, in [`Pictures::keep`] calls.
@@ -680,8 +689,6 @@ pub struct Pictures {
     walked: u64,
     /// Whether a delete has to pass through tmux.
     tmux: bool,
-    /// Where the picker goes.
-    picker: mpsc::Sender<(Picker, u64)>,
     /// How many pickers have been given, which tags what each one built.
     picked: u64,
     /// The picker as last given, for a protocol changed later to start from.
@@ -692,18 +699,20 @@ pub struct Pictures {
     queried: Option<Cell>,
     /// Device pixels to a cell pixel, from [`density`].
     density: u16,
+    /// Whether the terminal reported its cell itself.
+    heard: bool,
     /// The window the cell was queried in, once told.
     queried_in: Option<Window>,
-    /// How many images this cache's worker has decoded.
+    /// How many images this cache's builders have decoded.
     decoded: Arc<AtomicU64>,
-    /// Sizes the worker found since [`Pictures::found_sizes`] last took them.
+    /// Sizes the builders found since [`Pictures::found_sizes`] last took them.
     found: Vec<(u64, u32, u32)>,
     /// Pairs sent to be scored as renames, each once while the frame's scores
     /// last.
     asked: HashSet<vigia_core::PairKey>,
     /// The frame's [`vigia_core::Frame::pair_epoch`] when `asked` was begun.
     epoch: u64,
-    /// Where they go: a thread beside the picture worker, which needs no picker
+    /// Where they go: a thread beside the picture builders, which needs no picker
     /// and skips nothing scrolled away.
     pairs: mpsc::Sender<Asked>,
     /// Each pair's score, and the sizes of each walk's sides, as they land.
@@ -746,10 +755,10 @@ fn kitty_id() -> u32 {
 }
 
 std::thread_local! {
-    /// Decodes on this thread since its worker last handed them to its cache.
+    /// Decodes on this thread since its builder last handed them to its cache.
     static DECODED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
-/// Pictures decoded anywhere but a worker, which is a paint paying for one.
+/// Pictures decoded anywhere but a builder, which is a paint paying for one.
 static OFF_WORKER: AtomicU64 = AtomicU64::new(0);
 /// What the rename thread is asked to score.
 enum Asked {
@@ -768,14 +777,14 @@ enum Scored {
 /// Pairs of a rest scored between looks for newer work, and between wakes.
 const REST_BATCH: usize = 256;
 
-/// The worker thread's name, which is how a decode knows where it runs.
+/// The builder threads' name, which is how a decode knows where it runs.
 const WORKER: &str = "vigia-pictures";
 /// The thread that scores renames.
 const PAIRS: &str = "vigia-pairs";
 
 pub use vigia_core::{Stage, panic_next};
 
-/// How many images have been decoded on a thread that is not the worker.
+/// How many images have been decoded on a thread that is not a builder.
 pub fn decodes_off_worker() -> u64 {
     OFF_WORKER.load(Ordering::Relaxed)
 }
@@ -795,7 +804,7 @@ fn undecoded() -> Built {
 }
 
 impl Pictures {
-    /// A cache whose worker builds in `inks`, encodes for `picker`, and calls
+    /// A cache whose threads build in `inks`, encode for `picker`, and call
     /// `wake` after each picture.
     pub fn new(inks: Inks, picker: Picker, wake: Box<dyn Fn() + Send>) -> Self {
         let mut pictures = Self::unpicked(inks, wake);
@@ -803,7 +812,7 @@ impl Pictures {
         pictures
     }
 
-    /// A cache whose worker holds every job until [`Pictures::pick`] says how
+    /// A cache whose pool holds every job until [`Pictures::pick`] says how
     /// to encode, so nothing is built twice.
     pub fn unpicked(inks: Inks, wake: Box<dyn Fn() + Send>) -> Self {
         let wake: Arc<Mutex<Box<dyn Fn() + Send>>> = Arc::new(Mutex::new(wake));
@@ -899,85 +908,55 @@ impl Pictures {
                     }
                 }
             });
-        let (jobs, inbox) = mpsc::channel::<Job>();
-        let (outbox, done) = mpsc::channel();
-        let (picked, picker) = mpsc::channel::<(Picker, u64)>();
-        let shown = Arc::new(Mutex::new(HashSet::new()));
-        let still = Arc::clone(&shown);
         let decoded = Arc::new(AtomicU64::new(0));
         let counted = Arc::clone(&decoded);
         let trusted = inflates_safely(&|key: &str| std::env::var(key).ok());
-        // Detached: it ends when the cache, and with it the sender, is dropped.
-        let _ = std::thread::Builder::new()
-            .name(WORKER.to_owned())
-            .spawn(move || {
-                let Ok((mut base, mut generation)) = picker.recv() else {
-                    return;
+        let pool = Pool::new(
+            Box::new(move |job, base, leave| {
+                let queried = (base.font_size().width, base.font_size().height);
+                // Read here: a picker resized for a zoom has lost what the query found.
+                let compress = trusted
+                    && base
+                        .capabilities()
+                        .contains(&ratatui_image::picker::Capability::KittyCompression);
+                let resized = job
+                    .look
+                    .cell
+                    .filter(|cell| *cell != queried)
+                    .map(|cell| picker_at(base, cell));
+                let encode = Encode {
+                    picker: resized.as_ref().unwrap_or(base),
+                    compress,
+                    exact: job.look.exact,
                 };
-                let mut resized: Option<(Cell, Picker)> = None;
-                for job in inbox {
-                    // A protocol changed in the menu, taken before the next build.
-                    while let Ok((newer, given)) = picker.try_recv() {
-                        (base, generation) = (newer, given);
-                        resized = None;
-                    }
-                    let queried = (base.font_size().width, base.font_size().height);
-                    // Read here: a picker resized for a zoom has lost what the query found.
-                    let compress = trusted
-                        && base
-                            .capabilities()
-                            .contains(&ratatui_image::picker::Capability::KittyCompression);
-                    let picker = match job.cell {
-                        Some(cell) if cell != queried => {
-                            if resized.as_ref().is_none_or(|(at, _)| *at != cell) {
-                                resized = Some((cell, picker_at(&base, cell)));
-                            }
-                            resized.as_ref().map_or(&base, |(_, picker)| picker)
-                        }
-                        _ => &base,
-                    };
-                    let wanted = still.lock().map_or(
-                        true,
-                        |shown: std::sync::MutexGuard<'_, HashSet<Arc<Key>>>| {
-                            shown.contains(&job.key)
-                        },
-                    );
-                    // Everything one picture takes, decode to encode: a file an
-                    // agent wrote must not be able to close the pane.
-                    let built = wanted.then(|| {
-                        vigia_core::caught(|| build(&job, inks, picker, compress))
-                            .unwrap_or_else(undecoded)
-                    });
-                    // Before the send, so a caller that has the picture sees
-                    // what it cost.
-                    counted.fetch_add(DECODED.take(), Ordering::Relaxed);
-                    vigia_core::armed(Stage::Worker);
-                    if outbox.send((job.key, job.cell, generation, built)).is_err() {
-                        break;
-                    }
-                    if let Ok(wake) = wake.lock() {
-                        wake();
-                    }
+                let built = build(job, inks, &encode, leave);
+                // Before the picture is handed over, so a caller that has it
+                // sees what it cost.
+                counted.fetch_add(DECODED.take(), Ordering::Relaxed);
+                built
+            }),
+            Box::new(move || {
+                if let Ok(wake) = wake.lock() {
+                    wake();
                 }
-            });
+            }),
+        );
         Self {
             built: HashMap::new(),
-            pending: HashSet::new(),
-            shown,
+            shown: HashSet::new(),
             order: Vec::new(),
-            jobs,
-            done,
+            pool,
             retired: Vec::new(),
             seen: HashMap::new(),
             tick: 0,
             walked: 0,
             tmux: false,
-            picker: picked,
             given: None,
             picked: 0,
             cell: None,
             queried: None,
             density: 1,
+            heard: false,
             queried_in: None,
             decoded,
             found: Vec::new(),
@@ -1117,14 +1096,14 @@ impl Pictures {
         Ok(walk)
     }
 
-    /// The sizes the worker found for sides the frame path left unsized, by
+    /// The sizes the builders found for sides the frame path left unsized, by
     /// stamp, since the last call. The frame takes them with
     /// [`vigia_core::Frame::learn_size`].
     pub fn found_sizes(&mut self) -> Vec<(u64, u32, u32)> {
         std::mem::take(&mut self.found)
     }
 
-    /// How many images this cache's worker has decoded, every picture it has
+    /// How many images this cache's builders have decoded, every picture it has
     /// handed back counted.
     pub fn decodes(&self) -> u64 {
         self.decoded.load(Ordering::Relaxed)
@@ -1135,6 +1114,7 @@ impl Pictures {
     /// are sized and encoded at twice them.
     pub fn cell_reported(&mut self, heard: bool, measured: bool) {
         self.density = density(heard, measured, cfg!(target_os = "macos"));
+        self.heard = heard;
     }
 
     /// The cell pictures are sized at, in device pixels.
@@ -1145,6 +1125,15 @@ impl Pictures {
     /// The device cell pictures are built at, once the picker is given.
     fn built_cell(&self) -> Option<Cell> {
         self.cell.map(|cell| self.scaled(cell))
+    }
+
+    /// What a picture asked for now is encoded for.
+    fn look(&self) -> Look {
+        Look {
+            cell: self.built_cell(),
+            exact: self.heard && self.cell == self.queried,
+            picked: self.picked,
+        }
     }
 
     fn scaled(&self, (width, height): Cell) -> Cell {
@@ -1164,16 +1153,17 @@ impl Pictures {
         }
     }
 
-    /// Hand `picker` to the worker, dropping every job queued while `stale`.
+    /// Hand `picker` to the pool, dropping every job queued while `stale`.
     fn give(&mut self, picker: Picker, stale: bool) {
         let cell = (picker.font_size().width, picker.font_size().height);
         self.queried = (picker.protocol_type() != ProtocolType::Halfblocks).then_some(cell);
-        if stale && let Ok(mut shown) = self.shown.lock() {
-            shown.clear();
+        if stale {
+            self.shown.clear();
+            self.pool.clear();
         }
         self.given = Some(picker.clone());
         self.picked += 1;
-        let _ = self.picker.send((picker, self.picked));
+        self.pool.pick(picker, self.look());
     }
 
     /// Draw every picture again with `protocol`, from the picker [`Self::pick`]
@@ -1260,6 +1250,12 @@ impl Pictures {
             self.retire_where(|key, _| doomed.contains(key));
         }
         self.evict(shown);
+    }
+
+    fn keep_shown(&mut self) {
+        let shown = std::mem::take(&mut self.shown);
+        self.keep(&shown);
+        self.shown = shown;
     }
 
     /// Retire the Kitty pictures off screen that were shown longest ago, until
@@ -1349,53 +1345,54 @@ impl Pictures {
     /// The uploads of on-screen Kitty images to hand the writer, top first,
     /// and the images off screen whose upload has to stop.
     pub fn uploads(&mut self) -> (Vec<crate::writer::Upload>, Vec<u32>) {
-        let Ok(shown) = self.shown.lock() else {
-            return (Vec::new(), Vec::new());
-        };
         let mut stopped = Vec::new();
         for (key, ready) in &self.built {
-            if shown.contains(key) {
+            if self.shown.contains(key) {
                 continue;
             }
-            for (_, panel) in &ready.0.panels {
-                if let Panel::Kitty(image) = panel
-                    && image.unsent()
-                {
-                    // Sent again if it comes back.
-                    stopped.push(image.id());
-                }
-            }
+            // Sent again if it comes back.
+            stopped.extend(
+                ready
+                    .0
+                    .panels
+                    .iter()
+                    .flat_map(|(_, panel)| panel.strips())
+                    .filter(|image| image.unsent())
+                    .map(crate::kitty::Image::id),
+            );
         }
         let mut uploads = Vec::new();
         for key in &self.order {
             let Some(ready) = self.built.get(key) else {
                 continue;
             };
-            for (_, panel) in &ready.0.panels {
-                if let Panel::Kitty(image) = panel {
-                    uploads.extend(image.upload());
-                }
-            }
+            uploads.extend(
+                ready
+                    .0
+                    .panels
+                    .iter()
+                    .flat_map(|(_, panel)| panel.strips())
+                    .filter_map(crate::kitty::Image::upload),
+            );
         }
         (uploads, stopped)
     }
 
-    /// Take in what the worker finished since the last call.
+    /// Take in what the pool built since the last call.
     fn collect(&mut self) {
-        while let Ok((key, cell, picked, built)) = self.done.try_recv() {
-            self.pending.remove(&key);
+        let now = self.look();
+        for Finished {
+            key, look, built, ..
+        } in self.pool.done()
+        {
             // Built at a cell the window has since left, or with a protocol since
             // changed: asked for again.
-            let at = cell.or(self.queried.map(|queried| self.scaled(queried)));
-            if picked != self.picked || (at.is_some() && at != self.built_cell()) {
-                self.retired
-                    .extend(built.iter().flat_map(|built| built.kitty.iter()));
+            if look != now {
+                self.retired.extend(&built.kitty);
                 continue;
             }
-            if let Some(built) = built {
-                self.found.extend(&built.sizes);
-                self.built.insert(key, Ready(Arc::new(built)));
-            }
+            self.found.extend(&built.sizes);
+            self.built.insert(key, Ready(Arc::new(built)));
         }
     }
 
@@ -1409,7 +1406,7 @@ impl Pictures {
         self.built.len()
     }
 
-    /// Bring `rows`' pictures up to date with the worker. Only images on screen
+    /// Bring `rows`' pictures up to date with the pool. Only images on screen
     /// are ever read past their header.
     pub fn attach(&mut self, rows: &mut [Row], frame: &vigia_core::Frame<'_>) {
         self.collect();
@@ -1430,7 +1427,7 @@ impl Pictures {
             }
         }
         self.order = hung.iter().map(|(key, _, _)| Arc::clone(key)).collect();
-        let shown: HashSet<Arc<Key>> = self.order.iter().cloned().collect();
+        self.shown = self.order.iter().cloned().collect();
         // Once per walk, since this reads every file in the diff.
         let walks = frame.stats().walks;
         if walks != self.walked {
@@ -1438,7 +1435,7 @@ impl Pictures {
             let mut away: HashSet<&str> = self
                 .built
                 .keys()
-                .filter(|key| !shown.contains(*key))
+                .filter(|key| !self.shown.contains(*key))
                 .map(|key| key.path.as_str())
                 .collect();
             if !away.is_empty() {
@@ -1449,28 +1446,22 @@ impl Pictures {
                 self.retire_where(|key, _| gone.contains(&key.path));
             }
         }
-        self.keep(&shown);
-        // Before any job is sent, or the worker can skip one as not on screen.
-        if let Ok(mut on_screen) = self.shown.lock() {
-            *on_screen = shown;
-        }
+        self.keep_shown();
+        // Before any job is sent, or the pool can drop one as not on screen.
+        let look = self.look();
+        self.pool.want(&self.order, look);
         for (key, file, picture) in hung {
-            if self.built.contains_key(&**key) || self.pending.contains(&**key) {
+            if self.built.contains_key(&**key) || self.pool.holds(key) {
                 continue;
             }
             let job = Job {
                 key: Arc::clone(key),
                 sources: frame.image_sources(file),
-                formats: (
-                    picture.before.map(|side| side.format),
-                    picture.after.map(|side| side.format),
-                ),
-                cell: self.built_cell(),
+                sides: (picture.before, picture.after),
+                look,
             };
-            if self.jobs.send(job).is_ok() {
-                self.pending.insert(Arc::clone(key));
-            } else {
-                // No worker to build it, so it is drawn as one that failed.
+            if !self.pool.push(job) {
+                // No thread to build it, so it is drawn as one that failed.
                 self.built
                     .insert(Arc::clone(key), Ready(Arc::new(undecoded())));
             }
@@ -1496,13 +1487,9 @@ impl Pictures {
         let until = std::time::Instant::now() + limit;
         loop {
             self.collect();
-            let done = self.pending.is_empty();
+            let done = self.pool.idle();
             if done || std::time::Instant::now() >= until {
-                // A picture that left the screen while it was built is not kept.
-                let shared = Arc::clone(&self.shown);
-                if let Ok(shown) = shared.lock() {
-                    self.keep(&shown);
-                }
+                self.keep_shown();
                 return done;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -1562,7 +1549,7 @@ pub fn hrefs_refused() -> u64 {
     REFUSED.load(Ordering::Relaxed)
 }
 
-/// The system's fonts, loaded once on the worker for the first SVG with text.
+/// The system's fonts, loaded once on a builder for the first SVG with text.
 fn fonts() -> std::sync::Arc<resvg::usvg::fontdb::Database> {
     static FONTS: std::sync::OnceLock<std::sync::Arc<resvg::usvg::fontdb::Database>> =
         std::sync::OnceLock::new();
@@ -1730,7 +1717,19 @@ fn covers_latin(data: &[u8], index: u32) -> bool {
 /// copy counted, before the document is refused.
 const EMBEDDED_BUDGET: u64 = 32 * 1024 * 1024;
 
-/// An embedded image, as usvg reads it, once its share of `budget` and its
+/// What an embedded image's pixel takes while it is drawn: measured, 7.
+const EMBEDDED_PIXEL: u64 = 8;
+
+/// What one SVG's embedded images may still hold, and what they came to.
+struct Embeds {
+    left: AtomicU64,
+    /// One was over a limit.
+    over: std::sync::atomic::AtomicBool,
+    /// The most pixels in one. They are decoded one at a time.
+    largest: AtomicU64,
+}
+
+/// An embedded image, as usvg reads it, once its share of the budget and its
 /// size are known to fit. One with no raster size is left out, as usvg leaves
 /// out one it cannot read: a nested SVG is, with its own million nodes. Over
 /// the budget or the size limits sets `over`.
@@ -1738,15 +1737,15 @@ fn embedded(
     mime: &str,
     data: std::sync::Arc<Vec<u8>>,
     options: &resvg::usvg::Options,
-    budget: &AtomicU64,
-    over: &std::sync::atomic::AtomicBool,
+    embeds: &Embeds,
 ) -> Option<resvg::usvg::ImageKind> {
     let refuse = || {
-        over.store(true, Ordering::Relaxed);
+        embeds.over.store(true, Ordering::Relaxed);
         None
     };
     let size = data.len() as u64;
-    if budget
+    if embeds
+        .left
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
             left.checked_sub(size)
         })
@@ -1762,6 +1761,9 @@ fn embedded(
     if !decodable(width, height) {
         return refuse();
     }
+    embeds
+        .largest
+        .fetch_max(u64::from(width) * u64::from(height), Ordering::Relaxed);
     (resvg::usvg::ImageHrefResolver::default_data_resolver())(mime, data, options)
 }
 
@@ -1773,10 +1775,34 @@ enum Price {
     Window(f32, f32),
 }
 
-/// Every filter primitive `tree` runs, every `<use>` copy counted.
-fn prices(tree: &resvg::usvg::Tree) -> Vec<Price> {
+/// What an SVG's nodes take, every `<use>` copy counted.
+#[derive(Default)]
+struct Weight {
+    nodes: u64,
+    /// The most layers open at once, each a copy of the whole render.
+    layers: u64,
+}
+
+/// What one node of a parsed SVG takes. Measured, 1.2 KB in a fan-out of
+/// `<use>` and 0.7 KB in a plain list of paths.
+const SVG_NODE: u64 = 1200;
+
+impl Weight {
+    /// What a tree of it takes, drawn at `long` pixels on its long side.
+    fn bytes(&self, long: f32) -> u64 {
+        let layer = 4 * (long as u64).pow(2);
+        self.nodes * SVG_NODE + self.layers * layer
+    }
+}
+
+/// Every filter primitive `tree` runs, every `<use>` copy counted, and what
+/// its nodes weigh.
+fn prices(tree: &resvg::usvg::Tree) -> (Vec<Price>, Weight) {
     use resvg::usvg::{Group, Node, filter::Kind};
-    fn weigh(group: &Group, prices: &mut Vec<Price>) {
+    fn weigh(group: &Group, layers: u64, prices: &mut Vec<Price>, weight: &mut Weight) {
+        let layers = layers + u64::from(group.should_isolate());
+        weight.layers = weight.layers.max(layers);
+        weight.nodes += group.children().len() as u64;
         let (sx, sy) = group.abs_transform().get_scale();
         for primitive in group
             .filters()
@@ -1800,14 +1826,14 @@ fn prices(tree: &resvg::usvg::Tree) -> Vec<Price> {
         }
         for node in group.children() {
             if let Node::Group(child) = node {
-                weigh(child, prices);
+                weigh(child, layers, prices, weight);
             }
-            node.subroots(|root| weigh(root, prices));
+            node.subroots(|root| weigh(root, layers, prices, weight));
         }
     }
-    let mut prices = Vec::new();
-    weigh(tree.root(), &mut prices);
-    prices
+    let (mut prices, mut weight) = (Vec::new(), Weight::default());
+    weigh(tree.root(), 0, &mut prices, &mut weight);
+    (prices, weight)
 }
 
 /// What `prices` cost over a render `long` pixels on its long side, for a
@@ -1854,19 +1880,21 @@ fn long_side(sides: &[(Vec<Price>, f32)]) -> Option<f32> {
     Some(fit as f32)
 }
 
-/// One SVG side parsed, with only what the document carries.
-fn svg_tree(bytes: &[u8]) -> Option<resvg::usvg::Tree> {
+/// One SVG side parsed, with only what the document carries, and the most
+/// pixels one image in it holds.
+fn svg_tree(bytes: &[u8]) -> Option<(resvg::usvg::Tree, u64)> {
     use resvg::usvg::{ImageHrefResolver, Options, Tree};
-    let budget = std::sync::Arc::new(AtomicU64::new(EMBEDDED_BUDGET));
-    let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (spent, refused) = (std::sync::Arc::clone(&budget), std::sync::Arc::clone(&over));
+    let embeds = Arc::new(Embeds {
+        left: AtomicU64::new(EMBEDDED_BUDGET),
+        over: std::sync::atomic::AtomicBool::new(false),
+        largest: AtomicU64::new(0),
+    });
+    let met = Arc::clone(&embeds);
     let mut options = Options {
         // A reference to any other file is refused, so a changed SVG cannot
         // make the pane open one.
         image_href_resolver: ImageHrefResolver {
-            resolve_data: Box::new(move |mime, data, options| {
-                embedded(mime, data, options, &spent, &refused)
-            }),
+            resolve_data: Box::new(move |mime, data, options| embedded(mime, data, options, &met)),
             resolve_string: Box::new(|_, _| {
                 REFUSED.fetch_add(1, Ordering::Relaxed);
                 None
@@ -1882,7 +1910,7 @@ fn svg_tree(bytes: &[u8]) -> Option<resvg::usvg::Tree> {
         options.fontdb = fonts();
     }
     let tree = Tree::from_data(bytes, &options).ok()?;
-    (!over.load(Ordering::Relaxed)).then_some(tree)
+    (!embeds.over.load(Ordering::Relaxed)).then(|| (tree, embeds.largest.load(Ordering::Relaxed)))
 }
 
 /// One SVG side rendered, its long side at `long`.
@@ -1909,31 +1937,43 @@ struct SvgDrawn {
 }
 
 /// Each side of a changed SVG rendered at its own size, no larger than the
-/// filter budget allows, so the two compare at the document's pixels, or
-/// `None` when either cannot be drawn.
-fn svg_sides(job: &Job) -> Option<(Option<Decoded>, Option<Decoded>, SvgDrawn)> {
-    let tree = |source: &Option<Source>| match source {
-        Some(source) => svg_tree(&read_counted(source)?).map(Some),
-        None => Some(None),
+/// filter budget allows, so the two compare at the document's pixels.
+fn svg_sides(
+    job: &Job,
+    leave: &Leave<'_>,
+) -> Result<(Option<Decoded>, Option<Decoded>, SvgDrawn), Stop> {
+    let (mut sizes, mut taken, mut layered) = (Vec::new(), pool::SVG_BASE, 0);
+    let mut tree = |source: &Option<Source>| -> Result<Option<resvg::usvg::Tree>, Stop> {
+        let Some(source) = source else {
+            return Ok(None);
+        };
+        leave.wanted()?;
+        let (tree, largest) = read_counted(source)
+            .and_then(|bytes| svg_tree(&bytes))
+            .ok_or(Stop::Undrawn)?;
+        let (prices, weight) = prices(&tree);
+        // Both trees are kept, and one side is drawn at a time.
+        taken += weight.bytes(0.0);
+        layered = layered.max(weight.bytes(LONG_SIDE) - weight.bytes(0.0));
+        leave.afford(taken + layered + largest * EMBEDDED_PIXEL)?;
+        sizes.push((prices, tree.size().width().max(tree.size().height())));
+        Ok(Some(tree))
     };
     let (old, new) = (tree(&job.sources.before)?, tree(&job.sources.after)?);
-    let sides: Vec<_> = [&old, &new]
-        .into_iter()
-        .flatten()
-        .map(|tree| (prices(tree), tree.size().width().max(tree.size().height())))
-        .collect();
-    let long = long_side(&sides)?;
-    let own = sides.iter().map(|(_, size)| *size).fold(1.0_f32, f32::max);
+    let long = long_side(&sizes).ok_or(Stop::Undrawn)?;
+    let own = sizes.iter().map(|(_, size)| *size).fold(1.0_f32, f32::max);
     let compared = long.min(own.ceil());
-    let render = |tree: &Option<resvg::usvg::Tree>| match tree {
-        Some(tree) => render_svg(tree, compared).map(|image| Some((image, None))),
-        None => Some(None),
+    let render = |tree: &Option<resvg::usvg::Tree>| -> Result<Option<Decoded>, Stop> {
+        let Some(tree) = tree else { return Ok(None) };
+        leave.wanted()?;
+        let image = render_svg(tree, compared).ok_or(Stop::Undrawn)?;
+        Ok(Some((image, None)))
     };
     let (before, after) = (render(&old)?, render(&new)?);
-    Some((before, after, SvgDrawn { old, new, long }))
+    Ok((before, after, SvgDrawn { old, new, long }))
 }
 
-/// What the worker draws of a changed PDF.
+/// What a builder draws of a changed PDF.
 struct PdfDrawn {
     pub(crate) old: Option<Decoded>,
     pub(crate) new: Option<Decoded>,
@@ -2028,48 +2068,65 @@ enum Paint {
     Mask,
 }
 
+/// How a panel is encoded for the terminal.
+struct Encode<'a> {
+    picker: &'a Picker,
+    /// Whether the terminal takes a deflated image.
+    compress: bool,
+    /// Whether the picker's cell is the terminal's own, so a large Kitty panel
+    /// can be cut into strips: with a cell a pixel off they would stand apart.
+    exact: bool,
+}
+
 /// One panel: `image`, already shrunk to the slot's pixels, painted and encoded
-/// for `picker`.
+/// as `encode` says.
 fn panel(
     image: RgbImage,
     hit: Option<&Hits>,
     slot: Slot,
     paint: Paint,
     inks: Inks,
-    picker: &Picker,
-    compress: bool,
-) -> Option<(Panel, Option<u32>)> {
+    encode: &Encode<'_>,
+) -> Option<Panel> {
+    let picker = encode.picker;
     let image = DynamicImage::ImageRgb8(painted(image, hit, paint, inks));
     let size = Size::new(slot.width, slot.rows);
     vigia_core::armed(Stage::Encode);
     // Direct, because the picker's fit would read the grid as font pixels.
     if picker.protocol_type() == ProtocolType::Halfblocks {
-        return Some((
-            Panel::Sliced(SlicedProtocol::Halfblocks(
-                Halfblocks::new(image, size).ok()?,
-            )),
-            None,
-        ));
+        return Some(Panel::Sliced(SlicedProtocol::Halfblocks(
+            Halfblocks::new(image, size).ok()?,
+        )));
     }
     if picker.protocol_type() == ProtocolType::Kitty {
         // Built here rather than by the picker, so the id is known for its delete.
-        let id = kitty_id();
-        let cells = ratatui_image::Resize::natural_size(&image, picker.font_size());
+        let font = picker.font_size();
+        let cells = ratatui_image::Resize::natural_size(&image, font);
         let rgba = image.to_rgba8();
-        let kitty = crate::kitty::Image::new(
-            rgba.as_raw(),
-            rgba.dimensions(),
-            cells,
-            id,
-            picker.tmux_detected(),
-            compress,
-        );
-        return Some((Panel::Kitty(kitty), Some(id)));
+        let sent = |rgba: &RgbaImage, cells| {
+            crate::kitty::Image::new(
+                rgba.as_raw(),
+                rgba.dimensions(),
+                cells,
+                kitty_id(),
+                picker.tmux_detected(),
+                encode.compress,
+            )
+        };
+        let cell = (font.width, font.height);
+        let strips = encode
+            .exact
+            .then(|| crate::kitty::strips(&rgba, cells, cell))
+            .flatten();
+        return Some(Panel::Kitty(match strips {
+            Some(strips) => strips.map(|(rgba, cells)| sent(&rgba, cells)).collect(),
+            None => vec![sent(&rgba, cells)],
+        }));
     }
     let sliced =
         SlicedProtocol::new_with_resize(picker, image, size, ratatui_image::Resize::Fit(None))
             .ok()?;
-    Some((Panel::Sliced(sliced), None))
+    Some(Panel::Sliced(sliced))
 }
 
 /// A slot's half-block grid: two pixels to a cell's height.
@@ -2155,34 +2212,47 @@ fn painted(mut image: RgbImage, hit: Option<&Hits>, paint: Paint, inks: Inks) ->
 }
 
 /// Build one picture: read and decode both sides, compare them, and encode each
-/// panel. A side that does not decode builds nothing to draw.
-fn build(job: &Job, inks: Inks, picker: &Picker, compress: bool) -> Built {
-    let side = |source: &Option<Source>, format: Option<Format>| match (source, format) {
-        (Some(source), Some(format)) => decode(source, image_format(format)?).map(Some),
-        (None, None) => Some(None),
-        _ => None,
+/// panel. A side that does not decode builds nothing to draw. It ends early,
+/// between steps, once nobody wants it.
+fn build(job: &Job, inks: Inks, encode: &Encode<'_>, leave: &Leave<'_>) -> Result<Built, Stop> {
+    let picker = encode.picker;
+    let side = |source: &Option<Source>, side: Option<ImageSide>| {
+        leave.wanted()?;
+        match (source, side) {
+            (Some(source), Some(side)) => image_format(side.format)
+                .and_then(|format| decode(source, format))
+                .map(Some)
+                .ok_or(Stop::Undrawn),
+            (None, None) => Ok(None),
+            _ => Err(Stop::Undrawn),
+        }
     };
-    let vector = |format| job.formats.0 == Some(format) || job.formats.1 == Some(format);
+    let vector = |format| {
+        let sides = [job.sides.0, job.sides.1];
+        sides
+            .into_iter()
+            .flatten()
+            .any(|side| side.format == format)
+    };
     if vector(Format::Pdf) && job.key.shape.slots.is_empty() {
-        return pdf::sized(job);
+        return pdf::sized(job, leave);
     }
     let (mut page, mut alone, mut vectors) = (None, None, None);
-    let sides = if vector(Format::Svg) {
-        svg_sides(job).map(|(old, new, drawn)| {
-            vectors = Some(drawn);
-            (old, new)
-        })
+    let (old, new) = if vector(Format::Svg) {
+        let (old, new, drawn) = svg_sides(job, leave)?;
+        vectors = Some(drawn);
+        (old, new)
     } else if vector(Format::Pdf) {
-        pdf::drawn(job).map(|drawn| {
-            (page, alone) = (drawn.note, drawn.alone);
-            (drawn.old, drawn.new)
-        })
+        let drawn = pdf::drawn(job, leave)?;
+        (page, alone) = (drawn.note, drawn.alone);
+        (drawn.old, drawn.new)
     } else {
-        side(&job.sources.before, job.formats.0).zip(side(&job.sources.after, job.formats.1))
+        (
+            side(&job.sources.before, job.sides.0)?,
+            side(&job.sources.after, job.sides.1)?,
+        )
     };
-    let Some((old, new)) = sides else {
-        return undecoded();
-    };
+    leave.wanted()?;
     let profiles_differ = matches!((&old, &new), (Some((_, a)), Some((_, b))) if a != b);
     let (mut old, mut new) = (old.map(|(image, _)| image), new.map(|(image, _)| image));
     let mask = match (&old, &new) {
@@ -2230,9 +2300,8 @@ fn build(job: &Job, inks: Inks, picker: &Picker, compress: bool) -> Built {
             Side::Old => old.as_ref(),
             Side::New => new.as_ref(),
         };
-        let Some(image) = image else {
-            return undecoded();
-        };
+        let image = image.ok_or(Stop::Undrawn)?;
+        leave.wanted()?;
         let tree = vectors.as_ref().and_then(|drawn| match side {
             Side::Old => drawn.old.as_ref().map(|tree| (tree, drawn.long)),
             Side::New => drawn.new.as_ref().map(|tree| (tree, drawn.long)),
@@ -2292,18 +2361,15 @@ fn build(job: &Job, inks: Inks, picker: &Picker, compress: bool) -> Built {
             }
             _ => None,
         };
-        let pixels = u64::from(small.width()) * u64::from(small.height());
-        let Some((protocol, id)) = panel(small, hit.as_ref(), slot, paint, inks, picker, compress)
-        else {
-            return undecoded();
-        };
-        if let Some(id) = id {
-            kitty.push(id);
-            stored += protocol.held(pixels);
+        let protocol =
+            panel(small, hit.as_ref(), slot, paint, inks, encode).ok_or(Stop::Undrawn)?;
+        for image in protocol.strips() {
+            kitty.push(image.id());
+            stored += image.held();
         }
         panels.push((slot, protocol));
     }
-    Built {
+    Ok(Built {
         panels,
         verdict,
         profiles_differ,
@@ -2312,7 +2378,7 @@ fn build(job: &Job, inks: Inks, picker: &Picker, compress: bool) -> Built {
         page_note: page,
         sizes: Vec::new(),
         bar: alone,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -2327,8 +2393,6 @@ mod tests {
             changed: (255, 0, 0),
         };
         let mut pictures = Pictures::new(inks, Picker::halfblocks(), Box::new(|| {}));
-        let (finished, done) = mpsc::channel();
-        pictures.done = done;
         let key = Arc::new(Key {
             path: "a.png".to_owned(),
             before: Some(1),
@@ -2339,9 +2403,12 @@ mod tests {
                 slots: Vec::new(),
             },
         });
-        finished
-            .send((Arc::clone(&key), None, pictures.picked, Some(undecoded())))
-            .expect("send");
+        pictures.pool.land(Finished {
+            key: Arc::clone(&key),
+            look: pictures.look(),
+            built: undecoded(),
+            held: 0,
+        });
         pictures.repick(ProtocolType::Kitty);
         pictures.collect();
         assert!(
@@ -2382,17 +2449,20 @@ mod tests {
             rows: 2,
         };
         let sent = |compress| {
-            let (protocol, _) = panel(
+            let protocol = panel(
                 RgbImage::new(40, 40),
                 None,
                 slot,
                 Paint::Plain,
                 inks,
-                &picker,
-                compress,
+                &Encode {
+                    picker: &picker,
+                    compress,
+                    exact: false,
+                },
             )
             .expect("a panel");
-            let Panel::Kitty(image) = &protocol else {
+            let [image] = protocol.strips() else {
                 panic!("a Kitty picker built another panel");
             };
             image.upload().expect("an upload").data.to_string()
@@ -2419,16 +2489,124 @@ mod tests {
         };
         let noise = RgbImage::from_raw(1000, 1000, crate::kitty::noise(1000 * 1000 * 3))
             .expect("a whole image");
-        let (panel, _) =
-            panel(noise, None, slot, Paint::Plain, inks, &picker, true).expect("a panel");
-        assert!(
-            matches!(panel, Panel::Kitty(_)),
-            "a Kitty picker built another panel"
-        );
+        let encode = Encode {
+            picker: &picker,
+            compress: true,
+            exact: false,
+        };
+        let panel = panel(noise, None, slot, Paint::Plain, inks, &encode).expect("a panel");
+        let [image] = panel.strips() else {
+            panic!("a Kitty picker built another panel");
+        };
         assert_eq!(
-            panel.held(1000 * 1000),
+            image.held(),
             1000 * 1000 * 16 / 3,
             "noise was deflated though deflating it saves nothing, or not counted as its base64"
+        );
+    }
+
+    #[test]
+    fn svg_weighed() {
+        let weigh = |body: &str| {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24">{body}</svg>"#
+            );
+            let (tree, _) = svg_tree(svg.as_bytes()).expect("a tree");
+            prices(&tree).1
+        };
+        let path = r#"<path d="M0 0L9 9" stroke="red"/>"#;
+        assert_eq!(weigh(path).nodes, 1);
+        // Every copy counts, though the file names it once.
+        let copies = format!(
+            r##"<defs><g id="a">{}</g></defs>{}"##,
+            path.repeat(10),
+            r##"<use xlink:href="#a"/>"##.repeat(10)
+        );
+        assert!(weigh(&copies).nodes >= 100, "copies were not counted");
+        // Layers one inside the other are held together; side by side, not.
+        let faint = |body: &str| format!(r#"<g opacity="0.5">{body}{body}</g>"#);
+        assert_eq!(weigh(&faint(&faint(&faint(path)))).layers, 3);
+        assert_eq!(weigh(&faint(path).repeat(5)).layers, 1);
+        assert_eq!(weigh(path).layers, 0);
+    }
+
+    /// A panel of 100x120 cells of 10x20 pixels, for a terminal whose cell is
+    /// known when `exact`.
+    fn tall_panel(exact: bool) -> Panel {
+        #[allow(deprecated)]
+        let mut picker = Picker::from_fontsize((10, 20).into());
+        picker.set_protocol_type(ProtocolType::Kitty);
+        let inks = Inks {
+            canvas: (0, 0, 0),
+            changed: (255, 0, 0),
+        };
+        let slot = Slot {
+            x: 0,
+            width: 100,
+            rows: 120,
+        };
+        let encode = Encode {
+            picker: &picker,
+            compress: true,
+            exact,
+        };
+        let image = RgbImage::new(1000, 2400);
+        panel(image, None, slot, Paint::Plain, inks, &encode).expect("a panel")
+    }
+
+    #[test]
+    fn strips_drawn_in_place() {
+        let panel = tall_panel(true);
+        let strips = panel.strips();
+        assert_eq!(strips.len(), 3, "9.6 MB of pixels is not three strips");
+        // Each row of the panel as its strip and the row within it.
+        let rows: Vec<(u32, u16)> = strips
+            .iter()
+            .flat_map(|image| (0..image.size().height).map(|row| (image.id(), row)))
+            .collect();
+        assert_eq!(rows.len(), 120, "the strips do not cover the panel");
+        // One row at a time gives each cell its strip and row.
+        let row_at = |at: u16| {
+            let area = Rect::new(0, 0, 100, 1);
+            let mut buf = Buffer::empty(area);
+            panel.render(area, &mut buf, at);
+            buf
+        };
+        for (above, height) in [(0, 120), (0, 60), (30, 60), (49, 3), (50, 70), (119, 5)] {
+            let area = Rect::new(0, 2, 100, height);
+            let mut buf = Buffer::empty(Rect::new(0, 0, 100, height + 4));
+            panel.render(area, &mut buf, above);
+            for y in 0..height {
+                let part = usize::from(above + y);
+                let drawn = &buf[(0, 2 + y)];
+                if let Some((id, _)) = rows.get(part) {
+                    let [_, r, g, b] = id.to_be_bytes();
+                    assert_eq!(
+                        drawn.fg,
+                        ratatui::style::Color::Rgb(r, g, b),
+                        "row {part} drawn from {above} is another strip's"
+                    );
+                    assert_eq!(drawn.symbol(), row_at(above + y)[(0, 0)].symbol());
+                } else {
+                    assert_eq!(drawn.symbol(), " ", "row {part} is past the panel");
+                }
+            }
+            for y in [0, 1, height + 2, height + 3] {
+                assert_eq!(buf[(0, y)].symbol(), " ", "it drew outside its area");
+            }
+        }
+        // The row a strip's cell names is counted from the strip's own top.
+        let first = row_at(0)[(0, 0)].symbol().chars().nth(1);
+        let top = strips[0].size().height;
+        assert_eq!(row_at(top)[(0, 0)].symbol().chars().nth(1), first);
+    }
+
+    #[test]
+    fn whole_at_guessed_cell() {
+        assert_eq!(
+            tall_panel(false).strips().len(),
+            1,
+            "a panel was cut though its cell is a guess"
         );
     }
 
@@ -2681,14 +2859,17 @@ mod tests {
                 "the rebuild lost tmux"
             );
             let pixels = pixels_of(slot, (100, 100), &picker);
-            let (panel, _) = panel(
+            let panel = panel(
                 RgbImage::new(pixels.0, pixels.1),
                 None,
                 slot,
                 Paint::Plain,
                 inks,
-                &picker,
-                false,
+                &Encode {
+                    picker: &picker,
+                    compress: false,
+                    exact: false,
+                },
             )
             .expect("a panel");
             let area = Rect::new(0, 0, 4, 2);

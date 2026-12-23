@@ -671,7 +671,7 @@ pub fn picker(ask: bool) -> (ratatui_image::picker::Picker, crate::pictures::Ans
         #[cfg(unix)]
         stdio: query_stdio(),
         // The terminal's parse of a transmit is what a scroll waits on, and the
-        // deflate runs on the picture worker.
+        // deflate runs on a picture builder.
         kitty_compression: true,
         ..QueryStdioOptions::default()
     };
@@ -1351,7 +1351,7 @@ mod tests {
     }
 
     /// Every source file the crate ships, for the scans below.
-    const SOURCES: [(&str, &str); 54] = [
+    const SOURCES: [(&str, &str); 55] = [
         ("lib.rs", include_str!("lib.rs")),
         ("main.rs", include_str!("main.rs")),
         ("app.rs", include_str!("app.rs")),
@@ -1384,6 +1384,7 @@ mod tests {
         ),
         ("pictures.rs", include_str!("pictures.rs")),
         ("pictures/pdf.rs", include_str!("pictures/pdf.rs")),
+        ("pictures/pool.rs", include_str!("pictures/pool.rs")),
         ("positions.rs", include_str!("positions.rs")),
         ("post.rs", include_str!("post.rs")),
         ("process.rs", include_str!("process.rs")),

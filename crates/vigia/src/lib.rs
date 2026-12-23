@@ -1709,7 +1709,7 @@ fn no_setup(why: &str, complete: bool) -> ClaudeAnswer {
 
 /// The terminal and everything drawn onto it that outlives one frame.
 struct Shell {
-    /// A changed image's built pictures, and the worker that builds them.
+    /// A changed image's built pictures, and the threads that build them.
     pictures: pictures::Pictures,
     session: Session,
     app: App,

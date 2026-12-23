@@ -87,11 +87,11 @@ static ARMED: AtomicU8 = AtomicU8::new(0);
 pub enum Stage {
     /// Reading an image's header, on the frame's thread.
     Header = 1,
-    /// Decoding it, on the picture worker.
+    /// Decoding it, on a picture builder.
     Decode = 2,
     /// Encoding a panel for the terminal.
     Encode = 3,
-    /// The picture worker, outside any catch.
+    /// A picture builder, outside any catch.
     Worker = 4,
     /// The thread that scores renames, outside any catch.
     Pairs = 5,

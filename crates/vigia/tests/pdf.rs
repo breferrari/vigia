@@ -518,6 +518,23 @@ fn pdf_stream_scaled() {
 }
 
 #[test]
+fn pdf_priced_again() {
+    // Priced from its length, then found to decode more than that covers: it
+    // goes back at a large job's price, reads both sides again, and draws.
+    let zeros = image_page(
+        &format!("{GREY} /Filter /FlateDecode"),
+        &zlib_zeros(40 << 20),
+    );
+    let large = drawn("pdf-priced", Some(&icon_pdf(1)), &zeros);
+    assert_matches!(large.verdict, Some(Verdict::Changed { .. }), "{large:?}");
+    assert_eq!(large.decodes, 4, "it was not built again at its price");
+    // Dearer content raises its price where it stands, with nothing beside it.
+    let heavy = drawn("pdf-raised", Some(&icon_pdf(1)), &heavy(100, 200));
+    assert_matches!(heavy.verdict, Some(Verdict::Changed { .. }), "{heavy:?}");
+    assert_eq!(heavy.decodes, 2, "it was built twice");
+}
+
+#[test]
 fn pdf_stream_refused() {
     // About 24 MB of content, past what the floor allows.
     let drawn = drawn("pdf-refused", Some(&icon_pdf(1)), &heavy(2_400, 200));

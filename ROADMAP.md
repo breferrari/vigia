@@ -424,7 +424,7 @@ Milestone: [Phase 11](https://github.com/breferrari/vigia/milestone/12). Ships i
 | ✅ | Re-diff a large changed file off the paint | [#665](https://github.com/breferrari/vigia/issues/665) |
 | ✅ | Write to the terminal off the event loop **Pulled into 1.2.0 by the reader, 2026-10-20; with #664, #722 and #723 the picture rendering set** | [#721](https://github.com/breferrari/vigia/issues/721) |
 | ✅ | Bound Kitty's first transmit on the paint **Pulled into 1.2.0 by the reader, 2026-10-20** | [#664](https://github.com/breferrari/vigia/issues/664) |
-| ⬜ | Build pictures on a latest-wins pool **Pulled into 1.2.0 by the reader, 2026-10-20** | [#722](https://github.com/breferrari/vigia/issues/722) |
+| ✅ | Build pictures on a latest-wins pool **Pulled into 1.2.0 by the reader, 2026-10-20** | [#722](https://github.com/breferrari/vigia/issues/722) |
 | ⬜ | Gate a held key over pictures through a slow terminal **Pulled into 1.2.0 by the reader, 2026-10-20** | [#723](https://github.com/breferrari/vigia/issues/723) |
 | ⬜ | Prefetch pictures just past the view | [#663](https://github.com/breferrari/vigia/issues/663) |
 | ⬜ | Take change fingerprints from the status walk, not a stat per file | [#19](https://github.com/breferrari/vigia/issues/19) |
@@ -459,6 +459,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ⬜ | Wake the staged count until every staged side is weighed **Found by review on #675** | [#686](https://github.com/breferrari/vigia/issues/686) |
 | ⬜ | Weigh pending rename sides without a fresh status walk **Found by review on #675** | [#687](https://github.com/breferrari/vigia/issues/687) |
 | ✅ | Text renames by git's rule | [#734](https://github.com/breferrari/vigia/issues/734) |
+| ⬜ | Bound the cost of text-heavy PDF and many-path SVG pictures **Found by #722** | [#1065](https://github.com/breferrari/vigia/issues/1065) |
 | ⬜ | Compress Kitty pictures to Ghostty again once a release carries the new decoder | [#756](https://github.com/breferrari/vigia/issues/756) |
 | ✅ | Move the caret with the wheel in every menu | [#981](https://github.com/breferrari/vigia/issues/981) |
 | ✅ | List a worktree made while its folder was watched again | [#953](https://github.com/breferrari/vigia/issues/953) |

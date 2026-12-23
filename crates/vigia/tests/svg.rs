@@ -3,6 +3,7 @@
 #[path = "../../vigia-core/tests/support/mod.rs"]
 mod support;
 
+use std::assert_matches;
 use std::time::{Duration, Instant};
 
 use ratatui::layout::Rect;
@@ -325,6 +326,19 @@ fn fanned(leaf: &str, fan: usize, levels: usize) -> String {
     }
     body.push_str(&format!(r##"</defs><use xlink:href="#l{levels}"/>"##));
     body
+}
+
+#[test]
+fn svg_many_nodes_drawn() {
+    // A short file of 27,000 nodes, dearer than its length says.
+    let leaf = r#"<rect id="l0" width="1" height="1"/>"#;
+    let drawn = drawn(
+        "svg-many-nodes",
+        Some(&svg(leaf)),
+        &svg(&fanned(leaf, 30, 3).replace("id=\"l0\"", "id=\"l0\" x=\"9\"")),
+    );
+    assert_matches!(drawn.verdict, Some(Verdict::Changed { .. }));
+    assert_eq!(drawn.panels, 3);
 }
 
 /// A 1024x1024 document over the same 24 units, so a side compares at the

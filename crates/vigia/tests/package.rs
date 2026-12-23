@@ -3025,7 +3025,7 @@ fn threaded_codecs(lock: &str) -> Vec<String> {
         .collect()
 }
 
-/// The panic hook tells the picture worker apart by its thread's name, so a
+/// The panic hook tells a picture builder apart by its thread's name, so a
 /// decoder that panics on a thread of its own would abort the pane after all.
 #[test]
 fn codecs_on_worker() {
