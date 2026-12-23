@@ -83,28 +83,63 @@ pub fn watch_file(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Op
         return watch_above(path, changed);
     }
     let lost = Arc::new(AtomicBool::new(false));
-    let gone = Arc::clone(&lost);
-    let backend = arm(
+    let backend = backend(
         &folders,
         RecursiveMode::NonRecursive,
-        move |seen, kind| {
-            let left = matches!(
-                kind,
-                EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_))
-            );
-            if left && spelled_folders.iter().any(|folder| folder == seen) {
-                gone.store(true, Ordering::Relaxed);
-                return true;
-            }
-            spellings.iter().any(|file| file == seen)
-        },
-        changed,
+        listener(spellings, spelled_folders, Arc::clone(&lost), changed),
     )?;
     Ok(Some(FileWatch {
         _backend: backend,
         waiting: false,
         lost,
     }))
+}
+
+/// What [`watch_file`] does with each message about `files` and their `folders`:
+/// call `changed` for one about a file, and set `lost` first for a folder gone.
+fn listener(
+    files: Vec<PathBuf>,
+    folders: Vec<PathBuf>,
+    lost: Arc<AtomicBool>,
+    changed: impl Fn(),
+) -> impl Fn(notify::Result<notify::Event>) {
+    move |heard| {
+        let gone = match &heard {
+            Ok(event) => {
+                let left = matches!(
+                    event.kind,
+                    EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_))
+                );
+                left && event.paths.iter().any(|path| folders.contains(path))
+            }
+            Err(error) => ended(error),
+        };
+        if gone {
+            lost.store(true, Ordering::Relaxed);
+        }
+        if gone || names(&heard, |path, _| files.iter().any(|file| file == path)) {
+            changed();
+        }
+    }
+}
+
+/// Whether `error` is the end of a watch on a folder that was removed. Windows
+/// sends it in place of the removal when the folder is gone before the next read
+/// is asked for. Any other error is left alone: a folder that fails every watch
+/// would otherwise be armed again without end.
+fn ended(error: &notify::Error) -> bool {
+    matches!(&error.kind, notify::ErrorKind::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
+/// Whether `heard` is a change, not a read, to a path that `wanted` takes for its kind.
+fn names(
+    heard: &notify::Result<notify::Event>,
+    wanted: impl Fn(&Path, &EventKind) -> bool,
+) -> bool {
+    heard.as_ref().is_ok_and(|event| {
+        !matches!(event.kind, EventKind::Access(_))
+            && event.paths.iter().any(|path| wanted(path, &event.kind))
+    })
 }
 
 /// Watch the folder above `path`'s for `path`'s folder being made, when that one
@@ -153,22 +188,66 @@ pub(crate) fn arm(
     wanted: impl Fn(&Path, &EventKind) -> bool + Send + 'static,
     changed: impl Fn() + Send + 'static,
 ) -> Result<notify::RecommendedWatcher> {
-    let mut backend = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        let Ok(event) = res else {
-            return;
-        };
-        if matches!(event.kind, EventKind::Access(_)) {
-            return;
-        }
-        if event.paths.iter().any(|path| wanted(path, &event.kind)) {
+    backend(targets, mode, move |heard| {
+        if names(&heard, &wanted) {
             changed();
         }
     })
-    .map_err(|e| Error::Watch(Box::new(e)))?;
+}
+
+/// Watch each of `targets` in `mode`, sending every message to `heard`.
+fn backend(
+    targets: &[PathBuf],
+    mode: RecursiveMode,
+    heard: impl Fn(notify::Result<notify::Event>) + Send + 'static,
+) -> Result<notify::RecommendedWatcher> {
+    let mut backend = notify::recommended_watcher(heard).map_err(|e| Error::Watch(Box::new(e)))?;
     for target in targets {
         backend
             .watch(target, mode)
             .map_err(|e| Error::Watch(Box::new(e)))?;
     }
     Ok(backend)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU32;
+
+    use notify::event::RemoveKind;
+
+    use super::*;
+
+    /// A folder removed with its file, as Windows tells it when the folder is
+    /// gone before the next read: the file's removal, then an error.
+    #[test]
+    fn folder_gone_by_error() {
+        let folder = PathBuf::from("home");
+        let file = folder.join("config");
+        let lost = Arc::new(AtomicBool::new(false));
+        let woken = Arc::new(AtomicU32::new(0));
+        let wakes = Arc::clone(&woken);
+        let heard = listener(
+            vec![file.clone()],
+            vec![folder],
+            Arc::clone(&lost),
+            move || {
+                wakes.fetch_add(1, Ordering::Relaxed);
+            },
+        );
+        let state = || (woken.load(Ordering::Relaxed), lost.load(Ordering::Relaxed));
+
+        let removed = notify::Event::new(EventKind::Remove(RemoveKind::Any)).add_path(file);
+        heard(Ok(removed));
+        assert_eq!(state(), (1, false), "the file's removal is a wake");
+        let failed = |code| Err(notify::Error::io(std::io::Error::from_raw_os_error(code)));
+        heard(failed(OTHER));
+        assert_eq!(state(), (1, false), "another error is not the folder's end");
+        heard(failed(DENIED));
+        assert_eq!(state(), (2, true), "the folder's end was dropped");
+    }
+
+    /// Access denied, and an error that says nothing about the folder.
+    const DENIED: i32 = if cfg!(windows) { 5 } else { 13 };
+    const OTHER: i32 = if cfg!(windows) { 1 } else { 22 };
 }

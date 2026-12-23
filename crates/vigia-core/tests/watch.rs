@@ -1838,6 +1838,33 @@ fn file_watch_folder_gone() {
     }
 }
 
+/// Removals that arrive while the callback is busy, as on a loaded machine.
+/// Windows then tells the folder's as an error.
+#[test]
+fn file_watch_busy() {
+    let scratch = Scratch::new("file-watch-busy");
+    let folder = scratch.root().join("home");
+    std::fs::create_dir(&folder).expect("make the folder");
+    let (path, beside) = (folder.join("config"), folder.join("other"));
+    for file in [&path, &beside] {
+        std::fs::write(file, "rail = on\n").expect("seed");
+    }
+    let (tx, rx) = mpsc::channel();
+    let watch = vigia_core::watch_file(&path, move || {
+        let _ = tx.send(());
+        std::thread::sleep(IDLE);
+    })
+    .expect("arm")
+    .expect("a folder to arm on");
+    while rx.recv_timeout(IDLE * 2).is_ok() {}
+
+    std::fs::remove_file(&path).expect("remove the file");
+    rx.recv_timeout(budget(SETTLE)).expect("the file's removal");
+    std::fs::remove_file(&beside).expect("remove its neighbour");
+    std::fs::remove_dir(&folder).expect("remove the folder");
+    support::wait_for("the folder's own removal was not seen", || watch.lost());
+}
+
 /// A `hide` pattern changed through a [`vigia_core::Hider`] takes effect on the
 /// running watch: a path it no longer covers wakes it.
 #[test]
