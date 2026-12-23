@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use vigia::{App, Body, Glyphs, Pointing, Row, Theme, body_layout, render};
-use vigia_core::{ChangeKind, FileChange, Frame, Highlighter, History, Standing, Worktree};
+use vigia_core::{ChangeKind, Frame, Highlighter, History, Standing, Worktree};
 
 use support::{Scratch, absolute_gates_apply, budget, exclusively_timed, highlight_delta};
 
@@ -692,6 +692,12 @@ fn many_start(scratch: &Scratch, renames: bool, staged: bool) -> ManyStart {
     };
     paint(&mut frame);
     let painted = began.elapsed();
+    let rows = frame.files().len();
+    let renamed = frame
+        .files()
+        .iter()
+        .filter(|change| matches!(change.kind, ChangeKind::Renamed { .. }))
+        .count();
     // Takes the grammar's compile, which is not this measurement's.
     paint(&mut frame);
 
@@ -700,14 +706,13 @@ fn many_start(scratch: &Scratch, renames: bool, staged: bool) -> ManyStart {
     paint(&mut frame);
     let next = began.elapsed();
 
-    let renamed = |change: &&FileChange| matches!(change.kind, ChangeKind::Renamed { .. });
     ManyStart {
         walked,
         counted,
         painted,
         next,
-        rows: frame.files().len(),
-        renamed: frame.files().iter().filter(renamed).count(),
+        rows,
+        renamed,
         lines: churn.added + churn.removed,
     }
 }
@@ -715,7 +720,7 @@ fn many_start(scratch: &Scratch, renames: bool, staged: bool) -> ManyStart {
 /// First paint at ten thousand changed files, with rename tracking and the
 /// staged run each on and off. `SPEC.md` §10 holds the numbers.
 ///
-/// The walk also reads each edited file's blob where git-lfs is installed, so run
+/// The walk also reads each edited file's blob where git-lfs is configured, so run
 /// it with `GIT_CONFIG_GLOBAL` naming an empty file, then one that sets
 /// `filter.lfs.clean`.
 #[test]
@@ -733,9 +738,14 @@ fn ten_thousand_files() {
             }
         }
         for (renames, staged, mut runs) in cases {
-            runs.sort_by_key(|run| run.painted);
+            let mut median = |clock: fn(&ManyStart) -> Duration| {
+                runs.sort_by_key(clock);
+                clock(&runs[ROUNDS / 2])
+            };
+            let (walked, counted) = (median(|run| run.walked), median(|run| run.counted));
+            let (next, painted) = (median(|run| run.next), median(|run| run.painted));
+            let run = &runs[0];
             let slowest = runs[ROUNDS - 1].painted;
-            let run = &runs[ROUNDS / 2];
             // A move is one row when it is paired and two when it is not.
             let staged_rows = if staged { files } else { 0 };
             assert_eq!(run.rows, files + moved - run.renamed + staged_rows);
@@ -748,15 +758,8 @@ fn ten_thousand_files() {
                 assert_eq!(run.lines as usize, files * EDITED * 2);
             }
             eprintln!(
-                "note: {files} files, {moved} moved, renames {renames}, staged {staged}: {} rows, {} renamed, {} lines, painted {:?} median ({:?} to {slowest:?}), walked {:?}, counted {:?}, next {:?}",
-                run.rows,
-                run.renamed,
-                run.lines,
-                run.painted,
-                runs[0].painted,
-                run.walked,
-                run.counted,
-                run.next,
+                "note: {files} files, {moved} moved, renames {renames}, staged {staged}: {} rows, {} renamed, {} lines, medians: walked {walked:?}, counted {counted:?}, painted {painted:?} ({:?} to {slowest:?}), next {next:?}",
+                run.rows, run.renamed, run.lines, run.painted,
             );
         }
     }
