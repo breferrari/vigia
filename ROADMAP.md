@@ -435,7 +435,7 @@ Milestone: [Phase 11](https://github.com/breferrari/vigia/milestone/12). Ships i
 | ⬜ | Rename candidate matrix per walk | [#736](https://github.com/breferrari/vigia/issues/736) |
 | ⬜ | Paint before counting every changed file **Found by [#48](https://github.com/breferrari/vigia/issues/48)** | [#1059](https://github.com/breferrari/vigia/issues/1059) |
 | ⬜ | Hash rename candidates once, not on every walk **Found by [#48](https://github.com/breferrari/vigia/issues/48)** | [#1063](https://github.com/breferrari/vigia/issues/1063) |
-| ⬜ | Ask the LFS attribute before reading the blob **Found by [#48](https://github.com/breferrari/vigia/issues/48)** | [#1060](https://github.com/breferrari/vigia/issues/1060) |
+| ✅ | Ask the LFS attribute before reading the blob **Found by [#48](https://github.com/breferrari/vigia/issues/48)** | [#1060](https://github.com/breferrari/vigia/issues/1060) |
 | ⬜ | Tell the worker which pairs a full record dropped **Approved by the PO, 2026-10-21** | [#740](https://github.com/breferrari/vigia/issues/740) |
 | ⬜ | Find why the rename refactor budget takes minutes on Windows | [#755](https://github.com/breferrari/vigia/issues/755) |
 | ⬜ | Keep scrolling over pictures smooth inside herdr without blinking them | [#759](https://github.com/breferrari/vigia/issues/759) |
