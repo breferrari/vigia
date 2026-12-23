@@ -119,15 +119,15 @@ struct Rounds {
     /// stands in for one that has left them.
     last: Option<(String, usize)>,
     /// Files the listing was behind on, which something holds open, the one seen
-    /// so longest ago first. They stay until the watcher names them, as it does
-    /// when they close: one look brings the listing up to date, so agreeing once
-    /// says nothing of the next write.
+    /// so longest ago first. They stay while they are changed and newer ones leave
+    /// room. A look brings the listing up to date, and Windows sends an event for
+    /// that, so neither agreeing once nor an event says the file was closed.
     behind: VecDeque<String>,
 }
 
 impl Rounds {
-    /// The places in `files` this tick looks at, `named` aside.
-    fn pick(&mut self, files: &[FileChange], named: &Named) -> Vec<usize> {
+    /// The places in `files` this tick looks at.
+    fn pick(&mut self, files: &[FileChange]) -> Vec<usize> {
         // One with no `stat` from the walk is looked at on every tick anyway.
         let undecided = |at: &usize| files[*at].walked.is_some();
         let behind: HashSet<&str> = self.behind.iter().map(String::as_str).collect();
@@ -136,7 +136,7 @@ impl Rounds {
         } else {
             (0..files.len())
                 .filter(undecided)
-                .filter(|at| behind.contains(&*files[*at].path) && !named.names(&files[*at].path))
+                .filter(|at| behind.contains(&*files[*at].path))
                 .collect()
         };
         let start = self.last.take().map_or(0, |(path, at)| {
@@ -1319,7 +1319,7 @@ impl<'w> Frame<'w> {
             });
         }
         if watched && !dated {
-            for at in self.rounds.pick(&files, &named) {
+            for at in self.rounds.pick(&files) {
                 if let Some(measured) = self.spans.get_mut(&files[at]) {
                     measured.named = true;
                 }
@@ -2091,7 +2091,7 @@ mod tests {
             for lap in 0..3 {
                 let mut seen = HashSet::new();
                 for _ in 0..count.div_ceil(ROUND_FILES) {
-                    let picked = rounds.pick(&files, &Named::default());
+                    let picked = rounds.pick(&files);
                     assert_eq!(picked.len(), count.min(ROUND_FILES), "{count} files");
                     seen.extend(picked);
                 }
@@ -2101,40 +2101,34 @@ mod tests {
         // Files that leave or arrive before the next turn skip none and repeat none.
         let mut files = walked_files(60);
         let mut rounds = Rounds::default();
-        rounds.pick(&files, &Named::default());
+        rounds.pick(&files);
         files.drain(..10);
-        let next = rounds.pick(&files, &Named::default());
+        let next = rounds.pick(&files);
         assert_eq!(next, (6..22).collect::<Vec<_>>());
 
         let mut files = walked_files(40);
         for change in &mut files[..30] {
             change.walked = None;
         }
-        let picked = Rounds::default().pick(&files, &Named::default());
+        let picked = Rounds::default().pick(&files);
         assert_eq!(picked, (30..40).collect::<Vec<_>>());
     }
 
     /// A file the listing was behind on is looked at on every tick, on top of the
-    /// sixteen, until the watcher names it or it leaves the diff.
+    /// sixteen, until it leaves the diff or newer ones take its place.
     #[test]
     fn behind_every_tick() {
         let mut files = walked_files(200);
         let mut rounds = Rounds::default();
         let own = Some(print(2, epoch(1)));
         rounds.saw(&files[150], own);
-        for named in [Named::default(), Named::all(), Named::of(&["f3"])] {
-            for _ in 0..20 {
-                let picked = rounds.pick(&files, &named);
-                assert_eq!(picked.iter().filter(|at| **at == 150).count(), 1);
-                assert_eq!(picked.len(), ROUND_FILES + 1);
-            }
+        for _ in 0..20 {
+            let picked = rounds.pick(&files);
+            assert_eq!(picked.iter().filter(|at| **at == 150).count(), 1);
+            assert_eq!(picked.len(), ROUND_FILES + 1);
         }
-        rounds.pick(&files, &Named::of(&["f150"]));
-        assert!(rounds.behind.is_empty(), "its close did not end it");
-
-        rounds.saw(&files[150], own);
         files.remove(150);
-        rounds.pick(&files, &Named::default());
+        rounds.pick(&files);
         assert!(rounds.behind.is_empty(), "a file out of the diff is kept");
 
         // Past the bound, the one seen behind longest ago goes.

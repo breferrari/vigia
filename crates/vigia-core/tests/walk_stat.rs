@@ -217,7 +217,8 @@ fn unnamed_edit_found() {
 }
 
 /// A file whose own `stat` once differed from the walk's is asked on every tick,
-/// whether a height or a paint asked it, until an event names it.
+/// whether a height or a paint asked it, and an event for it does not end that:
+/// on Windows the look itself brings one.
 #[test]
 fn behind_file_kept() {
     for drawn in [false, true] {
@@ -237,13 +238,10 @@ fn behind_file_kept() {
         rows(&mut frame);
         scratch.wait_settled();
         tick(&mut frame, Named::default());
-        for _ in 0..2 {
-            let (_, cost) = tick(&mut frame, Named::default());
+        for named in [&[][..], &[FIRST], &[]] {
+            let (_, cost) = tick(&mut frame, Named::of(named));
             assert_eq!(cost.probes, ROUND + 1, "not kept (drawn: {drawn})");
         }
-        tick(&mut frame, Named::of(&[FIRST]));
-        let (_, cost) = tick(&mut frame, Named::default());
-        assert_eq!(cost.probes, ROUND, "kept past its event (drawn: {drawn})");
     }
 }
 
@@ -492,26 +490,24 @@ fn plain_edits_counted() {
     }
 }
 
-/// Changed files, whose turns take three ticks.
-const HELD_AMONG: usize = 40;
-
 /// A program that holds the file open between its writes. Windows sends no event
 /// for them and lists the old length, so the next tick of any file finds them.
 #[test]
 fn held_open_counted() {
-    let scratch = fixture("walk-stat-held", HELD_AMONG);
+    let scratch = fixture("walk-stat-held", MANY);
     let worktree = scratch.worktree();
     let mut live = Live::new(&worktree);
     let mut held = OpenOptions::new()
         .append(true)
         .open(scratch.path_of(FIRST))
         .expect("open");
-    for writes in 1..4 {
+    for writes in 1..6 {
         held.write_all(b"more\n").expect("write");
         live.follow(200, QUIET);
-        // Another file's ticks, with this one still open. Only the first write
-        // waits for the file's turn.
-        for _ in 0..if writes == 1 { 4 } else { 1 } {
+        // Another file's ticks, with this one still open. Windows lists the first
+        // write by itself, the second waits for the file's turn, and the rest are
+        // found by the next tick.
+        for _ in 0..if writes < 3 { 14 } else { 1 } {
             scratch.write(&path(1), text(0..1));
             live.follow(1, QUIET);
         }
@@ -521,7 +517,7 @@ fn held_open_counted() {
     drop(held);
     live.follow(200, QUIET);
     live.settled_rows();
-    assert_eq!(live.rows_of(FIRST), 2 + 3, "the count is wrong after close");
+    assert_eq!(live.rows_of(FIRST), 2 + 5, "the count is wrong after close");
 }
 
 /// A file with a second name when it was read is always asked itself, since a
