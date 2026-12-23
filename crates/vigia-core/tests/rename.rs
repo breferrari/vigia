@@ -1946,3 +1946,289 @@ fn library_pairs_large_move() {
         "`changes_of` reported the staged move as a removal and an addition"
     );
 }
+
+/// A repository with one file committed and gone, beside `count` settled
+/// untracked files.
+fn beside_deletion(name: &str, count: usize) -> Scratch {
+    let scratch = Scratch::new(name);
+    scratch.write("gone.txt", "gone\n");
+    scratch.commit_all("initial");
+    scratch.remove("gone.txt");
+    for at in 0..count {
+        scratch.write(
+            &format!("new/d{}/f{at}.txt", at % 30),
+            format!("file {at}\n"),
+        );
+    }
+    scratch.wait_settled();
+    scratch
+}
+
+#[test]
+fn hashed_once() {
+    // While a deletion stands, a tick reads an untracked file once a version,
+    // however many there are.
+    for count in [20u64, 60] {
+        let scratch = beside_deletion("rename-hashed-once", count as usize);
+        let worktree = scratch.worktree();
+        let mut frame = worktree.frame();
+        frame.advance().expect("advance");
+        assert_eq!(
+            worktree.files_hashed(),
+            count,
+            "the first frame reads each file once"
+        );
+        for _ in 0..3 {
+            frame.advance().expect("advance");
+        }
+        assert_eq!(
+            worktree.files_hashed(),
+            count,
+            "{count} untracked files: a frame where nothing changed read some again"
+        );
+        scratch.write("new/d1/f1.txt", "written again\n");
+        frame.advance().expect("advance");
+        assert_eq!(
+            worktree.files_hashed(),
+            count + 1,
+            "{count} untracked files: one write read other than that file"
+        );
+    }
+}
+
+#[test]
+fn hashes_outlive_failed_walk() {
+    // A walk that fails says nothing of the files: those that stayed are not
+    // read again after it, and one written meanwhile is.
+    let scratch = beside_deletion("rename-hash-failed-walk", 20);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let index = scratch.path_of(".git/index");
+    let whole = std::fs::read(&index).expect("read the index");
+    std::fs::write(&index, b"DIRC not an index").expect("break the index");
+    assert!(frame.advance().is_err(), "the broken index is walked");
+    assert_eq!(worktree.hashes_kept(), 20, "the failed walk dropped ids");
+    scratch.write("new/d1/f1.txt", "gone\n");
+    std::fs::write(&index, whole).expect("restore the index");
+    frame.advance().expect("advance");
+    assert_eq!(worktree.files_hashed(), 21, "not the written file alone");
+    assert_eq!(
+        kind_of(frame.files(), "new/d1/f1.txt"),
+        &renamed("gone.txt"),
+        "the id from before the failed walk was used"
+    );
+}
+
+#[test]
+fn hashes_bounded() {
+    // The record holds the walk's own untracked files and no other, past the
+    // 4,096 the size caches stop at.
+    const FILES: usize = 10_000;
+    let scratch = beside_deletion("rename-hashes-bounded", FILES);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    assert_eq!(worktree.hashes_kept(), FILES, "not every file's id is kept");
+    frame.advance().expect("advance");
+    assert_eq!(
+        worktree.files_hashed(),
+        FILES as u64,
+        "a record this size reads files again"
+    );
+    std::fs::remove_dir_all(scratch.path_of("new/d0")).expect("remove");
+    frame.advance().expect("advance");
+    assert_eq!(
+        worktree.hashes_kept(),
+        FILES - FILES.div_ceil(30),
+        "files no longer listed are kept"
+    );
+    scratch.git(&["checkout", "--", "gone.txt"]);
+    frame.advance().expect("advance");
+    assert_eq!(
+        worktree.hashes_kept(),
+        0,
+        "ids are kept with no deletion to pair"
+    );
+}
+
+/// Two files of one size, so different that neither is a rename of the other.
+fn unlike() -> (Vec<u8>, Vec<u8>) {
+    (noise(41, 3_000), noise(42, 3_000))
+}
+
+#[test]
+fn hash_unsettled() {
+    // Two writes the clock cannot tell apart leave one fingerprint, so an id
+    // read inside the settle margin is never kept. A stamp ahead of the clock
+    // holds the file inside it for the whole test.
+    let (old, other) = unlike();
+    let ahead = SystemTime::now() + Duration::from_secs(3_600);
+    let scratch = moved("rename-hash-unsettled", &[("a.bin", old.clone())], &[]);
+    scratch.write_at("b.bin", &old, ahead);
+    let worktree = scratch.worktree();
+    assert_eq!(
+        kind_of(&changes_sorted(&worktree), "b.bin"),
+        &renamed("a.bin")
+    );
+    assert_eq!(worktree.hashes_kept(), 0, "an unsettled file's id was kept");
+    scratch.write_at("b.bin", &other, ahead);
+    assert_eq!(
+        kind_of(&changes_sorted(&worktree), "b.bin"),
+        &ChangeKind::Added,
+        "a rewrite inside the settle margin kept the rename"
+    );
+    assert_eq!(worktree.files_hashed(), 2);
+}
+
+#[test]
+fn hash_of_changed_file() {
+    // Every way a file can change under its path without its size or its
+    // modification time saying so.
+    let (old, other) = unlike();
+    let scratch = moved(
+        "rename-hash-changed",
+        &[("a.bin", old.clone())],
+        &[("b.bin", old.clone())],
+    );
+    let stamp = std::fs::metadata(scratch.path_of("b.bin"))
+        .and_then(|meta| meta.modified())
+        .expect("stamp");
+    let worktree = scratch.worktree();
+    let kind = || kind_of(&changes_sorted(&worktree), "b.bin").clone();
+    let kept = || {
+        scratch.wait_settled();
+        assert_eq!(kind(), renamed("a.bin"), "the unchanged move is a rename");
+        assert_eq!(worktree.hashes_kept(), 1, "its id is not kept");
+    };
+
+    kept();
+    scratch.write_at("b.bin", &other, stamp);
+    assert_eq!(kind(), ChangeKind::Added, "rewritten, its time restored");
+
+    // Another file moved onto it.
+    scratch.write_at("b.bin", &old, stamp);
+    scratch.write_at(".git/spare", &other, stamp);
+    kept();
+    std::fs::rename(scratch.path_of(".git/spare"), scratch.path_of("b.bin")).expect("replace");
+    assert_eq!(kind(), ChangeKind::Added, "replaced by another file");
+
+    // Gone for one walk, then back with other bytes.
+    scratch.write_at("b.bin", &old, stamp);
+    kept();
+    scratch.remove("b.bin");
+    assert_eq!(changes_sorted(&worktree).len(), 1);
+    assert_eq!(worktree.hashes_kept(), 0, "a file gone keeps its id");
+    scratch.write_at("b.bin", &other, stamp);
+    assert_eq!(
+        kind(),
+        ChangeKind::Added,
+        "gone, then back with other bytes"
+    );
+    scratch.write_at("b.bin", &old, stamp);
+    assert_eq!(kind(), renamed("a.bin"), "back with the first bytes");
+}
+
+/// `a.txt` committed and gone, beside its bytes with CRLF endings in `crlf.txt`
+/// and with one line edited in `near.txt`. The first is an exact move only when
+/// git drops its CRs, and the second is the closer one while it keeps them.
+fn crlf_or_near(name: &str) -> Scratch {
+    let line = |n: usize| format!("line {n:02} of the text\n");
+    let text: String = (0..40).map(line).collect();
+    moved(
+        name,
+        &[("a.txt", text.clone().into_bytes())],
+        &[
+            ("crlf.txt", text.replace('\n', "\r\n").into_bytes()),
+            (
+                "near.txt",
+                text.replace(&line(7), "another line\n").into_bytes(),
+            ),
+        ],
+    )
+}
+
+/// Walk `frame` and assert that it and git both make `to` the rename of `a.txt`.
+fn renamed_to(scratch: &Scratch, frame: &mut Frame, to: &str, when: &str) {
+    frame.advance().expect("advance");
+    assert!(
+        git_unstaged(scratch).contains(&("R a.txt".to_owned(), to.to_owned())),
+        "{when}: the fixture is wrong, {:?}",
+        git_unstaged(scratch)
+    );
+    assert_eq!(kind_of(frame.files(), to), &renamed("a.txt"), "{when}");
+}
+
+#[cfg(unix)]
+#[test]
+fn link_and_file_same_bytes() {
+    // A link is stored as its target's name, and a file holding just that name
+    // has the same id. Git makes neither a rename of the other.
+    let scratch = Scratch::new("rename-link-file");
+    std::os::unix::fs::symlink("target.txt", scratch.path_of("link")).expect("link");
+    scratch.commit_all("initial");
+    scratch.remove("link");
+    scratch.write("file", "target.txt");
+    let worktree = scratch.worktree();
+    let kinds = || -> Vec<ChangeKind> {
+        changes_sorted(&worktree)
+            .into_iter()
+            .map(|change| change.kind)
+            .collect()
+    };
+    assert_eq!(kinds(), [ChangeKind::Added, ChangeKind::Removed]);
+    std::os::unix::fs::symlink("target.txt", scratch.path_of("moved")).expect("link");
+    assert_eq!(kinds(), [ChangeKind::Added, renamed("link")]);
+}
+
+#[test]
+fn hash_attributes_changed() {
+    let scratch = crlf_or_near("rename-hash-attributes");
+    scratch.wait_settled();
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    renamed_to(&scratch, &mut frame, "near.txt", "no attribute");
+    scratch.write(".gitattributes", "*.txt text\n");
+    renamed_to(&scratch, &mut frame, "crlf.txt", "text set");
+    std::fs::remove_file(scratch.path_of(".gitattributes")).expect("remove");
+    renamed_to(&scratch, &mut frame, "near.txt", "text unset again");
+}
+
+#[test]
+fn hash_autocrlf_changed() {
+    let scratch = crlf_or_near("rename-hash-autocrlf");
+    scratch.git(&["config", "core.autocrlf", "false"]);
+    scratch.wait_settled();
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    renamed_to(&scratch, &mut frame, "near.txt", "autocrlf off");
+    scratch.git(&["config", "core.autocrlf", "true"]);
+    renamed_to(&scratch, &mut frame, "crlf.txt", "autocrlf on");
+}
+
+#[test]
+fn hash_branch_switched() {
+    // The other branch commits an attribute, so after the switch no changed
+    // file says that the untracked ones are stored another way.
+    let scratch = crlf_or_near("rename-hash-switched");
+    scratch.git(&["stash", "-q", "-u"]);
+    scratch.git(&["checkout", "-q", "-b", "side"]);
+    scratch.write(".gitattributes", "*.txt text\n");
+    scratch.git(&["add", ".gitattributes"]);
+    scratch.git(&["commit", "-q", "-m", "attribute"]);
+    scratch.git(&["checkout", "-q", "-"]);
+    scratch.git(&["stash", "pop", "-q"]);
+    scratch.wait_settled();
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    renamed_to(&scratch, &mut frame, "near.txt", "before the switch");
+    let read = worktree.files_hashed();
+    scratch.git(&["checkout", "-q", "side"]);
+    renamed_to(&scratch, &mut frame, "crlf.txt", "after the switch");
+    scratch.git(&["checkout", "-q", "-"]);
+    renamed_to(&scratch, &mut frame, "near.txt", "switched back");
+    assert!(
+        worktree.files_hashed() > read,
+        "no file was read again under the other attribute"
+    );
+}

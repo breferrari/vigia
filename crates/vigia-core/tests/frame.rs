@@ -930,9 +930,8 @@ fn an_attributes_file_rewritten_inside_one_granule_still_drops_the_caches() {
     // file written a moment ago cannot be proved unchanged, which is the correct
     // and conservative half of the rule.
     let stamp = std::time::SystemTime::now();
-    let path = scratch.path_of(".gitattributes");
-    stamp_write(
-        &path,
+    scratch.write_at(
+        ".gitattributes",
         "a.txt binary
 ",
         stamp,
@@ -942,8 +941,8 @@ fn an_attributes_file_rewritten_inside_one_granule_still_drops_the_caches() {
 
     // Now the collision: different content, the same length, and the same
     // modification time. Nothing a `stat` returns has moved.
-    stamp_write(
-        &path,
+    scratch.write_at(
+        ".gitattributes",
         "b.txt binary
 ",
         stamp,
@@ -960,18 +959,6 @@ fn an_attributes_file_rewritten_inside_one_granule_still_drops_the_caches() {
          rules",
         cost.measured
     );
-}
-
-/// Write `contents` and force its modification time, so two writes can be made
-/// to collide the way one filesystem granule makes them collide.
-fn stamp_write(path: &std::path::Path, contents: &str, at: std::time::SystemTime) {
-    std::fs::write(path, contents).expect("write");
-    std::fs::File::options()
-        .write(true)
-        .open(path)
-        .expect("open")
-        .set_modified(at)
-        .expect("stamp");
 }
 
 #[test]

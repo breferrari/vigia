@@ -1206,6 +1206,17 @@ impl Scratch {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
+    /// Write `rela` and set its modification time, so two writes can be made to
+    /// collide the way one filesystem granule makes them collide.
+    pub fn write_at(&self, rela: &str, contents: impl AsRef<[u8]>, at: std::time::SystemTime) {
+        self.write(rela, contents);
+        std::fs::File::options()
+            .write(true)
+            .open(self.path_of(rela))
+            .and_then(|file| file.set_modified(at))
+            .expect("stamp");
+    }
+
     /// Write a file, creating parent directories.
     pub fn write(&self, rela: &str, contents: impl AsRef<[u8]>) {
         let full = self.path.join(rela);
