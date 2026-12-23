@@ -4919,6 +4919,8 @@ mod tests {
             "if reaching {\n                    self.branch_point = None;\n                }",
             // A branch with nothing to measure from says so and stays put.
             "self.app.stands(crate::app::Asked::Current);",
+            // A `b` taken back waits for nothing, or leaving loses the scroll.
+            "pager.forget_point();",
             // Compared against the frame, because a list of the actions goes stale.
             "if &wanted == frame.standing() {",
         ] {
