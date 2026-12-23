@@ -115,9 +115,8 @@ const BEHIND_FILES: usize = 64;
 /// event for a write to a file held open, and lists its old length and time.
 #[derive(Debug, Default)]
 struct Rounds {
-    /// The file whose turn came last, and its place in the changed files, which
-    /// stands in for one that has left them.
-    last: Option<(String, usize)>,
+    /// The file whose turn came last. The next turn takes the paths after it.
+    last: Option<String>,
     /// Files the listing was behind on, which something holds open, the one seen
     /// so longest ago first. They stay while they are changed and newer ones leave
     /// room. A look brings the listing up to date, and Windows sends an event for
@@ -139,22 +138,24 @@ impl Rounds {
                 .filter(|at| behind.contains(&*files[*at].path))
                 .collect()
         };
-        let start = self.last.take().map_or(0, |(path, at)| {
-            files
-                .iter()
-                .position(|change| change.path == path)
-                .unwrap_or(at.saturating_sub(1))
-                + 1
-        });
-        let turns: Vec<usize> = (0..files.len())
-            .map(|step| (start + step) % files.len())
+        // By path and not by place, since files come and go between turns.
+        let turn = |at: usize| {
+            let path = &*files[at].path;
+            (self.last.as_deref().is_some_and(|last| path <= last), path)
+        };
+        let mut turns: Vec<usize> = (0..files.len())
             .filter(undecided)
             .filter(|at| !behind.contains(&*files[*at].path))
-            .take(ROUND_FILES)
             .collect();
-        self.last = turns.last().map(|at| (files[*at].path.clone(), *at));
+        if turns.len() > ROUND_FILES {
+            turns.select_nth_unstable_by(ROUND_FILES - 1, |a, b| turn(*a).cmp(&turn(*b)));
+            turns.truncate(ROUND_FILES);
+        }
+        let last = turns.iter().max_by(|a, b| turn(**a).cmp(&turn(**b)));
+        let last = last.map(|at| files[*at].path.clone());
         let kept: HashSet<&str> = picked.iter().map(|at| &*files[*at].path).collect();
         self.behind.retain(|path| kept.contains(&**path));
+        self.last = last;
         picked.extend(turns);
         picked
     }
@@ -1023,6 +1024,9 @@ impl<'w> Frame<'w> {
             print,
             settled: settled(print.settles_from(), read_started),
         });
+        if !self.dated {
+            self.rounds.saw(&self.files[index], after);
+        }
         let taken = Taken::of(&change, worktree, awaiting);
         // Read again once it settles, as the frame's own reads are. A stamp
         // ahead of the clock never does.
@@ -1844,6 +1848,9 @@ impl<'w> Frame<'w> {
                 } else {
                     None
                 };
+                if !self.dated {
+                    self.rounds.saw(change, worktree.map(|seen| seen.print));
+                }
                 (outline, Some(Taken::of(change, worktree, Vec::new())))
             }
             // A failed read describes nothing, so it is recorded with no evidence at
@@ -1999,6 +2006,9 @@ impl<'w> Frame<'w> {
         } else {
             None
         };
+        if !self.dated {
+            self.rounds.saw(change, worktree.map(|seen| seen.print));
+        }
 
         self.stats.computed += 1;
         self.stats.bytes += diff.bytes;
@@ -2098,19 +2108,39 @@ mod tests {
                 assert_eq!(seen.len(), count, "lap {lap} of {count} files");
             }
         }
-        // Files that leave or arrive before the next turn skip none and repeat none.
-        let mut files = walked_files(60);
+        // Files that come, go or are staged between turns skip none and repeat
+        // none, in whatever order the walk gives them.
+        let named = |files: &[FileChange], rounds: &mut Rounds| {
+            let picked = rounds.pick(files);
+            let mut paths: Vec<_> = picked.iter().map(|at| files[*at].path.clone()).collect();
+            paths.sort_unstable();
+            paths
+        };
+        let paths = |from: usize, to: usize| -> Vec<String> {
+            (from..to).map(|at| format!("f{at:03}")).collect()
+        };
+        let mut files = walked_files(200);
         let mut rounds = Rounds::default();
-        rounds.pick(&files);
+        assert_eq!(named(&files, &mut rounds), paths(0, 16));
         files.drain(..10);
-        let next = rounds.pick(&files);
-        assert_eq!(next, (6..22).collect::<Vec<_>>());
+        assert_eq!(named(&files, &mut rounds), paths(16, 32), "files left");
+        files.retain(|change| change.path != "f031");
+        files.extend(walked_files(10));
+        assert_eq!(named(&files, &mut rounds), paths(32, 48), "the last left");
+        let mut staged = files.iter().find(|change| change.path == "f047").cloned();
+        staged.as_mut().expect("the last turn").walked = None;
+        files.retain(|change| change.path != "f047");
+        files.extend(staged);
+        assert_eq!(named(&files, &mut rounds), paths(48, 64), "one was staged");
+        files.reverse();
+        assert_eq!(named(&files, &mut rounds), paths(64, 80), "another order");
 
         let mut files = walked_files(40);
         for change in &mut files[..30] {
             change.walked = None;
         }
-        let picked = Rounds::default().pick(&files);
+        let mut picked = Rounds::default().pick(&files);
+        picked.sort_unstable();
         assert_eq!(picked, (30..40).collect::<Vec<_>>());
     }
 
@@ -2148,7 +2178,7 @@ mod tests {
     fn walked_files(count: usize) -> Vec<FileChange> {
         (0..count)
             .map(|at| FileChange {
-                path: format!("f{at}"),
+                path: format!("f{at:03}"),
                 walked: Some(WalkStat::new(1, epoch(1), epoch(1))),
                 ..change(ChangeKind::Modified, blob(1))
             })

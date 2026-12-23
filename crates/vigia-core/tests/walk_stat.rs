@@ -221,18 +221,20 @@ fn unnamed_edit_found() {
 /// on Windows the look itself brings one.
 #[test]
 fn behind_file_kept() {
-    for drawn in [false, true] {
+    for asked in ["a height", "a paint", "a first paint"] {
         let scratch = fixture("walk-stat-behind", MANY);
         let worktree = scratch.worktree();
         let mut frame = primed(&worktree, true);
         let at = support::index_of(&frame, FIRST);
-        if drawn {
+        if asked == "a paint" {
             frame.diff(at).expect("diff");
         }
-        frame.watcher_named(Named::of(&[FIRST]));
+        if asked == "a height" {
+            frame.watcher_named(Named::of(&[FIRST]));
+        }
         frame.advance().expect("advance");
         scratch.write(FIRST, text(0..2));
-        if drawn {
+        if asked != "a height" {
             frame.diff(at).expect("diff");
         }
         rows(&mut frame);
@@ -240,9 +242,26 @@ fn behind_file_kept() {
         tick(&mut frame, Named::default());
         for named in [&[][..], &[FIRST], &[]] {
             let (_, cost) = tick(&mut frame, Named::of(named));
-            assert_eq!(cost.probes, ROUND + 1, "not kept (drawn: {drawn})");
+            assert_eq!(cost.probes, ROUND + 1, "not kept after {asked}");
         }
     }
+}
+
+/// The same from a first count, which has no older one to prove.
+#[test]
+fn behind_first_count() {
+    let scratch = fixture("walk-stat-first-count", MANY);
+    scratch.write(FIRST, text(0..0));
+    let worktree = scratch.worktree();
+    let mut frame = primed(&worktree, true);
+    scratch.write(FIRST, text(0..1));
+    frame.advance().expect("advance");
+    scratch.write(FIRST, text(0..2));
+    rows(&mut frame);
+    scratch.wait_settled();
+    tick(&mut frame, Named::default());
+    let (_, cost) = tick(&mut frame, Named::default());
+    assert_eq!(cost.probes, ROUND + 1);
 }
 
 /// A plain edit of the same length needs no name: its modification time moved.

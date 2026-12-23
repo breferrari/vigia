@@ -7,7 +7,9 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use support::{Scratch, absolute_gates_apply, exclusively_timed, index_of, swapped_lines};
-use vigia_core::{Churn, Frame, Freshness, HANDED_BYTES, HANDED_WAIT, Rediff, Standing, Worktree};
+use vigia_core::{
+    Churn, Frame, Freshness, HANDED_BYTES, HANDED_WAIT, Named, Rediff, Standing, Worktree,
+};
 
 /// Lines of a file past the threshold on one side alone.
 const LARGE: usize = 4_000;
@@ -824,4 +826,40 @@ fn attributes_keep_small() {
     let small = index_of(&frame, "small.txt");
     let (_, diff) = frame.diff(small).expect("diff");
     assert_eq!((diff.freshness, diff.added), (Freshness::Stale, 1));
+}
+
+/// A file the worker read, longer than the walk listed it, is looked at on every
+/// tick after that, on top of the sixteen in turn.
+#[test]
+fn behind_after_worker() {
+    let scratch = Scratch::new("rediff-behind");
+    let small = |file: usize| format!("src/f{file}.txt");
+    scratch.write("large.txt", lines(LARGE, "a"));
+    for file in 0..100 {
+        scratch.write(&small(file), "one\n");
+    }
+    scratch.commit_all("base");
+    edit(&scratch, "first");
+    for file in 0..100 {
+        scratch.write(&small(file), "two\n");
+    }
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    frame.undate_walk();
+    frame.watcher_named(Named::default());
+    edit(&scratch, "second");
+    landed(&mut frame, &wakes, "large.txt");
+    assert!(frame.stats().handed > 0, "the worker read nothing");
+    scratch.wait_settled();
+    let mut tick = || {
+        let before = frame.stats().probes;
+        frame.watcher_named(Named::default());
+        frame.advance().expect("advance");
+        frame.height(|_, _| 1).expect("height");
+        frame.stats().probes - before
+    };
+    for _ in 0..3 {
+        tick();
+    }
+    assert_eq!(tick(), 17);
 }
