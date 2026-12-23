@@ -828,7 +828,7 @@ fn attributes_keep_small() {
     assert_eq!((diff.freshness, diff.added), (Freshness::Stale, 1));
 }
 
-/// A file the worker read, longer than the walk listed it, is looked at on every
+/// A file the worker counted, longer than the walk listed it, is looked at on every
 /// tick after that, on top of the sixteen in turn.
 #[test]
 fn behind_after_worker() {
@@ -848,7 +848,16 @@ fn behind_after_worker() {
     frame.undate_walk();
     frame.watcher_named(Named::default());
     edit(&scratch, "second");
-    landed(&mut frame, &wakes, "large.txt");
+    // Counted and never drawn, or the paint's own look would find it too.
+    let count = |frame: &mut Frame| {
+        frame.open_window().expect("open");
+        frame.height(|_, _| 1).expect("height");
+        frame.close_window();
+        frame.stats().measured
+    };
+    while count(&mut frame) < 101 {
+        wakes.recv_timeout(PATIENCE).expect("no answer landed");
+    }
     assert!(frame.stats().handed > 0, "the worker read nothing");
     scratch.wait_settled();
     let mut tick = || {
