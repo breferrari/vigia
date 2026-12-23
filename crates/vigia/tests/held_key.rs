@@ -464,10 +464,11 @@ fn points(marks: &[Noted], terminal: &Terminal, taken: usize, sent: &[u64]) -> P
             'a' => applied.push((inputs, mark.at, mark.thread)),
             'h' => handed += mark.bytes,
             'd' => drawn.push((mark.at, handed)),
-            _ => {
+            'w' => {
                 total += mark.bytes;
                 wrote.push((mark.at, total));
             }
+            _ => {}
         }
     }
     let seen = terminal.seen();
