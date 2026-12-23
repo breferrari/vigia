@@ -188,7 +188,9 @@ fn panic_child() {
         println!("survived");
         return;
     }
-    vigia::install_panic_hook();
+    if which != "emptied-base" {
+        vigia::install_panic_hook();
+    }
     match which.as_str() {
         "caught" => {
             let caught = std::thread::spawn(|| {
@@ -258,6 +260,50 @@ fn panic_child() {
             }
             println!("survived");
         }
+        "walk" => {
+            let scratch = Scratch::new("panic-walk-child");
+            scratch.write("a.txt", "a\n");
+            scratch.commit_all("baseline");
+            let worktree = scratch.worktree();
+            pictures::panic_next(Stage::Walk);
+            println!("survived failed={}", worktree.changes().is_err());
+        }
+        "words" => {
+            let said = "it shouldn't be possible to classify an empty dir as repository";
+            std::thread::spawn(move || panic!("{said}")).join().ok();
+            println!("survived");
+        }
+        "joined" => {
+            let joined = std::thread::spawn(|| {
+                // Past the hook, so only the join's own panic reaches it.
+                let failed = std::thread::spawn(|| std::panic::resume_unwind(Box::new(())));
+                failed.join().expect("no panic")
+            });
+            joined.join().ok();
+            println!("survived");
+        }
+        "emptied" | "emptied-base" => {
+            let scratch = Scratch::new("panic-emptied-child");
+            scratch.write("a.txt", "a\n");
+            scratch.commit_all("baseline");
+            let tree = scratch.bare_tree();
+            let worktree = vigia_core::Worktree::discover(&tree).expect("the worktree");
+            // The app's hook, counting what reaches it.
+            static MET: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                MET.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                hook(info);
+            }));
+            let _emptying = support::Emptying::start(&tree, scratch.path_of(".git/aside"));
+            let began = std::time::Instant::now();
+            let mut failed = 0;
+            let met = || MET.load(std::sync::atomic::Ordering::Relaxed);
+            while met() == 0 && began.elapsed() < Duration::from_secs(20) {
+                failed += u32::from(worktree.changes().is_err());
+            }
+            println!("survived failed={failed} met={}", met() > 0);
+        }
         _ => panic!("the main thread on purpose"),
     }
     std::io::stdout().flush().expect("flush");
@@ -311,6 +357,39 @@ fn caught_panic_base_hook() {
         text.contains("survived caught=true") && status.success(),
         "the base hook ended the process on a panic a catch was waiting for: {status:?} {text}"
     );
+}
+
+/// Only gix's one panic is left to the walk's catch. A fault of ours on the same
+/// thread, or a panic that only sounds like it, ends the process.
+#[cfg(unix)]
+#[test]
+fn other_walk_panics_abort() {
+    for which in ["walk", "words", "joined"] {
+        let (text, status) = ran(which, pty::Script::default());
+        assert!(
+            aborted(status) && !text.contains("survived"),
+            "{which}: a panic nothing expected did not end the process: {status:?} {text}"
+        );
+    }
+}
+
+/// A worktree removed under its status walk panics on a thread of gix's own.
+/// Under the pane's hook, and under the base hook alone, which `vigia mcp` has.
+#[cfg(unix)]
+#[test]
+fn emptied_walk_keeps_pane() {
+    for which in ["emptied", "emptied-base"] {
+        let (text, status) = ran(which, pty::Script::default());
+        assert!(
+            text.contains("survived failed=0 met=true") && status.success(),
+            "{which}: a worktree removed under its walk ended the process or failed \
+             the walk: {status:?} {text}"
+        );
+        assert!(
+            !text.contains("\x1b[?1049l") && !text.contains("BUG") && !text.contains("panicked"),
+            "{which}: the panic restored the terminal or printed over the pane: {text}"
+        );
+    }
 }
 
 #[cfg(unix)]

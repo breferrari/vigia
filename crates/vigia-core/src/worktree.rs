@@ -654,7 +654,8 @@ impl Worktree {
                     left_out.attributes_folders = self.rule_folders();
                     found |= !left_out.attributes_folders.is_empty();
                 }
-                if !found && walk != Walk::Renames {
+                // A worktree emptied under the walk says nothing of pairing.
+                if !found && (walk != Walk::Renames || git::emptied(&failed)) {
                     return Err(failed);
                 }
                 if !found {
@@ -692,14 +693,22 @@ impl Worktree {
         changes
     }
 
-    /// `walk` with `left_out`'s folders excluded, drained.
+    /// `walk` with `left_out`'s folders excluded, drained. Taken again when a
+    /// worktree was emptied under it, the pane's own or a submodule: with its
+    /// `.git` gone it no longer reads as a repository, and the next walk ends.
     fn walk_without(
         &self,
         walk: Walk,
         untracked: bool,
         left_out: &LeftOut,
     ) -> Result<Vec<FileChange>> {
-        self.drain(self.walk(walk, untracked, left_out.all())?)
+        let mut takes = 1;
+        loop {
+            match self.drain(self.walk(walk, untracked, left_out.all())?) {
+                Err(failed) if takes < EMPTIED_TAKES && git::emptied(&failed) => takes += 1,
+                walked => return walked,
+            }
+        }
     }
 
     /// Every change of a walk, and how many folders it could not list.
@@ -2973,6 +2982,10 @@ pub struct Changes<'h> {
     hide: Option<&'h Hidden>,
     hidden: usize,
 }
+
+/// How many times in a row a walk is taken while its worktree is emptied under
+/// it. More than two only for one that is removed and made again meanwhile.
+const EMPTIED_TAKES: u32 = 4;
 
 /// `walk(true)`, or `walk(false)` and why when the first fails. A second failure
 /// is the walk's error: the repository itself is broken.

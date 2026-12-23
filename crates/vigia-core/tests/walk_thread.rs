@@ -111,10 +111,10 @@ fn walk_thread() {
     ended("a drained walk's");
 
     // As the app's base hook, which ends the process on any panic outside a
-    // picture's catch.
+    // catch.
     static UNCAUGHT: AtomicBool = AtomicBool::new(false);
-    std::panic::set_hook(Box::new(|_| {
-        if !vigia_core::catching() {
+    std::panic::set_hook(Box::new(|info| {
+        if !vigia_core::left_to_catch(info) {
             UNCAUGHT.store(true, Ordering::SeqCst);
         }
     }));

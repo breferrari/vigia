@@ -887,6 +887,50 @@ impl Drop for TempDir {
     }
 }
 
+/// Moves `<tree>/.git` out of the folder and back until dropped, so a status
+/// walk meets a folder that was a repository a moment ago and is empty now.
+pub struct Emptying {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    mover: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Emptying {
+    /// `aside` is where `.git` goes meanwhile, on the same volume.
+    pub fn start(tree: &std::path::Path, aside: std::path::PathBuf) -> Self {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (stopped, git) = (std::sync::Arc::clone(&stop), tree.join(".git"));
+        let mover = std::thread::spawn(move || {
+            while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                // Windows refuses a rename while a walk has the file open.
+                std::fs::rename(&git, &aside).ok();
+                std::fs::rename(&aside, &git).ok();
+                // Whole for longer than a walk takes to start, so the walk taken
+                // again after a panic does not meet the empty folder as well.
+                let whole = std::time::Instant::now();
+                while whole.elapsed() < std::time::Duration::from_millis(1) {
+                    std::thread::yield_now();
+                }
+            }
+            while !git.exists() {
+                std::fs::rename(&aside, &git).ok();
+            }
+        });
+        Self {
+            stop,
+            mover: Some(mover),
+        }
+    }
+}
+
+impl Drop for Emptying {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(mover) = self.mover.take() {
+            mover.join().ok();
+        }
+    }
+}
+
 impl Scratch {
     /// Create an initialised repository with deterministic config.
     pub fn new(name: &str) -> Self {
@@ -1106,6 +1150,12 @@ impl Scratch {
         let object = self.path_of(&format!(".git/objects/{folder}/{file}"));
         std::fs::rename(&object, self.path_of(".git/aside")).expect("take the object away");
         object
+    }
+
+    /// A linked worktree in the folder `up` that holds nothing but `.git`.
+    pub fn bare_tree(&self) -> std::path::PathBuf {
+        self.git(&["worktree", "add", "-q", "--no-checkout", "up"]);
+        self.path_of("up")
     }
 
     /// Seven commits on `HEAD` dated 1990, older than all under them: a walk

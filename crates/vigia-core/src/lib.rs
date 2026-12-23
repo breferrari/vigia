@@ -49,7 +49,7 @@ mod timing;
 mod watch;
 mod worktree;
 
-pub use catch::{Stage, armed, catching, caught, panic_next};
+pub use catch::{Stage, armed, catching, caught, left_to_catch, panic_next};
 pub use change::{ChangeKind, FileChange, Origin};
 pub use drift::Drift;
 pub use emphasis::{Emphasis, mark};

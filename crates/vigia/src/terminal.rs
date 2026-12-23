@@ -381,12 +381,12 @@ fn install_hook() {
 }
 
 /// Chain `restore` onto the panic hook, at most once per `once`. A panic a
-/// picture's catch is waiting for is left to it.
+/// catch is waiting for is left to it.
 fn install_hook_in(once: &Once, restore: impl Fn() + Send + Sync + 'static) {
     once.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            if vigia_core::catching() {
+            if vigia_core::left_to_catch(info) {
                 return;
             }
             on_panic(&restore, &previous, info);
@@ -395,16 +395,15 @@ fn install_hook_in(once: &Once, restore: impl Fn() + Send + Sync + 'static) {
 }
 
 /// The panic hook every mode starts with: report the panic, then end the
-/// process, unless a picture's catch is waiting for it. The release build
-/// unwinds only for those catches; a thread that died quietly would leave a
-/// process that looks alive. It writes nothing to stdout, which `vigia mcp`
-/// speaks JSON on.
+/// process, unless a catch is waiting for it. The release build unwinds only for
+/// those catches; a thread that died quietly would leave a process that looks
+/// alive. It writes nothing to stdout, which `vigia mcp` speaks JSON on.
 pub fn install_abort_hook() {
     static BASE: Once = Once::new();
     BASE.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            if vigia_core::catching() {
+            if vigia_core::left_to_catch(info) {
                 return;
             }
             previous(info);
