@@ -81,14 +81,14 @@ base64-simd = "0.8"
 miniz_oxide = "0.8"
 # A changed SVG's pictures, labels included. `memmap-fonts` maps the system's
 # fonts instead of reading every face into memory.
-resvg = { version = "0.48.1", default-features = false, features = ["raster-images", "text", "system-fonts", "memmap-fonts"] }
+resvg = { version = "0.51.0", default-features = false, features = ["raster-images", "text", "system-fonts", "memmap-fonts"] }
 # An SVG root's size for the size line, without parsing the document.
 svgtypes = "0.16.1"
 # Forks: see `vendor/hayro-syntax/PATCHES.md`.
 hayro = { package = "vigia-hayro", version = "=0.10.0", path = "vendor/hayro" }
 hayro-syntax = { package = "vigia-hayro-syntax", version = "=0.10.0", path = "vendor/hayro-syntax" }
 # The requirement `usvg` declares, so the two resolve to one copy.
-skrifa = { version = "0.44", default-features = false, features = ["std"] }
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
 # Effects over the drawn buffer, for §5.3's *a change may be drawn arriving*.
 # Under the `ratatui` organisation, and it schedules nothing: the host passes the
 # elapsed duration in, so I1's clock stays this program's. The `dsl` feature is

@@ -483,7 +483,10 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ✅ | Include the chosen commit in everything since it. **Asked by the reader, 2026-12-15** | [#1032](https://github.com/breferrari/vigia/issues/1032) |
 | ⬜ | Run the session placement hooks on Windows **Found while building #976** | [#980](https://github.com/breferrari/vigia/issues/980) |
 | ✅ | Find why a swept server stays unrecorded on Windows. **Found in CI on `main` after #1053** | [#1055](https://github.com/breferrari/vigia/issues/1055) |
-| ⬜ | Move SVG drawing to resvg 0.51. **Waits for the reader to see the drawing changes** | [#977](https://github.com/breferrari/vigia/issues/977) |
+| ✅ | Move SVG drawing to resvg 0.51. **The reader accepted the drawing changes from the changelog summary, 2026-12-23** | [#977](https://github.com/breferrari/vigia/issues/977) |
+| ⬜ | Skip fallback fonts with empty glyphs. **Found while building #977** | [#1089](https://github.com/breferrari/vigia/issues/1089) |
+| ⬜ | Refuse SVGs whose patterns multiply. **Found in the review of #977** | [#1091](https://github.com/breferrari/vigia/issues/1091) |
+| ⬜ | Price an SVG's plain shapes. **Found in the review of #977** | [#1092](https://github.com/breferrari/vigia/issues/1092) |
 | 🔨 | Survive a worktree removed during its status walk. **Found on #1052**. The pane survives; the report to gitoxide is left | [#1058](https://github.com/breferrari/vigia/issues/1058) |
 | ✅ | Find why a remade worktree keeps no marks. **Found in CI on #1058** | [#1068](https://github.com/breferrari/vigia/issues/1068) |
 | ✅ | Go to the end of a file in the paint that reads it. **Found in CI on #1080** | [#1082](https://github.com/breferrari/vigia/issues/1082) |

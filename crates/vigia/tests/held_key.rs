@@ -608,8 +608,8 @@ fn held_key() {
     }
 }
 
-/// The builders busy throughout: every file is a drawing whose filters cost
-/// about as much as one may.
+/// The builders busy throughout: every file is a drawing of 1,000 shapes, each
+/// as large as the page.
 #[test]
 fn held_key_building() {
     let _alone = exclusively_timed();
@@ -619,10 +619,11 @@ fn held_key_building() {
     let scratch = Scratch::new("held-key-building");
     let write = |seed: usize| {
         for n in 0..100 {
-            let blurs = r#"<feGaussianBlur stdDeviation="3"/>"#.repeat(15);
+            let shape = r#"<path fill="teal" fill-opacity=".01" d="M0 0H800V100H9Z"/>"#;
             let drawing = format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" width="800" height="100"><filter id="t"><feTurbulence baseFrequency="0.05" seed="{}"/>{blurs}</filter><rect width="800" height="100" filter="url(#t)"/></svg>"#,
-                seed + n
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="800" height="100"><rect width="{}" height="50"/>{}</svg>"#,
+                100 + (seed + n) % 700,
+                shape.repeat(1000)
             );
             scratch.write(&format!("{n:02}.svg"), drawing);
         }

@@ -215,8 +215,11 @@ pub fn labelled_svg(label: &str) -> String {
 
 /// An SVG whose filter costs more than a picture may take, so it draws
 /// `could not be decoded`.
-pub fn costly_svg() -> &'static str {
-    r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><filter id="t"><feTurbulence baseFrequency="0.5" numOctaves="100000000"/></filter><rect width="24" height="24" filter="url(#t)"/></svg>"#
+pub fn costly_svg() -> String {
+    let kernel = vec!["1"; 200 * 200].join(" ");
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><filter id="c"><feConvolveMatrix order="200" kernelMatrix="{kernel}"/></filter><rect width="24" height="24" filter="url(#c)"/></svg>"#
+    )
 }
 
 /// A PNG whose header claims `width` by `height` and whose pixel data is a

@@ -955,6 +955,64 @@ mod tests {
     }
 
     #[test]
+    fn svg_charged() {
+        let path = std::env::temp_dir().join(format!("vigia-charge-{}.svg", std::process::id()));
+        let charged = |body: String| {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">{body}</svg>"#
+            );
+            std::fs::write(&path, svg).expect("write");
+            let job = Job {
+                key: key("a"),
+                sources: Sources {
+                    before: None,
+                    after: Some(Source::File(path.clone())),
+                },
+                sides: (None, None),
+                look: Look::default(),
+            };
+            let leave = Leave {
+                charged: 0,
+                panels: 0,
+                wanted: &|| true,
+                raise: &|_| false,
+            };
+            match svg_sides(&job, &leave) {
+                Err(Stop::Dearer(need)) => need,
+                _ => panic!("a build that was charged nothing went on"),
+            }
+        };
+        let shape = r#"<rect width="24" height="24"/>"#;
+        let plain = charged(shape.to_owned());
+        let nodes = charged(shape.repeat(1001));
+        assert_eq!(nodes - plain, 1000 * 1200, "nodes were not charged");
+        let layered = charged(format!(
+            r#"{}{shape}{}"#,
+            r#"<g opacity=".5"><path d="M0 0H24"/>"#.repeat(8),
+            "</g>".repeat(8)
+        ));
+        assert!(
+            layered - plain > 8 * 4 * MIB,
+            "eight open layers were charged {}",
+            layered - plain
+        );
+        let mut png = Vec::new();
+        image::GrayImage::new(1000, 1000)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("encode");
+        let image = charged(format!(
+            r#"<image width="9" height="9" href="data:image/png;base64,{}"/>"#,
+            base64_simd::STANDARD.encode_to_string(png)
+        ));
+        assert!(
+            image - plain >= 8_000_000,
+            "an image of a million pixels was charged {}",
+            image - plain
+        );
+        std::fs::remove_file(&path).expect("remove");
+    }
+
+    #[test]
     fn panels_charged() {
         // One panel of a million pixels.
         let mut key = Key::clone(&key("a"));
