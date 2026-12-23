@@ -8485,6 +8485,8 @@ fn agent_footer_short() {
     assert_eq!(said, "saved · general-purpose gets it at its next step");
     let short = vigia::post::shown(&said);
     assert_eq!(short, Some(("saved for the agent", false)));
+    let said = vigia::post::next_step("Take issue 1102: name agents by task");
+    assert_eq!(said, "saved · Take issue 1102› gets it at its next step");
 }
 
 /// A menu whose longest name takes `name` cells, on a row that is marked in

@@ -210,8 +210,8 @@ pub fn menu_rows(
         .collect()
 }
 
-/// Before the name of the session that started an agent, in the menu.
-const STARTED_BY: char = '↳';
+/// Before the name of an agent that a session started, in the menu.
+pub(crate) const STARTED_BY: char = '↳';
 
 /// What each session is called, for naming the agents it started.
 #[derive(Debug, Clone)]
@@ -243,43 +243,75 @@ impl Names {
     }
 }
 
-/// Add to each of `rows` a line for each agent running there, after its sessions.
+/// Add to each of `rows` a line for each agent running there, after its sessions:
+/// by the name [`agents_here`] gives it, or by its session where no task is known.
 pub fn add_agents(
     rows: &mut [MenuRow],
     names: &Names,
     mut agents: impl FnMut(&Path) -> Vec<Subagent>,
 ) {
     for row in rows.iter_mut().filter(|row| row.reason.is_none()) {
-        let running = agents(&row.key).into_iter().filter(Subagent::runs);
-        let labels = running.map(|agent| format!("{STARTED_BY} {}", names.session(&agent.session)));
+        let found = agents(&row.key);
+        let running: Vec<&Subagent> = found.iter().filter(|agent| agent.runs()).collect();
+        let labels = running.iter().map(|agent| {
+            let name = match &agent.task {
+                Some(task) => task_name(agent, task, &running, names),
+                None => names.session(&agent.session),
+            };
+            format!("{STARTED_BY} {name}")
+        });
         row.sessions.extend(labels);
     }
 }
 
-/// The running ones of `agents`, the one started last first, each named by its
-/// type and its session, and by its id too where two would read alike.
+/// The running ones of `agents`, the agents of one worktree, the one started last
+/// first, each by the name every part of the pane calls it: what it was started to
+/// do, or its type and its session where that is not known. Its id is in the name
+/// too where two would read alike.
 #[must_use]
 pub fn agents_here(agents: &[Subagent], names: &Names) -> Vec<crate::notes::Recipient> {
     let mut running: Vec<&Subagent> = agents.iter().filter(|agent| agent.runs()).collect();
     running.sort_by_key(|agent| std::cmp::Reverse(agent.started));
-    let named = running.iter().map(|agent| {
-        let session = names.session(&agent.session);
-        let alike = running
-            .iter()
-            .filter(|it| it.kind == agent.kind && it.session == agent.session);
-        let alike: Vec<&str> = alike.map(|it| it.id.as_str()).collect();
-        let label = if alike.len() > 1 {
-            let id: String = agent.id.chars().take(short_len(&alike)).collect();
-            format!("{} {id} of {session}", agent.kind)
-        } else {
-            format!("{} of {session}", agent.kind)
-        };
-        crate::notes::Recipient {
-            id: agent.id.clone(),
-            label,
-        }
+    let named = running.iter().map(|agent| crate::notes::Recipient {
+        id: agent.id.clone(),
+        label: match &agent.task {
+            Some(task) => task_name(agent, task, &running, names),
+            None => type_name(agent, &running, names),
+        },
     });
     named.collect()
+}
+
+/// The name of `agent`, one of those `running`, which was started to do `task`.
+/// The id comes first, because a name is cut at its end.
+fn task_name(agent: &Subagent, task: &str, running: &[&Subagent], names: &Names) -> String {
+    let cut = |name: &str| crate::render::clipped(name, crate::outbox::NAME);
+    let shown = cut(task);
+    let tasks = running
+        .iter()
+        .filter(|it| it.task.as_deref().is_some_and(|task| cut(task) == shown));
+    let alike: Vec<&str> = tasks.map(|it| it.id.as_str()).collect();
+    if alike.len() > 1 || names.named.iter().any(|it| cut(&it.label) == shown) {
+        let id: String = agent.id.chars().take(short_len(&alike)).collect();
+        format!("{id} {task}")
+    } else {
+        task.to_owned()
+    }
+}
+
+/// The name of `agent`, one of those `running`, by its type and its session.
+fn type_name(agent: &Subagent, running: &[&Subagent], names: &Names) -> String {
+    let session = names.session(&agent.session);
+    let alike = running
+        .iter()
+        .filter(|it| it.task.is_none() && it.kind == agent.kind && it.session == agent.session);
+    let alike: Vec<&str> = alike.map(|it| it.id.as_str()).collect();
+    if alike.len() > 1 {
+        let id: String = agent.id.chars().take(short_len(&alike)).collect();
+        format!("{} {id} of {session}", agent.kind)
+    } else {
+        format!("{} of {session}", agent.kind)
+    }
 }
 
 /// The agent of `agents` that finished last.
@@ -468,6 +500,100 @@ mod tests {
                 ("session cccc", Some("web"), true),
             ]
         );
+    }
+
+    /// An agent read back from a record, since only the core makes one.
+    fn on_record() -> Subagent {
+        let root =
+            std::env::temp_dir().join(format!("vigia-names-{}", vigia_core::Store::new_id()));
+        let tree = root.join("tree");
+        std::fs::create_dir_all(&tree).expect("folder");
+        let registry = vigia_core::Registry::open(&root, &root).expect("registry");
+        registry
+            .put(&vigia_core::Registration {
+                session: "s1".to_owned(),
+                socket: "/w/s1.sock".to_owned(),
+                token: "token".to_owned(),
+                written: std::time::SystemTime::now(),
+            })
+            .expect("register");
+        vigia_core::Whereabouts::open(&root)
+            .set("s1", &root, "/w")
+            .expect("place");
+        let agents = vigia_core::Subagents::open(&root);
+        let done = agents.start("a1", "s1", "general-purpose", &tree, "/w/own");
+        assert!(done.expect("start"));
+        let agent = agents.get("a1").expect("on record");
+        std::fs::remove_dir_all(&root).expect("clean");
+        agent
+    }
+
+    fn started(id: &str, session: &str, task: Option<&str>) -> Subagent {
+        let mut agent = on_record();
+        agent.id = id.to_owned();
+        agent.session = session.to_owned();
+        agent.task = task.map(str::to_owned);
+        agent.started = std::time::UNIX_EPOCH;
+        agent
+    }
+
+    /// The names of `agents` in the note box and in the menu, beside sessions
+    /// called `vigia` and `Fix the login`.
+    fn both(agents: &[Subagent]) -> (Vec<String>, Vec<String>) {
+        let listed = vec![
+            session("s1", Some("vigia"), 1),
+            session("s2", Some("Fix the login"), 2),
+        ];
+        let names = Names::of(listed, Vec::new());
+        let boxed = agents_here(agents, &names).into_iter();
+        let own = Own {
+            key: "/w/own".into(),
+            workdir: "/w/own".into(),
+            branch: None,
+        };
+        let mut rows = menu_rows(&own, &[], |_| Vec::new());
+        add_agents(&mut rows, &names, |_| agents.to_vec());
+        (boxed.map(|it| it.label).collect(), rows[0].sessions.clone())
+    }
+
+    #[test]
+    fn task_names() {
+        let long = "Take issue 1102: name agents by task";
+        let (boxed, menu) = both(&[
+            started("a1111", "s1", Some("Take issue 19")),
+            started("a2222", "s1", Some(long)),
+            started("a3333", "s1", None),
+        ]);
+        assert_eq!(boxed, ["Take issue 19", long, "general-purpose of vigia"]);
+        let long = format!("↳ {long}");
+        assert_eq!(menu, ["↳ Take issue 19", &*long, "↳ vigia"]);
+    }
+
+    #[test]
+    fn alike_task_names() {
+        // The same task, of two sessions; one that differs after the cut; one that
+        // reads like a session; wide ones that differ after the cut.
+        let (boxed, menu) = both(&[
+            started("a1111", "s1", Some("Review the unread fixes")),
+            started("a1112", "s2", Some("Review the unread fixes")),
+            started("a2222", "s1", Some("Review the unread tests")),
+            started("a3333", "s1", Some("Fix the login")),
+            started("a4444", "s1", Some("修正修正修正修正一")),
+            started("a5555", "s1", Some("修正修正修正修正二")),
+        ]);
+        assert_eq!(
+            boxed,
+            [
+                "a1111 Review the unread fixes",
+                "a1112 Review the unread fixes",
+                "a2222 Review the unread tests",
+                "a333 Fix the login",
+                "a444 修正修正修正修正一",
+                "a555 修正修正修正修正二",
+            ]
+        );
+        let marked: Vec<String> = boxed.iter().map(|name| format!("↳ {name}")).collect();
+        assert_eq!(menu, marked, "the menu calls them something else");
     }
 
     #[test]

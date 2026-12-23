@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use vigia_core::{Holder, Listing, Note, Status};
 
 /// Columns of an agent's name on a note's frame, which a pane of forty holds.
-const NAME: usize = 16;
+pub(crate) const NAME: usize = 16;
 
 /// The fewest columns a name is cut to.
 pub(crate) const NAME_ROOM: usize = 6;

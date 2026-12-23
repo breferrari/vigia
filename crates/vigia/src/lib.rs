@@ -2734,7 +2734,8 @@ impl Shell {
                     let reader = started
                         .and_then(|it| next_reader(&it, &workdir, aimed.as_deref(), &posted));
                     if let Some(agent) = reader {
-                        let said = post::next_step(&agent.kind);
+                        let called = agent.task.as_ref().and_then(|_| name(&agent.id));
+                        let said = post::next_step(called.as_deref().unwrap_or(agent.called()));
                         let _ = tx.send(Wake::Posted(visit, said));
                         return;
                     }

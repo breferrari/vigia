@@ -196,11 +196,12 @@ pub fn words(posted: &Posted, name: impl Fn(&str) -> Option<String>, advice: Adv
 /// What [`next_step`] ends with, and what it says where it does not fit.
 const NEXT_STEP: (&str, &str) = (" gets it at its next step", "saved for the agent");
 
-/// What the footer says of a note for an agent of the type `kind`: nothing is
+/// What the footer says of a note for the agent called `name`: nothing is
 /// posted to one, and its own hook gives it the note.
 #[must_use]
-pub fn next_step(kind: &str) -> String {
-    format!("saved · {kind}{}", NEXT_STEP.0)
+pub fn next_step(name: &str) -> String {
+    let name = crate::render::clipped(name, crate::outbox::NAME);
+    format!("saved · {name}{}", NEXT_STEP.0)
 }
 
 /// `said` of a note in a worktree the pane has left: its advice was for there.

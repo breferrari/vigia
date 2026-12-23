@@ -939,6 +939,73 @@ fn agent_recorded() {
 }
 
 #[test]
+fn agent_task_recorded() {
+    let rig = Started::new("agent-task");
+    let one = rig.tree("one");
+    let task = |id: &str| rig.agents.get(id).expect("recorded").task;
+    rig.start("a1", &one);
+    let record = std::fs::read(rig.agents.dir().join("a1")).expect("the record");
+    assert_eq!(
+        rig.agents.get("a1").expect("there").called(),
+        "general-purpose"
+    );
+    rig.agents.put_task("a1", "Take issue 19").expect("name");
+    assert_eq!(task("a1").as_deref(), Some("Take issue 19"));
+    assert_eq!(
+        rig.agents.get("a1").expect("there").called(),
+        "Take issue 19"
+    );
+    assert_eq!(
+        std::fs::read(rig.agents.dir().join("a1")).expect("the record"),
+        record,
+        "an older vigia refuses a record it does not know"
+    );
+
+    // It outlives a move, a finish and a resume.
+    rig.start("a1", &rig.tree("two"));
+    rig.agents.finish("a1").expect("finish");
+    assert_eq!(task("a1").as_deref(), Some("Take issue 19"));
+    rig.start("a1", &one);
+    assert_eq!(task("a1").as_deref(), Some("Take issue 19"));
+
+    rig.agents.put_task("a9", "Nobody").expect("no error");
+    assert!(!rig.agents.dir().join("a9.task").exists(), "named nobody");
+    rig.agents.end("s1").expect("end");
+    let left = std::fs::read_dir(rig.agents.dir()).expect("list");
+    assert_eq!(left.count(), 0, "a file outlived its agent");
+}
+
+#[test]
+fn agent_task_cleaned() {
+    let rig = Started::new("agent-task-clean");
+    rig.start("a1", &rig.tree("one"));
+    let named = |said: &str| {
+        rig.agents.put_task("a1", said).expect("name");
+        rig.agents.get("a1").expect("there").task
+    };
+    assert_eq!(named(" \n\u{200b}\u{202e} "), None);
+    let odd = "Fix\r\n the\t\u{1b}[31mred\u{202e} \u{feff}修正 👩\u{200d}🚀 ";
+    assert_eq!(
+        named(odd).as_deref(),
+        Some("Fix the [31mred 修正 👩\u{200d}🚀")
+    );
+    let long = named(&"修".repeat(500)).expect("a name");
+    assert_eq!(long.chars().count(), 120);
+
+    let file = rig.agents.dir().join("a1.task");
+    for bad in [
+        "",
+        "vigia task 2\ntask 1\na\n",
+        "vigia task 1\ntask 9\na\n",
+        "vigia task 1\ntask 1\na\nmore",
+    ] {
+        std::fs::write(&file, bad).expect("write");
+        let agent = rig.agents.get("a1").expect("a bad name lost the agent");
+        assert_eq!(agent.task, None, "{bad:?}");
+    }
+}
+
+#[test]
 fn agent_keeps_session_place() {
     let rig = Started::new("agent-session-place");
     let places = Whereabouts::open(rig.root.path());

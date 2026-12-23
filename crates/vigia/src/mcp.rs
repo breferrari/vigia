@@ -1804,6 +1804,12 @@ pub const HANDED_MAX: usize = 9_000;
 /// [`HANDED_MAX`].
 const BODY_MAX: usize = 6_000;
 
+/// The tool that starts an agent, now and before Claude Code renamed it.
+const START_TOOLS: [&str; 2] = ["Agent", "Task"];
+
+/// The most of the file on an agent that is read. Those seen are under 1 KiB.
+const ABOUT_MAX: u64 = 64 * 1024;
+
 /// The tool an agent gives its report with, as its last call.
 const REPORT_TOOL: &str = "SubagentHandback";
 
@@ -1837,7 +1843,8 @@ pub fn agent_registers(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> O
 }
 
 /// What `pending` does after a tool call, and what it answers. Every tool call of
-/// every session runs it, so for one that is not an agent's it reads no file.
+/// every session runs it, so for one that is not an agent's it reads no file,
+/// but where the call started or stopped an agent.
 fn agent_steps(
     hook: &Value,
     env: &impl Fn(&str) -> Option<String>,
@@ -1847,6 +1854,9 @@ fn agent_steps(
     let tool = hook.get("tool_name").and_then(Value::as_str);
     if tool == Some("TaskStop") {
         stopped_agent(&state::state_root(cfg!(windows), env)?, hook, session);
+    }
+    if tool.is_some_and(|tool| START_TOOLS.contains(&tool)) {
+        started_agent(&state::state_root(cfg!(windows), env)?, hook);
     }
     // Its stop can be reported before this call, so the call is no sign that it
     // works, and a note given now would be given to one that reads no more.
@@ -1874,14 +1884,51 @@ fn agent_steps(
     if let Some(agent) = settled.filter(|it| it.place.cwd == cwd)
         && evidence.is_none()
     {
-        return handed(&root, agent, TOOL_EVENT);
+        return handed(&root, &tasked(&agents, hook, agent.clone()), TOOL_EVENT);
     }
     // It finished while this hook ran, as when its session stops it.
     if known.is_some_and(|it| it.finished.is_some_and(|at| at > began)) {
         return None;
     }
     start_agent(&root, hook, env, evidence.map(|it| it.workdir));
-    handed(&root, &agents.get(id).filter(Subagent::runs)?, TOOL_EVENT)
+    let agent = agents.get(id).filter(Subagent::runs)?;
+    handed(&root, &tasked(&agents, hook, agent), TOOL_EVENT)
+}
+
+/// Name the agent that the call of `hook` started by its task. One in the
+/// foreground has finished by then, and [`tasked`] has named it.
+fn started_agent(root: &Path, hook: &Value) {
+    let text = |part: &str, name: &str| hook.get(part)?.get(name)?.as_str();
+    let task = text("tool_response", "description").or_else(|| text("tool_input", "description"));
+    if let (Some(id), Some(task)) = (text("tool_response", "agentId"), task) {
+        let _ = Subagents::open(root).put_task(id, task);
+    }
+}
+
+/// `agent`, with its task from the file Claude Code keeps on it where none is on
+/// record. That file is not there yet when `SubagentStart` runs.
+fn tasked(agents: &Subagents, hook: &Value, agent: Subagent) -> Subagent {
+    if agent.task.is_some() {
+        return agent;
+    }
+    let Some(task) = task_on_file(hook, &agent.id) else {
+        return agent;
+    };
+    let _ = agents.put_task(&agent.id, &task);
+    agents.get(&agent.id).unwrap_or(agent)
+}
+
+/// What Claude Code's own file on the agent `id` says it was started to do.
+/// Seen on 2.1.357 and not documented, so anything unexpected is no answer.
+fn task_on_file(hook: &Value, id: &str) -> Option<String> {
+    let transcript = hook.get("transcript_path").and_then(Value::as_str)?;
+    let session = Path::new(transcript).with_extension("");
+    let about = session.join(format!("subagents/agent-{id}.meta.json"));
+    let mut said = Vec::new();
+    let file = fs::File::open(about).ok()?;
+    file.take(ABOUT_MAX).read_to_end(&mut said).ok()?;
+    let about: Value = serde_json::from_slice(&said).ok()?;
+    Some(about.get("description")?.as_str()?.to_owned())
 }
 
 /// What an agent's tool call says about where it works.
@@ -2079,7 +2126,7 @@ fn unread(root: &Path, agent: &Subagent) -> String {
     let room = HANDED_MAX - size(TO_AGENT);
     let reader = Holder {
         session: agent.id.clone(),
-        name: agent.kind.clone(),
+        name: agent.called().to_owned(),
     };
     let mut said = String::new();
     let by_path = holds_git(&agent.place.cwd).is_none_or(|here| here != agent.place.workdir);
