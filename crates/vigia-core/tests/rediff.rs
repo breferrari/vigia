@@ -505,6 +505,8 @@ fn unreadable_says_so_once() {
         paint(&mut frame, "large.txt");
         assert_eq!(frame.stats().handed, handed + walks);
         wakes.recv_timeout(PATIENCE).expect("the failure again");
+        // Taken here, or the next walk's paint would take it and not ask.
+        paint(&mut frame, "large.txt");
     }
     hold(&frame, true);
     edit(&scratch, "second");
