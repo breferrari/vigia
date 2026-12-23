@@ -12,15 +12,15 @@ use crate::hunk::{FileDiff, FileSpan};
 use crate::worktree::Worktree;
 
 /// The size past which a changed file is diffed by the worker, both sides
-/// added. A diff's cost can grow with the square of its size, so this is set
-/// by the worst shape measured and not by an ordinary edit.
+/// added. Set by the worst diff measured: cost can grow with the square of size.
 pub const HANDED_BYTES: u64 = 32 * 1024;
 
 /// How long one paint waits for the worker, over every file it draws. An
 /// ordinary edit of a large file lands inside it, and is never seen stale.
 pub const HANDED_WAIT: Duration = Duration::from_millis(5);
 
-/// How often counts of files off screen may wake the pane while more follow.
+/// How often counts of files off screen may wake the pane while more follow,
+/// so a queue of them is one repaint and not one each.
 const COUNTS_WAKE: Duration = Duration::from_millis(50);
 
 /// What a caller derives from a diff, computed beside it on the worker.
@@ -44,8 +44,10 @@ pub(crate) struct Ask {
     pub(crate) walk: u64,
     /// The comparison this belongs to. An answer to an older one is dropped.
     pub(crate) epoch: u64,
-    /// The last paint that asked.
+    /// The last paint that asked for the diff.
     pub(crate) window: u64,
+    /// Whether the file's count is wanted too, whatever becomes of the diff.
+    pub(crate) counted: bool,
 }
 
 /// What a read found.
@@ -211,7 +213,7 @@ impl Rediff {
 
     /// Whether `change` is already asked for as it stands, which keeps it
     /// queued past paint `window`.
-    pub(crate) fn holds(&self, change: &FileChange, want: Want, window: u64) -> bool {
+    pub(crate) fn keep_queued(&self, change: &FileChange, want: Want, window: u64) -> bool {
         let mut state = self.shared.lock();
         if state.dead {
             return false;
@@ -221,7 +223,10 @@ impl Rediff {
                 && queued.change.same_file(change)
                 && queued.change.same_sides(change)
         }) {
-            queued.window = window;
+            match want {
+                Want::Span => queued.counted = true,
+                Want::Diff => queued.window = window,
+            }
             return true;
         }
         state.under_way(change, want)
@@ -240,8 +245,12 @@ impl Rediff {
             .iter_mut()
             .find(|queued| queued.change.same_file(&ask.change))
         {
-            let want = queued.want.max(ask.want);
-            *queued = Ask { want, ..ask };
+            *queued = Ask {
+                want: queued.want.max(ask.want),
+                counted: queued.counted || ask.counted,
+                window: queued.window.max(ask.window),
+                ..ask
+            };
             return Asked::Held;
         }
         state.asks.push(ask);
@@ -307,18 +316,25 @@ impl Rediff {
         state
     }
 
-    /// Forget every queued diff that paint `window` did not ask for.
-    pub(crate) fn drawn(&self, window: u64) {
-        self.shared
-            .lock()
-            .asks
-            .retain(|ask| ask.want == Want::Span || ask.window == window);
+    /// Forget every queued diff that paint `window` did not ask for, down to
+    /// its count where that is still wanted.
+    pub(crate) fn drop_undrawn(&self, window: u64) {
+        self.shared.lock().asks.retain_mut(|ask| {
+            if ask.want == Want::Diff && ask.window != window {
+                ask.want = Want::Span;
+                return ask.counted;
+            }
+            true
+        });
     }
 
     /// Forget every queued count, which the next frame asks for again if it
     /// still needs it.
-    pub(crate) fn walked(&self) {
-        self.shared.lock().asks.retain(|ask| ask.want == Want::Diff);
+    pub(crate) fn drop_counts(&self) {
+        self.shared.lock().asks.retain_mut(|ask| {
+            ask.counted = false;
+            ask.want == Want::Diff
+        });
     }
 
     /// Free `old` on the worker.

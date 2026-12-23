@@ -265,9 +265,8 @@ impl<T> Cache<T> {
 
 /// One path's diff, with everything needed to know it is still true.
 struct Cached {
-    /// What proves the diff, or `None` when nothing can: the comparison it was
-    /// taken under is gone, or its read failed. Then it is only drawn until the
-    /// worker answers.
+    /// What proves the diff, or `None` when the comparison it was taken under
+    /// is gone. Then it is only drawn until the worker answers.
     taken: Option<Taken>,
     diff: FileDiff,
     /// What [`Frame::diff_with`] derived from `diff`. Kept here rather than in
@@ -393,6 +392,19 @@ fn reusable(
         Provenance::Worktree(Some(observed)) => {
             observed.settled && fresh().is_some_and(|fresh| observed.print == fresh)
         }
+    }
+}
+
+/// Whether nothing says the file moved since `taken`, settled or not.
+fn unmoved(
+    taken: &Taken,
+    current: &FileChange,
+    fresh: impl FnOnce() -> Option<Fingerprint>,
+) -> bool {
+    match provenance(taken, current) {
+        Provenance::Moved => false,
+        Provenance::NoWorktree => true,
+        Provenance::Worktree(seen) => seen.map(|seen| seen.print) == fresh(),
     }
 }
 
@@ -599,29 +611,32 @@ impl<'w> Frame<'w> {
         self.wait_left = Duration::ZERO;
         self.spans_asked = false;
         if let Some(worker) = &self.rediff {
-            worker.drawn(self.window);
+            worker.drop_undrawn(self.window);
         }
     }
 
     /// Drop every diff and height, because what they were taken under is gone.
-    /// A large diff is kept to draw until the worker has answered, where
-    /// `drawable` says it still belongs on this screen.
-    fn forget(&mut self, drawable: bool) {
+    fn forget(&mut self) {
         self.epoch += 1;
         // Credited before the clear, so I3's bound stays observable across it.
-        let had = self.cached.len();
-        if self.rediff.is_none() || !drawable {
-            let old = std::mem::take(&mut self.cached);
-            self.spans.clear();
-            self.free(old);
-            self.stats.evicted += had as u64;
-            return;
+        self.stats.evicted += self.cached.len() as u64;
+        let old = std::mem::take(&mut self.cached);
+        self.spans.clear();
+        self.free(old);
+    }
+
+    /// [`Self::forget`], but a large diff is kept to draw until the worker has
+    /// answered: its lines are of the same comparison.
+    fn expire(&mut self) {
+        if self.rediff.is_none() {
+            return self.forget();
         }
+        self.epoch += 1;
+        let had = self.cached.len();
         let spans = &mut self.spans;
         for (cached, spans) in self.cached.runs.iter_mut().zip(&mut spans.runs) {
             cached.retain(|_, held| {
                 held.taken = None;
-                held.answered = false;
                 held.diff.bytes > HANDED_BYTES
             });
             spans.retain(|key, held| {
@@ -646,7 +661,7 @@ impl<'w> Frame<'w> {
         let worker = self.rediff.as_ref()?;
         let change = &self.files[index];
         // Asked for by an earlier call, so the file is not looked at again.
-        if worker.holds(change, want, self.window) {
+        if worker.keep_queued(change, want, self.window) {
             return Some(Asked::Held);
         }
         self.stats.probes += 1;
@@ -659,23 +674,24 @@ impl<'w> Frame<'w> {
             svg: self.svg,
             walk: self.stats.walks,
             epoch: self.epoch,
-            window: self.window,
+            window: if want == Want::Diff { self.window } else { 0 },
+            counted: want == Want::Span,
         });
         self.stats.handed += u64::from(asked == Asked::New);
         (asked != Asked::Dead).then_some(asked)
     }
 
     /// Put `answer` where the frame's own read would have put it, or drop it
-    /// when the file or the comparison has moved since.
-    fn land(&mut self, answer: Answer) -> Result<()> {
+    /// when the file or the comparison has moved since. Whether it was put.
+    fn land(&mut self, answer: Answer) -> Result<bool> {
         let Answer {
             change,
             epoch,
-            want: _,
             found,
             prints: [before, after],
             read_started,
             awaiting,
+            ..
         } = answer;
         let at = self
             .files
@@ -693,13 +709,22 @@ impl<'w> Frame<'w> {
             if let (Some(worker), Ok(found)) = (&self.rediff, found) {
                 worker.free(Box::new(found));
             }
-            return Ok(());
+            return Ok(false);
         };
         let worktree = after.map(|print| Observed {
             print,
             settled: settled(print.settles_from(), read_started),
         });
         let taken = Taken::of(&change, worktree, awaiting);
+        // Read again once it settles, as the frame's own reads are. A stamp
+        // ahead of the clock never does.
+        if let Some(print) = worktree.filter(|seen| !seen.settled).map(|seen| seen.print) {
+            if print.ahead_of(SystemTime::now()) {
+                self.ahead += 1;
+            } else if let Some(until) = print.settles_from().checked_add(SETTLE_MARGIN) {
+                no_earlier(&mut self.settles_at, until);
+            }
+        }
         let (diff, derived) = match found {
             Ok(Found::Span(span)) => {
                 self.stats.measured += 1;
@@ -712,7 +737,7 @@ impl<'w> Frame<'w> {
                         answered: true,
                     },
                 );
-                return Ok(());
+                return Ok(true);
             }
             Ok(Found::Diff(diff, derived)) => {
                 self.stats.computed += 1;
@@ -728,19 +753,8 @@ impl<'w> Frame<'w> {
                 )
             }
         };
-        // Read again once it settles, as the frame's own reads are. A stamp
-        // ahead of the clock never does.
-        if let Some(print) = worktree.filter(|seen| !seen.settled).map(|seen| seen.print) {
-            if print.ahead_of(SystemTime::now()) {
-                self.ahead += 1;
-            } else if let Some(until) = print.settles_from().checked_add(SETTLE_MARGIN) {
-                no_earlier(&mut self.settles_at, until);
-            }
-        }
-        // A failed read is evidence about nothing.
-        let taken = diff.unreadable.is_none().then_some(taken);
         self.keep(index, taken, diff, derived, true);
-        Ok(())
+        Ok(true)
     }
 
     /// Hold `diff` and the height taken from it, in place of what was held for
@@ -748,7 +762,7 @@ impl<'w> Frame<'w> {
     fn keep(
         &mut self,
         index: usize,
-        taken: Option<Taken>,
+        taken: Taken,
         mut diff: FileDiff,
         derived: Option<Box<dyn Any + Send + Sync>>,
         answered: bool,
@@ -763,7 +777,8 @@ impl<'w> Frame<'w> {
         self.spans.put(
             change,
             Measured {
-                taken: taken.clone(),
+                // A failed read is evidence about nothing.
+                taken: diff.unreadable.is_none().then(|| taken.clone()),
                 span: FileSpan::from(&diff),
                 answered: true,
             },
@@ -772,7 +787,7 @@ impl<'w> Frame<'w> {
         self.cached.put(
             change,
             Cached {
-                taken,
+                taken: Some(taken),
                 diff,
                 answered,
                 derived,
@@ -791,27 +806,22 @@ impl<'w> Frame<'w> {
         let key = &self.files[index];
         // The same print inside the settle margin is read again to be sure, not
         // because anything says it moved.
-        let verifying = self.cached.get(key).is_some_and(|held| {
-            held.diff.unreadable.is_some()
-                || held
-                    .taken
-                    .as_ref()
-                    .is_some_and(|taken| match provenance(taken, key) {
-                        Provenance::Moved => false,
-                        Provenance::NoWorktree => true,
-                        Provenance::Worktree(seen) => {
-                            self.stats.probes += 1;
-                            seen.map(|seen| seen.print)
-                                == fingerprint(&key.disk_path(self.worktree.workdir()))
-                        }
-                    })
-        });
+        let mut current = self
+            .cached
+            .get(key)
+            .and_then(|held| held.taken.as_ref())
+            .is_some_and(|taken| {
+                unmoved(taken, key, || {
+                    self.stats.probes += 1;
+                    fingerprint(&key.disk_path(self.worktree.workdir()))
+                })
+            });
         if asked == Asked::New
-            && !verifying
+            && !current
             && let Some(worker) = &self.rediff
             && let Some(answer) = worker.wait_diff(key, &mut self.wait_left)
         {
-            self.land(answer)?;
+            current = self.land(answer)?;
         }
         let change = &self.files[index];
         let Some(held) = self.cached.get_mut(change) else {
@@ -829,7 +839,7 @@ impl<'w> Frame<'w> {
             }
             return Ok((change, self.failure.insert(pending)));
         };
-        held.diff.freshness = if held.answered || verifying {
+        held.diff.freshness = if current {
             Freshness::Current
         } else {
             Freshness::Stale
@@ -947,7 +957,7 @@ impl<'w> Frame<'w> {
         self.info_attributes = info_attributes;
         self.reloads = reloads;
         if !provable || attributes != self.attributes || sources_moved {
-            self.forget(true);
+            self.expire();
         }
         self.attributes = attributes;
 
@@ -973,7 +983,7 @@ impl<'w> Frame<'w> {
         self.stats.evicted += previous.len() as u64;
         self.free(previous);
         if let Some(worker) = &self.rediff {
-            worker.walked();
+            worker.drop_counts();
         }
 
         self.staged_at = staged_at;
@@ -1013,7 +1023,7 @@ impl<'w> Frame<'w> {
             return;
         }
         self.standing = standing;
-        self.forget(false);
+        self.forget();
         self.settles_at = None;
     }
 
@@ -1034,7 +1044,7 @@ impl<'w> Frame<'w> {
             return;
         }
         self.staged = staged;
-        self.forget(true);
+        self.expire();
         self.settles_at = None;
     }
 
@@ -1122,7 +1132,7 @@ impl<'w> Frame<'w> {
             return;
         }
         self.svg = svg;
-        self.forget(true);
+        self.expire();
         self.settles_at = None;
     }
 
@@ -1453,15 +1463,19 @@ impl<'w> Frame<'w> {
         let (mut probed, mut awaited) = (false, 0);
         let reuse = match self.cached.get(change) {
             None => false,
-            Some(cached) => {
-                cached.answered
-                    || cached.taken.as_ref().is_some_and(|taken| {
-                        reusable(taken, change, || {
-                            probed = true;
-                            fingerprint(&path)
-                        }) && !taken.arrived(&mut awaited)
-                    })
-            }
+            Some(cached) => cached.taken.as_ref().is_some_and(|taken| {
+                let fresh = || {
+                    probed = true;
+                    fingerprint(&path)
+                };
+                if cached.answered {
+                    unmoved(taken, change, fresh)
+                } else {
+                    cached.diff.unreadable.is_none()
+                        && reusable(taken, change, fresh)
+                        && !taken.arrived(&mut awaited)
+                }
+            }),
         };
         self.stats.probes += u64::from(probed) + awaited;
 
@@ -1522,7 +1536,7 @@ impl<'w> Frame<'w> {
         self.stats.computed += 1;
         self.stats.bytes += diff.bytes;
         let taken = Taken::of(change, worktree, self.worktree.take_lfs_missing());
-        self.keep(index, Some(taken), diff, None, false);
+        self.keep(index, taken, diff, None, false);
         let change = &self.files[index];
         let diff = &self.cached.get(change).expect("just inserted").diff;
         Ok((change, diff))

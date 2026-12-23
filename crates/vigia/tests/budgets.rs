@@ -4081,7 +4081,7 @@ const HUGE_FRAMES: usize = 40;
 /// asks, the ones that draw the old diff and the one the new diff lands on are
 /// all inside the budget.
 #[test]
-fn large_rewrite_holds_the_frame_budget() {
+fn large_rewrite_budget() {
     if !absolute_gates_apply("cargo test --release -p vigia --test budgets") {
         return;
     }

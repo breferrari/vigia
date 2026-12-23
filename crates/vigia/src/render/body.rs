@@ -408,8 +408,15 @@ impl Painter<'_> {
                     );
                 }
             }
-            if matches!(row, Row::Hunk { .. } | Row::Line { .. } | Row::Wrap { .. })
-                && stale(offset)
+            // Not a picture, whose cells may stand for pixels: its size line is.
+            if matches!(
+                row,
+                Row::Hunk { .. }
+                    | Row::Line { .. }
+                    | Row::Wrap { .. }
+                    | Row::Sized { .. }
+                    | Row::Reason(_)
+            ) && stale(offset)
             {
                 self.buf
                     .set_style(row_wash, Style::new().add_modifier(Modifier::DIM));

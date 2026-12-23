@@ -1504,7 +1504,7 @@ pub struct View {
     /// The reader's notes, as this screen placed them.
     pub notes: Noted,
     /// The files on this screen whose diff a worker is still reading, by path
-    /// and run. Their rows are the last ones known, and are drawn as such.
+    /// and run. They have the rows of the last diff, or none before the first.
     pub stale: Vec<(String, Origin)>,
 }
 
@@ -2371,14 +2371,13 @@ impl View {
             return None;
         };
         let (path, origin) = self.notes.segment_at(head)?;
-        let path = (path.to_owned(), origin);
         Some(Anchor {
-            path: path.0,
+            path: path.to_owned(),
             side: Side::of(*kind),
             line: *number,
             text: self.line_at(head),
             first: None,
-            origin: path.1,
+            origin,
         })
     }
 

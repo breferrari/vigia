@@ -78,7 +78,9 @@ fn landed(frame: &mut Frame, wakes: &Receiver<()>, path: &str) -> Vec<String> {
             return added;
         }
         assert!(Instant::now() < until, "no answer landed");
-        let _ = wakes.recv_timeout(Duration::from_millis(200));
+        wakes
+            .recv_timeout(PATIENCE)
+            .expect("a stale file with no wake coming");
     }
 }
 
@@ -159,7 +161,7 @@ fn stale_until_landed() {
 }
 
 #[test]
-fn landed_diff_asks_no_more() {
+fn landing_asks_once() {
     let scratch = large("rediff-loop");
     let worktree = scratch.worktree();
     let (mut frame, wakes) = handing(&worktree);
@@ -248,7 +250,7 @@ fn other_comparison_dropped() {
 }
 
 #[test]
-fn attributes_keep_the_drawn_diff() {
+fn attributes_keep_diff() {
     let scratch = large("rediff-attributes");
     let worktree = scratch.worktree();
     let (mut frame, wakes) = handing(&worktree);
@@ -291,7 +293,7 @@ fn switched_view_is_stale() {
 }
 
 #[test]
-fn queue_follows_the_window() {
+fn queue_follows_window() {
     let scratch = large("rediff-window");
     scratch.write("second.txt", lines(LARGE, "new"));
     let worktree = scratch.worktree();
@@ -305,6 +307,7 @@ fn queue_follows_the_window() {
     assert_eq!(frame.stats().computed, 1);
     let at = index_of(&frame, "large.txt");
     assert!(frame.cached_diff(at).is_none(), "built and never drawn");
+    assert_eq!(frame.stats().measured, 0);
     let at = index_of(&frame, "second.txt");
     let (_, diff) = frame.diff(at).expect("diff");
     assert_ne!(
@@ -314,8 +317,50 @@ fn queue_follows_the_window() {
     );
 }
 
+/// A file scrolled away before its first diff is read for its count alone.
 #[test]
-fn heights_come_from_the_worker() {
+fn undrawn_diff_counts() {
+    let scratch = large("rediff-undrawn");
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    hold(&frame, true);
+    let before = frame.stats();
+    paint(&mut frame, "large.txt");
+    frame.advance().expect("advance");
+    frame.open_window().expect("open");
+    frame.churn().expect("churn");
+    frame.close_window();
+    while wakes.try_recv().is_ok() {}
+    hold(&frame, false);
+    wakes.recv_timeout(PATIENCE).expect("the count");
+    frame.open_window().expect("open");
+    frame.close_window();
+    let after = frame.stats();
+    assert_eq!(
+        after.computed, before.computed,
+        "a diff nobody drew was built"
+    );
+    assert_eq!(after.measured - before.measured, 1);
+    assert!(
+        frame.settles_in(std::time::SystemTime::now()).is_some(),
+        "an unsettled count is never read again"
+    );
+}
+
+/// The answer in hand is still asked whether its file moved, before any walk.
+#[test]
+fn write_before_the_walk() {
+    let scratch = large("rediff-early");
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    landed(&mut frame, &wakes, "large.txt");
+    hold(&frame, true);
+    edit(&scratch, "second, not walked yet");
+    assert_eq!(paint(&mut frame, "large.txt").0, Freshness::Stale);
+}
+
+#[test]
+fn counts_land_later() {
     let rows = |_: &vigia_core::FileChange, span: &vigia_core::FileSpan| span.lines as usize;
     let scratch = large("rediff-heights");
     let worktree = scratch.worktree();
@@ -359,6 +404,10 @@ fn unreadable_says_so_once() {
         frame.close_window();
     }
     assert_eq!(frame.stats().handed, handed, "each paint asked again");
+    hold(&frame, true);
+    edit(&scratch, "second");
+    frame.advance().expect("advance");
+    assert_eq!(paint(&mut frame, "large.txt").0, Freshness::Stale);
 }
 
 #[test]

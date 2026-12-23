@@ -360,8 +360,8 @@ pub struct App {
     /// Whether the next frame owes the position its row. Following may not diff
     /// or `stat` (I4), so it names the file and [`View::collect`] finds the row.
     landing: bool,
-    /// A note asked for in a file still waiting for its first diff, and where
-    /// the pane was put meanwhile. It is found once there are lines to look in.
+    /// A note asked for in a file whose diff a worker is still reading, and where
+    /// the pane was put meanwhile. It is found again when the diff lands.
     sought: Option<(Note, Position)>,
     /// First file the pinned list shows. Carried so `J` survives a redraw.
     list_top: usize,
@@ -1465,9 +1465,9 @@ impl App {
         self.landing = false;
         self.list_follows = true;
         self.jump_to(file);
-        let pending = diff.freshness == vigia_core::Freshness::Pending;
+        let owed = diff.freshness != vigia_core::Freshness::Current;
         self.position.row = row.saturating_sub(NOTE_LEAD);
-        self.sought = pending.then(|| (note.clone(), self.position));
+        self.sought = owed.then(|| (note.clone(), self.position));
         Ok(true)
     }
 
@@ -1484,7 +1484,11 @@ impl App {
         if self.position == at && holds {
             // The answer may be in, and only an open window takes it.
             frame.open_window()?;
-            self.show_note(&note, frame)?;
+            if frame.diff(at.file)?.1.freshness == vigia_core::Freshness::Current {
+                self.show_note(&note, frame)?;
+            } else {
+                self.sought = Some((note, at));
+            }
         }
         Ok(())
     }

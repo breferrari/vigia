@@ -135,7 +135,9 @@ impl<'w> Pane<'w> {
             if view.stale.is_empty() {
                 return view;
             }
-            let _ = self.wakes.recv_timeout(Duration::from_secs(5));
+            self.wakes
+                .recv_timeout(Duration::from_secs(30))
+                .expect("a stale file with no wake coming");
         }
         panic!("nothing landed");
     }
@@ -311,7 +313,7 @@ fn pending_keeps_the_scroll() {
 }
 
 #[test]
-fn follow_lands_on_the_change() {
+fn follow_waits() {
     let scratch = fixture("pane-follow");
     // One long hunk at the end, so the change is a screen below the heading.
     let worktree = scratch.worktree();

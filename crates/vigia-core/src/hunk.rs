@@ -47,9 +47,8 @@ pub struct Hunk {
     pub digested: Digested,
 }
 
-/// A digest of a hunk's lines taken once, for a hunk too long to hash on every
-/// paint. Whoever takes it must not change the lines after. It says nothing the
-/// lines do not, so it takes no part in comparing two hunks.
+/// A digest of a hunk's lines taken once, so no paint hashes them. The lines
+/// must not change after. Equal to any other: it says only what the lines do.
 #[derive(Debug, Clone, Default)]
 pub struct Digested(pub(crate) Option<std::sync::Arc<crate::highlight::Content>>);
 
@@ -109,8 +108,8 @@ pub enum Freshness {
     /// It is.
     #[default]
     Current,
-    /// The file moved, and a worker is reading it again. The hunks are the ones
-    /// from before.
+    /// The file or what it is compared under moved, and a worker is reading it
+    /// again. The hunks are the ones from before.
     Stale,
     /// A worker is reading the file for the first time, so there are none yet.
     Pending,
