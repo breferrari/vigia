@@ -43,6 +43,7 @@ fn read(file: &File) -> Option<Fingerprint> {
         len: u64::try_from(standard.EndOfFile).ok()?,
         mtime,
         changed: time(basic.ChangeTime).unwrap_or(mtime),
+        linked: standard.NumberOfLinks > 1,
     })
 }
 

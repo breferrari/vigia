@@ -17,7 +17,7 @@ use vigia::{
 };
 use vigia_core::{
     CHECKPOINT_STRIDE, Class, Frame, HISTORY_PATHS, HISTORY_SAMPLE, Highlighter, History, LineKind,
-    Note, Others, Samples, Side, Standing, Status,
+    Named, Note, Others, Samples, Side, Standing, Status,
 };
 
 use support::{
@@ -729,6 +729,55 @@ fn overlay_drawn(buf: &Buffer, at: Rect, word: &str, rung: Option<&str>) {
             "the overlay is a sheet but not the {rung:?} rung this gate is named for"
         );
     }
+}
+
+/// An idle tick over thousands of edited files.
+#[test]
+fn many_files_tick_budget() {
+    const MANY_FILES: usize = 2_000;
+    const TICKS: usize = 100;
+    let scratch = Scratch::large_diff("shell-i9-many", MANY_FILES, 2);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.watcher_named(Named::default());
+    let primed = settle_spans(&mut frame);
+    assert_eq!(
+        primed, MANY_FILES as u64,
+        "the fixture was not all measured"
+    );
+
+    let tick = |frame: &mut Frame| {
+        frame.watcher_named(Named::default());
+        time_cpu(|| {
+            frame.advance().expect("advance");
+            frame.height(|_, _| 1).expect("height");
+        })
+    };
+    tick(&mut frame);
+    let before = frame.stats();
+    tick(&mut frame);
+    // Windows looks at sixteen in turn.
+    assert_eq!(
+        delta(before, frame.stats()).probes,
+        if cfg!(windows) { 16 } else { 0 },
+        "unchanged files were asked of the disk again"
+    );
+
+    if !absolute_gates_apply("cargo test --release -p vigia --test budgets") {
+        return;
+    }
+    let _timed = exclusively_timed();
+    let mut ticks = Samples::new(TICKS);
+    for _ in 0..TICKS {
+        ticks.push(tick(&mut frame).0);
+    }
+    holds_p99(
+        &format!("I9: a tick over {MANY_FILES} edited files, none of them moved"),
+        budget(I9_FRAME),
+        &ticks,
+        String::new,
+        || tick(&mut frame),
+    );
 }
 
 #[test]

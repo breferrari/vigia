@@ -1,6 +1,6 @@
 //! The watch and coalesce engine: I1.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read, Seek, SeekFrom};
@@ -66,6 +66,76 @@ impl Tick {
     pub fn newest(&self) -> Option<&str> {
         self.paths.last().map(String::as_str)
     }
+}
+
+/// The files a [`Watcher`] saw named, from [`Watcher::take_named`]. A file it
+/// does not hold may still have moved when the event for it was lost.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Named {
+    /// Something moved and no path says what, so any file may have.
+    all: bool,
+    /// Folded, as [`fold`] does.
+    paths: HashSet<String>,
+}
+
+/// How many paths [`Named`] holds before it says any file may have moved.
+const NAMED_PATHS: usize = 4096;
+
+/// Whether the names are taken: only where the walk's `stat` has no change time.
+const NAMES: bool = cfg!(any(windows, test));
+
+impl Named {
+    /// Any file may have moved.
+    pub(crate) fn all() -> Self {
+        Self {
+            all: true,
+            paths: HashSet::new(),
+        }
+    }
+
+    /// The files at `paths` and no other. A test seam.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn of(paths: &[&str]) -> Self {
+        let mut named = Self::default();
+        for path in paths {
+            named.add(path);
+        }
+        named
+    }
+
+    fn add(&mut self, path: &str) {
+        // Windows may give a file's short name, `PROGRA~1`, which no row has.
+        let short = path
+            .split('~')
+            .skip(1)
+            .any(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+        if short || self.paths.len() >= NAMED_PATHS {
+            *self = Self::all();
+        } else if !self.all {
+            self.paths.insert(fold(path));
+        }
+    }
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        if other.all || self.paths.len() + other.paths.len() > NAMED_PATHS {
+            *self = Self::all();
+        } else if !self.all {
+            self.paths.extend(other.paths);
+        }
+    }
+
+    /// Whether the file at `path`, as [`crate::FileChange::path`] spells it, may
+    /// have moved.
+    pub(crate) fn holds(&self, path: &str) -> bool {
+        self.all || !self.paths.is_empty() && self.paths.contains(&fold(path))
+    }
+}
+
+/// `path` with its case gone, since the index can spell a file's name in
+/// another case than the disk does.
+fn fold(path: &str) -> String {
+    path.to_lowercase()
 }
 
 /// The paths accumulated while a burst is still being coalesced.
@@ -138,6 +208,8 @@ enum Message {
     Hide(Option<Hidden>),
     /// A folder the recursive watch could not enter, so it is not watched.
     Unentered(PathBuf),
+    /// A watch reported an error, and Windows stops a watch after most of them.
+    Failed,
     /// A store watch the arming thread finished.
     Armed {
         path: PathBuf,
@@ -257,6 +329,10 @@ pub struct Watcher<'repo> {
     /// An entry in the worktree was created, removed, renamed or had its
     /// metadata changed since the last tick.
     entries_moved: bool,
+    /// Every file named since [`Self::take_named`].
+    named: Named,
+    /// Whether a watch failed, so its files may move with no event from now on.
+    failed: bool,
     /// When the rules were last refreshed. See [`RULES_EVERY`].
     refreshed_at: Option<Instant>,
     /// Unused. Keeps `Watcher<'repo>` source-compatible.
@@ -405,6 +481,8 @@ impl<'repo> Watcher<'repo> {
             rule_prints,
             stack_stale: false,
             entries_moved: false,
+            named: Named::default(),
+            failed: false,
             refreshed_at: None,
             _worktree: PhantomData,
             roots,
@@ -576,6 +654,14 @@ impl<'repo> Watcher<'repo> {
         self.delivered.load(Ordering::Relaxed)
     }
 
+    /// The files named since this was last asked, for
+    /// [`Frame::watcher_named`](crate::Frame::watcher_named), or `None` where the
+    /// frame has no use for them. Ask after each tick.
+    pub fn take_named(&mut self) -> Option<Named> {
+        let named = std::mem::take(&mut self.named);
+        NAMES.then(|| if self.failed { Named::all() } else { named })
+    }
+
     /// Block until the working tree changes, then return one coalesced tick.
     pub fn next_tick(&mut self) -> Option<Tick> {
         loop {
@@ -646,6 +732,15 @@ impl<'repo> Watcher<'repo> {
                 return Some(Accepted::default());
             }
             Message::Event(event) => event,
+            Message::Failed => {
+                self.failed = true;
+                // A tick, since the names reach the frame only with one.
+                self.stats.filtered += u64::from(!NAMES);
+                return Some(Accepted {
+                    relevant: NAMES,
+                    ..Accepted::default()
+                });
+            }
             Message::Unentered(path) => {
                 // Other watches share the handler; the re-watch walks only the worktree.
                 if path.starts_with(&self.roots[0]) && !self.unentered.contains(&path) {
@@ -665,9 +760,11 @@ impl<'repo> Watcher<'repo> {
                 });
             }
         };
-        // A dropped event may have been a ref's.
-        if event.need_rescan() {
+        // A dropped event may have been a ref's, or a write to any file.
+        let lost = event.need_rescan();
+        if lost {
             self.told_refs();
+            self.named = Named::all();
         }
         // Any `.gitignore` the event names, judged or not: a rename away from one
         // names the new path first, and a hidden one still shapes the rules.
@@ -731,8 +828,37 @@ impl<'repo> Watcher<'repo> {
             self.arm_store();
         }
 
-        let accepted = accept_paths(&event.paths, |path| self.relative(path));
+        let mut accepted = accept_paths(&event.paths, |path| self.relative(path));
         self.entries_moved |= moved && accepted.in_tree;
+        if NAMES {
+            // Ignored paths too: a tracked file can match an ignore rule.
+            for path in &event.paths {
+                if self.named.all {
+                    break;
+                }
+                let Some(rela) = within(&self.roots, path).and_then(followable) else {
+                    continue;
+                };
+                // A folder moved into place brings files no event names. Windows also
+                // reports a folder modified after any save inside it, which moves none.
+                if moved && !metadata && path.is_dir() {
+                    self.named = Named::all();
+                } else {
+                    self.named.add(&rela);
+                }
+            }
+        }
+        // No path, or only a folder above the worktree, says nothing to judge, so
+        // the walk is what finds the lost change.
+        if lost
+            && event
+                .paths
+                .iter()
+                .all(|path| self.roots.iter().any(|root| root.starts_with(path)))
+        {
+            accepted.relevant = true;
+            self.entries_moved = true;
+        }
         if !accepted.relevant {
             self.stats.filtered += 1;
         }
@@ -988,22 +1114,28 @@ fn event_backend(
 ) -> notify::Result<notify::RecommendedWatcher> {
     notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         counter.fetch_add(1, Ordering::Relaxed);
-        // A watch error is not worth killing a monitor over. Dropping
-        // it costs at most one missed frame, and the next real event
-        // resynchronises us. A folder the walk could not enter is kept, so it
-        // can be watched once it can be read.
-        match res {
-            Ok(event) => {
-                let _ = tx.send(Message::Event(Box::new(event)));
-            }
-            Err(error) if skipped_folder(&error) => {
+        forward(&tx, res);
+    })
+}
+
+/// Send what a watch reported to the [`Watcher`].
+fn forward(tx: &Sender<Message>, res: notify::Result<notify::Event>) {
+    // A watch error is not worth killing a monitor over: it costs at most one
+    // missed frame, and the next event brings a walk. A folder the walk could not
+    // enter is kept, so it can be watched once it can be read.
+    match res {
+        Ok(event) => {
+            let _ = tx.send(Message::Event(Box::new(event)));
+        }
+        Err(error) => {
+            let _ = tx.send(Message::Failed);
+            if skipped_folder(&error) {
                 for path in error.paths {
                     let _ = tx.send(Message::Unentered(path));
                 }
             }
-            Err(_) => {}
         }
-    })
+    }
 }
 
 /// Whether `error` is a folder the recursive walk could not enter, which only
@@ -1348,6 +1480,144 @@ mod tests {
             watcher.unentered.is_empty(),
             "the parent's change was missed"
         );
+    }
+
+    /// What one event of `kind` over `paths` makes the watcher name.
+    fn named_by(kind: EventKind, paths: &[&str]) -> Named {
+        let (_base, tree) = fresh_repo("named");
+        std::fs::create_dir_all(tree.join("made")).expect("mkdir");
+        std::fs::create_dir_all(tree.join("built")).expect("mkdir");
+        std::fs::write(tree.join(".gitignore"), "*.log\nbuilt/\n").expect("write");
+        let repo = gix::open(&tree).expect("open");
+        let mut watcher = watch_with(&tree, &repo, |backend, path, mode| {
+            backend.watch(path, mode)
+        });
+        let mut event = notify::Event::new(kind);
+        for path in paths {
+            event = event.add_path(tree.join(path));
+        }
+        watcher
+            .accept(Message::Event(Box::new(event)))
+            .expect("not a stop");
+        let named = watcher.take_named().expect("names are taken in a test");
+        assert_eq!(
+            watcher.take_named(),
+            Some(Named::default()),
+            "the names were given twice"
+        );
+        named
+    }
+
+    #[test]
+    fn named_files() {
+        use notify::event::{CreateKind, ModifyKind, RenameMode};
+        let modify = EventKind::Modify(ModifyKind::Any);
+        let named = named_by(modify, &["src/Lib.rs"]);
+        assert!(named.holds("src/lib.rs"), "another case is another file");
+        assert!(!named.holds("src/main.rs"), "a file no event named");
+        let ignored = named_by(modify, &["kept.log"]);
+        assert!(
+            ignored.holds("kept.log"),
+            "a tracked file under an ignore rule was not named"
+        );
+        assert_eq!(
+            named_by(modify, &[".git/index"]),
+            Named::default(),
+            "a file of git's own was named"
+        );
+        let any = "src/anything.rs";
+        for kind in [
+            EventKind::Create(CreateKind::Any),
+            EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+        ] {
+            for folder in ["made", "built"] {
+                assert!(
+                    named_by(kind, &[folder]).holds(any),
+                    "{kind:?} of {folder} did not say its files moved"
+                );
+            }
+        }
+        assert!(
+            !named_by(modify, &["made"]).holds(any),
+            "a save inside a folder said every file moved"
+        );
+        assert!(
+            named_by(modify, &["src/LONGNA~1.RS"]).holds(any),
+            "a short name was taken for a file's own"
+        );
+        assert!(
+            !named_by(modify, &["src/lib.rs~"]).holds(any),
+            "an editor's backup was taken for a short name"
+        );
+    }
+
+    #[test]
+    fn named_bound() {
+        let paths = |from: usize, to: usize| {
+            let paths: Vec<String> = (from..to).map(|n| format!("f{n}")).collect();
+            Named::of(&paths.iter().map(String::as_str).collect::<Vec<_>>())
+        };
+        let mut full = paths(0, NAMED_PATHS);
+        assert!(!full.holds("other"), "the bound was taken early");
+        assert!(paths(0, NAMED_PATHS + 1).holds("other"));
+        full.merge(paths(NAMED_PATHS, NAMED_PATHS + 1));
+        assert_eq!(full, Named::all(), "merging went past the bound");
+        full.merge(Named::default());
+        assert_eq!(full, Named::all(), "merging lost that any file moved");
+        let mut one = paths(0, 1);
+        one.merge(paths(1, 2));
+        assert!(one.holds("f0") && one.holds("f1") && !one.holds("f2"));
+    }
+
+    /// Events the OS dropped can be a write to any file, so they tick and every
+    /// file is asked.
+    #[test]
+    fn rescan_ticks() {
+        let (_base, tree) = fresh_repo("rescan-ticks");
+        let repo = gix::open(&tree).expect("open");
+        let mut watcher = watch_with(&tree, &repo, |backend, path, mode| {
+            backend.watch(path, mode)
+        });
+        let above = tree.parent().expect("a parent").to_owned();
+        for path in [None, Some(above)] {
+            let mut dropped =
+                notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+            dropped.paths.extend(path);
+            let what = format!("dropped events at {:?}", dropped.paths);
+            watcher.entries_moved = false;
+            let accepted = watcher
+                .accept(Message::Event(Box::new(dropped)))
+                .expect("not a stop");
+            assert!(accepted.relevant, "{what} brought no tick");
+            assert!(watcher.entries_moved, "{what} moved no entry");
+            assert_eq!(watcher.take_named(), Some(Named::all()), "{what}");
+        }
+    }
+
+    /// A watch that failed may say nothing again, so its silence proves nothing.
+    #[test]
+    fn failed_watch_names_all() {
+        let (_base, tree) = fresh_repo("failed-watch");
+        let repo = gix::open(&tree).expect("open");
+        let mut watcher = watch_with(&tree, &repo, |backend, path, mode| {
+            backend.watch(path, mode)
+        });
+        let (tx, rx) = mpsc::channel();
+        for kind in [
+            std::io::ErrorKind::NotFound,
+            std::io::ErrorKind::PermissionDenied,
+        ] {
+            watcher.failed = false;
+            forward(&tx, Err(notify::Error::io(kind.into())));
+            let ticks = rx
+                .try_iter()
+                .map(|message| watcher.accept(message).expect("not a stop").relevant)
+                .fold(false, |any, one| any | one);
+            assert!(ticks, "{kind:?} brought no tick");
+            for _ in 0..2 {
+                assert_eq!(watcher.take_named(), Some(Named::all()), "{kind:?}");
+            }
+        }
     }
 
     /// An event the OS dropped may have been a ref's.

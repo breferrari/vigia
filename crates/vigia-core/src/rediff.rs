@@ -579,6 +579,7 @@ mod tests {
                 maybe_symlink: false,
                 regular: true,
                 mode_changed: false,
+                walked: None,
                 raw: None,
                 raw_from: None,
             },

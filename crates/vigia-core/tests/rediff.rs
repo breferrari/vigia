@@ -6,8 +6,10 @@ mod support;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant, SystemTime};
 
-use support::{Scratch, absolute_gates_apply, exclusively_timed, index_of, swapped_lines};
-use vigia_core::{Churn, Frame, Freshness, HANDED_BYTES, HANDED_WAIT, Rediff, Standing, Worktree};
+use support::{Scratch, absolute_gates_apply, delta, exclusively_timed, index_of, swapped_lines};
+use vigia_core::{
+    Churn, Frame, Freshness, HANDED_BYTES, HANDED_WAIT, Named, Rediff, Standing, Worktree,
+};
 
 /// Lines of a file past the threshold on one side alone.
 const LARGE: usize = 4_000;
@@ -824,4 +826,52 @@ fn attributes_keep_small() {
     let small = index_of(&frame, "small.txt");
     let (_, diff) = frame.diff(small).expect("diff");
     assert_eq!((diff.freshness, diff.added), (Freshness::Stale, 1));
+}
+
+/// A file the worker counted, longer than the walk listed it, is looked at on every
+/// tick after that, on top of the sixteen in turn.
+#[test]
+fn behind_after_worker() {
+    let scratch = Scratch::new("rediff-behind");
+    let small = |file: usize| format!("src/f{file}.txt");
+    scratch.write("large.txt", lines(LARGE, "a"));
+    for file in 0..100 {
+        scratch.write(&small(file), "one\n");
+    }
+    scratch.commit_all("base");
+    edit(&scratch, "first");
+    for file in 0..100 {
+        scratch.write(&small(file), "two\n");
+    }
+    scratch.wait_settled();
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    frame.undate_walk();
+    frame.watcher_named(Named::default());
+    edit(&scratch, "second");
+    // Counted and never drawn, or the paint's own look would find it too.
+    let count = |frame: &mut Frame| {
+        frame.open_window().expect("open");
+        frame.height(|_, _| 1).expect("height");
+        frame.close_window();
+        frame.stats().measured
+    };
+    while count(&mut frame) < 101 {
+        wakes.recv_timeout(PATIENCE).expect("no answer landed");
+    }
+    assert!(frame.stats().handed > 0, "the worker read nothing");
+    scratch.wait_settled();
+    // Read once more now that it has settled, and then only looked at.
+    frame.advance().expect("advance");
+    while count(&mut frame) < 102 {
+        wakes.recv_timeout(PATIENCE).expect("no answer landed");
+    }
+    for _ in 0..2 {
+        let before = frame.stats();
+        frame.watcher_named(Named::default());
+        frame.advance().expect("advance");
+        count(&mut frame);
+        let cost = delta(before, frame.stats());
+        assert_eq!((cost.probes, cost.measured), (17, 0));
+    }
 }

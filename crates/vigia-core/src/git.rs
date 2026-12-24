@@ -15,10 +15,12 @@ use std::sync::mpsc::{Receiver, Sender};
 
 use gix::bstr::{BString, ByteSlice};
 use gix::status::plumbing::index_as_worktree::traits::{CompareBlobs, FastEq, ReadData};
+use gix::status::plumbing::index_as_worktree::{Change, EntryStatus};
 use gix::status::plumbing::index_as_worktree_with_renames::{Entry, VisitEntry};
 
 use crate::change::{ChangeKind, FileChange};
 use crate::error::{Error, Result};
+use crate::frame::WalkStat;
 use crate::others::Head;
 
 pub(crate) mod filter;
@@ -224,6 +226,9 @@ pub(crate) fn status_walk<'a>(
 
 type Item = gix::status::index_worktree::Item;
 
+/// One entry of the walk, and the walk's own `stat` of it where there is one.
+type Found = (Item, Option<WalkStat>);
+
 /// Walks in flight, counted from spawn until the thread ends.
 static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -235,8 +240,12 @@ pub fn live_walks() -> usize {
     LIVE.load(Ordering::SeqCst)
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "nearly every message is an item, so a box would cost one per change"
+)]
 enum Sent {
-    Item(Item),
+    Item(Found),
     /// Last: how many folders the walk could not list, or why it failed.
     Done(Result<u32>),
 }
@@ -305,7 +314,7 @@ impl Walking {
 }
 
 impl Iterator for Walking {
-    type Item = Result<Item>;
+    type Item = Result<Found>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.finished {
@@ -353,9 +362,44 @@ impl<'index> VisitEntry<'index> for Collect {
     type SubmoduleStatus = gix::submodule::Status;
 
     fn visit_entry(&mut self, entry: Entry<'index, (), gix::submodule::Status>) {
-        // A closed receiver has set the stop flag, which ends the walk.
-        self.0.send(Sent::Item(entry.into())).ok();
+        if let Some(found) = found(entry) {
+            // A closed receiver has set the stop flag, which ends the walk.
+            self.0.send(Sent::Item(found)).ok();
+        }
     }
+}
+
+/// `entry` as the walk's caller takes it, or `None` for a file that did not
+/// change.
+///
+/// Depends on: `NeedsUpdate` coming only from a comparison that answered
+/// `None`, which [`Aliased`] gives for a changed file, and holding the `stat`
+/// that comparison was made under.
+fn found(mut entry: Entry<'_, (), gix::submodule::Status>) -> Option<Found> {
+    let mut walked = None;
+    if let Entry::Modification { status, .. } = &mut entry {
+        match status {
+            EntryStatus::NeedsUpdate(stat) => {
+                let (mtime, ctime) = (stat.mtime.into(), stat.ctime.into());
+                walked = Some(WalkStat::new(stat.size, mtime, ctime));
+                *status = EntryStatus::Change(Change::Modification {
+                    executable_bit_changed: false,
+                    content_change: Some(()),
+                    set_entry_stat_size_zero: false,
+                });
+            }
+            EntryStatus::Change(Change::Modification {
+                executable_bit_changed: false,
+                content_change: Some(()),
+                ..
+            }) => return None,
+            EntryStatus::Change(Change::Modification { content_change, .. }) => {
+                *content_change = content_change.is_none().then_some(());
+            }
+            _ => {}
+        }
+    }
+    Some((entry.into(), walked))
 }
 
 /// `gix`'s own comparison, except for a file whose `working-tree-encoding`
@@ -384,7 +428,24 @@ impl Clone for Aliased {
 impl CompareBlobs for Aliased {
     type Output = ();
 
+    /// Answers the other way round: `Some` for a file that holds what the index
+    /// does and `None` for one that changed, since `gix` hands on its `stat` only
+    /// with a `None`.
     fn compare_blobs<'a, 'b>(
+        &mut self,
+        entry: &gix::index::Entry,
+        worktree_blob_size: u64,
+        data: impl ReadData<'a>,
+        buf: &mut Vec<u8>,
+    ) -> gix::Result<Option<()>> {
+        let changed = self.changed(entry, worktree_blob_size, data, buf)?;
+        Ok(changed.is_none().then_some(()))
+    }
+}
+
+impl Aliased {
+    /// `Some` when the file is not what the index holds.
+    fn changed<'a>(
         &mut self,
         entry: &gix::index::Entry,
         worktree_blob_size: u64,
