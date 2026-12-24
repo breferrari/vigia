@@ -266,10 +266,10 @@ SOFTWARE.
 
 FNV-1a 64 of each vendored source as compiled into the dump. `tests/coverage.rs` recomputes these, which is what catches a source edited without `cargo run -p xtask`: the dump and this table regenerate together or not at all.
 
-- `Gleam.sublime-syntax`: 6e3782dc04514ee1
-- `PowerShell.sublime-syntax`: 92cda2af5c9b8f18
-- `V Module.sublime-syntax`: 191acf6e70755b7d
-- `V.sublime-syntax`: 502c6f9584a831dc
+- `Gleam.sublime-syntax`: 030a6d6317b46942
+- `PowerShell.sublime-syntax`: 8ea41f66fe4c9527
+- `V Module.sublime-syntax`: 1210a3641d308144
+- `V.sublime-syntax`: ad273da56d04084f
 
 The base set is two-face `0.5.3+bat-0.27.0`.
 

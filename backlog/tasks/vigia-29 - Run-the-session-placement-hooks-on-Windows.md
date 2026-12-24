@@ -19,7 +19,7 @@ workflow_history:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-1.4.1 places a Claude Code session by its process on macOS and Linux. Windows has no supported read of another process's directory, so there it relies on two hooks running `vigia mcp register`: `CwdChanged`, and `PostToolUse` matched to `EnterWorktree|ExitWorktree` (`docs/NOTES.md`, `SPEC.md` §11.2 B21).
+1.4.1 places a Claude Code session by its process on macOS and Linux. Windows has no supported read of another process's directory, so there it relies on two hooks running `vigia mcp register`: `CwdChanged`, and `PostToolUse` matched to `EnterWorktree|ExitWorktree` (`docs/NOTES.md`, spec §11.2 B21).
 
 Those hooks were observed on macOS with Claude Code 2.1.347 and have not been run on Windows.
 

@@ -1,6 +1,6 @@
 %YAML 1.2
 ---
-# Vendored for vigia by #235. Provenance (SPEC.md section 6):
+# Vendored for vigia by #235. Provenance (spec section 6):
 #   upstream: https://github.com/digitalcora/sublime-text-gleam
 #   pinned:   c864e9c94972506047a509ee00d108d001184703
 #   path:     package/Gleam.sublime-syntax

@@ -19,7 +19,7 @@ workflow_history:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-No test reaches the edge of the other worktrees' watch budget (SPEC §11.1). These are all untested on main:
+No test reaches the edge of the other worktrees' watch budget (spec §11.1). These are all untested on main:
 - **Commits-only fallback:** a worktree past the budget is watched for commits alone.
 - **Unwatched:** one is left unwatched when even its git dir and logs do not fit.
 - **Holder count:** since #946, each folder holding a worktree takes one unit before any worktree is watched. A flip that drops the holders from the count survives the whole suite.

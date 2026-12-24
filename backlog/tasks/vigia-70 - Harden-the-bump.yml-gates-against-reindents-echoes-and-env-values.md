@@ -48,7 +48,7 @@ These gates are the only thing standing between `bump.yml` and a release that fa
 - Filed rather than fixed in #143 because of that pass's trajectory: 23 findings, then 12, then 15, and the third round's findings had changed class. Rounds one and two found that the fix was wrong; round three found that the gate could be fooled by someone deliberately editing the workflow to fool it. A real gap, much lower severity, and chasing it inside a pass that had already found its blocker is how a diff stops converging.
 - The argument for hardening is not that someone will maliciously edit the workflow; it is that every evasion is also an ordinary edit. The gates have already earned their place twice.
 - Not in scope: stopping grepping YAML and executing the step's shell under test, the way `.claude/skills/take-next/preflight.sh` has a `selftest.sh`. That is a bigger change and wants its own decision, because it trades one instrument for another rather than fixing this one.
-- `ROADMAP.md` carries a task row and a deferral-shelf row; the Shelf milestone was retired on 2026-10-19 and this issue is now in Phase 14.
+- `backlog/docs/Shelf.md` carries a deferral row; the Shelf milestone was retired on 2026-10-19 and this issue is now in Phase 14.
 
 **From the roadmap** (Phase 14 — the instruments): Harden the bump.yml gates against reindents, echoes and env values / The workflow gates read text, and text has more spellings than the mechanism. **Moved to Phase 14, 2026-10-19**
 <!-- SECTION:DESCRIPTION:END -->

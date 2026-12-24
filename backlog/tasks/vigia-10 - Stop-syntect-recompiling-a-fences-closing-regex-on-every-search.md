@@ -59,12 +59,12 @@ A reader watching a Markdown file with a fenced block in view gets frames of 30 
 ## Constraints
 
 - I9: **< 16ms** p99.
-- `SPEC.md` §6: `regex-fancy` keeps `syntect` pure Rust; oniguruma (`regex-onig`) would bring `cc` into the graph and cost musl-static and Windows tier-1.
-- A change to a dependency is a `SPEC.md` §6 stack decision: a fork to publish and rebase, or an upstream patch to wait on.
+- Spec §6: `regex-fancy` keeps `syntect` pure Rust; oniguruma (`regex-onig`) would bring `cc` into the graph and cost musl-static and Windows tier-1.
+- A change to a dependency is a spec §6 stack decision: a fork to publish and rebase, or an upstream patch to wait on.
 
 ## Done when
 
-- A ruling in `SPEC.md` §6 on whether this stack takes a patched `syntect`, and by what mechanism (a published fork, a `[patch]` on a git revision, or waiting for an upstream release).
+- A ruling in spec §6 on whether this stack takes a patched `syntect`, and by what mechanism (a published fork, a `[patch]` on a git revision, or waiting for an upstream release).
 - If taken: `a_frame_over_fenced_markdown_holds_the_frame_budget` in `crates/vigia/tests/budgets.rs`, absolute tier, with a grammarless control arm, watched failing first at the numbers above, and passing under 16ms p99 on Linux, macOS and Windows. The highlighted op stream is byte-identical before and after over the repository's own Markdown, the way `crates/vigia-core/tests/coverage.rs::the_repositorys_own_markdown_parses_identically_under_the_guard` holds #261's rewrite.
 - If declined: a line in §6 saying so, and a recorded number for what a reader watching a fenced block pays.
 - Either way, the finding is reported upstream to `syntect`: the patch is small and the behaviour affects every consumer using `regex-fancy`.
@@ -90,7 +90,7 @@ Related: [#265](https://github.com/breferrari/vigia/issues/265) (the residual Ma
 
 *2026-10-20, breferrari:*
 
-**Ruled by the reader, 2026-10-20: vendor the patch and send it upstream.** Same mechanism as `vendor/hayro-syntax`: a vendored `syntect` under `vendor/` with a `PATCHES.md` holding the memoisation diff (the compiled regex memoised by its substituted pattern string, about 25 lines), wired by `[patch.crates-io]`. Release binaries and Homebrew get the fast path. A `cargo install` build from crates.io keeps the upstream behaviour until `syntect` releases the fix, because a published crate can't carry a path patch. That cost is stated in SPEC §6 and the README's install notes, the way the PDF feature's is. The fix goes upstream as a PR in the reader's name. The vendored copy is deleted when an upstream release carries it.
+**Ruled by the reader, 2026-10-20: vendor the patch and send it upstream.** Same mechanism as `vendor/hayro-syntax`: a vendored `syntect` under `vendor/` with a `PATCHES.md` holding the memoisation diff (the compiled regex memoised by its substituted pattern string, about 25 lines), wired by `[patch.crates-io]`. Release binaries and Homebrew get the fast path. A `cargo install` build from crates.io keeps the upstream behaviour until `syntect` releases the fix, because a published crate can't carry a path patch. That cost is stated in spec §6 and the README's install notes, the way the PDF feature's is. The fix goes upstream as a PR in the reader's name. The vendored copy is deleted when an upstream release carries it.
 
 Taken in Phase 11 as ordered. Done when, unchanged: `a_frame_over_fenced_markdown_holds_the_frame_budget` (absolute tier, a grammarless control arm, seen failing first, under 16ms p99 on all three OSes); a byte-identical op stream over the repository's own Markdown; the §6 ruling. The silent `BacktrackLimitExceeded` trap gets one line in the PR's known limits.
 

@@ -1,6 +1,6 @@
 %YAML 1.2
 ---
-# Vendored for vigia by #235. Provenance (SPEC.md section 6):
+# Vendored for vigia by #235. Provenance (spec section 6):
 #   upstream: https://github.com/onerbs/sublime-v
 #   pinned:   e4b694043225b10d008cc041247acc3c5e059d30
 #   path:     Syntaxes/V.sublime-syntax

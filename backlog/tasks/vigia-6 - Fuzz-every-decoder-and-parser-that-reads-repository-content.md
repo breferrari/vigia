@@ -37,7 +37,7 @@ A panic outside the picture worker's catch ends the process (the hook aborts, #6
 
 ## Constraints
 
-- Pure Rust stays (SPEC.md §6). cargo-fuzz needs nightly and a C++ compiler for libFuzzer on the *fuzzing* machine, but neither enters the shipped graph. The `no C toolchain` job keeps walking `-e normal,build` and must stay green. Name this in SPEC §6 as a dev-only tool, as `criterion` is.
+- Pure Rust stays (spec §6). cargo-fuzz needs nightly and a C++ compiler for libFuzzer on the *fuzzing* machine, but neither enters the shipped graph. The `no C toolchain` job keeps walking `-e normal,build` and must stay green. Name this in spec §6 as a dev-only tool, as `criterion` is.
 - Each target calls a function at the boundary with `&[u8]`. Expose what it needs through a `#[doc(hidden)]` or `cfg(fuzzing)` seam, not by making internals public.
 - Time-bounded per #676: a PR job runs each target for a fixed short time (measured, about 60s a target), and a scheduled job runs longer next to `soak.yml`. Neither runs unbounded.
 - A crash found becomes a regression test in the normal suite, with the input under `crates/*/tests/fixtures/fuzz/`.

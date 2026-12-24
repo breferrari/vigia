@@ -19,7 +19,7 @@ workflow_history:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-On Windows, a paste in a console that strips the bracketed-paste markers runs as keys (SPEC §11.1). The rule tried in #793, a run of key presses already queued at the reader, does not work: crossterm's `poll(0)` turns false at every shifted character, so a paste with capitals or symbols arrives in runs of one. The measurements are in [the comment on #793](https://github.com/breferrari/vigia/issues/793).
+On Windows, a paste in a console that strips the bracketed-paste markers runs as keys (spec §11.1). The rule tried in #793, a run of key presses already queued at the reader, does not work: crossterm's `poll(0)` turns false at every shifted character, so a paste with capitals or symbols arrives in runs of one. The measurements are in [the comment on #793](https://github.com/breferrari/vigia/issues/793).
 
 A signal below crossterm might separate a paste: `GetNumberOfConsoleInputEvents` (or a peek with `PeekConsoleInput`) counts every input record waiting, including the Shift records that crossterm turns into nothing.
 

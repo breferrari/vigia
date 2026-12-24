@@ -1,6 +1,6 @@
 %YAML 1.2
 ---
-# Vendored for vigia by #235. Provenance (SPEC.md section 6):
+# Vendored for vigia by #235. Provenance (spec section 6):
 #   upstream: https://github.com/sharkdp/bat
 #   pinned:   b671e53c2cd0
 #   path:     assets/syntaxes/02_Extra/PowerShell.sublime-syntax

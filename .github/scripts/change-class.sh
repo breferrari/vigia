@@ -15,8 +15,7 @@
 # `assets/syntaxes` are code: the grammar dump is what the coverage suite reads.
 # A markdown file under `crates/` is code too: `NOTICE.md` ships in the archive
 # and a test reads it. `.claude/scripts` are the guards that run on every
-# commit and publish, and they are code. `.claude/take-next` holds the
-# take-next rules, which only the skill reads. `docs/research` holds notes and
+# commit and publish, and they are code. `docs/research` holds notes and
 # their images, and a script kept beside them is code. `.techpack/templates`
 # is code: the tech pack job validates the pack that loads them.
 #
@@ -48,7 +47,6 @@ code=$(printf '%s\n' "$paths" | grep -Ev \
     -e "^docs/research/.*\\.$img\$" \
     -e '^\.github/PULL_REQUEST_TEMPLATE\.md$' \
     -e '^\.claude/skills/' \
-    -e '^\.claude/take-next/.*\.md$' \
     -e '^\.claude/settings\.json$' \
     -e '^LICENSE$' \
     -e '^\.github/ISSUE_TEMPLATE/' \

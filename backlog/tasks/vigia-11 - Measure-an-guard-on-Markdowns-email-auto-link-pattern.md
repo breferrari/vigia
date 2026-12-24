@@ -43,7 +43,7 @@ Nothing a reader feels today. Headroom on a Markdown screenful is what keeps a s
 ## Done when
 
 - The per-call cost is turned into a per-frame number over real Markdown screenfuls (this repository's `ROADMAP.md`, `SPEC.md`, `RULINGS.md`, `README.md`), with and without the guard.
-- Either the guard lands with a measured saving at frame scale, a rewrite count of exactly one for it in `xtask`, and the op-stream fidelity gate pointed at it, or `SPEC.md` records the number and that the residual is not worth a second rewrite.
+- Either the guard lands with a measured saving at frame scale, a rewrite count of exactly one for it in `xtask`, and the op-stream fidelity gate pointed at it, or the spec records the number and that the residual is not worth a second rewrite.
 
 ## Background
 
@@ -56,7 +56,7 @@ The guard was **not attempted**, so 94µs a call is what it might save, not what
 
 The pipe guard won by a factor of roughly 9000 on one real line (12.995ms to 0.0014ms).
 
-`ROADMAP.md`'s deferral-shelf row: "Not a breach on any platform measured, and shelved for that reason rather than for cost."
+The deferral row in `backlog/docs/Shelf.md`: "Not a breach on any platform measured, and shelved for that reason rather than for cost."
 
 Related: [#264](https://github.com/breferrari/vigia/issues/264) (the fenced-block cost #261's guard does not reach).
 

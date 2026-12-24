@@ -46,14 +46,14 @@ Constraint: this cannot be rehearsed the way the rest of the pipeline can. `bump
 
 - A release publishes both crates with no `CARGO_REGISTRY_TOKEN` anywhere in the repository (workflows, tests, `RELEASE-SMOKE.md`, secrets).
 - The pre-flight still proves the tap token, and no longer looks for a registry secret.
-- `SPEC.md` §9 records the change, since it is the release contract.
+- Spec §9 records the change, since it is the release contract.
 
 ## Background
 
 - [RFC 3691](https://rust-lang.github.io/rfcs/3691-trusted-publishing-cratesio.html) says "a Trusted Publisher Configuration can only be created after an initial manual publishing of a crate", which is why v0.1.0 could not use it. That publish has happened.
 - The original title named 0.1.1 as the target release; releases have since reached 1.1.0, so the change ships in whichever patch release is cut for it.
 - Comment, 2026-09-11, from [#523](https://github.com/breferrari/vigia/issues/523): `token` had been taken off `changelog-entry.sh`'s drop list, so a subject like "Trusted publishing, so the crates.io token stops existing" would have reached the release notes as a line about credentials; the advice was a `release:` prefix. Since [#611](https://github.com/breferrari/vigia/pull/611) (2026-09-30) the changelog is driven by labels, not subject words: label the PR `internal` (and start its title `ci:`, per `CONTRIBUTING.md:57`) and it is not listed.
-- `ROADMAP.md` carries a task row and a deferral-shelf row ("Needs the reader to register the trusted publisher on crates.io."); the Shelf milestone was retired on 2026-10-19 and this issue is now in Phase 14.
+- `backlog/docs/Shelf.md` carries a deferral row ("Needs the reader to register the trusted publisher on crates.io."); the Shelf milestone was retired on 2026-10-19 and this issue is now in Phase 14.
 
 **From the roadmap** (Foundation, right after 1.2.0): Publish to crates.io by trusted publishing and delete the registry token **Moved from Phase 14: needs the reader to register on crates.io** / 0.1.1: trusted publishing, so the crates.io token stops existing. **Moved to Phase 14, 2026-10-19**
 

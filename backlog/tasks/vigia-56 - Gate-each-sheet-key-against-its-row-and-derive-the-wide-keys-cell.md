@@ -61,7 +61,7 @@ Constraint: [#296](https://github.com/breferrari/vigia/issues/296)'s ruling that
 - At filing, the quit row's wide/tight pair was `q  Esc  Ctrl+C  Ctrl+D` / `q  Esc`; `Esc` is now named on the `Enter  Esc`, `m  Esc` and `?  Esc` rows instead.
 - Why it was shelved: instrument-adjacent work on a table the product draws, and #288 was not blocked by it. That row shipped the two missing gestures and a gate that catches the reported drift path in both directions. This is the difference between auditing a hand-written table and not having one, and it is a refactor across `render.rs`'s tables with the rung ladder's measured widths riding on it, which is its own pass.
 - Related: [#393](https://github.com/breferrari/vigia/issues/393), the test file restating the same tables' geometry.
-- `ROADMAP.md` carries a task row and a deferral-shelf row; the Shelf milestone was retired on 2026-10-19 and this issue is now in Phase 13.
+- `backlog/docs/Shelf.md` carries a deferral row; the Shelf milestone was retired on 2026-10-19 and this issue is now in Phase 13.
 
 **From the roadmap** (Phase 13 — testable by construction): Gate each sheet key against its row and derive the wide keys cell / The sheet's tables are audited, not derived, so the keymap can still drift into them. **Moved to Phase 13, 2026-10-19**
 <!-- SECTION:DESCRIPTION:END -->

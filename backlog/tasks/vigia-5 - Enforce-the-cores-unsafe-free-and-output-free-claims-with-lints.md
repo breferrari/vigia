@@ -31,7 +31,7 @@ The workspace lint table covers documentation and nothing else, so the compiler 
 
 ## Why it matters
 
-Each of these is a property the project already claims (a core with no terminal I/O, `unsafe` only at the OS boundary). A lint turns the claim into a build failure, which is this repository's own standard for claims (SPEC §7's gates).
+Each of these is a property the project already claims (a core with no terminal I/O, `unsafe` only at the OS boundary). A lint turns the claim into a build failure, which is this repository's own standard for claims (spec §7's gates).
 
 ## Constraints
 
@@ -60,7 +60,7 @@ Each of these is a property the project already claims (a core with no terminal 
 
 *2026-12-13, breferrari:*
 
-The core's lint has one exception now. The Windows half of #16 reads a file's change time with two `GetFileInformationByHandleEx` calls in `crates/vigia-core/src/frame/stat.rs`, on a handle `std` opens and closes. SPEC.md §6 names it, ruled by the reader on 2026-12-13.
+The core's lint has one exception now. The Windows half of #16 reads a file's change time with two `GetFileInformationByHandleEx` calls in `crates/vigia-core/src/frame/stat.rs`, on a handle `std` opens and closes. Spec §6 names it, ruled by the reader on 2026-12-13.
 
 So the core takes `unsafe_code = "deny"`, not `#![forbid(unsafe_code)]`: `forbid` cannot be overridden. `#[allow(unsafe_code)]` goes on the one function in that file that makes the call, which already carries a `// SAFETY:` comment listing each invariant. Everything else in the core stays free of `unsafe`.
 <!-- SECTION:DESCRIPTION:END -->

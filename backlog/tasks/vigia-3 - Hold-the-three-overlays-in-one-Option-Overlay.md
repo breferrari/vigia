@@ -20,7 +20,7 @@ workflow_history:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The pane has three overlays (the gestures sheet, the config menu and the position list), and the rule that only one is up at a time is kept by hand in every place that touches them, because each is its own `Option` field. `SPEC.md` §11.1: "**Only one overlay is drawn at a time**: `m` over the sheet replaces the sheet, and `?` over the menu replaces the menu." Nothing in the types says so. Found by the altitude reviewer on [#514](https://github.com/breferrari/vigia/pull/514), 2026-09-11, again on [#518](https://github.com/breferrari/vigia/pull/518) the same day; checked against main on 2026-10-19.
+The pane has three overlays (the gestures sheet, the config menu and the position list), and the rule that only one is up at a time is kept by hand in every place that touches them, because each is its own `Option` field. Spec §11.1: "**Only one overlay is drawn at a time**: `m` over the sheet replaces the sheet, and `?` over the menu replaces the menu." Nothing in the types says so. Found by the altitude reviewer on [#514](https://github.com/breferrari/vigia/pull/514), 2026-09-11, again on [#518](https://github.com/breferrari/vigia/pull/518) the same day; checked against main on 2026-10-19.
 
 ## What happens
 
@@ -61,7 +61,7 @@ Risk to guard against: #507's most expensive failure mode was three consecutive 
 - Deferred again out of #508 on this issue's own reasoning: the refactor rewrites the sheet's and the menu's state, neither of which #508 touches.
 - One thing #508 shared rather than copied, so the count stayed at eight sites: `MENU_FRAME` and `POSITIONS_FRAME` were the same number under two names with a duplicated hit-test between them, and both are `input::OVERLAY_FRAME` (`input.rs:200`) and `Sheet::row_at` now. The three `target()` copies and the two counters went the same way.
 - [#519](https://github.com/breferrari/vigia/issues/519) was filed before this issue was found and is closed as its duplicate.
-- `ROADMAP.md` carries a task row and a deferral-shelf row ("A structural refactor across the Shell. Nothing is broken: B22 holds today, by hand."); the Shelf milestone was retired on 2026-10-19 and this issue is now in Phase 13.
+- `backlog/docs/Shelf.md` carries a deferral row ("A structural refactor across the Shell. Nothing is broken: B22 holds today, by hand."); the Shelf milestone was retired on 2026-10-19 and this issue is now in Phase 13.
 
 **From the roadmap** (Foundation, right after 1.2.0): Hold the three overlays in one Option<Overlay> **Moved from Phase 13** / Three overlays are kept apart by hand in eight places. **Deferred by [#511](https://github.com/breferrari/vigia/issues/511) and again by [#508](https://github.com/breferrari/vigia/issues/508): a refactor of the two that predate the branches that found it.** [#519](https://github.com/breferrari/vigia/issues/519) is its duplicate, filed before this row was found and closed against it. **Moved to Phase 13, 2026-10-19**
 

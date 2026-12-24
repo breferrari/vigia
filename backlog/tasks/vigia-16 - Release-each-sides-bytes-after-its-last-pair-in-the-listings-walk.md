@@ -19,7 +19,7 @@ workflow_history:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The agent's notes listing walks with no frame budget, so it reads each candidate side of a rename whole and holds the bytes and their chunk hashes until the walk ends (`crates/vigia-core/src/worktree.rs`, the `read` and `cut` caches in `paired`). Memory then grows with the sum of every candidate side, not with the largest pair. The cost is the same as `gix`'s own score in that walk before #750, and SPEC §11.1 states it.
+The agent's notes listing walks with no frame budget, so it reads each candidate side of a rename whole and holds the bytes and their chunk hashes until the walk ends (`crates/vigia-core/src/worktree.rs`, the `read` and `cut` caches in `paired`). Memory then grows with the sum of every candidate side, not with the largest pair. The cost is the same as `gix`'s own score in that walk before #750, and spec §11.1 states it.
 
 ## Evidence
 

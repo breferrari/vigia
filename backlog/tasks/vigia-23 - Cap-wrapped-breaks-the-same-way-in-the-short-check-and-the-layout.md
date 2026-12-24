@@ -45,7 +45,7 @@ Two functions that answer "how many rows does this line take" give different ans
 
 - Deferred 2026-10-19 by the review on #657: one-frame restart, no visible defect.
 - #657 ("fix: scroll through pictures and notes one row at a time") was open on 2026-10-19.
-- No `ROADMAP.md` row names this issue yet; it is on the Phase 12 milestone.
+- It is on the Phase 12 milestone.
 
 **From the roadmap** (Phase 12 — correct at the edges): Cap wrapped breaks the same way in the short check and the layout / Short check caps wrapped breaks lower. **Moved to Phase 12, 2026-10-19**
 <!-- SECTION:DESCRIPTION:END -->

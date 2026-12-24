@@ -33,7 +33,7 @@ Without the statement, every Phase 13 refactor (#683's splits, #441, #515) is fo
 
 ## Constraints
 
-- The ruling, recorded in `RULINGS.md` and SPEC §9 with its date: internal crate, no stable API, versioned and published with `vigia` because the registry needs it. It becomes a library (with `cargo-semver-checks` before every publish) only when an outside consumer appears, and that is a new ruling.
+- The ruling, recorded in `backlog/decisions/` and spec §9 with its date: internal crate, no stable API, versioned and published with `vigia` because the registry needs it. It becomes a library (with `cargo-semver-checks` before every publish) only when an outside consumer appears, and that is a new ruling.
 - The statement goes in `crates/vigia-core/src/lib.rs`'s crate docs, first paragraph, and in the `description` in `crates/vigia-core/Cargo.toml` (the crates.io page shows both).
 - Narrow visibility: every `pub` item that `vigia` does not use becomes `pub(crate)` or narrower. Measure first: list the `pub` items, and list the ones `crates/vigia` and `xtask` reference.
 - Items the tests, benches or `xtask` need but `vigia` does not get `#[doc(hidden)]` with a one-line reason, or move behind a `cfg`. They are not left `pub` silently.
