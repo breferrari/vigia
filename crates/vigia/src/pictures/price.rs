@@ -68,6 +68,11 @@ const EDGE_CELLS: f64 = 24.0;
 /// stroked.
 const LINE_CELLS: [f64; 2] = [50.0, 90.0];
 const CURVE_CELLS: [f64; 2] = [250.0, 900.0];
+/// What the two round ends of a line or a dash add.
+const ROUND_CELLS: f64 = 300.0;
+/// What a stroked curve longer than the page adds, times the square root of its
+/// length in long sides of the page.
+const FAR_CELLS: f64 = 2_500.0;
 /// What two edges of one path that cross cost, once a drawing: its edges are
 /// kept in order across each row. Counted by their boxes.
 const CROSSED_CELLS: f64 = 1.8;
@@ -161,7 +166,8 @@ impl Price {
     fn too_long(&self) -> bool {
         let side = f64::from(super::SHORTEST_SIDE);
         let square = (self.cells + self.paint) * side * side;
-        square + self.edges * EDGE_CELLS * side + self.segments > REFUSED_BUDGET
+        let cost = square + self.edges * EDGE_CELLS * side + self.segments;
+        cost.is_nan() || cost > REFUSED_BUDGET
     }
 
     /// What this and `other` cost together.
@@ -215,9 +221,21 @@ struct Space {
     placed: bool,
 }
 
+/// The lines of a path where they are drawn.
+struct Cut {
+    /// How wide and high all of them are, cut at the page's edges.
+    sides: (f32, f32),
+    /// Those on the page.
+    seen: Vec<[Point; 2]>,
+    /// How long all of them are and those on the page, in the path's units.
+    length: f64,
+    shown: f64,
+    /// The part of them on the page, by number.
+    part: f64,
+}
+
 /// Follows resvg's own walk, so that each layer is priced at the size resvg
-/// gives it. A layer off the page is priced as one on it, and only a path is
-/// not.
+/// gives it. A layer off the page is priced as one on it, a path is not.
 struct Walk {
     page: Size,
     /// The fewest pixels on the page's long side the price holds for.
@@ -302,9 +320,8 @@ impl Walk {
             _ if filtered => 0.0,
             _ => LAYER_CELLS,
         };
-        // resvg draws a layer larger than the page, and a filter can move what
-        // is off the page onto it.
-        let placed = false;
+        // A filter can move what is off the page onto it.
+        let placed = space.placed && !filtered;
         let inside = Space {
             to,
             most,
@@ -403,59 +420,68 @@ impl Walk {
         }
     }
 
+    /// `lines` in the page's units, cut `reach` past its edges.
+    fn cut(&self, lines: &[[Point; 2]], space: Space, reach: f32) -> Cut {
+        let (width, height) = (self.page.width() + reach, self.page.height() + reach);
+        let (mut length, mut shown) = (0.0, 0.0);
+        let mut seen = Vec::with_capacity(lines.len());
+        // Not a `Rect`, which cannot be a dot. A shape can cover the page with
+        // no line on it, so these are of all the lines.
+        let (mut x, mut y) = ((f32::MAX, f32::MIN), (f32::MAX, f32::MIN));
+        for line in lines {
+            length += taken(line);
+            let mut ends = *line;
+            space.to.map_points(&mut ends);
+            let [from, end] = ends;
+            // One left of the page still takes its height.
+            let off = from.x.min(end.x) > width
+                || from.y.min(end.y) > height
+                || from.y.max(end.y) < -reach;
+            for end in &mut ends {
+                if space.placed {
+                    end.x = end.x.clamp(-reach, width);
+                    end.y = end.y.clamp(-reach, height);
+                }
+                x = (x.0.min(end.x), x.1.max(end.x));
+                y = (y.0.min(end.y), y.1.max(end.y));
+            }
+            if !(space.placed && off) {
+                shown += taken(line);
+                seen.push(ends);
+            }
+        }
+        Cut {
+            sides: ((x.1 - x.0).max(0.0), (y.1 - y.0).max(0.0)),
+            part: seen.len() as f64 / lines.len().max(1) as f64,
+            seen,
+            length,
+            shown,
+        }
+    }
+
     /// Adds what a path costs beside its pattern's tile. One that `clips` is
     /// blended with the layer it cuts.
     fn painted(&mut self, path: &Path, space: Space, clips: bool) {
         let (across, down) = space.to.get_scale();
         let (data, stroke) = (path.data(), path.stroke());
         let wide = stroke.map_or(0.0, |stroke| stroke.width().get());
-        let across = wide * across.max(down);
+        let scale = across.max(down);
+        let across = wide * scale;
         // How far the point of a sharp join reaches, in widths.
         let joint = stroke.map_or(1.0, |stroke| match stroke.linejoin() {
             LineJoin::Miter | LineJoin::MiterClip => stroke.miterlimit().get().min(MOST_MITER),
             LineJoin::Round | LineJoin::Bevel => 1.0,
         });
         let reach = across * joint;
-        let (width, height) = (self.page.width() + reach, self.page.height() + reach);
-        let (lines, long) = (lines(data), f64::from(self.long()));
-        let taken =
-            |[from, end]: &[Point; 2]| f64::from((end.x - from.x).abs() + (end.y - from.y).abs());
-        let (mut length, mut shown) = (0.0, 0.0);
-        // In the page's units and cut at its edges: all of them, for what a fill
-        // covers, and those on it. One left of it still takes its height.
-        let mut cut = Vec::with_capacity(lines.len());
-        let mut seen = Vec::with_capacity(lines.len());
-        for line in &lines {
-            length += taken(line);
-            let mut ends = *line;
-            space.to.map_points(&mut ends);
-            let [from, end] = ends;
-            let off = from.x.min(end.x) > width
-                || from.y.min(end.y) > height
-                || from.y.max(end.y) < -reach;
-            if space.placed {
-                for end in &mut ends {
-                    end.x = end.x.clamp(-reach, width);
-                    end.y = end.y.clamp(-reach, height);
-                }
-            }
-            cut.push(ends);
-            if !(space.placed && off) {
-                shown += taken(line);
-                seen.push(ends);
-            }
-        }
+        let long = f64::from(self.long());
+        let Cut {
+            sides: (x, y),
+            seen,
+            length,
+            shown,
+            part,
+        } = self.cut(&lines(data, path.fill().is_some()), space, reach);
         let drawn = seen.iter().map(taken).sum::<f64>() / long;
-        let part = seen.len() as f64 / lines.len().max(1) as f64;
-        // Not a `Rect`, which cannot be a dot.
-        let extent = |of: fn(&Point) -> f32| {
-            let all = cut.iter().flatten().map(of);
-            let (least, most) = all.fold((f32::MAX, f32::MIN), |(least, most), at| {
-                (least.min(at), most.max(at))
-            });
-            (most - least).max(0.0)
-        };
-        let (x, y) = (extent(|point| point.x), extent(|point| point.y));
         let boxed = |more: f32| self.pages(x + more, y + more).min(space.pages);
         let (filled, widest) = (boxed(0.0), boxed(reach));
         let across = f64::from(across) / long;
@@ -486,11 +512,12 @@ impl Walk {
             |verb: &PathSegment| matches!(verb, PathSegment::QuadTo(..) | PathSegment::CubicTo(..));
         let curves = data.segments().filter(curved).count() as f64;
         let straight = data.len() as f64 - curves;
+        let thin = crossed(&seen, 0.0);
         let price = &mut self.price;
         if fill.is_some() {
             price.edges += drawn;
             price.segments += straight * LINE_CELLS[0] + curves * CURVE_CELLS[0];
-            price.segments += crossed(&seen, 0.0) * CROSSED_CELLS;
+            price.segments += thin * CROSSED_CELLS;
         }
         if let Some(stroke) = stroke {
             // An edge on each side, and some across it at each join and dash,
@@ -501,12 +528,22 @@ impl Walk {
             let dash = 2.0 + turn(stroke.linecap() == LineCap::Round);
             let joins = part * (straight * join + curves * 24.0) + shown * dashes * dash;
             price.edges += 2.0 * drawn + joins * across;
-            let straight = straight + length * dashes * DASH_SEGMENTS;
+            let dashes = length * dashes;
+            let straight = straight + dashes * DASH_SEGMENTS;
             price.segments += straight * LINE_CELLS[1] + curves * CURVE_CELLS[1];
+            if stroke.linecap() == LineCap::Round {
+                let starts = |verb: &PathSegment| matches!(verb, PathSegment::MoveTo(_));
+                let starts = data.segments().filter(starts).count() as f64;
+                price.segments += (starts + dashes) * ROUND_CELLS;
+            }
+            // Split by its length, on the page or not.
+            let far = far(data).map(|far| far * f64::from(scale) / long);
+            let far = far.filter(|&far| far > 1.0);
+            price.segments += far.map(f64::sqrt).sum::<f64>() * FAR_CELLS;
             // Each has two edges, so a pair crosses four times. One that meets
             // only for its width costs less.
             let wide = (across * long) as f32;
-            let met = (4.0 * crossed(&seen, 0.0)).max(crossed(&seen, wide));
+            let met = (4.0 * thin).max(crossed(&seen, wide));
             price.segments += met * CROSSED_CELLS;
         }
     }
@@ -577,13 +614,45 @@ fn stops(paint: &Paint) -> f64 {
     shade.stops().len() as f64 * each
 }
 
-/// The lines of `path`, a curve as those between its points.
-fn lines(path: &tiny_skia::Path) -> Vec<[Point; 2]> {
+fn taken([from, end]: &[Point; 2]) -> f64 {
+    let far = |from: f32, end: f32| (f64::from(end) - f64::from(from)).abs();
+    far(from.x, end.x) + far(from.y, end.y)
+}
+
+/// How long each curve of `path` is at most.
+fn far(path: &tiny_skia::Path) -> impl Iterator<Item = f64> {
+    let mut last = Point::zero();
+    path.segments().filter_map(move |segment| {
+        let from = last;
+        match segment {
+            PathSegment::MoveTo(end) | PathSegment::LineTo(end) => {
+                last = end;
+                None
+            }
+            PathSegment::QuadTo(bend, end) => {
+                last = end;
+                Some(taken(&[from, bend]) + taken(&[bend, end]))
+            }
+            PathSegment::CubicTo(bend, back, end) => {
+                last = end;
+                Some(taken(&[from, bend]) + taken(&[bend, back]) + taken(&[back, end]))
+            }
+            PathSegment::Close => None,
+        }
+    })
+}
+
+/// The lines of `path`, a curve as those between its points. A fill closes what
+/// is left open.
+fn lines(path: &tiny_skia::Path, filled: bool) -> Vec<[Point; 2]> {
     let mut lines = Vec::with_capacity(path.points().len());
     let (mut start, mut last) = (Point::zero(), Point::zero());
     for segment in path.segments() {
         let ends = match segment {
             PathSegment::MoveTo(end) => {
+                if filled && last != start {
+                    lines.push([last, start]);
+                }
                 (start, last) = (end, end);
                 continue;
             }
@@ -597,16 +666,42 @@ fn lines(path: &tiny_skia::Path) -> Vec<[Point; 2]> {
             last = end;
         }
     }
+    if filled && last != start {
+        lines.push([last, start]);
+    }
     lines
 }
 
-/// How many pairs of `lines`, each `wide`, have boxes that meet, not counting
-/// each line and its next. The boxes are rounded out to a grid, so it is never
-/// too few, and it takes as long as reading the lines a few times.
+/// About how many pairs of `lines`, each `wide`, cross, and never too few.
 fn crossed(lines: &[[Point; 2]], wide: f32) -> f64 {
     if lines.len() < CROWDED {
         return 0.0;
     }
+    let met = boxes_met(lines, wide);
+    if met < 10.0 * lines.len() as f64 {
+        return met;
+    }
+    // Lines side by side meet by their boxes and do not cross. Turned to where
+    // most of them go, the boxes are thin.
+    let (sin, cos) = lines.iter().fold((0.0, 0.0), |(sin, cos), [from, end]| {
+        let (x, y) = (end.x - from.x, end.y - from.y);
+        (
+            sin + f64::from(x) * f64::from(y),
+            cos + f64::from(x * x - y * y) / 2.0,
+        )
+    });
+    let (sin, cos) = (sin.atan2(cos) / 2.0).sin_cos();
+    let (sin, cos) = (sin as f32, cos as f32);
+    let turn = |at: Point| Point::from_xy(at.x * cos + at.y * sin, at.y * cos - at.x * sin);
+    let turned: Vec<_> = lines.iter().map(|ends| ends.map(turn)).collect();
+    met.min(boxes_met(&turned, wide))
+}
+
+/// How many pairs of `lines`, each `wide`, have boxes that meet, not counting
+/// each line and the next one it is joined to. The boxes are rounded out to a
+/// grid, so it is never too few, and it takes as long as reading the lines a few
+/// times.
+fn boxes_met(lines: &[[Point; 2]], wide: f32) -> f64 {
     let side = (lines.len() as f32).sqrt().ceil().min(MOST_ALONG) as usize;
     let cells = |of: fn(&Point) -> f32| {
         let least = lines.iter().flatten().map(of).fold(f32::MAX, f32::min);
@@ -654,7 +749,8 @@ fn crossed(lines: &[[Point; 2]], wide: f32) -> f64 {
         all
     };
     let met = pairs(0, 0) - pairs(1, 0) - pairs(0, 1) + pairs(1, 1);
-    (met - lines.len() as f64).max(0.0)
+    let joined = lines.windows(2).filter(|two| two[0][1] == two[1][0]);
+    met - joined.count() as f64
 }
 
 /// `to` and `most` in the axes of a filtered group's layer. resvg draws that
@@ -1159,7 +1255,8 @@ mod tests {
             let miter = format!(r#"stroke-width="1" stroke-miterlimit="{limit}""#);
             stroked(&sharp, &miter, 100)
         };
-        assert!(limit("99") < limit("4"), "the points of sharp joins");
+        assert!(limit("60") < limit("4"), "the points of sharp joins");
+        assert_eq!(limit("64"), limit("1000000"), "no point reaches further");
         let dotted = |line: &str| price(&format!(r#"<path d="{line}" fill="none" stroke="red"/>"#));
         let many: String = (0..20).map(|at| format!("M{at} {at}h0")).collect();
         let (one, many) = (dotted("M9 9h0").paint, dotted(&many).paint);
@@ -1173,6 +1270,48 @@ mod tests {
         assert!(fill < 2.0 * bare, "a fill as wide as its joins");
         let beside = dotted(&format!("M40 3{}", "l.1 .1-.1 0".repeat(100)));
         assert!(beside.edges < 1e-6, "joins beside the page");
+    }
+
+    #[test]
+    fn far_lines_priced() {
+        let shapes = r#"<path d="M0 0h24v24H0z" fill-opacity=".5"/>"#.repeat(2_000);
+        let far = |line: &str| {
+            let far = format!(r#"<path d="{line}" fill="none" stroke="red" stroke-width=".1"/>"#);
+            price(&format!("{far}{shapes}")).long_side()
+        };
+        assert!(
+            far("M0 0L2e38 2e38") < Some(1024.0),
+            "a length past a number"
+        );
+        let curve = r#"<path d="M99 0C90000 0 99 90000 90000 90000" fill="none" stroke="red"/>"#;
+        assert_eq!(
+            price(&curve.repeat(10_000)).long_side(),
+            None,
+            "curves off the page"
+        );
+        let near = r#"<path d="M9 0C9 0 9 9 9 9" fill="none" stroke="red"/>"#;
+        assert_eq!(price(&near.repeat(10_000)).long_side(), Some(1024.0));
+    }
+
+    #[test]
+    fn open_fills_closed() {
+        let edges = |line: &str| price(&format!(r#"<path d="{line}"/>"#)).edges;
+        let closed = edges("M0 0H24V24zM0 24H24V0z");
+        assert_eq!(edges("M0 0H24V24M0 24H24V0"), closed);
+    }
+
+    #[test]
+    fn sides_add_up() {
+        let one = Price {
+            cells: 1.0,
+            paint: 2.0,
+            edges: 3.0,
+            segments: 4.0,
+            ..Price::default()
+        };
+        let both = one.with(&one);
+        let sums = [both.cells, both.paint, both.edges, both.segments];
+        assert_eq!(sums, [2.0, 4.0, 6.0, 8.0]);
     }
 
     #[test]
@@ -1222,20 +1361,21 @@ mod tests {
             price(&format!("{more}<g {near}>{lines}</g></g>")).long_side()
         };
         assert_eq!(near("<g>"), Some(1024.0));
-        assert!(
-            near(r#"<g opacity=".9">"#) < Some(1024.0),
-            "a layer reaches past the page"
+        assert_eq!(
+            near(r#"<g opacity=".9">"#),
+            Some(1024.0),
+            "a layer ends at the page"
         );
         let moved = r##"<filter id="f"><feOffset dx="9"/></filter><g filter="url(#f)">"##;
         assert!(near(moved) < Some(1024.0), "a filter can bring them back");
     }
 
-    /// `count` countries of 50 points each, outlined.
-    fn map(count: usize) -> Price {
+    /// `count` countries of `points` points each, outlined.
+    fn map(count: usize, points: u16, within: &str) -> Price {
         let mut around = String::new();
-        for point in 0..50 {
-            let (y, x) = (f64::from(point) / 50.0 * 2.0 * PI).sin_cos();
-            let far = if point % 2 == 0 { 5.0 } else { 4.5 };
+        for point in 0..points {
+            let (y, x) = (f64::from(point) / f64::from(points) * 2.0 * PI).sin_cos();
+            let far = if point % 2 == 0 { 5.0 } else { 4.9 };
             around += &format!("{:.2} {:.2} ", x * far, y * far);
         }
         let place = |at: usize| {
@@ -1246,14 +1386,22 @@ mod tests {
         let country = format!(
             r##"<path id="c" d="M{around}z" fill="#8a4" stroke="#333" stroke-width=".3"/>"##
         );
-        paged(1000, 800, &format!("<defs>{country}</defs>{places}"))
+        let page = r#"<clipPath id="p"><path d="M0 0H1000V800H0z"/></clipPath>"#;
+        let body = format!("<defs>{country}{page}</defs><g {within}>{places}</g>");
+        paged(1000, 800, &body)
     }
 
     #[test]
     fn large_maps_drawn() {
-        for (count, points) in [(20_000, "one"), (60_000, "three")] {
-            let side = map(count).long_side();
-            assert_eq!(side, Some(1024.0), "a map of {points} million points");
+        let zoomed = r##"clip-path="url(#p)" transform="translate(-9e3-8e3)scale(20)""##;
+        for (count, points, within) in [
+            (20_000, 50, ""),
+            (60_000, 50, ""),
+            (1_000, 1_000, ""),
+            (20_000, 50, zoomed),
+        ] {
+            let side = map(count, points, within).long_side();
+            assert_eq!(side, Some(1024.0), "{count} of {points} points, {within}");
         }
     }
 
@@ -1280,7 +1428,7 @@ mod tests {
             };
             let pairs = lines.iter().enumerate();
             let met = pairs.map(|(at, a)| lines[at + 1..].iter().filter(|b| meet(a, b)).count());
-            (crossed(&lines, wide), met.sum::<usize>() as f64)
+            (boxes_met(&lines, wide), met.sum::<usize>() as f64)
         };
         for (far, reach, wide) in [
             (150, 900.0, 0.0),
@@ -1291,11 +1439,29 @@ mod tests {
         ] {
             let (counted, met) = counts(far, reach, wide);
             let next = far as f64;
-            assert!(counted + next >= met, "{counted} of {met}, {reach} long");
+            assert!(counted >= met, "{counted} of {met}, {reach} long");
             // Those that share a cell without meeting, most of them in the corner.
             let most = met * 1.3 + next * next / 16.0;
             assert!(counted <= most, "{counted} for {met}, {reach} long");
         }
+    }
+
+    #[test]
+    fn hatching_not_crossed() {
+        let hatch = |lean: f32| -> Vec<_> {
+            let line = |at: u16| {
+                let x = f32::from(at) / 100.0;
+                [Point::from_xy(x, 0.0), Point::from_xy(x + lean, 24.0)]
+            };
+            (0..2_000).map(line).collect()
+        };
+        for lean in [0.0, 3.0, 24.0, -9.0] {
+            let met = crossed(&hatch(lean), 0.0);
+            assert!(met < 200_000.0, "{met} of 2,000,000, leaning {lean}");
+        }
+        let mut both = hatch(24.0);
+        both.extend(hatch(-24.0));
+        assert!(crossed(&both, 0.0) > 1_000_000.0, "two that cross");
     }
 
     #[test]
