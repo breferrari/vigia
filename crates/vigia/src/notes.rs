@@ -547,6 +547,12 @@ impl NoteBox {
         })
     }
 
+    /// The agent the reader chose for a note that Enter keeps to send.
+    fn kept_for(&self) -> Option<&Recipient> {
+        let to = self.targets.get(self.aimed).filter(|_| self.keeps)?;
+        (self.chosen.as_ref() == Some(&to.id)).then_some(to)
+    }
+
     /// Whether Tab has another agent to choose.
     #[must_use]
     pub const fn has_choice(&self) -> bool {
@@ -684,7 +690,10 @@ impl NoteBox {
             over: self.over.as_deref(),
             lines: self.editor.lines(),
             cursor: self.cursor(),
-            to: self.aim().map(|agent| agent.label.clone()),
+            to: self
+                .aim()
+                .or_else(|| self.kept_for())
+                .map(|agent| agent.label.clone()),
             choice: self.has_choice(),
             enter: self.enter(),
         }

@@ -89,6 +89,9 @@ pub struct Outbox {
     read: bool,
     /// The name of the agent chosen, kept for when it is gone.
     chosen: String,
+    /// A note waits that was written for the agent chosen, so the choice is for
+    /// the send.
+    kept: bool,
     /// A send asked for before the agents were read, and who it was for.
     waiting: Option<To>,
     /// The choice for the next note, set aside while the send that waited is made.
@@ -304,8 +307,8 @@ impl Outbox {
 
     /// Open or close the list. Closing puts the choice back on [`To::Auto`], so one
     /// made once takes no later note along, but with no notes it is for the next
-    /// one, which cannot be written with the list open. Opening waits for the
-    /// agents again.
+    /// one, which cannot be written with the list open, and with a note kept for
+    /// it, it is for the send. Opening waits for the agents again.
     pub fn show(&mut self, open: bool) {
         self.open = open;
         self.read &= !open;
@@ -313,7 +316,7 @@ impl Outbox {
             // The send under way, which is what the list is to show.
             self.to = to.clone();
         }
-        if !open && !self.entries.is_empty() {
+        if !open && !self.entries.is_empty() && !self.kept {
             self.to = To::Auto;
         }
     }
@@ -341,6 +344,12 @@ impl Outbox {
         })
     }
 
+    /// A note was kept to send while an agent was chosen for it: the choice now
+    /// lasts until the send.
+    pub fn keep_choice(&mut self) {
+        self.kept = matches!(self.to, To::Named(_));
+    }
+
     /// Send was pressed. With the list closed the agents may be long out of date,
     /// so the send waits for one read of them. A second press adds none.
     pub fn press(&mut self) -> Press {
@@ -358,8 +367,10 @@ impl Outbox {
             };
         }
         self.read = false;
-        // With the list closed a choice is for the next note, and nothing shows it.
-        self.waiting = Some(if self.open { self.to.clone() } else { To::Auto });
+        // With the list closed a choice is for the next note, and nothing shows it,
+        // unless a note was kept for it.
+        let chosen = self.open || self.kept;
+        self.waiting = Some(if chosen { self.to.clone() } else { To::Auto });
         Press::Waits
     }
 
@@ -378,6 +389,9 @@ impl Outbox {
             return false;
         };
         self.next = std::mem::replace(&mut self.to, to);
+        if self.kept {
+            self.next = To::Auto;
+        }
         true
     }
 
@@ -522,6 +536,7 @@ impl Outbox {
     /// Choose who the next send goes to, until that send or [`Outbox::show`] says
     /// otherwise.
     pub fn choose(&mut self, to: To) {
+        self.kept &= matches!(to, To::Named(_));
         self.to = to;
         self.chosen = self
             .target()
@@ -572,6 +587,7 @@ impl Outbox {
     pub fn take_recipient(&mut self) -> Result<Option<Holder>, String> {
         let holder = self.recipient()?;
         self.to = To::Auto;
+        self.kept = false;
         Ok(holder)
     }
 
@@ -1040,6 +1056,28 @@ mod tests {
             To::Auto,
             "the list names another than the send"
         );
+    }
+
+    #[test]
+    fn kept_choice_lasts() {
+        let two = || To::Named("two".to_owned());
+        let mut outbox = Outbox::default();
+        outbox.show(true);
+        outbox.set_agents(vec![agent("one", None), agent("two", None)]);
+        outbox.choose(two());
+        outbox.show(false);
+        outbox.keep_choice();
+        outbox.set_entries(filled().entries().to_vec());
+        outbox.show(true);
+        outbox.show(false);
+        assert_eq!(*outbox.to(), two(), "closing the list dropped it");
+        assert_eq!(outbox.press(), Press::Waits);
+        outbox.set_agents(vec![agent("one", None), agent("two", None)]);
+        assert!(outbox.take_waiting());
+        let to = outbox.take_recipient().expect("an agent");
+        assert_eq!(to.map(|agent| agent.session).as_deref(), Some("two"));
+        outbox.sent_waiting();
+        assert_eq!(*outbox.to(), To::Auto, "outlived its send");
     }
 
     #[test]

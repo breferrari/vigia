@@ -1113,30 +1113,35 @@ fn agent_stays_put() {
     }
 }
 
-/// With the agent chosen at the send there is none to choose here.
+/// With notes kept to send, the agent is chosen here too, and the box names it.
 #[test]
-fn held_notes_name_nobody() {
-    pane!(pane, "notes-list-empty-held", 80 x 16, Vec::new());
-    pane.app.outbox_mut().choose(To::Named("2".into()));
+fn held_notes_choose() {
+    pane!(pane, "notes-list-empty-held", 80 x 24, Vec::new());
     pane.app
         .apply(Action::ToggleAutoSend, &mut pane.frame, 0)
         .expect("off");
-    let drawn = pane.paint().join("\n");
-    assert!(!drawn.contains("agent-"), "{drawn}");
-    assert!(pane.caret().contains("Show notes in the code"));
-    pane.key(KeyCode::Up);
-    assert!(pane.caret().contains("Show notes in the code"));
+    pane.find("auto: agent-1 ▾");
+    assert!(pane.caret().contains("No notes yet"));
     assert_eq!(pane.key(KeyCode::Tab), Routed::Taken);
-    let (x, y) = pane.find("No notes yet");
-    assert_eq!(pane.click(x, y), Routed::Taken);
-    assert!(!pane.paint().join("\n").contains("Elsewhere"));
+    assert!(pane.paint().join("\n").contains("agent-2"), "no agents");
+    pane.app.outbox_mut().choose(To::Named("2".into()));
     pane.app.close_notes_list();
     pane.paint();
-    assert_eq!(
-        *pane.app.outbox().to(),
-        To::Auto,
-        "kept with no name on screen"
-    );
+    assert_eq!(*pane.app.outbox().to(), To::Named("2".into()), "dropped");
+    let row = pane.laid.diff.top + 2;
+    let anchor = {
+        let body = body_layout(pane.at, &pane.chrome(), FILES, FILES);
+        let view = pane
+            .app
+            .view(&mut pane.frame, &mut pane.highlighter, &pane.history, body)
+            .expect("view");
+        let at = usize::from(row - pane.laid.diff.top);
+        (at..).find_map(|at| view.anchor_at(at)).expect("a line")
+    };
+    pane.app.open_box(anchor, None);
+    let open = pane.app.note_box().expect("a box").stand_in();
+    assert_eq!(open.to.as_deref(), Some("agent-2"));
+    assert_eq!(open.enter, vigia::Enter::Keeps, "sent with sending off");
 }
 
 /// With no agent and Claude Code not connected, the row leads to where it is.
