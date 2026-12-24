@@ -1210,17 +1210,15 @@ mod tests {
                 "{shade}{stops}</linearGradient>{}",
                 shape.repeat(uses)
             ))
-            .long_side()
         };
+        let side = |mix: &str, uses: usize| shaded(mix, uses).long_side();
         let least = Some(super::super::SHORTEST_SIDE);
-        assert_eq!(shaded("sRGB", 1_000), Some(1024.0));
-        assert_eq!(shaded("linearRGB", 1_000), least, "a render of 2.6 s");
-        assert_eq!(
-            shaded("linearRGB", 10_000),
-            None,
-            "stops mixed for each use"
-        );
-        assert_eq!(shaded("sRGB", 32_000), least, "stops read for each use");
+        assert_eq!(side("sRGB", 1_000), Some(1024.0));
+        assert_eq!(side("linearRGB", 1_000), least, "a render of 2.6 s");
+        assert_eq!(side("sRGB", 32_000), least, "stops read for each use");
+        let mixed = shaded("linearRGB", 10_000);
+        assert_eq!(mixed.long_side(), None, "stops mixed for each use");
+        assert!(mixed.cells.is_infinite(), "walked to its end");
         let bends = "c.01 0 .01 .01 0 .01".repeat(500);
         let bends = format!(r#"<path d="M9 9{bends}"/>"#).repeat(8_000);
         assert_eq!(price(&bends).long_side(), least, "filled curves");
@@ -1349,15 +1347,6 @@ mod tests {
             ..Price::default()
         };
         assert_eq!(lost.long_side(), None, "a price that is not a number");
-        let shape = r#"<path d="M0 0h24v24H0z" fill-opacity=".5"/>"#.repeat(4);
-        let shapes = format!(
-            r##"<g id="s">{shape}</g>{}"##,
-            r##"<use xlink:href="#s"/>"##.repeat(200_000)
-        );
-        assert!(
-            self::price(&shapes).cells.is_infinite(),
-            "walked to its end"
-        );
     }
 
     #[test]
