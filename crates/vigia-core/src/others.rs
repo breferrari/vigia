@@ -3015,11 +3015,10 @@ mod tests {
         let marks = sessions.join("lineage");
         std::fs::write(&marks, "not a folder").expect("block");
         let reads = others.agent_reads();
-        // Held until the last of them, or a retry falls in with one on a slow
-        // machine and the two make one read.
-        lock(&others.shared).retries_held = true;
         let mut sought = HashSet::new();
         for (nth, id) in (1..).zip(["g1", "g2", "g3", "g4"]) {
+            // No retry until the fourth: on a slow machine one could join a new
+            // agent's read, and the two make one.
             lock(&others.shared).retries_held = nth < 4;
             sought.insert(id.to_owned());
             others.seek(sought.clone());
@@ -3035,6 +3034,10 @@ mod tests {
         assert_eq!(others.agent_reads(), reads + 7, "read with nothing drawn");
         // Each failed read wakes a pane, which asks as it draws.
         let failed = lock(&others.shared).failed.expect("the last read failed");
+        // As if it failed an hour from now, so no pause here makes one due.
+        lock(&others.shared).failed = Some(failed + Duration::from_secs(3600));
+        others.seek(sought.clone());
+        lock(&others.shared).failed = Some(failed);
         let due = failed + Duration::from_secs(3);
         for early in (1..=20).rev() {
             others.seek_at(sought.clone(), due - Duration::from_millis(early));
