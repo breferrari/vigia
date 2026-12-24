@@ -366,6 +366,9 @@ struct Shared {
     /// Called once, by the next count of every worktree, as it runs.
     #[cfg(test)]
     midway: Option<Box<dyn FnOnce() + Send>>,
+    /// While set, a read of the sessions that failed is not made again.
+    #[cfg(test)]
+    retries_held: bool,
 }
 
 impl Shared {
@@ -482,6 +485,8 @@ impl Others {
             requests: requests.clone(),
             #[cfg(test)]
             midway: None,
+            #[cfg(test)]
+            retries_held: false,
         }));
         let heard = Arc::new(Heard::default());
         let mut listing = Listing {
@@ -611,6 +616,10 @@ impl Others {
                             retries -= u8::from(retried);
                             if retries > 0 {
                                 retry.get_or_insert_with(|| Instant::now() + PULSE_STEP);
+                            }
+                            #[cfg(test)]
+                            if lock(&shared).retries_held {
+                                retry = None;
                             }
                         }
                     }
@@ -755,6 +764,10 @@ impl Others {
     /// after the registrations could not be read. False while a read that is to
     /// answer for one of them has not landed.
     pub fn seek(&self, sessions: HashSet<String>) -> bool {
+        self.seek_at(sessions, Instant::now())
+    }
+
+    fn seek_at(&self, sessions: HashSet<String>, now: Instant) -> bool {
         let mut shared = lock(&self.shared);
         let unchecked = |id: &&String| !shared.checked.contains(*id);
         let gained = sessions
@@ -763,9 +776,10 @@ impl Others {
             .any(|id| !shared.sought.contains(id));
         let met = !sessions.iter().any(|id| unchecked(&id)) || (!gained && shared.failed.is_some());
         // Nothing else reads them once the retries are used up.
-        let again = shared.failed.take_if(|at| at.elapsed() >= REREAD).is_some();
+        let waited = |at: &mut Instant| now.saturating_duration_since(*at) >= REREAD;
+        let again = shared.failed.take_if(waited).is_some();
         if again {
-            shared.failed = Some(Instant::now());
+            shared.failed = Some(now);
         }
         shared.sought = sessions;
         // With them unwanted, wanting them is what reads them.
@@ -2974,6 +2988,63 @@ mod tests {
         }
         let wrong = std::mem::take(&mut *lock(&wrong));
         assert!(wrong.is_empty(), "drawn under another's cursor: {wrong:?}");
+        drop(others);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Reads that others cause and that fail take none of the retries, and once
+    /// those are used up a pane that draws asks again, at most every three seconds.
+    #[test]
+    fn failed_reads_bounded() {
+        let (base, main) = linked("fail-bounded", &["one"]);
+        let sessions = base.join("state").join("sessions");
+        std::fs::create_dir_all(&sessions).expect("mkdir");
+        let state = Some(base.join("state"));
+        let others = Others::start(&main, &main.join(".git"), state, |_| false, || {});
+        until("never armed", &|| others.arms() > 0);
+        // No room to watch the registrations, so no event causes a read.
+        lock(&others.shared).left = 0;
+        // Everything asked for before it is done when this returns.
+        let caught_up = || {
+            let rereads = others.rereads();
+            others.reread();
+            until("the thread stopped", &|| others.rereads() > rereads);
+        };
+        others.want_sessions(true);
+        caught_up();
+        let marks = sessions.join("lineage");
+        std::fs::write(&marks, "not a folder").expect("block");
+        let reads = others.agent_reads();
+        let mut sought = HashSet::new();
+        for (nth, id) in (1..).zip(["g1", "g2", "g3", "g4"]) {
+            // No retry until the fourth: on a slow machine one could join a new
+            // agent's read, and the two make one.
+            lock(&others.shared).retries_held = nth < 4;
+            sought.insert(id.to_owned());
+            others.seek(sought.clone());
+            caught_up();
+            let read = others.agent_reads() - reads;
+            assert!(read >= nth, "a new agent cost no read: {read} of {nth}");
+        }
+        until("the retries were used up by other reads", &|| {
+            others.agent_reads() == reads + 7
+        });
+        std::fs::remove_file(&marks).expect("unblock");
+        std::thread::sleep(Duration::from_millis(3500));
+        assert_eq!(others.agent_reads(), reads + 7, "read with nothing drawn");
+        // Each failed read wakes a pane, which asks as it draws.
+        let failed = lock(&others.shared).failed.expect("the last read failed");
+        let due = failed + Duration::from_secs(3);
+        for early in (1..=20).rev() {
+            others.seek_at(sought.clone(), due - Duration::from_millis(early));
+        }
+        caught_up();
+        assert_eq!(others.agent_reads(), reads + 7, "read on every paint");
+        // Due by now, since the wait above was longer.
+        others.seek(sought.clone());
+        caught_up();
+        assert_eq!(others.agent_reads(), reads + 8, "it was never asked again");
+        assert_eq!(others.ended(), sought);
         drop(others);
         let _ = std::fs::remove_dir_all(&base);
     }

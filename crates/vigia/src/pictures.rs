@@ -2,6 +2,8 @@
 //! built off the paint and kept while they are on or near the screen. `SPEC.md` §11.1.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -744,6 +746,9 @@ pub struct Pictures {
     dropped: Arc<AtomicUsize>,
     /// Sides the worker read to score pairs. A test seam.
     sides_read: Arc<AtomicU64>,
+    /// Whether the rename thread waits for work, its sides dropped.
+    #[cfg(test)]
+    idle: Arc<AtomicBool>,
     /// Pairs held back while the worker has as many as the record holds.
     held: VecDeque<vigia_core::Candidate>,
     /// The most pairs the worker holds at once: the record's size.
@@ -838,6 +843,10 @@ impl Pictures {
         let dropping = Arc::clone(&dropped);
         let sides_read = Arc::new(AtomicU64::new(0));
         let reading = Arc::clone(&sides_read);
+        #[cfg(test)]
+        let idle = Arc::new(AtomicBool::new(false));
+        #[cfg(test)]
+        let idling = Arc::clone(&idle);
         let _ = std::thread::Builder::new()
             .name(PAIRS.to_owned())
             .spawn(move || {
@@ -863,7 +872,11 @@ impl Pictures {
                         Err(mpsc::TryRecvError::Empty) if rest.is_some() => None,
                         Err(mpsc::TryRecvError::Empty) => {
                             scorer = vigia_core::Scorer::default();
+                            #[cfg(test)]
+                            idling.store(true, Ordering::Release);
                             let Ok(ask) = asked.recv() else { return };
+                            #[cfg(test)]
+                            idling.store(false, Ordering::Relaxed);
                             Some(ask)
                         }
                         Err(mpsc::TryRecvError::Disconnected) => return,
@@ -997,6 +1010,8 @@ impl Pictures {
             scored_before_sizes: 0,
             dropped,
             sides_read,
+            #[cfg(test)]
+            idle,
             held: VecDeque::new(),
             in_flight: usize::MAX,
         }
@@ -2494,6 +2509,46 @@ fn build(job: &Job, inks: Inks, encode: &Encode<'_>, leave: &Leave<'_>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Once every pair is scored the rename thread holds no side, so the next
+    /// pair reads both of its own.
+    #[test]
+    fn idle_sides_dropped() {
+        let dir = std::env::temp_dir().join(format!("vigia-sides-idle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let side = |name: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, crate::kitty::noise(300 * 1024)).expect("write");
+            Some(Source::File(path))
+        };
+        let inks = Inks {
+            canvas: (0, 0, 0),
+            changed: (255, 0, 0),
+        };
+        let pictures = Pictures::new(inks, Picker::halfblocks(), Box::new(|| {}));
+        let (old, news) = (side("old"), [side("one"), side("two")]);
+        for (nth, after) in (1..).zip(news) {
+            let candidate = vigia_core::Candidate {
+                key: (0, nth),
+                sides: Sources {
+                    before: old.clone(),
+                    after,
+                },
+                differ_score: None,
+            };
+            pictures.pairs.send(Asked::Pair(candidate)).expect("send");
+            let wait = std::time::Duration::from_secs(60);
+            assert!(pictures.scores.recv_timeout(wait).is_ok(), "never scored");
+            assert_eq!(pictures.sides_read(), 2 * nth, "sides kept while idle");
+            let began = std::time::Instant::now();
+            while !pictures.idle.load(Ordering::Acquire) {
+                assert!(began.elapsed() < wait, "the rename thread never went idle");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn repick_drops_stale() {
