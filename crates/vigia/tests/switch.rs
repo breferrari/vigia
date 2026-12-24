@@ -2946,3 +2946,33 @@ fn resumed_agent_keeps_note() {
     assert_eq!(here.messages(), [""; 0], "sent to another agent");
     quit(&mut child, &mut keys);
 }
+
+#[test]
+fn press_outlives_header() {
+    // Another worktree is found while the button is down, which gives the
+    // header's name its `▾`. The release still opens the box.
+    let scratch = Scratch::new("press-header");
+    scratch.write(".gitignore", "b/\n");
+    scratch.write("a.txt", "first\n");
+    scratch.commit_all("first");
+    scratch.write("a.txt", "alpha_edit\n");
+    let scratch = scratch.settled();
+    let home = TempDir::new("press-header-home");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    let row = on_screen(&seen, "alpha_edit");
+    watched(&seen, &scratch.root().join("a.txt"));
+    let named = |seen: &_| screen(seen)[0].matches('▾').count();
+    let before = named(&seen);
+
+    keys.write_all(format!("\x1b[<0;3;{row}M").as_bytes())
+        .expect("press");
+    on_screen(&seen, "✎");
+    scratch.git(&["worktree", "add", "-q", "-b", "b", "b"]);
+    support::wait_for("the header never changed", || named(&seen) > before);
+    keys.write_all(format!("\x1b[<0;3;{row}m").as_bytes())
+        .expect("release");
+    on_screen(&seen, "Enter saves");
+    keys.write_all(b"\x1b").expect("close");
+    off_screen(&seen, "Enter saves");
+    quit(&mut child, &mut keys);
+}
