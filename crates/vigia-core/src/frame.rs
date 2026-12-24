@@ -1204,9 +1204,6 @@ impl<'w> Frame<'w> {
     ///
     /// The worker met a failure that is not one file's, as [`Frame::diff`].
     fn land_counts(&mut self, counts: Counts) -> Result<()> {
-        if counts.epoch != self.epoch {
-            return Ok(());
-        }
         let mut failed = None;
         let mut found: Vec<Option<Answer>> = counts.found.into_iter().map(Some).collect();
         let mut places = Cache::default();
