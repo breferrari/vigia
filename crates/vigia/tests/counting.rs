@@ -132,8 +132,9 @@ impl Pane {
         }
     }
 
-    /// The screen once every file is counted.
+    /// The screen once the worker is let go and every file is counted.
     fn counted(&mut self, frame: &mut Frame, wakes: &Receiver<()>) -> Shot {
+        frame.worker().expect("a worker").hold(false);
         loop {
             let shot = self.shot(frame);
             if !shot.view.counting {
@@ -147,12 +148,14 @@ impl Pane {
 }
 
 /// Give `frame` a worker that is left every first count, and answer its wakes.
+/// It is held until [`Pane::counted`], so no answer comes before a test has drawn.
 fn hire(frame: &mut Frame) -> Receiver<()> {
     let (tx, wakes) = channel();
     let workdir = frame.worktree().workdir().to_path_buf();
     frame.hand_to(rediff_in(workdir, move || {
         let _ = tx.send(());
     }));
+    frame.worker().expect("a worker").hold(true);
     frame.count_for(Duration::ZERO);
     frame.advance().expect("advance");
     wakes
@@ -223,7 +226,6 @@ fn moves_before_the_count() {
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     let wakes = hire(&mut frame);
-    frame.worker().expect("a worker").hold(true);
     let mut pane = Pane::new(80);
     pane.shot(&mut frame);
     pane.act(&mut frame, Action::Scroll(3));
@@ -245,22 +247,20 @@ fn moves_before_the_count() {
     assert!(up.counting, "moving counted every file");
     assert!(frame.stats().computed + frame.stats().measured < FILES as u64 / 2);
 
-    frame.worker().expect("a worker").hold(false);
     assert_eq!(pane.counted(&mut frame, &wakes).view.top, up.top);
     pane.act(&mut frame, Action::DiffTo(0));
     assert_eq!(pane.shot(&mut frame).view.top, Position::default());
 }
 
 /// The keys, a click on the list and one on the empty bar column all answer
-/// while no file is counted, and read only what they pass.
+/// while no file is counted, and read only what they pass. One that waited for
+/// the held worker would hang.
 #[test]
 fn gestures_before_the_count() {
     let scratch = changed("counting-gestures");
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     let _wakes = hire(&mut frame);
-    // Nothing the worker owes can arrive, so a gesture that waited would hang.
-    frame.worker().expect("a worker").hold(true);
     let mut pane = Pane::new(80);
     let first = pane.shot(&mut frame);
     let press = |column, row| {
@@ -307,7 +307,6 @@ fn follow_during_the_count() {
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     let _wakes = hire(&mut frame);
-    frame.worker().expect("a worker").hold(true);
     let mut pane = Pane::new(80);
     pane.app = App::new();
     pane.shot(&mut frame);
@@ -370,7 +369,6 @@ fn short_count_later() {
     assert_eq!(bar(&shot), bar(&whole));
     assert_eq!(shot.view.churn, None, "an old total given out as this one");
     assert!(shot.rows[0].contains("+41   -41"), "{}", shot.rows[0]);
-    frame.worker().expect("a worker").hold(false);
     let after = pane.counted(&mut frame, &wakes);
     assert!(after.rows[0].contains("+91   -41"), "{}", after.rows[0]);
 
@@ -392,7 +390,6 @@ fn pin_keeps_its_bar() {
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     let _wakes = hire(&mut frame);
-    frame.worker().expect("a worker").hold(true);
     let mut pane = Pane::new(40);
     pane.area.height = 12;
     pane.act(&mut frame, Action::ToggleSingle);
@@ -444,7 +441,6 @@ fn burst_put_off() {
     assert_eq!(shot.bar, None);
     assert_eq!(read(&frame), before, "a paint read files it does not draw");
     assert_eq!(shot.view.top, whole.view.top);
-    frame.worker().expect("a worker").hold(false);
     let total = pane
         .counted(&mut frame, &wakes)
         .view

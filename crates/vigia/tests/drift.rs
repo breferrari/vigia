@@ -5,8 +5,9 @@
 mod core_support;
 mod support;
 
+use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use core_support::{Scratch, wait_for};
@@ -17,14 +18,20 @@ use vigia::drift::{Drifts, Recount};
 use vigia::{Beat, Chrome, Glyphs, Theme, View, regions, render};
 use vigia_core::Drift;
 
-/// A branch one commit ahead of `origin/main`, counted: the scratch, the count,
-/// what asks for another, and how often the pane was woken.
-fn counted(name: &str) -> (Scratch, Drifts, Recount, Arc<AtomicU64>) {
+/// A branch one commit ahead of `origin/main`.
+fn tracked(name: &str) -> Scratch {
     let scratch = Scratch::new(name);
     scratch.git(&["commit", "-q", "--allow-empty", "-m", "first"]);
     scratch.git(&["branch", "-M", "main"]);
     scratch.track("main");
     scratch.git(&["commit", "-q", "--allow-empty", "-m", "ours"]);
+    scratch
+}
+
+/// The same, counted: the scratch, the count, what asks for another, and how
+/// often the pane was woken.
+fn counted(name: &str) -> (Scratch, Drifts, Recount, Arc<AtomicU64>) {
+    let scratch = tracked(name);
     let woken = Arc::new(AtomicU64::new(0));
     let wakes = Arc::clone(&woken);
     let (drifts, recount) = Drifts::start(scratch.root().to_path_buf(), move || {
@@ -80,22 +87,22 @@ fn unmoved_counts_draw_nothing() {
 }
 
 /// A ref written just after its folder sends no event of its own on Linux, so
-/// one ask reads twice.
+/// one ask reads twice. The wake runs on the counting thread between the two
+/// reads, so a ref it writes is there for the second alone.
 #[test]
 fn read_again() {
-    let (scratch, drifts, recount, _) = counted("marks-again");
-    // A loaded machine can write the ref after both reads, so it gets five goes.
-    let seen = (0..5).any(|_| {
-        std::thread::sleep(Duration::from_millis(300));
-        recount.ask();
-        std::thread::sleep(Duration::from_millis(30));
-        scratch.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        std::thread::sleep(Duration::from_millis(500));
-        let level = drifts.current().is_some_and(|drift| drift.is_level());
-        scratch.git(&["update-ref", "refs/remotes/origin/main", "HEAD~1"]);
-        level
+    let scratch = tracked("marks-again");
+    let root = scratch.root().to_path_buf();
+    let written = AtomicBool::new(false);
+    let (drifts, recount) = Drifts::start(root.clone(), move || {
+        if !written.swap(true, Ordering::Relaxed) {
+            let args = ["update-ref", "refs/remotes/origin/main", "HEAD"];
+            let status = Command::new("git").args(args).current_dir(&root).status();
+            assert!(status.expect("git").success());
+        }
     });
-    assert!(seen, "a ref written after the first read was never counted");
+    recount.ask();
+    reaches(&drifts, Some((0, 0)));
 }
 
 /// Drawing takes the stored count: nothing in it reads the repository for one.
