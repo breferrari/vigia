@@ -1,7 +1,7 @@
 //! The notes list the header opens: its caret, its agent list, its question
 //! before clearing, and what an event means to each of them.
 //!
-//! It reads [`Outbox`](crate::outbox::Outbox) and nothing else, so no key or frame of it touches a disk.
+//! It reads `Outbox` and nothing else, so no key or frame of it touches a disk.
 
 use std::time::{Duration, Instant};
 
