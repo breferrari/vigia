@@ -2387,12 +2387,52 @@ fn over_budget(weigh: impl Fn(&str) -> usize) -> Vec<String> {
 
 /// The documents that record events rather than argue positions.
 ///
-/// A roadmap row exists because an issue was filed and a revocation entry
-/// because a ruling was withdrawn. Neither is a judgement about how much prose
-/// the project needs, and neither can be declined to fit, so a byte ceiling over
-/// them prices a record against somebody's still-true prose and produces a
-/// mandatory raise with no decision in it.
-const LEDGERS: [&str; 2] = ["ROADMAP.md", "REVOCATIONS.md"];
+/// A revocation entry exists because a ruling was withdrawn. It is no judgement
+/// about how much prose the project needs and cannot be declined to fit, so a
+/// byte ceiling over it prices a record against somebody's still-true prose and
+/// produces a mandatory raise with no decision in it.
+const LEDGERS: [&str; 1] = ["REVOCATIONS.md"];
+
+/// The task ids under `backlog/` that more than one file carries.
+fn shared_task_ids(root: &Path) -> Vec<String> {
+    let mut seen = std::collections::BTreeMap::<String, usize>::new();
+    for folder in ["backlog/tasks", "backlog/completed"] {
+        let Ok(files) = std::fs::read_dir(root.join(folder)) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let text = read(&file.path());
+            let id = text
+                .lines()
+                .skip(1)
+                .take_while(|line| *line != "---")
+                .find_map(|line| line.strip_prefix("id: "));
+            if let Some(id) = id {
+                *seen.entry(id.trim().to_uppercase()).or_default() += 1;
+            }
+        }
+    }
+    seen.into_iter()
+        .filter_map(|(id, files)| (files > 1).then_some(id))
+        .collect()
+}
+
+/// No two tasks share an id.
+#[test]
+fn task_ids_unique() {
+    let root = repo_root();
+    if !root.join("backlog").is_dir() {
+        return;
+    }
+    let shared = shared_task_ids(&root);
+    assert!(
+        shared.is_empty(),
+        "more than one task file carries {}. Two checkouts that had not fetched \
+         each other each took the next free number. `tools/backlog doctor --fix` \
+         renumbers the newer one",
+        shared.join(" and ")
+    );
+}
 
 /// A ledger carries no byte ceiling.
 #[test]
@@ -2404,7 +2444,7 @@ fn no_ledger_carries_a_byte_ceiling() {
     assert!(
         capped.is_empty(),
         "the budget gives a byte ceiling to {}. A row in a ledger exists because \
-         an issue was filed or a ruling was withdrawn, so it cannot be declined \
+         a ruling was withdrawn, so it cannot be declined \
          to fit and the ceiling can only ever be raised. Take it out rather than \
          raising it again",
         capped.join(" and ")

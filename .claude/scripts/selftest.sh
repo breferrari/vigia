@@ -103,6 +103,12 @@ git -C "$REPO" checkout -q -b release-2026-09-03
 stop s6 0 "a date in a branch name is not an issue"
 git -C "$REPO" checkout -q -b 42-thing
 stop s7 2 "the older <n>-<slug> branch shape still names its issue"
+git -C "$REPO" checkout -q -b task-42-thing
+stop s8 2 "a task branch is not satisfied by a note naming an issue number"
+printf 'Shipped vigia-42 with the evidence.\n' > "$VAULT/projects/vigia/notes/2026-01-01-a-note.md"
+stop s9 0 "a note naming the task satisfies a task branch"
+printf 'Shipped VIGIA-420 instead.\n' > "$VAULT/projects/vigia/notes/2026-01-01-a-note.md"
+stop s10 2 "a note naming a longer task number does not"
 git -C "$REPO" checkout -q -b issue-7-x
 jq -n --arg cwd "$REPOW" '{cwd: $cwd, session_id: "s5", stop_hook_active: true}' \
   | RECORD_GUARD_STATE=MERGED CLAUDE_PROJECT_DIR="$REPOW" VIGIL_VAULT="$VAULTW" TMP="$FIXW" TEMP="$FIXW" node "$HERE/record-guard.mjs" >/dev/null 2>&1

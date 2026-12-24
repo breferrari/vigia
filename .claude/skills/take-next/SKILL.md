@@ -1,11 +1,11 @@
 ---
 name: take-next
-description: Take the next task from ROADMAP.md and ship it end to end. Use when starting work with no specific task named, or when the user says "take next", "next task", "what's next and do it", or "keep going". Enforces one task per pass, a failing test per invariant, and a recorded trail.
+description: Take the next ready task from the backlog (tools/backlog) and ship it end to end. Use when starting work with no specific task named, or when the user says "take next", "next task", "what's next and do it", or "keep going". Enforces one task per pass, a failing test per invariant, and a recorded trail.
 ---
 
 # take-next
 
-Take **one** task from `ROADMAP.md` and carry it to merged. Do not take part of a task, several tasks, or a survey of possible work.
+Take **one** task from the backlog and carry it to merged. Do not take part of a task, several tasks, or a survey of possible work.
 
 **`unattended-loop`** in the arguments: read [`unattended-loop.md`](unattended-loop.md) first.
 
@@ -33,40 +33,33 @@ Take **one** task from `ROADMAP.md` and carry it to merged. Do not take part of 
 ## 1. Find the task
 
 ```sh
-sh .claude/skills/take-next/next.sh            # the roadmap section to take from, then its open issues
-sh .claude/skills/take-next/next.sh --ranked   # every eligible section in take order
-sh .claude/skills/take-next/preflight.sh       # does the spec still agree with the tracker
+tools/backlog task list --ready --plain        # what can be taken now, in take order
+sh .claude/skills/take-next/preflight.sh       # does the spec still agree with the backlog
 ```
 
-`next.sh` selects the earliest eligible section of `ROADMAP.md` on `origin/main`:
+Tasks, their order, state and questions live in `backlog/` and nowhere else. Change a task with `tools/backlog` (Backlog.md, pinned), not an editor. A GitHub issue is a user's report or request: the reader turns one he approves into a task that links back.
 
-- **Order is the roadmap's section order**, from the first `## Phase` heading to `## Shelf`. A section need not be a phase. Milestones are not read.
-- **A section is eligible when a row not marked done names an open issue.** An empty answer means all is done.
-- **A heading naming a release ("right after 1.2.0") waits for its tag on origin**, and blocks the sections after it: the answer is `waiting:`.
+- **Order is the list's order**: each task's `ordinal`, which keeps the phase order and the order inside a phase. A milestone is a phase.
+- **Ready means To Do with nothing it depends on open.** A task that waits for a release depends on that release's task. An empty list means all is done, taken or blocked: say which.
+- **Under a coordinator, it names the task.** Two sessions can read the same first line.
 
-After you edit `next.sh`, `preflight.sh` or these rules, run `sh .claude/skills/take-next/selftest.sh`. Close a milestone when it has no open issues.
-
-`ROADMAP.md` declares the next task and links every issue, open or closed. The tracker holds the state of each issue. If the two disagree, fix the roadmap in the same pass.
+After you edit `preflight.sh` or these rules, run `sh .claude/skills/take-next/selftest.sh`.
 
 ### Pre-flight
 
-`preflight.sh` reads `SPEC.md` and `ROADMAP.md` from `origin/main`, not from the working tree. It fetches the whole board and exits non-zero on any hit in checks 1 to 4 and 6 to 8. Fix each of those hits in this pass. Checks 0 and 5 are advisory: read them and act as they say.
-
-First, the script makes sure that the whole board arrived. Then it runs these checks:
+`preflight.sh` reads `SPEC.md` and `backlog/` from `origin/main`, not from the working tree. It exits non-zero on any hit in checks 1 to 4 and 6. Fix each of those hits in this pass. Checks 0 and 5 are advisory: read them and act as they say.
 
 0. No soak test runs on this machine (advisory).
-1. An issue title names each invariant in the spec.
-2. No issue names an invariant that the spec removed.
-3. The mark on each roadmap row agrees with the state of its issue, and the issue exists.
-4. Each open issue has a milestone.
-5. The open bullets in `SPEC.md` §10 are printed for you to read. A bullet with ordering words (*before*, *first*, *until*, *blocked*) and no issue is a blocker. File an issue for it. Then decide whether it is in scope or goes first. Do this before you plan.
-6. The roadmap and the tracker agree on which phases exist: each open milestone with work has a `## Phase` section of its title, and each phase with open rows has an open milestone. It also reports an open issue no section offers.
-7. Each issue, open or closed, has a roadmap row.
-8. Given an issue number, no worktree, branch or plan comment names it.
+1. A task title names each invariant in the spec that landed after the backlog began.
+2. No open task names an invariant that the spec removed.
+3. No two tasks share an id.
+4. Each open task has a milestone.
+5. The open bullets in `SPEC.md` §10 are printed for you to read. A bullet with ordering words (*before*, *first*, *until*, *blocked*) and no task is a blocker. Create a task for it. Then decide whether it is in scope or goes first. Do this before you plan.
+6. Given a task number, no worktree or branch names it, and it is To Do on every branch.
 
 A false positive means that the check is wrong: fix it, never skip it. A command in this file that stops doing what it says is fixed in the pass that finds it, as a correction, not under step 4's filing rule.
 
-Take the **topmost unstarted row** in the `ROADMAP.md` section `next.sh` named. If a later task blocks it, say so and take the blocker. Then run `preflight.sh <n>`: another session can hold a ⬜ row.
+Take the **first ready task**. If a later task blocks it, say so, add the dependency and take the blocker. Then run `preflight.sh <n>`: another session can hold a task that `main` still shows as To Do.
 
 ### Declines
 
@@ -75,20 +68,20 @@ Take the **topmost unstarted row** in the `ROADMAP.md` section `next.sh` named. 
 - If the reader asked for the thing, build it. "Possible, affordable, but I prefer another design" is a preference, not a reason.
 - Put the reason in `SPEC.md` in the fewest words that evidence can prove false. Put the evidence in `RULINGS.md`.
 
-### A `decision` issue is ruled first and built second
+### A `decision` task is ruled first and built second
 
-The `decision` label belongs to the reader. Do not apply it, infer it, or write a roadmap row that implies it. An issue without the label is a build. If a build issue contains a question, answer the question in the report, not in `SPEC.md`. `.claude/scripts/decision-authority.mjs` refuses a branch that both files a decision and rules on it.
+The `decision` label belongs to the reader. Do not apply it or infer it. A task without the label is a build. If a build task contains a question, answer the question in the report, not in `SPEC.md`. `.claude/scripts/decision-authority.mjs` refuses a branch that both files a decision and rules on it.
 
-For an issue with the `decision` label:
+For a task with the `decision` label:
 
-- Put the ruling in the `SPEC.md` section that the issue names, with its `Ruled <date>, reader|session` line. Close its §10 bullet. A ruling that is only in the issue is not filed.
+- Put the ruling in the `SPEC.md` section that the task names, with its `Ruled <date>, reader|session` line. Close its §10 bullet. A ruling that is only in the task is not filed.
 - Put the rejected option in `RULINGS.md`.
-- A *yes* is half the pass. File the build as its own issue. Take it next, in its own PR. This is not stop 2, because the build is a separate issue, not a split. Size is the only reason to stop after the ruling. If the build is too big for this pass, start the report with "nothing yet" and the build issue (step 9).
-- If you cannot make a ruling, write what can settle it. Leave the issue open.
+- A *yes* is half the pass. Create the build as its own task. Take it next, in its own PR. This is not stop 2, because the build is a separate task, not a split. Size is the only reason to stop after the ruling. If the build is too big for this pass, start the report with "nothing yet" and the build task (step 9).
+- If you cannot make a ruling, put what can settle it in the task with `tools/backlog task ask`. Leave the task open.
 
 ## 2. Load the context
 
-Read the issue first. For a research or look-and-feel task, next find how other tools solve the problem. Then read the `SPEC.md` sections that the issue touches and the commits that changed those sections.
+Read the task first, and the issue it links if it has one. For a research or look-and-feel task, next find how other tools solve the problem. Then read the `SPEC.md` sections that the task touches and the commits that changed those sections.
 
 Then query `vigil` for the three things that the repo does not hold:
 
@@ -122,22 +115,23 @@ Measure to learn the answer. Do not run a measurement that can only support a no
 
 The same holds after the plan. A claim about how something outside the repo behaves, in a question to the reader, a ruling request, a review answer or a report, carries its source, or is marked *unverified* and settled before anything is built on it. *Ruled 2026-10-20, reader.* User-facing: none.
 
-**One fresh context must hold the work.** The context must hold the issue, the spec sections, the changed files and the new tests. It must also have room to think. If it cannot, split the issue into child issues. Each child needs a full path through spec, code and gates. Mark which child blocks which. A split is stop 2. Show the split in the plan, and file the child issues after the reader approves. For a wide mechanical refactor, use expand then contract: add the new form, move the call sites in batches, then delete the old form.
+**One fresh context must hold the work.** The context must hold the task, the spec sections, the changed files and the new tests. It must also have room to think. If it cannot, split the task into child tasks. Each child needs a full path through spec, code and gates. Mark which child blocks which with `--dep`. A split is stop 2. Show the split in the plan, and create the child tasks after the reader approves. For a wide mechanical refactor, use expand then contract: add the new form, move the call sites in batches, then delete the old form.
 
-Before you write code, post the approved plan as a comment on the issue. When you take a deviation, write it and its reason at that time. A reason that you write at review time does not count.
+Before you write code, put the approved plan in the task: `tools/backlog task edit <id> --plan`, and one `--ac` for each thing a test or a person can check. Commit and push it. When you take a deviation, write it and its reason at that time with `--append-notes`. A reason that you write at review time does not count.
 
 ## 4. Build
 
 - **Runners: CONTRIBUTING.md, Running things.** A suite runs under `cargo nextest run --profile ci`, installed if missing, not `cargo test`.
-- **One issue, one branch, one worktree, one PR.** Work in a worktree, not in the main checkout. The main checkout stays on `main`, so `origin/main` and the tree agree. First take a free `../vigia.*` worktree no other session uses (its `target/` is warm), and run `git -C <dir> checkout -B issue-<n>-<slug> origin/main`. If no worktree is free, add one with `git worktree add ../vigia.<n> -b issue-<n>-<slug> origin/main`. After the merge, remove the worktree that you added.
+- **One task, one branch, one worktree, one PR.** Work in a worktree, not in the main checkout. The main checkout stays on `main`, so `origin/main` and the tree agree. First take a free `../vigia.*` worktree no other session uses (its `target/` is warm), and run `git -C <dir> checkout -B task-<n>-<slug> origin/main`. If no worktree is free, add one with `git worktree add ../vigia.<n> -b task-<n>-<slug> origin/main`. After the merge, remove the worktree that you added.
+- **Claim it first.** In the worktree, `tools/backlog task edit <id> -s "In Progress" -a @<you>`, commit and push the branch at once, so others see it is taken. An edit refused because another branch holds a newer copy of the task means that branch is ahead: read it before you go on.
 - **If the reader is present,** run `vigia` in a side pane on the worktree.
-- **A run that lasts longer than the pass** needs a comment on its issue. When the run starts, write what runs, where the output goes, and when it ends.
+- **A run that lasts longer than the pass** needs a note in its task. When the run starts, write what runs, where the output goes, and when it ends.
 - **Open a draft PR early** with `gh pr create --draft`.
 - **Write the failing test first** for each invariant. Watch it fail, then make it pass.
 - **A change to the frame path runs the budget gate.**
 - **Add no dependency that `SPEC.md` does not name.** First, propose it in the spec, in its own commit.
-- **If reality contradicts the spec, stop (stop 1).** Say which one you think is wrong, and wait. After the reader answers, change that one in its own commit. If reality contradicts the plan, decide which is wrong. If the plan is wrong, write the deviation and its reason on the issue at that time. Then correct the plan comment. Step 6 then compares against the plan as it is now.
-- **Each issue that you file gets a milestone and a roadmap row.** Fix in-scope findings in this PR. Do not move an in-scope finding to a new issue to close the PR. An out-of-scope finding goes to the phase it belongs in. Give it a row in that phase's table, its dated reason on the issue, and `gh issue create --title "..." --body-file f.md --milestone "<phase title>"`. When none fits, add a phase after the last, with a milestone and a section. A defect in a gate, a check, a skill or a workflow goes the same way. There is no shelf. If that work blocks a product pass, do it, and make it as small as the blockage.
+- **If reality contradicts the spec, stop (stop 1).** Say which one you think is wrong, and wait. After the reader answers, change that one in its own commit. If reality contradicts the plan, decide which is wrong. If the plan is wrong, write the deviation and its reason in the task at that time. Then correct the plan there. Step 6 then compares against the plan as it is now.
+- **Each finding becomes a task, never an issue.** Fix in-scope findings in this PR. Do not move an in-scope finding to a new task to close the PR. An out-of-scope finding goes to the phase it belongs in: `git fetch` first, then `tools/backlog task create "..." -d "why, and its dated reason" -m "<phase title>" --ordinal <n>`, on this branch, so it merges with the PR. When no phase fits, add a milestone after the last. A defect in a gate, a check, a skill or a workflow goes the same way. There is no shelf. If that work blocks a product pass, do it, and make it as small as the blockage.
 
 ## 5. Scope the checks
 
@@ -156,9 +150,9 @@ git diff --name-only --no-renames <base>..HEAD | sh .github/scripts/change-class
 The full sequence, in order. Apply what each step finds:
 
 1. `/simplify`.
-2. `/two-axis-review` against `origin/main`. The Spec axis compares the diff with the issue and the plan comment. It also checks the plan's Prior art section: every question answered from a pinned primary source or visibly open, a case-against search for each design choice, and each answer tied to the plan. The Standards axis mostly repeats `/simplify`. Act only on what `/simplify` did not find.
+2. `/two-axis-review` against `origin/main`. The Spec axis compares the diff with the task and its plan. It also checks the plan's Prior art section: every question answered from a pinned primary source or visibly open, a case-against search for each design choice, and each answer tied to the plan. The Standards axis mostly repeats `/simplify`. Act only on what `/simplify` did not find.
 3. `/code-review high`.
-4. **Mutation check.** One run of about 10 mutants on the PR's own decisions, in 15 minutes or less: commit, then `.claude/scripts/mutate.mjs` with `VIGIA_TEST_CEILING=15`, a narrow command per entry, and `--limit 15`. A survivor gets a cheap test or a known-limits line, never an issue; an equivalent mutant on the PR's code gets the code deleted. No second round. On a PR that risks the engine (watch, status, renames, decode limits), the PO may ask for the `mutants` workflow before the proof packet: `gh workflow run mutants -f ref=<branch>`. It is not run by default.
+4. **Mutation check.** One run of about 10 mutants on the PR's own decisions, in 15 minutes or less: commit, then `.claude/scripts/mutate.mjs` with `VIGIA_TEST_CEILING=15`, a narrow command per entry, and `--limit 15`. A survivor gets a cheap test or a known-limits line, never a task; an equivalent mutant on the PR's code gets the code deleted. No second round. On a PR that risks the engine (watch, status, renames, decode limits), the PO may ask for the `mutants` workflow before the proof packet: `gh workflow run mutants -f ref=<branch>`. It is not run by default.
 
 Run each tool once, not until clean. Docs-only diffs run `/simplify` and `/two-axis-review`, at any size. A small code diff runs `/simplify` and the mutation check. Small means under ~200 lines in 3 files or fewer, outside the core areas. Run `/harden` only when the reader asks. A PR opened beside the pass, such as a rule change asked for mid-run, runs this step for its class too. One exception to running once: a code change committed after `/code-review` gets one `/code-review` of that change.
 
@@ -170,7 +164,7 @@ Then prove the result:
 
 ## 7. Mark ready and merge
 
-Before `gh pr ready`, put exactly one of the labels `release` or `internal` on the PR with `gh pr edit <n> --add-label <label>`. The label follows the changed paths, not what a user can see. Any path under `crates/*/src/` or `crates/*/assets/`, a dependency the binary builds with in `Cargo.toml` or `Cargo.lock`, or install (the `dist` metadata in `Cargo.toml`, `release.yml`) makes the PR `release`, a comment or a refactor included, because the binary changed. Everything else, which is process, CI, skills, `SPEC.md`, `ROADMAP.md`, tests and gates, is `internal`. Ruled 2026-09-30, reader. User-facing: none. A `release` PR carries `Release-note: <one line the user can read>` in a commit body. An `internal` PR carries `Release-note: none`. Start an `internal` title with its kind: `ci:`, `docs:`, `spec:`, `roadmap:`, `skill:`, `test:` or `chore:`. Start a `release` title with `fix:` for a defect or `feat:` for a new feature.
+Before `gh pr ready`, put exactly one of the labels `release` or `internal` on the PR with `gh pr edit <n> --add-label <label>`. The label follows the changed paths, not what a user can see. Any path under `crates/*/src/` or `crates/*/assets/`, a dependency the binary builds with in `Cargo.toml` or `Cargo.lock`, or install (the `dist` metadata in `Cargo.toml`, `release.yml`) makes the PR `release`, a comment or a refactor included, because the binary changed. Everything else, which is process, CI, skills, `SPEC.md`, `backlog/`, tests and gates, is `internal`. Ruled 2026-09-30, reader. User-facing: none. A `release` PR carries `Release-note: <one line the user can read>` in a commit body. An `internal` PR carries `Release-note: none`. Start an `internal` title with its kind: `ci:`, `docs:`, `spec:`, `backlog:`, `skill:`, `test:` or `chore:`. Start a `release` title with `fix:` for a defect or `feat:` for a new feature.
 
 Before `gh pr ready`, name the commit each step 6 review read; a later code commit is reviewed first. `gh pr ready` starts the matrix, so mark the PR ready once, after the local suite is green and the plan diff is clean.
 
@@ -184,27 +178,27 @@ gh run view <id> --json conclusion --jq .conclusion
 
 Watch the run, not `gh pr checks`, and list only runs started after the ready call: the draft's run has the same `headSha`, a green conclusion and no jobs. An empty list means the ready run is not queued yet. The `headSha` of the run must be the head of the PR. Use `conclusion` as the gate, because `gh run watch` can exit 0 on a failed run. After each fix push, watch the new run the same way.
 
-**After a rebase that changed only `ROADMAP.md` or `CHANGELOG.md`, with `git range-diff` showing the PR's own commits otherwise unchanged: no re-review and no local suites.** Merge as soon as `ci complete` is green on the new head. Ruled 2026-10-19, reader. User-facing: none.
+**After a rebase that changed only files under `backlog/` or `CHANGELOG.md`, with `git range-diff` showing the PR's own commits otherwise unchanged: no re-review and no local suites.** Merge as soon as `ci complete` is green on the new head. Ruled 2026-10-19, reader. User-facing: none.
 
 No external review is configured: read and answer any review comment a person left, then, once the post-ready run is green on the head, merge with `gh pr merge <n> --squash --delete-branch`. Ruled 2026-10-19, PO for the reader: Copilot review is off on his account. User-facing: none. Under a worktree the local branch delete fails after the merge, so read the PR state before retrying.
 
 ## 8. Close the loop
 
-Do items 2 and 3 on the branch before step 7, so that they merge with the PR. Do items 1 and 4 after the merge.
+Do items 1 to 3 on the branch before step 7, so that they merge with the PR. Do item 4 after the merge.
 
-1. **Issue.** Close it with the commit, the test count and the numbers.
-2. **`ROADMAP.md`.** Change the status of the row. Add a row for each issue that this pass filed or closed, in its phase. If it took an issue into an earlier phase than planned, add a line to the Pull-forward log.
+1. **Task.** Check each criterion with its evidence (`--check-ac`), write the commit, the test count and the numbers with `--final-summary`, and set it to Done. Backlog.md refuses Done while a criterion is unchecked: do not force it. If the task links a user's issue, the PR body says `Closes #<n>`.
+2. **Backlog.** If this pass took a task into an earlier phase than planned, add a line to the Pull-forward log in `backlog/docs/`.
 3. **`SPEC.md`.** If the contract changed, change it in its own commit on the branch.
-4. **Vault.** Use `record_work` for what happened. Use `remember` for a lesson that helps another project.
+4. **Vault.** Use `record_work` for what happened, naming the task id. Use `remember` for a lesson that helps another project.
 
-If `record_work` fails after one smaller retry, write the note by hand under `projects/vigia/notes/`. Say so in the report. Then comment the date and the dropped fields on breferrari/obsidian-mind#244. Read each write back. If a merged pass has no note that names its issue, a Stop hook blocks the session end once.
+If `record_work` fails after one smaller retry, write the note by hand under `projects/vigia/notes/`. Say so in the report. Then comment the date and the dropped fields on breferrari/obsidian-mind#244. Read each write back. If a merged pass has no note that names its task, a Stop hook blocks the session end once.
 
 ## 9. Report
 
-1. **First line.** Write what the reader can do now that was not possible before. If nothing changed, write "nothing yet" and the issue that will change it.
+1. **First line.** Write what the reader can do now that was not possible before. If nothing changed, write "nothing yet" and the task that will change it.
 2. **Second line.** Write the latest release tag and the number of merged PRs after it. If this pass is not in a release, say so.
 
-Then write briefly: the issue that you took, what shipped with numbers, and the next task (named, not started). Add these parts:
+Then write briefly: the task that you took, what shipped with numbers, and the next task (named, not started). Add these parts:
 
 - **Review.** What each tool found, and what you applied or skipped.
 - **Plan diff.** Every promise delivered, or the deviations.
@@ -214,4 +208,4 @@ Then write briefly: the issue that you took, what shipped with numbers, and the 
 
 ## Writing
 
-The PR body, the issue comments, the commits and the report follow the house rules in `CLAUDE.md`: plain words, the fact first, one paragraph per line. Write the PR body the way that `/pr` does, on the sections of `.github/PULL_REQUEST_TEMPLATE.md`, and set it without a wait for approval. The body says what is true now and links the plan comment. It does not repeat the review. It has one line for each tool, then one line for each skipped finding with its reason.
+The PR body, the task's text, the commits and the report follow the house rules in `CLAUDE.md`: plain words, the fact first, one paragraph per line. Write the PR body the way that `/pr` does, on the sections of `.github/PULL_REQUEST_TEMPLATE.md`, and set it without a wait for approval. The body says what is true now and names the task that holds the plan. It does not repeat the review. It has one line for each tool, then one line for each skipped finding with its reason.

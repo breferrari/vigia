@@ -1,12 +1,12 @@
 <!--
 Thanks for the pull request. CONTRIBUTING.md has the house rules. The short version:
 
-Title: one clause, imperative. Internal work starts with its kind: ci:, docs:, spec:, roadmap:, skill:, test: or chore:. A change that ships in the binary starts with fix: for a defect or feat: for a new feature. Its title can become the changelog line.
+Title: one clause, imperative. Internal work starts with its kind: ci:, docs:, spec:, backlog:, skill:, test: or chore:. A change that ships in the binary starts with fix: for a defect or feat: for a new feature. Its title can become the changelog line.
 -->
 
 ## Summary
 
-<!-- What this changes and why. Link the issue: closes #123. -->
+<!-- What this changes and why. Name the task, such as VIGIA-12. If it answers an issue, link it: closes #123. -->
 
 ## Test plan
 
