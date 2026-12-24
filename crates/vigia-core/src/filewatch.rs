@@ -83,7 +83,12 @@ pub fn watch_file(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Op
         return watch_above(path, changed);
     }
     let ours = move |path: &Path| spellings.iter().any(|file| file == path);
-    watch_in(&flat(&folders), spelled_folders, ours, changed).map(Some)
+    let within = Within {
+        above: &[],
+        folders: &folders,
+        mode: RecursiveMode::NonRecursive,
+    };
+    watch_in(&within, spelled_folders, ours, changed).map(Some)
 }
 
 /// Call `changed` from the platform's watch thread whenever something directly
@@ -93,30 +98,34 @@ pub fn watch_file(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Op
 ///
 /// The platform's watcher cannot be created or cannot watch the folder.
 pub fn watch_folder(path: &Path, changed: impl Fn() + Send + 'static) -> Result<FileWatch> {
-    watch_in(
-        &flat(&[path.to_path_buf()]),
-        roots_of(path),
-        |_| true,
-        changed,
-    )
+    let within = Within {
+        above: &[],
+        folders: &[path.to_path_buf()],
+        mode: RecursiveMode::NonRecursive,
+    };
+    watch_in(&within, roots_of(path), |_| true, changed)
 }
 
-/// Each of `folders`, watched without what is in the folders inside it.
-fn flat(folders: &[PathBuf]) -> Vec<(PathBuf, RecursiveMode)> {
-    let one = |folder: &PathBuf| (folder.clone(), RecursiveMode::NonRecursive);
-    folders.iter().map(one).collect()
+/// The folders one watch listens in.
+pub(crate) struct Within<'a> {
+    /// Those above, which hear one of the rest go when its own watch does not.
+    /// One that cannot be watched is left out.
+    pub above: &'a [PathBuf],
+    pub folders: &'a [PathBuf],
+    /// How `folders` are watched.
+    pub mode: RecursiveMode,
 }
 
-/// Watch `folders` in order for a path `ours` takes. The watch is lost when one of
-/// `spelled` goes, which are the ways an event can name each of them.
+/// Watch `within` for a path `ours` takes. The watch is lost when one of
+/// `spelled` goes, which are the ways an event can name each of its folders.
 pub(crate) fn watch_in(
-    folders: &[(PathBuf, RecursiveMode)],
+    within: &Within<'_>,
     spelled: Vec<PathBuf>,
     ours: impl Fn(&Path) -> bool + Send + 'static,
     changed: impl Fn() + Send + 'static,
 ) -> Result<FileWatch> {
     let lost = Arc::new(AtomicBool::new(false));
-    let backend = backend(folders, listener(ours, spelled, Arc::clone(&lost), changed))?;
+    let backend = backend(within, listener(ours, spelled, Arc::clone(&lost), changed))?;
     Ok(FileWatch {
         _backend: backend,
         waiting: false,
@@ -213,23 +222,31 @@ pub(crate) fn arm(
     wanted: impl Fn(&Path, &EventKind) -> bool + Send + 'static,
     changed: impl Fn() + Send + 'static,
 ) -> Result<notify::RecommendedWatcher> {
-    let targets: Vec<_> = targets.iter().map(|it| (it.clone(), mode)).collect();
-    backend(&targets, move |heard| {
+    let within = Within {
+        above: &[],
+        folders: targets,
+        mode,
+    };
+    backend(&within, move |heard| {
         if names(&heard, &wanted) {
             changed();
         }
     })
 }
 
-/// Watch each of `targets` in its mode, sending every message to `heard`.
+/// Watch the folders of `within`, sending every message to `heard`.
 fn backend(
-    targets: &[(PathBuf, RecursiveMode)],
+    within: &Within<'_>,
     heard: impl Fn(notify::Result<notify::Event>) + Send + 'static,
 ) -> Result<notify::RecommendedWatcher> {
     let mut backend = notify::recommended_watcher(heard).map_err(|e| Error::Watch(Box::new(e)))?;
-    for (target, mode) in targets {
+    // First, so nothing below goes unheard while the rest arm.
+    for folder in within.above {
+        let _ = backend.watch(folder, RecursiveMode::NonRecursive);
+    }
+    for folder in within.folders {
         backend
-            .watch(target, *mode)
+            .watch(folder, within.mode)
             .map_err(|e| Error::Watch(Box::new(e)))?;
     }
     Ok(backend)

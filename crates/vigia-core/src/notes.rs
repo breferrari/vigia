@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use notify::RecursiveMode;
 
 use crate::error::{Error, Result};
-use crate::filewatch::{FileWatch, watch_in};
+use crate::filewatch::{FileWatch, Within, watch_in};
 use crate::frame::Frame;
 use crate::hunk::LineKind;
 use crate::session::{Lineage, SentFrom};
@@ -1211,23 +1211,25 @@ impl Store {
                 .iter()
                 .any(|it| concerns(it, path, exts) && !(own && path == it))
         };
-        let inside = if root == Some(on) {
+        let mode = if root == Some(on) {
             RecursiveMode::Recursive
         } else {
             RecursiveMode::NonRecursive
         };
-        let mut folders = vec![(on.to_path_buf(), inside)];
-        if ENDS_WITH_FOLDER {
-            // The folder above hears one go that a process still works in, or
-            // that was renamed. First, so nothing goes unheard while this arms.
-            let above = self.dir.ancestors().take(3).skip_while(|it| *it != on);
-            let above = above.skip(1).filter(|it| it.is_dir());
-            for folder in above {
-                folders.insert(0, (folder.to_path_buf(), RecursiveMode::NonRecursive));
-            }
-        }
-        let watched = folders.iter().flat_map(|(it, _)| spellings(it)).collect();
-        watch_in(&folders, watched, ours, changed)
+        let above: Vec<PathBuf> = if ENDS_WITH_FOLDER {
+            let higher = self.dir.ancestors().take(3).skip_while(|it| *it != on);
+            higher.skip(1).map(Path::to_path_buf).collect()
+        } else {
+            Vec::new()
+        };
+        let watched = above.iter().map(PathBuf::as_path).chain([on]);
+        let watched = watched.flat_map(spellings).collect();
+        let within = Within {
+            above: &above,
+            folders: &[on.to_path_buf()],
+            mode,
+        };
+        watch_in(&within, watched, ours, changed)
     }
 
     /// The file of `id`, or the error a caller can show when `id` could name

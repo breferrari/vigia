@@ -1016,6 +1016,21 @@ fn renamed_store_followed() {
     followed(&store, "n2");
 }
 
+/// A folder above that cannot be watched costs only what it would have heard.
+#[cfg(unix)]
+#[test]
+fn closed_folder_above_followed() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("notes-closed");
+    let above = TempDir::new("state-closed");
+    let store = Store::open(&above.path().join("vigia"), scratch.root()).expect("open");
+    store.put(&named("n1")).expect("put");
+    let mode = |bits| fs::set_permissions(above.path(), fs::Permissions::from_mode(bits));
+    mode(0o311).expect("close");
+    followed(&store, "n2");
+    mode(0o755).expect("open");
+}
+
 #[test]
 fn store_made_followed() {
     let (_scratch, _root, store) = store("notes-made");

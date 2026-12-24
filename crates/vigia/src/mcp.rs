@@ -1313,7 +1313,7 @@ type Watch = Option<vigia_core::FileWatch>;
 /// Whether the store's changes are being announced, and if not, why not.
 enum Armed {
     /// Armed again before the next request is answered, once it is stale.
-    Watching(StoreWatch),
+    Watching(Box<StoreWatch>),
     /// Nothing on disk to watch yet; asked again after the next request.
     NotYet,
     /// The platform refused, said once; not asked again.
@@ -2588,7 +2588,7 @@ fn arm(server: &Server, out: &Arc<Mutex<io::Stdout>>) -> Armed {
             return Armed::Failed;
         }
     };
-    Armed::Watching(watch)
+    Armed::Watching(Box::new(watch))
 }
 
 /// A callback that announces `list_changed` from a thread of its own, which
