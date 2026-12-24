@@ -452,7 +452,7 @@ Milestone: [Phase 11](https://github.com/breferrari/vigia/milestone/12). Ships i
 | ⬜ | Search for unreadable folders off the frame thread | [#896](https://github.com/breferrari/vigia/issues/896) |
 | ⬜ | Watch only the folders the pane lists, on Linux | [#897](https://github.com/breferrari/vigia/issues/897) |
 | ✅ | Find why rename tracking doubles a walk with nothing deleted. **Not planned** | [#937](https://github.com/breferrari/vigia/issues/937) |
-| ⬜ | Colour a jump into a large file off the paint | [#1096](https://github.com/breferrari/vigia/issues/1096) |
+| ✅ | Colour a jump into a large file off the paint | [#1096](https://github.com/breferrari/vigia/issues/1096) |
 
 ## Phase 12 — correct at the edges
 

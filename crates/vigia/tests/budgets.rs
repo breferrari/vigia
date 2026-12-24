@@ -147,7 +147,7 @@ fn frame_body(
     buf: &mut Buffer,
     theme: &Theme,
     screen: Body,
-) {
+) -> View {
     app.sample_memory();
     let chrome = app.chrome(
         "fixture",
@@ -164,6 +164,7 @@ fn frame_body(
     // The pane comes from the buffer being painted rather than from [`area`].
     let pane = buf.area;
     render(buf, pane, &view, theme, Glyphs::default(), &chrome);
+    view
 }
 
 /// The screen has to have been full, or a frame that drew two rows is a cheap
@@ -4527,6 +4528,134 @@ fn wrapped_scroll_budget() {
         &first,
         || format!("({} samples)", first.len()),
         next,
+    );
+}
+
+/// Lines of the source file [`source_jump_budget`] jumps in, all of them new.
+const JUMPED_LINES: usize = 100_000;
+
+/// Landings [`source_jump_budget`] times, each about a thousand lines parsed.
+const LANDINGS: usize = 12;
+
+/// A jump anywhere in a large new source file, as a press or a drag on its bar
+/// makes, then the frames that take what the thread parsed towards it.
+#[test]
+fn source_jump_budget() {
+    if !absolute_gates_apply("cargo test --release -p vigia --test budgets") {
+        return;
+    }
+    let _timed = exclusively_timed();
+    let scratch = Scratch::large_diff("shell-i9-jump", 1, 4);
+    let lines: String = (0..JUMPED_LINES)
+        .map(|n| format!("    let v{n} = compute({n}, \"text {n}\"); // note {n}\n"))
+        .collect();
+    scratch.write("src/a_large.rs", lines);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let (diffed, _diffs) = std::sync::mpsc::channel();
+    frame.hand_to(vigia::rediff_in(scratch.root().to_path_buf(), move || {
+        let _ = diffed.send(());
+    }));
+    settle(&mut frame);
+    let mut app = App::past_first_paint();
+    let mut highlighter = Highlighter::new();
+    let warmed = highlighter
+        .warm_ahead(
+            scratch.root().to_path_buf(),
+            vec!["src/a_large.rs".to_owned()],
+            None,
+        )
+        .join()
+        .expect("the warmer");
+    assert_eq!(warmed.warmed, 1, "the grammar has to be compiled");
+    let history = History::new();
+    let theme = Theme::default();
+    let screen = layout(&app, frame.files().len());
+
+    // One frame as the shell makes it, what it hands off included. Beside its
+    // times: how many of its lines are there, how many have colours, and the
+    // lines parsed so far.
+    let (tx, landed) = std::sync::mpsc::channel();
+    let mut buf = Buffer::empty(area());
+    let mut draw = |to: Option<u32>| {
+        let (view, wall, cpu) = timed_cpu(|| {
+            if let Some(to) = to {
+                app.apply(Action::DiffTo(to), &mut frame, screen.diff)
+                    .expect("jump");
+            }
+            let view = frame_body(
+                &mut frame,
+                &mut app,
+                &mut highlighter,
+                &history,
+                &mut buf,
+                &theme,
+                screen,
+            );
+            let tx = tx.clone();
+            highlighter.parse_ahead(Box::new(move || {
+                let _ = tx.send(());
+            }));
+            view
+        });
+        let lines = view.rows.iter().filter_map(|row| match row {
+            Row::Line { spans, .. } => Some(spans),
+            _ => None,
+        });
+        let coloured = lines
+            .clone()
+            .filter(|spans| spans.iter().any(|span| span.class != Class::Plain))
+            .count();
+        let parsed = highlighter.stats().lines;
+        ((wall, cpu), lines.count(), coloured, parsed)
+    };
+
+    // The first frame lays the bar out, so only later ones can jump along it.
+    draw(None);
+    let mut at = 0;
+    let mut jump = || {
+        at += 1;
+        // All but the first few of a hundred places down the file.
+        let (took, lines, ..) = draw(Some(vigia::TRACK_SCALE / 100 * (at * 37 % 90 + 10)));
+        assert_eq!(lines, screen.diff, "jump {at} drew a part of the screen");
+        took
+    };
+    for _ in 0..WARMUP_FRAMES {
+        jump();
+    }
+    let mut first = Samples::new(SAMPLED_FRAMES);
+    for _ in 0..SAMPLED_FRAMES {
+        first.push(jump().0);
+    }
+    let claim = "I9: a jump in a source file of 100,000 new lines";
+    holds_p99(claim, budget(I9_FRAME), &first, String::new, jump);
+
+    let (_, _, coloured, mut parsed) = draw(Some(vigia::TRACK_SCALE / 100 * 97));
+    assert_eq!(coloured, 0, "nothing can have parsed that far yet");
+    let mut land = || {
+        // The jumps above took some runs without waiting for their wake, so a
+        // wake can be for one already taken.
+        loop {
+            landed.recv().expect("a run lands");
+            let (took, _, _, now) = draw(None);
+            if now > parsed {
+                parsed = now;
+                return took;
+            }
+        }
+    };
+    let mut first = Samples::new(LANDINGS);
+    for _ in 0..LANDINGS {
+        first.push(land().0);
+    }
+    let claim = "I9: a frame that takes a thousand parsed lines";
+    holds_p99(claim, budget(I9_FRAME), &first, String::new, land);
+
+    // And the colours were on their way: a place already passed has them at once.
+    let (_, lines, coloured, _) = draw(Some(vigia::TRACK_SCALE / 100 * 2));
+    assert_eq!(
+        coloured, lines,
+        "rows of parsed lines without their colours"
     );
 }
 

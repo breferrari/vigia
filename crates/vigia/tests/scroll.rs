@@ -1,5 +1,8 @@
 //! The scroll position, against a real frame.
 
+#[cfg(unix)]
+#[path = "pty/mod.rs"]
+mod pty;
 #[path = "../../vigia-core/tests/support/mod.rs"]
 mod support;
 
@@ -2102,4 +2105,52 @@ fn box_keeps_end() {
         end_of(false),
         "a box open at the end of the diff moved where the reader stands once it closed"
     );
+}
+
+/// A press on the bar of a large source file, in the real binary. The rows come
+/// plain, and the pane asks for their colours itself: nothing is pressed and
+/// nothing on disk moves after it.
+#[cfg(unix)]
+#[test]
+fn jump_is_coloured() {
+    use std::io::Write;
+    use std::time::Duration;
+
+    let scratch = Scratch::new("jump-coloured");
+    scratch.write("a.txt", "first\n");
+    scratch.commit_all("first");
+    let lines: String = (0..4_000)
+        .map(|n| format!("let v = compute(\"s{n:04}\");\n"))
+        .collect();
+    scratch.write("large.rs", lines);
+    let scratch = scratch.settled();
+    let home = support::TempDir::new("jump-home");
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_vigia"));
+    command
+        .arg(scratch.root())
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join("config"))
+        .env("XDG_STATE_HOME", home.path().join("state"))
+        .env("TERM", "xterm-256color")
+        .env("COLORTERM", "truecolor")
+        .env("VIGIA_UPDATE", "off")
+        .env("VIGIA_PICTURES", "halfblocks")
+        .env_remove("TMUX");
+    let (_child, mut master) = pty::start(
+        command,
+        &pty::Script {
+            size: Some((80, 40, 640, 640)),
+            ..Default::default()
+        },
+    );
+    let limit = Duration::from_secs(20);
+    let mut seen = Vec::new();
+    // The top in its colours, so the grammar is compiled and keys are read.
+    pty::read_until(&mut master, &mut seen, "m\"s00", limit);
+    master
+        .write_all(b"\x1b[<0;80;24M\x1b[<0;80;24m")
+        .expect("press the scrollbar");
+    // Plain, the string follows the text before it. In colour, its own code.
+    pty::read_until(&mut master, &mut seen, "compute(\"s2", limit);
+    pty::read_until(&mut master, &mut seen, "m\"s2", limit);
 }

@@ -160,7 +160,8 @@ enum Wake {
     InputLost,
     /// Something outside this process asked it to stop.
     Signalled,
-    /// A warm finished, so a hunk that drew plain can draw in colour.
+    /// A warm or a run of lines finished, so rows that drew plain can draw in
+    /// colour.
     Warmed,
     /// The worker diffed a file, or a queue of them counted.
     Rediffed,
@@ -739,7 +740,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
     // Demands the opening two frames raised, dispatched before the loop blocks.
     // Without this the screen keeps whatever the two paints managed until the
     // agent's next write, which on a tree nobody is touching is never.
-    shell.request_warm(&worktree, &tx);
+    shell.request_colour(&worktree, &tx);
 
     // Cloned rather than moved, because the loop below keeps `tx` to hand a sender to
     // each warm it spawns.
@@ -871,7 +872,7 @@ fn visit<'w>(
             shell.settle_pairs(frame);
             shell.app.sample_memory();
             shell.draw(frame, worktree, began)?;
-            shell.request_warm(worktree, tx);
+            shell.request_colour(worktree, tx);
             // A timeout is a frame and belongs in the frame time the bar reports, which
             // `SPEC.md` §5.1 defines as the whole turn of this loop.
             shell.app.record_frame(began.elapsed());
@@ -1337,7 +1338,7 @@ fn visit<'w>(
         // After the paint, because the paint is what raises the demand.
         // `Highlighter::wanted` describes the frame that just drew, so asking before it
         // would be acting on the previous screen's answer.
-        shell.request_warm(worktree, tx);
+        shell.request_colour(worktree, tx);
 
         // After the paint, because the paint is the last third of what a frame costs.
         shell.app.record_frame(began.elapsed());
@@ -3727,7 +3728,7 @@ impl Shell {
         }
         self.reload_notes(now);
         self.arm_watches(worktree, tx, now);
-        self.request_warm(worktree, tx);
+        self.request_colour(worktree, tx);
         Ok(())
     }
 
@@ -3795,6 +3796,12 @@ impl Shell {
         self.regions = render::regions(area, &chrome, &self.screen);
         self.laid = self.overlays();
         Ok(())
+    }
+
+    /// Hand off whatever colour the last paint went without, and let it wake us.
+    fn request_colour(&mut self, worktree: &Worktree, tx: &Sender<Wake>) {
+        self.highlighter.parse_ahead(warmed(tx));
+        self.request_warm(worktree, tx);
     }
 
     /// Hand the warmer whatever the last paint drew plain, and let it wake us.

@@ -3634,6 +3634,12 @@ impl View {
             }
 
             for (ordinal, hunk) in diff.hunks.iter().enumerate() {
+                // Counted from the other end for the staged run, whose hunks of
+                // this file are others with the same numbers.
+                let ordinal = match origin {
+                    Origin::Unstaged => ordinal,
+                    Origin::Staged => usize::MAX - ordinal,
+                };
                 if self.rows.len() >= height {
                     break 'block;
                 }
