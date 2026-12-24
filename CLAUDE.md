@@ -44,7 +44,7 @@ cargo metadata --format-version 1 | jq -r '.packages[] | select(.name=="ratatui-
 `SPEC.md` is the source of truth. Code is written against it.
 
 1. If the code and `SPEC.md` disagree, **stop.** One of them is wrong. Decide which, and change that one deliberately, in its own commit.
-2. Every invariant in `SPEC.md` has a test that fails when it is violated. An invariant without a failing test is a wish. `SPEC.md` and `RULINGS.md` have no size cap: `package.rs` fails only when an invariant id leaves the table. This file keeps a hard byte ceiling there.
+2. Every invariant in `SPEC.md` has a test that fails when it is violated. An invariant without a failing test is a wish. `SPEC.md` and `backlog/decisions/` have no size cap: `package.rs` fails only when an invariant id leaves the table. This file keeps a hard byte ceiling there.
 3. Performance budgets are tests, not aspirations. The thesis is a measurable claim, so a regression past budget **fails the build**.
 
 Do not add a dependency, a flag, or a subcommand that `SPEC.md` does not name. Propose it, get it into the spec, then build it.
@@ -134,13 +134,13 @@ A rule that survives being overruled re-fires on the next session, and he argues
 
 ## The spec is present tense
 
-`SPEC.md` says what holds now. When a ruling is replaced, the old text goes: git has it, and `RULINGS.md` takes the trail when the trail is still needed to apply the rule.
+`SPEC.md` says what holds now. When a ruling is replaced, the old text goes: git has it, and `backlog/decisions/` takes the trail when the trail is still needed to apply the rule.
 
 **Annotating in place is not an option.** Kept paragraphs pile up until the contract is unreadable.
 
 ## Public language
 
-Contract files (`SPEC.md`, `RULINGS.md`, `REVOCATIONS.md`, `backlog/`, this file, `.claude/`) keep the house style. Public files (README, CHANGELOG, CONTRIBUTING, the issue and PR templates, release notes, PR titles) use ordinary English and name what the user sees. `.github/public-dialect.txt` lists the banned phrases; `register.rs` and CI enforce it.
+Contract files (`SPEC.md`, `backlog/`, this file, `.claude/`) keep the house style. Public files (README, CHANGELOG, CONTRIBUTING, the issue and PR templates, release notes, PR titles) use ordinary English and name what the user sees. `.github/public-dialect.txt` lists the banned phrases; `register.rs` and CI enforce it.
 
 When a subject would be a poor release note, put `Release-note: <one sentence>` in the commit body; squash drops the PR body. Every PR carries one label, `release` or `internal`, and only `release` reaches the CHANGELOG. `Release-note: none` goes with `internal`. An `internal` title starts with its kind (`ci:`, `docs:`, `spec:`, `backlog:`, `skill:`, `test:`, `chore:`); a `release` title starts with `fix:` or `feat:`.
 

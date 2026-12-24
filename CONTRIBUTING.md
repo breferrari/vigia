@@ -28,7 +28,7 @@ That is a real ask. A change that contradicts a ruling is sent back, and the spe
 - **§11.1**: what the shell does today, rule by rule
 - **§11.2**: questions that are open, and what was ruled on the ones that are not
 
-The tasks, their order and their state are in `backlog/`, one file per task. `tools/backlog task list --ready --plain` says what is next. It runs a pinned Backlog.md through `npx`, so it needs Node and installs nothing. An issue is a report or a request from someone who uses vigia. When the maintainer approves one, it becomes a task that links back, and the issue closes when that task ships. `RULINGS.md` is the evidence behind the rulings. You do not need it to write code or to open your first PR. You need it only to argue with a ruling.
+The tasks, their order and their state are in `backlog/`, one file per task. `tools/backlog task list --ready --plain` says what is next. It runs a pinned Backlog.md through `npx`, so it needs Node and installs nothing. An issue is a report or a request from someone who uses vigia. When the maintainer approves one, it becomes a task that links back, and the issue closes when that task ships. `backlog/decisions/` is the evidence behind the rulings. You do not need it to write code or to open your first PR. You need it only to argue with a ruling.
 
 ## House rules
 
@@ -66,7 +66,7 @@ A release stops when a merged pull request carries no label, both labels, or a `
 Two kinds of document live here, and they are written differently.
 
 - **Public files** are `README.md`, `CHANGELOG.md`, this file, the issue template and the pull request template. Release notes are copied from `CHANGELOG.md`. Write them in ordinary English: the fact first, short sentences, common words. Name what a user sees change, not the rule behind it.
-- **Contract files** are `SPEC.md`, `RULINGS.md`, `REVOCATIONS.md`, `CLAUDE.md` and everything under `backlog/`. They keep their own style: present tense, and each ruling names who made it and when.
+- **Contract files** are `SPEC.md`, `CLAUDE.md` and everything under `backlog/`, which holds the rulings and the revocations. They keep their own style: present tense, and each ruling names who made it and when.
 
 Phrases from the contract style are not allowed in public files. `.github/public-dialect.txt` lists them, and a test checks it. CI also checks your PR title and commit subjects against that list, and fails unless a commit body carries a `Release-note:` line. It also fails when a `Release-note:` line starts with `-`, `*` or `+` and a space, because the changelog would draw it as an empty list. CI does not rerun when you only edit the PR title, so push a commit after renaming.
 

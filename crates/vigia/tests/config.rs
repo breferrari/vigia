@@ -779,7 +779,7 @@ fn every_view_toggle_has_a_key_or_a_reason() {
     );
 
     // `b` is the whole exclusion list since B22: `f` left it when the menu made
-    // what a reader flips worth keeping, and `REVOCATIONS.md` holds what its
+    // what a reader flips worth keeping, and `backlog/docs/Revocations.md` holds what its
     // exclusion said.
     assert_matches!(
         place_of(&Action::ToggleStanding),

@@ -1069,6 +1069,24 @@ fn the_guarded_grammar_highlights_identically() {
     );
 }
 
+/// A file's text, or a folder's files in name order as one text.
+fn corpus(path: &std::path::Path) -> String {
+    let read = |file: &std::path::Path| {
+        std::fs::read_to_string(file)
+            .unwrap_or_else(|_| panic!("{} is in the corpus and cannot be read", file.display()))
+    };
+    if !path.is_dir() {
+        return read(path);
+    }
+    let mut files: Vec<_> = std::fs::read_dir(path)
+        .expect("a folder in the corpus lists")
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    files.sort();
+    files.iter().map(|file| read(file)).collect()
+}
+
 /// The repository's own Markdown, which is what a reader watching this project
 /// actually has on screen, parses identically guarded and unguarded.
 #[test]
@@ -1086,13 +1104,11 @@ fn the_repositorys_own_markdown_parses_identically_under_the_guard() {
     for name in [
         "SPEC.md",
         "backlog/docs/Shipped-work.md",
-        "RULINGS.md",
+        "backlog/decisions",
         "CLAUDE.md",
         "README.md",
     ] {
-        let Ok(body) = std::fs::read_to_string(root.join(name)) else {
-            continue;
-        };
+        let body = corpus(&root.join(name));
         let body: String = body
             .lines()
             .take(FIDELITY_LINES)

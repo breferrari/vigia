@@ -2343,7 +2343,7 @@ fn note_marker_rejected() {
 /// one sentence fits without a raise. The skill gets about 500 bytes, two
 /// or three sentences, on the reader's instruction of 2026-09-30.
 ///
-/// `SPEC.md` and `RULINGS.md` carry no byte ceiling. A size cap fails a clearer
+/// `SPEC.md` and the rulings under `backlog/decisions/` carry no byte ceiling. A size cap fails a clearer
 /// sentence and passes a shorter one that dropped an exception, which is the
 /// wrong way round for a contract. What the contract must keep is every
 /// invariant, and [`SPEC_INVARIANTS`] holds that instead.
@@ -2391,7 +2391,7 @@ fn over_budget(weigh: impl Fn(&str) -> usize) -> Vec<String> {
 /// about how much prose the project needs and cannot be declined to fit, so a
 /// byte ceiling over it prices a record against somebody's still-true prose and
 /// produces a mandatory raise with no decision in it.
-const LEDGERS: [&str; 1] = ["REVOCATIONS.md"];
+const LEDGERS: [&str; 1] = ["backlog/docs/Revocations.md"];
 
 /// The task ids under `backlog/` that more than one file carries.
 fn shared_task_ids(root: &Path) -> Vec<String> {
@@ -2810,7 +2810,7 @@ fn the_written_layer_stays_under_its_budget() {
     assert!(
         over.is_empty(),
         "grew past its ceiling:\n{}\n\nCut a sentence rather than raising the number. \
-         This gate is for CLAUDE.md and the skill only: SPEC.md and RULINGS.md have \
+         This gate is for CLAUDE.md and the skill only: SPEC.md and backlog/decisions/ have \
          no byte cap.",
         over.join("\n")
     );
@@ -2840,7 +2840,7 @@ fn spec_invariant_ids() {
     assert!(
         missing.is_empty(),
         "SPEC.md's invariant table no longer has a row for {}. An invariant is \
-         deleted by a ruling in RULINGS.md and a change to this list, never by an edit \
+         deleted by a ruling in backlog/decisions/ and a change to this list, never by an edit \
          that lost the row",
         missing.join(", ")
     );
@@ -2863,9 +2863,10 @@ fn spec_grows_freely() {
 /// The contract carries no byte ceiling.
 #[test]
 fn contract_uncapped() {
-    let capped: Vec<&str> = ["SPEC.md", "RULINGS.md"]
+    let capped: Vec<&str> = WRITTEN_LAYER_BUDGET
         .into_iter()
-        .filter(|doc| WRITTEN_LAYER_BUDGET.iter().any(|(name, _)| name == doc))
+        .map(|(name, _)| name)
+        .filter(|name| *name == "SPEC.md" || name.starts_with("backlog/decisions/"))
         .collect();
     assert!(
         capped.is_empty(),
