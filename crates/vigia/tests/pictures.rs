@@ -2452,7 +2452,6 @@ fn ahead_during_count() {
     // New files the worker counts do not drop a picture built ahead.
     let sides = [&png(120, 260, 1)[..], &png(120, 260, 2)];
     let (scratch, mut pane) = near_pane("ahead-count", "m.png", sides, ProtocolType::Halfblocks);
-    pane.height = 60;
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     frame.hand_to(vigia::rediff_in(scratch.root().to_path_buf(), || {}));
@@ -2472,9 +2471,33 @@ fn ahead_during_count() {
     frame.advance().expect("advance");
     let view = pane.view(&mut frame);
     assert!(view.counting);
-    // Near enough to be measured, and past the end of the list.
-    assert!(!frame.count_held(7), "a file put off was read on the paint");
     assert_eq!((view.near.len(), pane.pictures.kept()), (1, 1));
+}
+
+#[test]
+fn ahead_reads_no_put_off() {
+    // Below the screen and near enough to be measured, but not counted yet.
+    let scratch = Scratch::new("ahead-put-off");
+    scratch.write("a.txt", support::numbered_lines(38));
+    (0..9).for_each(|at| scratch.write(&format!("n{at}.txt"), "new\n"));
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.hand_to(vigia::rediff_in(scratch.root().to_path_buf(), || {}));
+    frame.worker().expect("a worker").hold(true);
+    frame.count_for(std::time::Duration::ZERO);
+    frame.advance().expect("advance");
+    let viewport = vigia::Viewport {
+        diff_rows: 30,
+        width: 90,
+        measured: true,
+        pictures: Some((10, 20)),
+        ..Default::default()
+    };
+    let mut highlighter = Highlighter::eager();
+    let view = View::collect(&mut frame, &mut highlighter, &History::new(), viewport);
+    assert!(view.expect("view").counting);
+    let read = frame.stats().computed + frame.stats().measured;
+    assert_eq!(read, 1, "files off the screen were read");
 }
 
 #[test]
