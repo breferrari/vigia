@@ -345,24 +345,28 @@ fn naming(text: &str, follows: &HashSet<&str>) -> Naming {
 
 /// Whether the braces and semicolons in `text` are where a style sheet's rules
 /// and declarations end: it has no comment, no `!important` and nothing else
-/// that hides one, and in quotes only names.
+/// that hides one, and in quotes or brackets only names.
 fn plain(text: &str) -> bool {
-    let mut quote = None;
-    let known = text.chars().all(|c| match quote {
-        Some(open) if c == open => {
+    let (mut quote, mut bracket) = (None, false);
+    let known = text.chars().all(|c| match (quote, c) {
+        (Some(open), _) if c == open => {
             quote = None;
             true
         }
-        Some(_) => c.is_alphanumeric() || " -_#,.".contains(c),
-        None if matches!(c, '"' | '\'') => {
+        (Some(_), _) => c.is_alphanumeric() || " -_#,.".contains(c),
+        (None, '"' | '\'') => {
             quote = Some(c);
             true
         }
-        None => {
-            c.is_ascii_alphanumeric() || c.is_ascii_whitespace() || ".-_#(){}:;,%/+".contains(c)
+        (None, '(' | ')') => {
+            let paired = bracket == (c == ')');
+            bracket = c == '(';
+            paired
         }
+        (None, '{' | '}' | ':' | ';') => !bracket,
+        (None, _) => c.is_ascii_alphanumeric() || c.is_ascii_whitespace() || ".-_#,%/+".contains(c),
     });
-    known && quote.is_none()
+    known && quote.is_none() && !bracket
 }
 
 /// The classes `sheet` styles, each with its declarations, when it has no other
@@ -640,7 +644,7 @@ mod tests {
         // Together they read as a rule for a class.
         let tag = "<style>.</style><style>circle{fill:url(#q)}</style>";
         assert!(!chain(tag), "a rule for a tag was missed");
-        for hidden in ["/*}.z{*/", "x:'}.z{';", r#"x:"}.z{";"#] {
+        for hidden in ["/*}.z{*/", "x:'}.z{';", r#"x:"}.z{";"#, "x:f(}.z{);"] {
             let sheet = format!("<style>.a{{{hidden}fill:url(#q)}}</style>");
             let classed = chain(&sheet.replace(".a", ".b"));
             assert!(!classed, "{hidden} hid whose rule it is");
