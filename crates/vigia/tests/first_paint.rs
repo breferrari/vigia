@@ -643,9 +643,11 @@ fn many_files(name: &str, files: usize, moved: usize) -> Scratch {
 /// What one start over [`many_files`] cost, each clock from the start.
 struct ManyStart {
     walked: Duration,
-    /// Every changed file's height counted too, which the paint asks for.
-    counted: Duration,
     painted: Duration,
+    /// The paint with the total and the scrollbar.
+    counted: Duration,
+    /// That paint on its own.
+    landing: Duration,
     /// The frame after it with nothing changed, on its own.
     next: Duration,
     rows: usize,
@@ -658,12 +660,15 @@ fn many_start(scratch: &Scratch, renames: bool, staged: bool) -> ManyStart {
     let began = Instant::now();
     let worktree = Worktree::discover(scratch.root()).expect("discover");
     let mut frame = worktree.frame();
+    vigia::arm_frame(&mut frame, &vigia::Config::default());
     frame.track_renames(renames);
     frame.show_staged(staged);
     frame.advance().expect("advance");
     let walked = began.elapsed();
-    let churn = frame.churn().expect("churn").expect("every file counted");
-    let counted = began.elapsed();
+    let (tx, wakes) = std::sync::mpsc::channel();
+    frame.hand_to(vigia::rediff_in(scratch.root().to_path_buf(), move || {
+        let _ = tx.send(());
+    }));
 
     let mut highlighter = Highlighter::eager();
     let mut app = App::new();
@@ -689,9 +694,21 @@ fn many_start(scratch: &Scratch, renames: bool, staged: bool) -> ManyStart {
             .expect("view");
         assert_eq!(view.rows.len(), body.diff, "the paint is not full");
         render(&mut buf, area(), &view, &theme, Glyphs::default(), &chrome);
+        view.churn
     };
-    paint(&mut frame);
+    let mut total = paint(&mut frame);
     let painted = began.elapsed();
+    let mut landing = painted;
+    while total.is_none() {
+        wakes
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the count never landed");
+        let paints = Instant::now();
+        total = paint(&mut frame);
+        landing = paints.elapsed();
+    }
+    let counted = began.elapsed();
+    let churn = total.expect("a total");
     let rows = frame.files().len();
     let renamed = frame
         .files()
@@ -708,13 +725,44 @@ fn many_start(scratch: &Scratch, renames: bool, staged: bool) -> ManyStart {
 
     ManyStart {
         walked,
-        counted,
         painted,
+        counted,
+        landing,
         next,
         rows,
         renamed,
         lines: churn.added + churn.removed,
     }
+}
+
+/// I7 at I4's size, 100,000 changed lines in ten thousand files: the diff is drawn
+/// before they are counted, and the total comes on a later frame.
+#[test]
+fn many_files_budget() {
+    if !absolute_gates_apply("cargo test --release -p vigia --test first_paint") {
+        return;
+    }
+    let _timed = exclusively_timed();
+    let scratch = many_files("first-paint-gate", MANY, 0);
+    let runs: Vec<ManyStart> = (0..ROUNDS)
+        .map(|_| many_start(&scratch, true, false))
+        .collect();
+    let best = runs
+        .iter()
+        .min_by_key(|run| run.painted)
+        .expect("at least one run");
+    eprintln!(
+        "note: {MANY} files: first paint {:?} (walk {:?}), the total after {:?}, on a paint of {:?}",
+        best.painted, best.walked, best.counted, best.landing
+    );
+    assert_eq!(best.lines as usize, MANY * EDITED * 2);
+    assert!(
+        best.painted <= budget(I7_STARTUP),
+        "I7: {MANY} changed files: the first paint took {:?}, over {:?}, of which the walk is {:?}",
+        best.painted,
+        budget(I7_STARTUP),
+        best.walked
+    );
 }
 
 /// First paint at ten thousand changed files, with rename tracking and the
@@ -743,6 +791,7 @@ fn ten_thousand_files() {
                 clock(&runs[ROUNDS / 2])
             };
             let (walked, counted) = (median(|run| run.walked), median(|run| run.counted));
+            let landing = median(|run| run.landing);
             let (next, painted) = (median(|run| run.next), median(|run| run.painted));
             let run = &runs[0];
             let slowest = runs[ROUNDS - 1].painted;
@@ -758,7 +807,7 @@ fn ten_thousand_files() {
                 assert_eq!(run.lines as usize, files * EDITED * 2);
             }
             eprintln!(
-                "note: {files} files, {moved} moved, renames {renames}, staged {staged}: {} rows, {} renamed, {} lines, medians: walked {walked:?}, counted {counted:?}, painted {painted:?} ({:?} to {slowest:?}), next {next:?}",
+                "note: {files} files, {moved} moved, renames {renames}, staged {staged}: {} rows, {} renamed, {} lines, medians: walked {walked:?}, painted {painted:?} ({:?} to {slowest:?}), counted {counted:?} (that paint {landing:?}), next {next:?}",
                 run.rows, run.renamed, run.lines, run.painted,
             );
         }

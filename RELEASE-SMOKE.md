@@ -37,7 +37,7 @@ which is what makes a push by an admin legal at all. `bump.yml` does not check t
 
 - [ ] Every fork under `vendor/` at the version the release requires is on crates.io. `sh .github/scripts/forks.sh` prints `<fork> <version> is not published yet` for any that is not. Publish those by hand first, in the order their `PATCHES.md` gives, and push the tag their READMEs link (`vigia-hayro-<version>` for the hayro forks). The workspace excludes the forks, so the release publishes only `vigia-core` and `vigia`, and it fails at `cargo publish` when a fork they require is missing (inferred, not run).
 - [ ] `cargo package --list -p vigia`: no `.github/`, no `tests/`, and
-`README.md` present. SPEC.md §9 counts forty-eight test files that read outside the package, and `exclude = ["tests/**"]` keeps them out of the tarball. `crates/vigia/tests/package.rs::the_packaged_artifact_carries_no_tests` gates this. Check it here again, because that gate skips when the registry index is unreachable.
+`README.md` present. SPEC.md §9 counts forty-nine test files that read outside the package, and `exclude = ["tests/**"]` keeps them out of the tarball. `crates/vigia/tests/package.rs::the_packaged_artifact_carries_no_tests` gates this. Check it here again, because that gate skips when the registry index is unreachable.
 - [ ] Unpack the built `.crate` into a clean directory. `cargo build --release`
 there succeeds with no path that leaks back into the checkout.
 - [ ] `dist plan` names all four targets (`x86_64-unknown-linux-musl`,

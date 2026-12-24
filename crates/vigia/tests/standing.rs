@@ -76,6 +76,7 @@ fn viewport() -> Viewport {
         rise: None,
         fall: 0,
         cut: None,
+        numbered: None,
         highlight: false,
     }
 }

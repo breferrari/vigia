@@ -39,6 +39,10 @@ const FOLLOWING: &str = "follow ▶";
 /// it stays dim.
 const FOLLOW_MARK: char = '▶';
 
+/// What stands where the run's total goes until every file is counted. As wide as
+/// `watching`, so neither moves the left side.
+const COUNTING: &str = "counting";
+
 /// Columns between the notes' count and what follows it.
 const TRAY_GAP: usize = 3;
 
@@ -187,6 +191,8 @@ pub(super) fn diagnostic_rungs(frame: Option<Duration>, memory: Option<u64>) -> 
 enum Right {
     /// The mode word.
     Word,
+    /// That the total is still being counted.
+    Counting,
     /// The run's total, which only fits where it fits.
     Total {
         /// Lines the run adds.
@@ -201,6 +207,9 @@ impl Right {
     fn of(view: &View, chrome: &Chrome, room: usize, edge: usize) -> Self {
         if chrome.mode == Mode::Lost {
             return Self::Word;
+        }
+        if view.counting {
+            return Self::Counting;
         }
         let Some(Churn { added, removed, .. }) =
             view.churn.filter(|run| run.added > 0 || run.removed > 0)
@@ -218,6 +227,7 @@ impl Right {
     fn width(self, chrome: &Chrome, edge: usize) -> usize {
         match self {
             Self::Word => width_of(chrome.mode.word()),
+            Self::Counting => width_of(COUNTING),
             Self::Total { added, removed } => {
                 width_of(&total_cells(added, removed).concat()) + edge
             }
@@ -235,6 +245,7 @@ impl Right {
                 };
                 vec![(chrome.mode.word().to_owned(), ink)]
             }
+            Self::Counting => vec![(COUNTING.to_owned(), theme.chrome_dim)],
             // Each half on the anchor the rows' counts cell gives its half: two
             // numbers are read against each other by their sigils, not by their last
             // digit. One wider than a cell grows left and pushes the other, the total

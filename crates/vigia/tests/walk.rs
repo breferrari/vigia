@@ -284,6 +284,10 @@ fn walk(name: &str, wrap: bool, with: With) {
             let mut pane = Pane::open(&mut frame, width, wrap);
             pane.wakes = wakes;
             pane.counted(&mut frame);
+            // The first move after a count takes the line-number column of the whole
+            // diff, which breaks lines elsewhere.
+            pane.step(&mut frame, 1);
+            pane.step(&mut frame, -1);
             pane.app.draw_pictures(hung);
             if hung {
                 pane.app.set_notes(notes);

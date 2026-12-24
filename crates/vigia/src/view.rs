@@ -1434,6 +1434,9 @@ pub struct Viewport {
     /// How the last frame cut the line [`Self::position`] is inside, or the one
     /// [`Self::rise`] left.
     pub cut: Option<Cut>,
+    /// The largest line number to make the line-number column for, in place of the
+    /// diff's own, where the text on screen is not to move.
+    pub numbered: Option<u32>,
 }
 
 impl Default for Viewport {
@@ -1456,6 +1459,7 @@ impl Default for Viewport {
             rise: None,
             fall: 0,
             cut: None,
+            numbered: None,
         }
     }
 }
@@ -1482,11 +1486,17 @@ pub struct View {
     /// Rows the block the diff is inside contributes: heading, content, and the
     /// blank that closes it where one does.
     pub current_span: usize,
-    /// Rows the whole diff is, every changed file counted.
+    /// Rows the whole diff is, every changed file counted, or zero while
+    /// [`Self::counting`].
     pub total_rows: usize,
     /// What the whole run changed, or `None` while a changed file is unmeasured.
     /// On the view, since the chrome is built before this collect.
     pub churn: Option<Churn>,
+    /// Whether changed files are still being counted, so there is no total.
+    pub counting: bool,
+    /// The largest line number the line-number column was made for, where wrapped
+    /// text depends on it.
+    pub(crate) numbered: Option<u32>,
     /// Rows of the whole diff above this screen's top row.
     pub rows_above: usize,
     /// Rows of the screen the diff takes past [`Self::total_rows`]: its pictures'
@@ -2121,7 +2131,6 @@ impl View {
                 let mut view =
                     Self::collect_rows(frame, pass, history, viewport, placing, note_box)?;
                 view.read += read;
-                view.churn = frame.churn()?;
                 Ok(view)
             },
         );
@@ -2184,6 +2193,7 @@ impl View {
             rise,
             fall,
             cut,
+            numbered,
         } = viewport;
         let Placing {
             notes,
@@ -2201,7 +2211,8 @@ impl View {
         // the highlight cache bounded by the viewport. The guard rather than a pair of
         // calls is `vigia_core::Highlighter::pass`'s business and its doc says why.
         let mut original = highlighter;
-        let measured_bar = measured && original.is_some();
+        let drawn = original.is_some();
+        let measured_bar = measured && drawn;
         let mut highlighter = original.as_deref_mut().map(Highlighter::pass);
         let files = frame.files().len();
         // Resolved from the changed set rather than from the toggle, so a reader who
@@ -2235,6 +2246,8 @@ impl View {
             current_span: 0,
             total_rows: 0,
             churn: None,
+            counting: false,
+            numbered: None,
             rows_above: 0,
             added_total: 0,
             added_above: 0,
@@ -2303,6 +2316,7 @@ impl View {
             // Nothing to point at, so nothing to preserve either.
             view.top.row = 0;
             view.list_top = 0;
+            view.churn = frame.churn()?;
             return Ok(view);
         }
         // A file staged and then edited further is a diff in each run and the note
@@ -2351,6 +2365,8 @@ impl View {
         if height == 0 {
             // The list still resolves, and the tie above it already has.
             view.take_list(frame, history, list_rows, list_follows, &[], &pinned)?;
+            view.churn = frame.churn()?;
+            view.counting = view.churn.is_none();
             return Ok(view);
         }
 
@@ -2514,8 +2530,12 @@ impl View {
             let ends = index >= stop && consumed;
             let hangs = !walked.pins.is_empty() || walked.boxed.is_some();
             let whole = (measured && (wrap || hangs))
-                .then(|| largest_in_diff(frame, single.then_some(first)))
+                .then(|| match numbered {
+                    Some(held) => Ok(held),
+                    None => largest_in_diff(frame, single.then_some(first)),
+                })
                 .transpose()?;
+            view.numbered = whole;
             view.gutter = view.gutter_for(width, whole.filter(|_| wrap));
             let columns = [view.gutter, view.gutter_for(width, whole)].map(|gutter| {
                 gutter.map_or(0, |gutter| crate::render::content_width(gutter, width))
@@ -2616,10 +2636,17 @@ impl View {
             &walked.drawn,
             &pinned,
         )?;
-        // The walk that settles steps draws nothing, so it has no bar.
+        // The walk that settles steps draws nothing, so it has no total and no bar.
+        // After the diffs, whose files it then need not ask, and before the bar, so
+        // the total and the bar come in one frame.
+        if drawn {
+            view.churn = frame.churn()?;
+            view.counting = view.churn.is_none();
+        }
         view.count(frame, measured_bar, single, opens)?;
         // Not on the first frame, whose reads are all the reader waits for.
-        if measured_bar && highlight {
+        // Nor from counts that are not in: a file not counted is no image yet.
+        if measured_bar && highlight && !view.counting {
             view.near = view.nearby(frame, first..stop, opens)?;
         }
         if let Some(kept) = kept.or(view.late) {
@@ -2811,6 +2838,9 @@ impl View {
             self.total_rows = self.current_span;
             self.rows_above = opens.row.min(self.total_rows);
             self.added_total = added(frame, opens.file, self.measure);
+            return Ok(());
+        }
+        if self.counting {
             return Ok(());
         }
         self.total_rows = diff_rows(frame)?;
@@ -3386,7 +3416,12 @@ impl View {
     /// its own, those its wrapped lines add and its pictures'. The rows of a note
     /// are not counted, so where only they push the diff past the screen, the
     /// total is the region plus one.
+    ///
+    /// Zero, which draws no bar, while there is no total.
     pub fn bar_total(&self) -> usize {
+        if self.counting && self.total_rows == 0 {
+            return 0;
+        }
         let rows = self.total_rows + self.added_total;
         if self.fits {
             rows.min(self.region)

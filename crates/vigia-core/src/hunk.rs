@@ -354,6 +354,19 @@ pub(crate) struct Outline {
     pub(crate) unsized_image: bool,
 }
 
+impl Outline {
+    /// What a failed read counts: the row and the note drawn for it.
+    pub(crate) fn unreadable() -> Self {
+        Self {
+            span: FileSpan {
+                unreadable: true,
+                ..FileSpan::default()
+            },
+            ..Self::default()
+        }
+    }
+}
+
 /// Merge raw changes into the hunks a reader sees.
 fn groups(raw: impl Iterator<Item = gix::diff::blob::Hunk>) -> Vec<Vec<gix::diff::blob::Hunk>> {
     let mut out: Vec<Vec<gix::diff::blob::Hunk>> = Vec::new();
