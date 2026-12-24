@@ -191,6 +191,43 @@ fn paste_runs_nothing() {
 }
 
 #[test]
+fn paste_after_esc() {
+    // Both in one read, where crossterm takes the start of the paste for the Esc.
+    let (scratch, home) = (fixture("paste-esc"), TempDir::new("paste-esc-home"));
+    let (mut child, mut master) = pty::start(pane(&scratch, &home), &script());
+    let seen = reader(master.try_clone().expect("the terminal's other end"));
+    shown(&seen, ASKED, Duration::from_secs(20));
+    shown(&seen, EDITED, Duration::from_secs(20));
+    let mut bytes = b"\x1b".to_vec();
+    // Longer than crossterm reads at a time, with a character across each cut.
+    bytes.extend(paste(&"qq\rm q ─── ".repeat(200)));
+    master.write_all(&bytes).expect("Esc and the paste");
+    assert!(
+        child.exited_unread(Duration::from_secs(1)).is_none(),
+        "the `qq` in a paste quit the pane"
+    );
+    // On Linux a rest that was left unread is read with the next input.
+    for _ in 0..4 {
+        master.write_all(b"\x1b[<35;40;4M").expect("move the mouse");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        child.exited_unread(Duration::from_secs(1)).is_none(),
+        "the rest of the paste acted once the mouse moved"
+    );
+    master.write_all(&paste("qq")).expect("a paste alone");
+    assert!(
+        child.exited_unread(Duration::from_secs(1)).is_none(),
+        "the start of the next paste was lost, and the `qq` in it acted"
+    );
+    master.write_all(b"qq").expect("press q");
+    assert!(
+        child.exited_unread(Duration::from_secs(5)).is_some(),
+        "a typed `q` did not quit the pane after the paste"
+    );
+}
+
+#[test]
 fn paste_stays_in_box() {
     let (scratch, home) = (fixture("paste-box"), TempDir::new("paste-box-home"));
     let (column, row) = gutter_cell(&scratch, EDITED);

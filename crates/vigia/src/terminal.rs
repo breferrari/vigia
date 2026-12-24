@@ -650,6 +650,19 @@ pub fn ask(_timeout: std::time::Duration, _palette: bool) -> Vec<u8> {
     Vec::new()
 }
 
+/// Have the event reader told again of input that it left unread. Linux wakes who
+/// waits on a terminal when its attributes are set, to the same ones too. Dropping
+/// the input instead would leave half a character in the reader.
+pub fn wake_unread() {
+    #[cfg(unix)]
+    if let Some((input, _)) = query_stdio()
+        && rustix::io::ioctl_fionread(&input).is_ok_and(|unread| unread > 0)
+        && let Ok(now) = rustix::termios::tcgetattr(&input)
+    {
+        let _ = rustix::termios::tcsetattr(&input, rustix::termios::OptionalActions::Now, &now);
+    }
+}
+
 /// How long the picture query waits for the terminal's status answer, which
 /// ends it. On Unix it asks only a terminal that answered the background query,
 /// so it gives it `ANSWERING`, the wait a palette answer that has begun gets.
@@ -1363,7 +1376,7 @@ mod tests {
     }
 
     /// Every source file the crate ships, for the scans below.
-    const SOURCES: [(&str, &str); 67] = [
+    const SOURCES: [(&str, &str); 68] = [
         ("lib.rs", include_str!("lib.rs")),
         ("main.rs", include_str!("main.rs")),
         ("app.rs", include_str!("app.rs")),
@@ -1372,6 +1385,7 @@ mod tests {
         ("commits.rs", include_str!("commits.rs")),
         ("config.rs", include_str!("config.rs")),
         ("drift.rs", include_str!("drift.rs")),
+        ("escapes.rs", include_str!("escapes.rs")),
         ("glyphs.rs", include_str!("glyphs.rs")),
         ("icons.rs", include_str!("icons.rs")),
         ("input.rs", include_str!("input.rs")),

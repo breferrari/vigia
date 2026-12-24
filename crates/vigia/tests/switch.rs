@@ -3133,3 +3133,48 @@ fn copy_outlives_header() {
     });
     held.quit();
 }
+
+#[test]
+fn bytes_after_esc() {
+    // An Esc and what comes with it in one read. The bytes of each end in a key
+    // that opens a menu, `m` or `B`. The last is cut in two.
+    let cases: [&[&[u8]]; 3] = [
+        &[b"\x1b\x1b[<0;40;4m"],
+        &[b"\x1b\x1b[B"],
+        &[b"\x1b\x1b[<0;4", b"0;4m"],
+    ];
+    let scratch = fixture("esc-bytes");
+    let home = TempDir::new("esc-bytes-home");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "alpha_edit");
+    let quiet = support::ceiling(Duration::from_millis(700));
+    let mut acted = Vec::new();
+    for case in cases {
+        open_box(&mut keys, &seen);
+        on_screen(&seen, "Esc cancels");
+        for bytes in case {
+            keys.write_all(bytes).expect("write");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        off_screen(&seen, "Esc cancels");
+        std::thread::sleep(quiet);
+        let drawn = screen(&seen).join("\n");
+        let menus = ["Follow changes", "esc close"];
+        let opened = menus.iter().any(|it| drawn.contains(it));
+        if opened {
+            acted.push(format!("{}\n{drawn}", case.concat().escape_ascii()));
+            keys.write_all(b"\x1b").expect("close it");
+            std::thread::sleep(quiet);
+        }
+    }
+    assert!(acted.is_empty(), "acted as keys: {}", acted.join("\n"));
+    // Typed keys still act.
+    for key in [b"\x1b", b"[", b"m"] {
+        keys.write_all(key).expect("type");
+        std::thread::sleep(quiet);
+    }
+    on_screen(&seen, "Follow changes");
+    keys.write_all(b"\x1b").expect("Esc");
+    off_screen(&seen, "Follow changes");
+    quit(&mut child, &mut keys);
+}

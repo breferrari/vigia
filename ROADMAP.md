@@ -509,6 +509,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ✅ | Keep an agent ended after it hands back its report. **Reported by the reader** | [#1101](https://github.com/breferrari/vigia/issues/1101) |
 | ✅ | Name an agent by its task everywhere the pane names it. **Asked by the reader, 2026-12-23** | [#1102](https://github.com/breferrari/vigia/issues/1102) |
 | ✅ | Keep the notes list in the header with no notes. **Asked by the reader, 2026-12-23** | [#1103](https://github.com/breferrari/vigia/issues/1103) |
+| ✅ | Keep bytes after an Esc from acting as keys. **Found while fixing #1103** | [#1145](https://github.com/breferrari/vigia/issues/1145) |
 | ⬜ | Clear agents left listed by older versions. **Left out of #1101** | [#1104](https://github.com/breferrari/vigia/issues/1104) |
 | ✅ | Scroll wrapped lines one row at a time and keep the thumb's length. **Asked by the reader, 2026-12-23** | [#1083](https://github.com/breferrari/vigia/issues/1083) |
 | ⬜ | Let a theme file's `base = system` ask the terminal | [#717](https://github.com/breferrari/vigia/issues/717) |
