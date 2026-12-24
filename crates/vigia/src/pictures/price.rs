@@ -1121,7 +1121,7 @@ mod tests {
             stroked(&sharp, &miter, 100)
         };
         assert!(limit("99") < limit("4"), "the points of sharp joins");
-        let dotted = |line: &str| price(&format!(r#"<path d="{line}" stroke="red"/>"#));
+        let dotted = |line: &str| price(&format!(r#"<path d="{line}" fill="none" stroke="red"/>"#));
         let many: String = (0..20).map(|at| format!("M{at} {at}h0")).collect();
         let (one, many) = (dotted("M9 9h0").paint, dotted(&many).paint);
         assert!(many > 10.0 * one, "20 dots cost {many}, one {one}");
