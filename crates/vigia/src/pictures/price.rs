@@ -5,7 +5,7 @@ use resvg::tiny_skia::{self, PathSegment, Point};
 use resvg::usvg::filtra_types::Primitive;
 use resvg::usvg::{
     BaseGradient, BlendMode, ClipPath, ColorInterpolation, Group, LineCap, LineJoin, Mask, Node,
-    NonZeroRect, Paint, Path, Pattern, Rect,
+    NonZeroRect, Paint, Path, Pattern,
 };
 use resvg::usvg::{Size, Stop, Transform, Tree};
 use std::f64::consts::PI;
@@ -447,19 +447,25 @@ impl Walk {
         }
         let drawn = seen.iter().map(taken).sum::<f64>() / long;
         let part = seen.len() as f64 / lines.len().max(1) as f64;
-        let bounds = Rect::from_points(&cut.concat());
-        let boxed = bounds.map_or(0.0, |bounds| {
-            self.pages(bounds.width() + reach, bounds.height() + reach)
-        });
-        let boxed = boxed.min(space.pages);
+        // Not a `Rect`, which cannot be a dot.
+        let extent = |of: fn(&Point) -> f32| {
+            let all = cut.iter().flatten().map(of);
+            let (least, most) = all.fold((f32::MAX, f32::MIN), |(least, most), at| {
+                (least.min(at), most.max(at))
+            });
+            (most - least).max(0.0)
+        };
+        let (x, y) = (extent(|point| point.x), extent(|point| point.y));
+        let boxed = |more: f32| self.pages(x + more, y + more).min(space.pages);
+        let (filled, widest) = (boxed(0.0), boxed(reach));
         let across = f64::from(across) / long;
         let fill = path.fill().map(|fill| (fill.paint(), fill.opacity()));
         let line = stroke.map(|stroke| (stroke.paint(), stroke.opacity()));
         let shaded = |stops: &[Stop]| SHADED_CELLS + STOP_CELLS * stops.len() as f64;
         // A stroke covers no more than its lines do.
         let ends = seen.len() as f64 * f64::from(joint) * across;
-        let stroked = boxed.min((drawn + ends) * across);
-        let fill = fill.map(|fill| (fill, boxed));
+        let stroked = widest.min((drawn + ends) * across);
+        let fill = fill.map(|fill| (fill, filled));
         for ((paint, opacity), pages) in fill.into_iter().chain(line.map(|line| (line, stroked))) {
             self.price.segments += stops(paint);
             self.price.paint += pages
@@ -1119,6 +1125,13 @@ mod tests {
         let many: String = (0..20).map(|at| format!("M{at} {at}h0")).collect();
         let (one, many) = (dotted("M9 9h0").paint, dotted(&many).paint);
         assert!(many > 10.0 * one, "20 dots cost {many}, one {one}");
+        let wide = |fill: &str| {
+            let stroke = r#"stroke="red" stroke-width="2" stroke-miterlimit="10""#;
+            price(&format!(r#"<path d="M9 9h1v1z" fill="{fill}" {stroke}/>"#)).paint
+        };
+        let bare = price(r#"<path d="M9 9h1v1z"/>"#).paint;
+        let fill = wide("red") - wide("none");
+        assert!(fill < 2.0 * bare, "a fill as wide as its joins");
         let beside = dotted(&format!("M40 3{}", "l.1 .1-.1 0".repeat(100)));
         assert!(beside.edges < 1e-6, "joins beside the page");
     }
