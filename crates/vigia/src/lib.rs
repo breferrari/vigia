@@ -648,7 +648,6 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         effects_ran: false,
         visit: 0,
         home: vigia_core::worktree_key(worktree.workdir()),
-        home_said: false,
         carried: Vec::new(),
         watch_stop: None,
         kept: std::collections::HashMap::new(),
@@ -796,7 +795,6 @@ pub fn run(path: &Path) -> Result<(), Failure> {
             .app
             .set_previous(worktrees::previous_after(previous, here, &to, removed));
         here = to;
-        shell.home_said = false;
         shell.draw(&mut frame, &worktree, Instant::now())?;
         leave = visit(&mut shell, &worktree, &mut frame, &tx, &rx, &mut batch)?;
         shell.opening(&leave, &mut frame, &worktree)?;
@@ -1209,6 +1207,15 @@ fn visit<'w>(
                     shell
                         .history
                         .record_sized(sized(worktree.workdir(), &paths), began);
+                    // Before the walk, which can pass on a deleted folder and find
+                    // every file gone. One deleted during it sends another tick.
+                    if shell.gone(worktree) {
+                        if let Some(home) = shell.open_home() {
+                            shell.carried.extend(wakes);
+                            break 'awake Leave::Removed(Box::new(home));
+                        }
+                        continue;
+                    }
                     // Standing at one commit the body is two trees, so nothing below
                     // could move it. I5 says correct with zero interaction, so what the
                     // reader is owed is that it happened, in the unasked-for-news voice.
@@ -1216,11 +1223,6 @@ fn visit<'w>(
                     if !frame.is_live() {
                         if let Some(said) = arrival_line(paths.len()) {
                             shell.say(said, Voice::Arrived, began);
-                        }
-                        // No walk here to fail, so the folder is looked at.
-                        if let Some(home) = shell.gone(worktree) {
-                            shell.carried.extend(wakes);
-                            break 'awake Leave::Removed(Box::new(home));
                         }
                         continue;
                     }
@@ -1238,13 +1240,7 @@ fn visit<'w>(
                                 shell.app.follow(path, frame);
                             }
                         }
-                        Err(e) => {
-                            shell.walk_failed(frame, &e);
-                            if let Some(home) = shell.gone(worktree) {
-                                shell.carried.extend(wakes);
-                                break 'awake Leave::Removed(Box::new(home));
-                            }
-                        }
+                        Err(e) => shell.walk_failed(frame, &e),
                     }
                 }
                 // Both halves, and they are not the same half twice. The mode is
@@ -1254,7 +1250,9 @@ fn visit<'w>(
                     shell.app.watch_lost();
                     frame.watch_lost();
                     shell.app.warn(message);
-                    if let Some(home) = shell.gone(worktree) {
+                    if shell.gone(worktree)
+                        && let Some(home) = shell.open_home()
+                    {
                         shell.carried.extend(wakes);
                         break 'awake Leave::Removed(Box::new(home));
                     }
@@ -1886,9 +1884,6 @@ struct Shell {
     visit: u64,
     /// The worktree the pane was launched in, where it goes back to.
     home: PathBuf,
-    /// Whether the pane said that `home` could not be opened, since the pane's
-    /// worktree went.
-    home_said: bool,
     /// The wakes of a batch still untaken when the pane opened another worktree.
     carried: Vec<Wake>,
     /// Ends the tree watch's thread when the pane leaves the worktree.
@@ -3583,20 +3578,17 @@ impl Shell {
         Ok(())
     }
 
-    /// Home, opened, when the worktree the pane opened is gone. Asked after a
-    /// walk fails, the watch ends, or a tick reaches a pane at a commit. Home
-    /// that cannot be opened is said once, and the pane stays.
-    fn gone(&mut self, worktree: &Worktree) -> Option<Worktree> {
-        if self.home_said
-            || worktree.workdir().exists()
-            || vigia_core::worktree_key(worktree.workdir()) == self.home
-        {
-            return None;
-        }
+    /// Whether the folder of the worktree the pane opened is gone.
+    fn gone(&self, worktree: &Worktree) -> bool {
+        matches!(worktree.workdir().try_exists(), Ok(false))
+            && vigia_core::worktree_key(worktree.workdir()) != self.home
+    }
+
+    /// Home, opened. One that cannot be is said, and the pane stays.
+    fn open_home(&mut self) -> Option<Worktree> {
         match open_tree(&self.home) {
             Ok(home) => Some(home),
             Err(e) => {
-                self.home_said = true;
                 let home = self.home.clone();
                 self.cannot_open(&home, &e);
                 None

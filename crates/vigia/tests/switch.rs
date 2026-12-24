@@ -64,20 +64,32 @@ fn reader(mut master: File) -> Arc<Mutex<Vec<u8>>> {
     seen
 }
 
-/// Wait until the pane writes `needle` after byte `from` of what it wrote.
+/// Wait until the pane draws `needle` after byte `from` of what it wrote.
 fn shown_after(seen: &Arc<Mutex<Vec<u8>>>, from: usize, needle: &str) {
     let until = Instant::now() + support::ceiling(Duration::from_secs(10));
-    while Instant::now() < until {
-        let held = seen.lock().expect("seen");
-        if String::from_utf8_lossy(&held[from.min(held.len())..]).contains(needle) {
-            return;
-        }
-        drop(held);
+    while !drew(seen, from, needle) {
+        assert!(
+            Instant::now() < until,
+            "the pane never drew {needle:?}; it shows:\n{}",
+            screen(seen).join("\n")
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
-    let held = seen.lock().expect("seen");
-    let tail = String::from_utf8_lossy(&held[from.min(held.len())..]).into_owned();
-    panic!("the pane never wrote {needle:?}; after the keys it wrote {tail:?}");
+}
+
+/// Whether a row held `needle` at any time after byte `from`, with at least
+/// one of its cells written after it. A frame writes only the cells that
+/// changed, so the bytes of a message drawn over another can lack its words.
+fn drew(seen: &Arc<Mutex<Vec<u8>>>, from: usize, needle: &str) -> bool {
+    let needle: Vec<char> = needle.chars().collect();
+    let mut found = false;
+    replay(seen, |row| {
+        found = found
+            || row.windows(needle.len()).any(|cells| {
+                cells.iter().map(|(c, _)| c).eq(&needle) && cells.iter().any(|(_, at)| *at >= from)
+            });
+    });
+    found
 }
 
 fn written(seen: &Arc<Mutex<Vec<u8>>>) -> usize {
@@ -94,11 +106,9 @@ fn menu(master: &mut File, seen: &Arc<Mutex<Vec<u8>>>) {
         master.write_all(b"W").expect("menu");
         let pressed = Instant::now();
         while pressed.elapsed() < Duration::from_secs(2) {
-            let held = seen.lock().expect("seen");
-            if String::from_utf8_lossy(&held[from.min(held.len())..]).contains("esc close") {
+            if drew(seen, from, "esc close") {
                 return;
             }
-            drop(held);
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -169,19 +179,21 @@ fn switch_round() {
     assert!(status.success(), "the pane quit with {status}");
 }
 
-/// Wait until the pane writes any of `needles` after byte `from`.
-fn any_after(seen: &Arc<Mutex<Vec<u8>>>, from: usize, needles: &[&str]) {
+/// Write `file` until the pane draws what is in it, so its watch is armed.
+fn watched(seen: &Arc<Mutex<Vec<u8>>>, file: &std::path::Path) {
+    let from = written(seen);
     let until = Instant::now() + support::ceiling(Duration::from_secs(10));
-    while Instant::now() < until {
-        let held = seen.lock().expect("seen");
-        let text = String::from_utf8_lossy(&held[from.min(held.len())..]).into_owned();
-        drop(held);
-        if needles.iter().any(|needle| text.contains(needle)) {
-            return;
+    for round in 0.. {
+        assert!(Instant::now() < until, "the watch never armed");
+        std::fs::write(file, format!("watched_{round}\n")).expect("write");
+        let wrote = Instant::now();
+        while wrote.elapsed() < Duration::from_millis(500) {
+            if drew(seen, from, "watched_") {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
-        std::thread::sleep(Duration::from_millis(20));
     }
-    panic!("the pane never wrote any of {needles:?}");
 }
 
 #[test]
@@ -197,8 +209,33 @@ fn removed_returns() {
     open_other(&mut keys, &seen);
     shown_after(&seen, from, "beta_edit");
 
+    // A removal while the watch arms can go unheard.
+    watched(&seen, &scratch.root().join("b/a.txt"));
+
     let from = written(&seen);
     scratch.git(&["worktree", "remove", "--force", "b"]);
+    shown_after(&seen, from, "b was removed; back in");
+    shown_after(&seen, from, "alpha_edit");
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn deleted_folder_returns() {
+    // The folder goes without git being told, so a walk still succeeds and
+    // finds every file deleted.
+    let scratch = fixture("switch-deleted");
+    let home = TempDir::new("switch-deleted-home");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    shown_after(&seen, 0, "alpha_edit");
+
+    let from = written(&seen);
+    open_other(&mut keys, &seen);
+    shown_after(&seen, from, "beta_edit");
+    let other = scratch.root().join("b");
+    watched(&seen, &other.join("a.txt"));
+
+    let from = written(&seen);
+    std::fs::remove_dir_all(&other).expect("remove b");
     shown_after(&seen, from, "b was removed; back in");
     shown_after(&seen, from, "alpha_edit");
     quit(&mut child, &mut keys);
@@ -224,17 +261,75 @@ fn home_unreachable() {
     open_other(&mut keys, &seen);
     shown_after(&seen, from, "beta_edit");
 
+    // A watch that arms on a home already moved says it is not watching, and
+    // never hears of the removal.
+    watched(&seen, &other.join("a.txt"));
+
     let moved = scratch.root().with_extension("moved");
     std::fs::rename(scratch.root(), &moved).expect("move home");
     let from = written(&seen);
     std::fs::remove_dir_all(&other).expect("remove b");
-    any_after(&seen, from, &["could not open", "can't open"]);
-    let stayed = child.exited_unread(Duration::from_millis(500)).is_none();
-    std::fs::rename(&moved, scratch.root()).expect("move home back");
+    let name = scratch.root().file_name().expect("name").to_string_lossy();
+    let why = format!("open {name}");
+    shown_after(&seen, from, &why);
+    // A change after that fails another walk, whose error must not replace it.
+    // macOS hears of the folder made again, and Linux of the branch.
+    std::fs::create_dir(&other).expect("make b again");
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::remove_dir(&other).expect("remove b again");
+    std::fs::copy(
+        moved.join(".git/refs/heads/b"),
+        moved.join(".git/refs/heads/new"),
+    )
+    .expect("branch");
+    let stayed = child.exited_unread(Duration::from_millis(1000)).is_none();
+    on_screen(&seen, &why);
     assert!(
         stayed,
         "the pane ended when neither worktree could be opened"
     );
+
+    // Home is back: the next change takes the pane there.
+    std::fs::rename(&moved, scratch.root()).expect("move home back");
+    let from = written(&seen);
+    scratch.git(&["branch", "newer"]);
+    shown_after(&seen, from, &format!("back in {name}"));
+    shown_after(&seen, from, "alpha_edit");
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn both_folders_moved() {
+    // Two worktrees of a repository kept elsewhere, both moved: a walk would
+    // pass, and the pane still says that it cannot go home.
+    let source = Scratch::new("switch-both");
+    source.write("a.txt", "first\n");
+    source.commit_all("first");
+    let beside = TempDir::new("switch-both-trees");
+    let bare = beside.path().join("bare").to_string_lossy().into_owned();
+    source.git(&["clone", "-q", "--bare", ".", &bare]);
+    let [here, other] = ["a", "b"].map(|name| {
+        let tree = beside.path().join(name);
+        let path = tree.to_string_lossy();
+        source.git(&["-C", &bare, "worktree", "add", "-q", "-b", name, &path]);
+        std::fs::write(tree.join("a.txt"), format!("edit_{name}\n")).expect("write");
+        tree
+    });
+    let home = TempDir::new("switch-both-home");
+    let (mut child, mut keys, seen) = started(pane_at(&here, &home));
+    shown_after(&seen, 0, "edit_a");
+
+    let from = written(&seen);
+    open_other(&mut keys, &seen);
+    shown_after(&seen, from, "edit_b");
+    watched(&seen, &other.join("a.txt"));
+
+    let from = written(&seen);
+    // Moved rather than deleted, so no walk runs with half of it gone.
+    for tree in [&here, &other] {
+        std::fs::rename(tree, tree.with_extension("moved")).expect("move");
+    }
+    shown_after(&seen, from, "open a");
     quit(&mut child, &mut keys);
 }
 
@@ -261,9 +356,8 @@ fn notes_stay_home() {
     open_other(&mut keys, &seen);
     shown_after(&seen, from, "beta_edit");
     std::thread::sleep(Duration::from_millis(1500));
-    let after = String::from_utf8_lossy(&seen.lock().expect("seen")[from..]).into_owned();
     assert!(
-        !after.contains("alpha_note_body"),
+        !drew(&seen, from, "alpha_note_body"),
         "a note of the worktree the pane left was drawn in the one it opened"
     );
 
@@ -314,7 +408,7 @@ fn branched(name: &str, count: usize) -> Scratch {
     scratch.settled()
 }
 
-/// What the pane on `scratch` writes when `B` opens the history menu and no
+/// What the pane on `scratch` shows when `B` opens the history menu and no
 /// other key is pressed, once it holds `needle`.
 fn history(scratch: &Scratch, home: &TempDir, needle: &str) -> String {
     let (mut child, mut keys, seen) = launched(scratch, home);
@@ -323,9 +417,9 @@ fn history(scratch: &Scratch, home: &TempDir, needle: &str) -> String {
     keys.write_all(b"B").expect("open the menu");
     shown_after(&seen, from, needle);
     shown_after(&seen, from, "close");
-    let held = seen.lock().expect("seen")[from..].to_vec();
+    let drawn = screen(&seen).join("\n");
     quit(&mut child, &mut keys);
-    String::from_utf8_lossy(&held).into_owned()
+    drawn
 }
 
 #[test]
@@ -476,25 +570,42 @@ fn switch_drops_send() {
     quit(&mut child, &mut keys);
 }
 
-/// The rows on screen: what the pane wrote, put where it moved the cursor. An
-/// effect writes a line a few cells at a time, so the line is never one string.
+/// The rows on screen now.
 fn screen(seen: &Arc<Mutex<Vec<u8>>>) -> Vec<String> {
+    replay(seen, |_| ())
+        .into_iter()
+        .map(|row| row.into_iter().map(|(c, _)| c).collect())
+        .collect()
+}
+
+/// A character on screen, and the byte of the output that wrote it.
+type Cell = (char, usize);
+
+/// Put what the pane wrote where it moved the cursor, and give `wrote` each
+/// row as a run of cells in it ends. An effect writes a line a few cells at a
+/// time, so the line is never one string.
+fn replay(seen: &Arc<Mutex<Vec<u8>>>, mut wrote: impl FnMut(&[Cell])) -> Vec<Vec<Cell>> {
     let text = String::from_utf8_lossy(&seen.lock().expect("seen")).into_owned();
-    let mut rows = vec![vec![' '; 100]; 30];
+    let mut rows = vec![vec![(' ', 0); 100]; 30];
     let (mut y, mut x) = (0, 0);
-    let mut rest = text.chars();
-    while let Some(c) = rest.next() {
+    let mut fresh = false;
+    let mut rest = text.char_indices();
+    while let Some((at, c)) = rest.next() {
         if c != '\x1b' {
             if let Some(cell) = rows.get_mut(y).and_then(|row| row.get_mut(x)) {
-                *cell = c;
+                *cell = (c, at);
+                fresh = true;
             }
             x += 1;
             continue;
         }
+        if std::mem::take(&mut fresh) {
+            wrote(&rows[y]);
+        }
         match rest.next() {
-            Some('[') => {
+            Some((_, '[')) => {
                 let mut held = String::new();
-                let end = rest.by_ref().find(|c| {
+                let end = rest.by_ref().map(|(_, c)| c).find(|c| {
                     held.push(*c);
                     c.is_ascii_alphabetic()
                 });
@@ -505,15 +616,16 @@ fn screen(seen: &Arc<Mutex<Vec<u8>>>) -> Vec<String> {
                 }
             }
             // A link, which ends in `\x1b\`.
-            Some(']') => {
-                rest.by_ref().find(|c| *c == '\\');
+            Some((_, ']')) => {
+                rest.by_ref().find(|(_, c)| *c == '\\');
             }
             _ => {}
         }
     }
-    rows.into_iter()
-        .map(|row| row.into_iter().collect())
-        .collect()
+    if fresh {
+        wrote(&rows[y]);
+    }
+    rows
 }
 
 /// Wait until a row of the screen holds `needle`, and say which, from one.
