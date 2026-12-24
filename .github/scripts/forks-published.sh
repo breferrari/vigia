@@ -8,6 +8,9 @@ set -eu
 
 root=${1:-$(git rev-parse --show-toplevel)}
 registry=${REGISTRY:-https://static.crates.io}
+retry='--retry 3'
+# With --retry, curl 8.14.1 on macOS exits 0 for a file that is not there.
+case $registry in file://*) retry= ;; esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -37,7 +40,8 @@ for fork in $(tsort "$work/edges"); do
   version=$(field version "$root/vendor/$dir/Cargo.toml")
   url="$registry/crates/$fork/$fork-$version.crate"
   rc=0
-  code=$(curl -sSL --retry 3 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null) || rc=$?
+  # shellcheck disable=SC2086
+  code=$(curl -sSL $retry -o /dev/null -w '%{http_code}' "$url" 2>/dev/null) || rc=$?
   # A `file://` registry, as in the test, answers no HTTP status.
   case $registry in file://*) [ "$rc $code" != "0 000" ] || code=200 ;; esac
   case "$rc $code" in
