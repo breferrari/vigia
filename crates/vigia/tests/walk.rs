@@ -965,6 +965,8 @@ fn images_settle_once() {
         let mut frame = worktree.frame();
         let wakes = hire(&mut frame);
         frame.worker().expect("a worker").hold(true);
+        // Its own counts, on however slow a machine: the worker is held.
+        frame.count_for(Duration::from_secs(60));
         let mut pane = Pane::open(&mut frame, 60, wrap);
         pane.app.draw_pictures(true);
 
