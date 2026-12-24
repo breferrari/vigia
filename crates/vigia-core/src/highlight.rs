@@ -439,7 +439,7 @@ struct Run {
 
 impl Piece {
     /// Parse these lines for `limit`, and on to the end where that is less than a
-    /// screen away, so a screen is not coloured in two parts.
+    /// screen away, so the paint that takes them has no screen left to parse.
     fn parse(self, syntaxes: &SyntaxSet, table: &[(Scope, Class)], limit: Duration) -> Run {
         let began = Instant::now();
         let Self {
@@ -1110,6 +1110,34 @@ impl Highlighter {
         self.retired.remove(at)
     }
 
+    /// Find a hunk that an edit above it gave another number, by its content,
+    /// where the parse `found` under `ordinal` is not of it. The two swap numbers.
+    fn renumber(
+        &mut self,
+        path: &str,
+        ordinal: usize,
+        digest: u64,
+        found: Option<usize>,
+    ) -> Option<usize> {
+        if found.is_some_and(|slot| self.entries[slot].digest == digest) {
+            return None;
+        }
+        let same = |entry: &Entry| !entry.live && entry.digest == digest && entry.path == path;
+        let at = match self.entries.iter().position(same) {
+            Some(at) => at,
+            None => {
+                let at = self.retired.iter().position(same)?;
+                self.entries.push(self.retired.remove(at)?);
+                self.entries.len() - 1
+            }
+        };
+        let was = std::mem::replace(&mut self.entries[at].ordinal, ordinal);
+        if let Some(slot) = found {
+            self.entries[slot].ordinal = was;
+        }
+        Some(at)
+    }
+
     fn spans(
         &mut self,
         path: &str,
@@ -1132,6 +1160,17 @@ impl Highlighter {
                 self.entries.len() - 1
             }),
         };
+        // Already claimed this frame, so its content has been checked already.
+        // This is what keeps the digest to once per hunk per frame rather than
+        // once per line.
+        let claimed = found.is_some_and(|slot| self.entries[slot].live);
+        let content = (!claimed).then(|| content_of(hunk));
+        let found = match &content {
+            Some(content) => self
+                .renumber(path, ordinal, content.digest, found)
+                .or(found),
+            None => found,
+        };
 
         // Destructured so the syntax set can be read while one entry and the
         // counters are written. Through `&mut self` alone the borrow checker
@@ -1153,13 +1192,9 @@ impl Highlighter {
         // `built` is set by the two arms that construct or re-construct a parse,
         // so the counter below is written once instead of in both of them.
         let mut built = false;
-        let slot = match found {
-            // Already claimed this frame, so its content has been checked
-            // already. This is what keeps the digest to once per hunk per frame
-            // rather than once per line.
-            Some(slot) if entries[slot].live => slot,
-            Some(slot) => {
-                let content = content_of(hunk);
+        let slot = match (found, content) {
+            (Some(slot), None) => slot,
+            (Some(slot), Some(content)) => {
                 // A deferred entry is rebuilt on the grammar rather than on the
                 // content, and that is the whole of how colour arrives.
                 let thaw = entries[slot]
@@ -1198,11 +1233,11 @@ impl Highlighter {
                     slot
                 }
             }
-            None => {
+            (None, content) => {
                 entries.push(Entry::new(
                     path,
                     ordinal,
-                    content_of(hunk).into_owned(),
+                    content.unwrap_or_else(|| content_of(hunk)).into_owned(),
                     hunk.lines.len(),
                     syntaxes,
                     first_line,
@@ -2399,6 +2434,46 @@ mod tests {
     }
 
     #[test]
+    fn left_hunk_still_lands() {
+        let source = long_hunk(9_000);
+        let mut highlighter = handing();
+        drawn(&mut highlighter, &source, 8_000..8_040);
+        assert!(run_owed(&mut highlighter));
+        // Its hunk has left the screen when the run is taken.
+        let other = hunk(vec![line(LineKind::Added, "let other = 1;")]);
+        highlighter.retired.extend(highlighter.entries.drain(..));
+        highlighter.pass().spans("b.rs", 0, &other, 0, None);
+        drawn(&mut highlighter, &source, 8_000..8_040);
+        let owed = highlighter.owed.take().expect("more of the jump is owed");
+        assert!(owed.from > 0, "what the run parsed was lost");
+    }
+
+    #[test]
+    fn renumbered_hunk_keeps_colours() {
+        let (mine, next) = (long_hunk(2_000), long_hunk(1_990));
+        let mut highlighter = handing();
+        let rows = 1_500..1_540;
+        let before = settled(&mut highlighter, &mine, rows.clone())
+            .pop()
+            .expect("a screen");
+        highlighter.pass().spans("a.rs", 1, &next, 0, None);
+        let lines = highlighter.stats().lines;
+
+        // A hunk made above both moves each one down by one.
+        for number in [1, 0, 2] {
+            let mut pass = highlighter.pass();
+            let screen: Vec<_> = rows
+                .clone()
+                .map(|at| pass.spans("a.rs", number, &mine, at, None).to_vec())
+                .collect();
+            assert_eq!(screen, before, "hunk {number}");
+            assert_eq!(pass.stats().lines, lines, "hunk {number} was parsed again");
+            drop(pass);
+            assert_eq!(highlighter.tracked(), 2, "a hunk was held twice");
+        }
+    }
+
+    #[test]
     fn edit_above_keeps_colours() {
         let source = long_hunk(6_000);
         let mut highlighter = handing();
@@ -2418,6 +2493,8 @@ mod tests {
                 before,
                 "round {round}: rows an edit moved lost their colours"
             );
+            // The parse gets part of the way back before the next edit.
+            assert!(run_owed(&mut highlighter), "round {round}: nothing owed");
         }
         let moved = rows.start + 3..rows.end + 3;
         let screens = settled(&mut highlighter, &edited, moved.clone());
@@ -2449,10 +2526,18 @@ mod tests {
         let source = long_hunk(3_000);
         let mut highlighter = handing();
         drawn(&mut highlighter, &source, 900..940);
-        assert!(run_owed(&mut highlighter));
+        let piece = highlighter.owed.take().expect("a jump owes a run");
         let mut edited = source.clone();
         edited.lines[400].text = "/* opened since".to_owned();
         let right = drawn(&mut Highlighter::eager(), &edited, 900..940);
+        // The edit is drawn first, so the run comes back to another version.
+        drawn(&mut highlighter, &edited, 900..940);
+        let run = piece.parse(&highlighter.syntaxes, &highlighter.table, RUN_FOR);
+        highlighter.entries[0].land(run);
+        assert!(
+            highlighter.entries[0].lines.is_empty(),
+            "the old run landed"
+        );
         let screens = settled(&mut highlighter, &edited, 900..940);
         assert_eq!(
             screens.last(),
@@ -2529,6 +2614,7 @@ mod tests {
             runs += 1;
         }
         assert!(runs > 20, "{runs} runs, so none was cut short");
+        assert_eq!(highlighter.stats().lines, 0, "the paint parsed the rest");
     }
 
     #[test]

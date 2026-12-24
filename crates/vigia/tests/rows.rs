@@ -12,7 +12,7 @@ use ratatui::layout::Rect;
 use vigia::{
     App, Body, Glyphs, Pointing, Position, Row, Scale, Theme, View, Viewport, body_layout, render,
 };
-use vigia_core::{HISTORY_SAMPLE, Highlighter, History, LineKind, Standing};
+use vigia_core::{Class, HISTORY_SAMPLE, Highlighter, History, LineKind, Standing};
 
 use support::{Scratch, png};
 
@@ -1040,4 +1040,45 @@ fn the_total_holds_when_the_reader_pins_one_file() {
         Some((18, 6)),
         "the fixture is not six files of +3 -1"
     );
+}
+
+/// The two runs of one file have hunks of the same number.
+#[test]
+fn runs_colour_apart() {
+    let scratch = Scratch::new("shell-rows-runs");
+    scratch.write(PATH, "fn first() {}\n");
+    scratch.commit_all("baseline");
+    scratch.write(PATH, "// a comment\nfn first() {}\n");
+    scratch.git(&["add", "--", PATH]);
+    scratch.write(PATH, "let a = 1;\n// a comment\nfn first() {}\n");
+
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.show_staged(true);
+    frame.advance().expect("advance");
+    let mut app = App::past_first_paint();
+    let view = app
+        .view(
+            &mut frame,
+            &mut Highlighter::eager(),
+            &History::new(),
+            Body::diff_only(ALL_ROWS),
+        )
+        .expect("view");
+    let classes = |text: &str| -> Vec<Vec<Class>> {
+        let rows = view.rows.iter().filter_map(|row| match row {
+            Row::Line {
+                text: is, spans, ..
+            } if is == text => Some(spans),
+            _ => None,
+        });
+        rows.map(|spans| spans.iter().map(|span| span.class).collect())
+            .collect()
+    };
+    // Each is in both runs, on another row of its hunk in each.
+    for text in ["// a comment", "fn first() {}"] {
+        let seen = classes(text);
+        assert_eq!(seen.len(), 2, "{text:?} is not in both runs");
+        assert_eq!(seen[0], seen[1], "{text:?} takes the other run's colours");
+    }
 }
