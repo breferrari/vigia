@@ -1818,6 +1818,17 @@ const REPORT_TOOL: &str = "SubagentHandback";
 /// answer (observed on 2.1.358, macOS, 2026-12-24).
 const UNREPORTED: &str = "[handback-send-enforce]";
 
+/// The attachments that can follow an agent's last answer while it still reads:
+/// what other hooks of the same stop left (observed on 2.1.358, macOS, 2026-12-24).
+/// Not `hook_stopped_continuation`, after which the agent reads nothing.
+const BESIDE_ANSWER: [&str; 5] = [
+    "hook_success",
+    "hook_additional_context",
+    "hook_system_message",
+    "hook_non_blocking_error",
+    "prompt_snapshot",
+];
+
 /// How much of a transcript's end is read first. The last answer was within 20 KiB
 /// of the end in 99% of 1,626 on one machine, and within 209 KB in all.
 const TAIL: u64 = 64 * 1024;
@@ -1841,10 +1852,7 @@ pub fn agent_registers(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> O
         event @ "SubagentStop" => {
             let agents = Subagents::open(&root);
             let agent = agents.get(id).filter(Subagent::runs)?;
-            let waiting = waiting(&root, &agent);
-            let said = (!waiting.is_empty() && ended_with_text(hook))
-                .then(|| given(&root, &agent, event, waiting))
-                .flatten();
+            let said = handed(&root, &agent, event, || ended_with_text(hook));
             if said.is_none() {
                 finish_agent(&root, id);
             }
@@ -1867,8 +1875,8 @@ fn ended_with_text(hook: &Value) -> bool {
         return false;
     };
     let said = said.trim();
-    !said.is_empty()
-        && fs::File::open(path).is_ok_and(|file| ends_with(file, said).unwrap_or(false))
+    let ended = fs::File::open(path).and_then(|file| ends_with(file, said));
+    !said.is_empty() && ended.unwrap_or(false)
 }
 
 /// Whether the agent of `transcript` ended with the text `said`. Read from the end,
@@ -1880,16 +1888,13 @@ fn ends_with(mut transcript: impl Read + Seek, said: &str) -> io::Result<bool> {
         let start = end.saturating_sub(length);
         transcript.seek(SeekFrom::Start(start))?;
         let mut tail = Vec::new();
-        transcript
-            .by_ref()
-            .take(end - start)
-            .read_to_end(&mut tail)?;
-        let mut lines: Vec<&[u8]> = tail.split(|byte| *byte == b'\n').collect();
+        transcript.read_to_end(&mut tail)?;
+        let mut lines = tail.split(|byte| *byte == b'\n');
         if start > 0 {
             // It can begin before what was read.
-            lines.remove(0);
+            lines.next();
         }
-        if let Some(ended) = lines.iter().rev().find_map(|line| ending(line, said)) {
+        if let Some(ended) = lines.rev().find_map(|line| ending(line, said)) {
             return Ok(ended);
         }
         if start == 0 {
@@ -1910,18 +1915,22 @@ fn ending(line: &[u8], said: &str) -> Option<bool> {
         return Some(false);
     };
     let message = &record["message"];
-    let told = message["content"].as_str().unwrap_or_default();
-    match record["type"].as_str() {
+    let passes = match record["type"].as_str() {
         Some("assistant") => {
             let blocks = message["content"].as_array();
             let shown = blocks.and_then(|blocks| blocks.last()?.get("text")?.as_str());
             let whole = message["stop_reason"] == "end_turn";
-            Some(whole && shown.is_some_and(|shown| shown.trim() == said))
+            return Some(whole && shown.is_some_and(|shown| shown.trim() == said));
         }
-        Some("attachment") if record["attachment"]["type"] != "queued_command" => None,
-        Some("user") if told.starts_with(UNREPORTED) => None,
-        _ => Some(false),
-    }
+        Some("attachment") => record["attachment"]["type"]
+            .as_str()
+            .is_some_and(|kind| BESIDE_ANSWER.contains(&kind)),
+        Some("user") => message["content"]
+            .as_str()
+            .is_some_and(|told| told.starts_with(UNREPORTED)),
+        _ => false,
+    };
+    (!passes).then_some(false)
 }
 
 /// What `pending` does after a tool call, and what it answers. Every tool call of
@@ -1966,7 +1975,12 @@ fn agent_steps(
     if let Some(agent) = settled.filter(|it| it.place.cwd == cwd)
         && evidence.is_none()
     {
-        return handed(&root, &tasked(&root, hook, agent.clone()), TOOL_EVENT);
+        return handed(
+            &root,
+            &tasked(&root, hook, agent.clone()),
+            TOOL_EVENT,
+            || true,
+        );
     }
     // It finished while this hook ran, as when its session stops it.
     if known.is_some_and(|it| it.finished.is_some_and(|at| at > began)) {
@@ -1974,7 +1988,7 @@ fn agent_steps(
     }
     start_agent(&root, hook, env, evidence.map(|it| it.workdir));
     let agent = agents.get(id).filter(Subagent::runs)?;
-    handed(&root, &tasked(&root, hook, agent), TOOL_EVENT)
+    handed(&root, &tasked(&root, hook, agent), TOOL_EVENT, || true)
 }
 
 /// Name the agent that the call of `hook` started by its task. One in the
@@ -2181,13 +2195,9 @@ fn finish_agent(root: &Path, id: &str) {
 }
 
 /// The answer that gives `agent` its unread notes, as the hook of `event` says it.
-fn handed(root: &Path, agent: &Subagent, event: &str) -> Option<String> {
-    given(root, agent, event, waiting(root, agent))
-}
-
-/// [`handed`], of the notes in `waiting`.
-fn given(root: &Path, agent: &Subagent, event: &str, waiting: Vec<Waiting>) -> Option<String> {
-    let mut said = unread(root, agent, waiting);
+/// `reads` says whether the agent still reads, and is asked only for a note to give.
+fn handed(root: &Path, agent: &Subagent, event: &str, reads: impl Fn() -> bool) -> Option<String> {
+    let mut said = unread(root, agent, reads);
     if said.is_empty() {
         return None;
     }
@@ -2212,18 +2222,18 @@ fn agent_stores(root: &Path, agent: &Subagent) -> Vec<(PathBuf, Store)> {
     stores
 }
 
-/// The unread notes an agent has in one worktree.
-struct Waiting {
-    workdir: PathBuf,
-    store: Store,
-    /// Whether the agent works there.
-    own: bool,
-    notes: Vec<Note>,
-}
-
-/// The notes `agent` has not read, by worktree, its own first.
-fn waiting(root: &Path, agent: &Subagent) -> Vec<Waiting> {
-    let mut waiting = Vec::new();
+/// The notes `agent` has not read, as many as one hook gives, each marked seen.
+/// Only the hook that marks a note says it, so two at once say it once.
+fn unread(root: &Path, agent: &Subagent, reads: impl Fn() -> bool) -> String {
+    let size = |text: &str| text.encode_utf16().count();
+    let room = HANDED_MAX - size(TO_AGENT);
+    // Listing the agents beside it is only worth it for a note to give.
+    let reader = std::cell::LazyCell::new(|| Holder {
+        session: agent.id.clone(),
+        name: name_beside(root, agent),
+    });
+    let mut said = String::new();
+    let by_path = holds_git(&agent.place.cwd).is_none_or(|here| here != agent.place.workdir);
     for (workdir, store) in agent_stores(root, agent) {
         let Ok(listing) = store.list() else { continue };
         let own = workdir == agent.place.workdir;
@@ -2234,38 +2244,13 @@ fn waiting(root: &Path, agent: &Subagent) -> Vec<Waiting> {
         };
         let mut notes = listing.notes;
         notes.retain(|note| note.status == Status::Open);
-        notes.sort_by(|a, b| (&a.path, a.line, &a.id).cmp(&(&b.path, b.line, &b.id)));
-        if !notes.is_empty() {
-            waiting.push(Waiting {
-                workdir,
-                store,
-                own,
-                notes,
-            });
+        if notes.is_empty() {
+            continue;
         }
-    }
-    waiting
-}
-
-/// What `agent` is told of the notes in `waiting`, as many as one hook gives, each
-/// marked seen. Only the hook that marks a note says it, so two at once say it once.
-fn unread(root: &Path, agent: &Subagent, waiting: Vec<Waiting>) -> String {
-    let size = |text: &str| text.encode_utf16().count();
-    let room = HANDED_MAX - size(TO_AGENT);
-    // Listing the agents beside it is only worth it for a note to give.
-    let reader = std::cell::LazyCell::new(|| Holder {
-        session: agent.id.clone(),
-        name: name_beside(root, agent),
-    });
-    let mut said = String::new();
-    let by_path = holds_git(&agent.place.cwd).is_none_or(|here| here != agent.place.workdir);
-    for Waiting {
-        workdir,
-        store,
-        own,
-        notes,
-    } in waiting
-    {
+        if !reads() {
+            return said;
+        }
+        notes.sort_by(|a, b| (&a.path, a.line, &a.id).cmp(&(&b.path, b.line, &b.id)));
         for note in notes {
             let around = post::context_for(&workdir, &note);
             let told = |note: &Note| {
@@ -2840,7 +2825,7 @@ mod tests {
     fn read_back(after: usize) -> (bool, u64) {
         let record = |bytes: usize| {
             let content = "x".repeat(bytes);
-            json!({ "type": "attachment", "attachment": { "content": content } })
+            json!({ "type": "attachment", "attachment": { "type": "hook_success", "content": content } })
         };
         let answer = json!({ "type": "assistant", "message": {
             "stop_reason": "end_turn",

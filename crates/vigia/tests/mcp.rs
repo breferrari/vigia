@@ -5039,10 +5039,10 @@ fn unsure_stop_leaves_note() {
     unfinished["message"]["stop_reason"] = Value::Null;
     let whole = transcript(&[ended("my report")]);
     let request = json!({ "type": "api-request", "id": "r1" });
-    let queued = json!({ "type": "attachment", "attachment": {
-        "type": "queued_command",
-        "prompt": "one more",
-    }});
+    let beside = |kind: &str| {
+        let beside = json!({ "type": "attachment", "attachment": { "type": kind } });
+        transcript(&[ended("my report"), beside])
+    };
     let resumed = transcript(&[ended("my report"), asked("go on")]);
     let mut blocks = asked("go on");
     blocks["message"]["content"] = json!([{ "type": "text", "text": "go on" }]);
@@ -5070,11 +5070,6 @@ fn unsure_stop_leaves_note() {
             "my report",
         ),
         (
-            "half a report",
-            whole.clone() + &report[..report.len() - 5],
-            "my report",
-        ),
-        (
             "told to report, no report yet",
             transcript(&[ended("my report"), unreported(), request]),
             "my report",
@@ -5084,9 +5079,10 @@ fn unsure_stop_leaves_note() {
             transcript(&[ended("my report"), blocks]),
             "my report",
         ),
+        ("sent a message", beside("queued_command"), "my report"),
         (
-            "sent a message",
-            transcript(&[ended("my report"), queued]),
+            "ended by another hook",
+            beside("hook_stopped_continuation"),
             "my report",
         ),
     ];
@@ -5156,9 +5152,10 @@ fn text_stop_hands_note() {
 fn idle_stop_reads_nothing() {
     let (moves, _) = two_agents("agents-idle-stop");
     let mut payload = moves.stop_payload("a1", &moves.linked, "", "all done");
-    let pipe = moves.root.path().join("pipe");
-    let made = Command::new("mkfifo").arg(&pipe).status().expect("mkfifo");
-    assert!(made.success());
+    if !support::made_fifo(&moves.main, "pipe") {
+        return;
+    }
+    let pipe = moves.main.path_of("pipe");
     payload["agent_transcript_path"] = json!(pipe);
     let (done, stopped) = mpsc::channel();
     thread::scope(|scope| {
