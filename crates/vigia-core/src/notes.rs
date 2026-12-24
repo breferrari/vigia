@@ -417,6 +417,8 @@ pub struct Store {
     wait: Duration,
     /// The last wait for a turn ran out. Shared by every clone.
     stuck: Arc<AtomicBool>,
+    /// A watch found the state root or this store. Shared by every clone.
+    seen: Arc<AtomicBool>,
 }
 
 /// An armed watch over a store's files, alive for as long as it is held.
@@ -535,6 +537,7 @@ impl Store {
             workdir: None,
             wait: TURN_WAIT,
             stuck: Arc::default(),
+            seen: Arc::default(),
         }
     }
 
@@ -1150,11 +1153,12 @@ impl Store {
     /// Call `changed` from the platform's watch thread whenever a note file
     /// under this store is written, moved in or removed, or the store's own
     /// directory appears or goes. The watch arms on the directory when it exists,
-    /// else on the state root above it, else on the folder above that. With none
-    /// of them there it is `Ok(None)`: the caller asks again once something has
-    /// written. A directory that does not exist cannot be watched, and creating
-    /// one for the watch would give a reader who never writes a note a directory
-    /// per project. Once [`StoreWatch::stale`], the caller arms another.
+    /// else on the state root above it, else on the folder above that, on macOS
+    /// only once this handle has seen one of the two. With none to arm on it is
+    /// `Ok(None)`: the caller asks again once something has written. A directory
+    /// that does not exist cannot be watched, and creating one for the watch
+    /// would give a reader who never writes a note a directory per project. Once
+    /// [`StoreWatch::stale`], the caller arms another.
     ///
     /// # Errors
     ///
@@ -1183,6 +1187,13 @@ impl Store {
             let Some(on) = nearest(&self.dir) else {
                 return Ok(None);
             };
+            if hearing(&self.dir).nth(2) != Some(on.as_path()) {
+                self.seen.store(true, Ordering::Relaxed);
+            } else if !ENDS_WITH_FOLDER && !self.seen.load(Ordering::Relaxed) {
+                // On macOS every write of another program below that folder wakes
+                // the watch's thread, for a state root that may never be made.
+                return Ok(None);
+            }
             tries += 1;
             let woken = Arc::clone(&changed);
             let armed = self.arm_on(&on, exts, move || {
