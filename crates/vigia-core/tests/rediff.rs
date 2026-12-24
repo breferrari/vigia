@@ -230,6 +230,24 @@ fn older_version_dropped() {
     );
 }
 
+/// The index moved and the file did not, so only the blob tells.
+#[test]
+fn other_blob_dropped() {
+    let scratch = large("rediff-blob");
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = handing(&worktree);
+    let at = index_of(&frame, "large.txt");
+    frame.diff(at).expect("diff");
+    wakes.recv_timeout(PATIENCE).expect("the first diff");
+    let small = scratch.git(&["rev-parse", ":small.txt"]);
+    let staged = format!("100644,{},large.txt", small.trim());
+    scratch.git(&["update-index", "--cacheinfo", &staged]);
+    frame.advance().expect("advance");
+    hold(&frame, true);
+    assert_eq!(paint(&mut frame, "large.txt").0, Freshness::Pending);
+    assert_eq!(frame.stats().dropped, 1);
+}
+
 #[test]
 fn other_comparison_dropped() {
     let scratch = large("rediff-standing");

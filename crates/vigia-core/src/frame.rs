@@ -296,6 +296,10 @@ const OPENING_LEAST: Duration = Duration::from_millis(4);
 /// How long a later paint counts files never counted before.
 const COUNT_SHARE: Duration = Duration::from_millis(8);
 
+/// How long one paint asks the worker for counts to be made again. The rest
+/// are asked for by the paint an answer wakes, and stand until then.
+const ASK_SHARE: Duration = Duration::from_millis(3);
+
 /// How long a count may go on before the pane has to say so. A word shown for
 /// less would only blink.
 const SHORT_COUNT: Duration = Duration::from_millis(200);
@@ -378,7 +382,7 @@ impl<T> Cache<T> {
         }
     }
 
-    fn get(&self, change: &FileChange) -> Option<&T> {
+    pub(crate) fn get(&self, change: &FileChange) -> Option<&T> {
         self.runs[Self::of(change.origin)].get(change.key())
     }
 
@@ -394,16 +398,6 @@ impl<T> Cache<T> {
             None => {
                 run.insert(Box::from(change.key()), value);
             }
-        }
-    }
-
-    pub(crate) fn values(&self) -> impl Iterator<Item = &T> {
-        self.runs.iter().flat_map(HashMap::values)
-    }
-
-    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&mut T) -> bool) {
-        for run in &mut self.runs {
-            run.retain(|_, value| keep(value));
         }
     }
 
@@ -483,6 +477,9 @@ struct Measured {
     answered: bool,
     /// Whether the worker has its first count.
     put_off: bool,
+    /// Whether the file is still to be asked about, by a paint with time for it.
+    /// The span stands until then.
+    due: bool,
 }
 
 impl Measured {
@@ -500,6 +497,7 @@ impl Measured {
             named: false,
             answered: false,
             put_off: false,
+            due: false,
         }
     }
 }
@@ -762,6 +760,11 @@ pub struct Frame<'w> {
     /// When this paint stops counting files never counted before, from the first
     /// of them on.
     count_until: Option<Instant>,
+    /// When this paint stops asking for counts to be made again, from the first
+    /// one asked for on.
+    ask_until: Option<Instant>,
+    /// [`ASK_SHARE`], or another length in a test.
+    ask_share: Duration,
     /// What [`Self::count_until`] is worked out from, in a test.
     count_share: Option<Duration>,
     /// How long a short count is, in a test, where every one is short.
@@ -827,6 +830,8 @@ impl<'w> Frame<'w> {
             share_left: Duration::ZERO,
             walk_began: Instant::now(),
             count_until: None,
+            ask_until: None,
+            ask_share: ASK_SHARE,
             count_share: None,
             short_count: None,
             going: Going::No,
@@ -885,19 +890,14 @@ impl<'w> Frame<'w> {
             self.wait_left = HANDED_WAIT;
             self.share_left = DRAWN_SHARE;
             self.count_until = None;
+            self.ask_until = None;
         }
         let (answers, sized) = (worker.take(), worker.take_sized());
         if let Some(sized) = sized {
             self.put_pictures(sized);
         }
-        for answer in answers {
-            if let Err(e) = self.land(answer) {
-                // Not closed: nothing has been drawn, so nothing queued is
-                // undrawn yet.
-                self.open = false;
-                return Err(e);
-            }
-        }
+        // Not closed: nothing has been drawn, so nothing queued is undrawn yet.
+        self.land_all(answers).inspect_err(|_| self.open = false)?;
         if let Some(counts) = self.rediff.as_ref().and_then(Rediff::take_counted) {
             self.land_counts(counts)
                 .inspect_err(|_| self.open = false)?;
@@ -1118,12 +1118,39 @@ impl<'w> Frame<'w> {
             counted: want == Want::Span,
         });
         self.stats.handed += u64::from(asked == Asked::New);
+        if asked == Asked::New && want == Want::Span {
+            let share = self.ask_share;
+            self.ask_until.get_or_insert_with(|| Instant::now() + share);
+        }
         (asked != Asked::Dead).then_some(asked)
     }
 
-    /// Put `answer` where the frame's own read would have put it, or drop it
-    /// when the file or the comparison has moved since. Whether it was put.
-    fn land(&mut self, answer: Answer) -> Result<bool> {
+    /// [`Self::land`] each of `answers`. Their files are found in one pass over
+    /// the changed set, since thousands can land on one paint.
+    fn land_all(&mut self, answers: Vec<Answer>) -> Result<()> {
+        if answers.is_empty() {
+            return Ok(());
+        }
+        let mut places = Cache::default();
+        for answer in &answers {
+            places.put(&answer.change, None);
+        }
+        for (at, now) in self.files.iter().enumerate() {
+            if let Some(place) = places.get_mut(now) {
+                *place = Some(at);
+            }
+        }
+        for answer in answers {
+            let at = places.get(&answer.change).copied().flatten();
+            self.land(answer, at)?;
+        }
+        Ok(())
+    }
+
+    /// Put `answer` where the frame's own read of the file at `at` would have put
+    /// it, or drop it when the file or the comparison has moved since. Whether it
+    /// was put.
+    fn land(&mut self, answer: Answer, at: Option<usize>) -> Result<bool> {
         let Answer {
             change,
             epoch,
@@ -1133,10 +1160,8 @@ impl<'w> Frame<'w> {
             awaiting,
             ..
         } = answer;
-        let at = self
-            .files
-            .iter()
-            .position(|now| now.same_file(&change) && now.same_sides(&change))
+        let at = at
+            .filter(|at| self.files[*at].same_sides(&change))
             .filter(|_| epoch == self.epoch && before == after)
             .filter(|_| !change.reads_worktree() || self.still(&change, after));
         let Some(index) = at else {
@@ -1201,6 +1226,7 @@ impl<'w> Frame<'w> {
                 named: false,
                 answered: true,
                 put_off: false,
+                due: false,
             },
         );
     }
@@ -1336,6 +1362,7 @@ impl<'w> Frame<'w> {
                 named: false,
                 answered: true,
                 put_off: false,
+                due: false,
             },
         );
         let old = self.cached.remove(change);
@@ -1376,7 +1403,7 @@ impl<'w> Frame<'w> {
             && let Some(worker) = &self.rediff
             && let Some(answer) = worker.wait_diff(key, &mut self.wait_left)
         {
-            current = self.land(answer)?;
+            current = self.land(answer, Some(index))?;
         }
         let change = &self.files[index];
         let Some(held) = self.cached.get_mut(change) else {
@@ -1405,9 +1432,7 @@ impl<'w> Frame<'w> {
         };
         let answers = worker.wait_spans(&mut self.wait_left);
         let any = !answers.is_empty();
-        for answer in answers {
-            self.land(answer)?;
-        }
+        self.land_all(answers)?;
         Ok(any)
     }
 
@@ -1529,6 +1554,7 @@ impl<'w> Frame<'w> {
                 // previous tick, and `fill_span` is where it is asked again.
                 measured.answered = false;
                 measured.put_off = false;
+                measured.due = false;
                 measured.named |= !dated && named.holds(&change.path);
             });
         }
@@ -1551,6 +1577,7 @@ impl<'w> Frame<'w> {
         self.files = files;
         self.hidden = hidden;
         self.count_until = None;
+        self.ask_until = None;
         // Kept, or a tree written faster than it is counted has no total ever.
         if let Some(counted) = counted {
             // The next paint counts a file that failed again, and says so.
@@ -1860,6 +1887,13 @@ impl<'w> Frame<'w> {
         self.count_share = Some(share);
     }
 
+    /// Have each paint ask the worker for counts to be made again for `share`,
+    /// and always for one. A test seam.
+    #[doc(hidden)]
+    pub fn ask_for(&mut self, share: Duration) {
+        self.ask_share = share;
+    }
+
     /// Whether the time this paint has for first counts is spent.
     fn counts_spent(&mut self) -> bool {
         let now = Instant::now();
@@ -1872,6 +1906,12 @@ impl<'w> Frame<'w> {
                     (None, false) => now + COUNT_SHARE,
                 });
         now >= until
+    }
+
+    /// Whether this paint has asked the worker for counts to be made again for as
+    /// long as it may. Never before the first, whose answer wakes the next paint.
+    fn asks_spent(&self) -> bool {
+        self.open && self.ask_until.is_some_and(|until| Instant::now() >= until)
     }
 
     /// How many rows the whole diff is, counting every changed file, or those
@@ -1971,11 +2011,24 @@ impl<'w> Frame<'w> {
         let aside = self.sizes_aside();
         let mut left = Vec::new();
         let (mut first, mut made, mut pending, mut slow) = (None, 0, false, false);
+        // Whether the counts to be made again are asked for over many paints.
+        let mut spread = false;
         for index in 0..self.files.len() {
-            let held = self.spans.get(&self.files[index]);
-            if held.is_some_and(|held| held.answered) {
-                continue;
+            let asks_spent = aside && self.asks_spent();
+            if let Some(held) = self.spans.get_mut(&self.files[index]) {
+                // Between paints a due file waits for the next one.
+                if held.answered && !(held.due && self.open) {
+                    continue;
+                }
+                if !held.span.pending {
+                    spread |= held.due || asks_spent;
+                    (held.answered, held.due) = (asks_spent, asks_spent);
+                    if asks_spent {
+                        continue;
+                    }
+                }
             }
+            let held = self.spans.get(&self.files[index]);
             if aside && held.is_none_or(|held| held.span.pending) {
                 if held.is_some_and(|held| held.put_off) {
                     pending = true;
@@ -2012,6 +2065,8 @@ impl<'w> Frame<'w> {
             self.put_off(left);
         }
         self.opening = false;
+        // An answer waited for wakes nothing, and a file still due needs the wake.
+        self.spans_asked &= !spread;
         if self.await_spans()? {
             for index in 0..self.files.len() {
                 let held = self.spans.get(&self.files[index]);

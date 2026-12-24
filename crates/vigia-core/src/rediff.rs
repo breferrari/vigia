@@ -1,6 +1,7 @@
 //! The worker that diffs the files a paint has no time for.
 
 use std::any::Any;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -151,12 +152,94 @@ pub(crate) enum Asked {
     Dead,
 }
 
+/// The files asked for, by the turn each was asked in. There can be thousands, so
+/// nothing here searches them.
+#[derive(Default)]
+struct Queue {
+    /// Read before [`Self::counts`].
+    diffs: BTreeMap<u64, Ask>,
+    counts: BTreeMap<u64, Ask>,
+    /// Which of the two each file is in, and its turn.
+    places: Cache<(Want, u64)>,
+    turn: u64,
+}
+
+impl Queue {
+    fn run(&mut self, want: Want) -> &mut BTreeMap<u64, Ask> {
+        match want {
+            Want::Diff => &mut self.diffs,
+            Want::Span => &mut self.counts,
+        }
+    }
+
+    fn get_mut(&mut self, change: &FileChange) -> Option<&mut Ask> {
+        let (want, turn) = *self.places.get(change)?;
+        self.run(want).get_mut(&turn)
+    }
+
+    /// Queue `ask`, in the turn of the one it replaces where there is one.
+    /// Whether there was none.
+    fn put(&mut self, mut ask: Ask) -> bool {
+        let before = self.places.get(&ask.change).copied();
+        let turn = before.map_or(self.turn + 1, |(_, turn)| turn);
+        self.turn = self.turn.max(turn);
+        if let Some(queued) = before.and_then(|(want, turn)| self.run(want).remove(&turn)) {
+            ask.want = ask.want.max(queued.want);
+            ask.counted |= queued.counted;
+            ask.window = ask.window.max(queued.window);
+        }
+        self.place(turn, ask);
+        before.is_none()
+    }
+
+    fn place(&mut self, turn: u64, ask: Ask) {
+        self.places.put(&ask.change, (ask.want, turn));
+        self.run(ask.want).insert(turn, ask);
+    }
+
+    fn pop(&mut self) -> Option<Ask> {
+        let (_, ask) = self.diffs.pop_first().or_else(|| self.counts.pop_first())?;
+        self.places.remove(&ask.change);
+        Some(ask)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.diffs.is_empty() && self.counts.is_empty()
+    }
+
+    /// Drop the diffs paint `window` did not ask for, down to their counts where
+    /// those are still wanted.
+    fn drop_undrawn(&mut self, window: u64) {
+        let undrawn = self.diffs.extract_if(.., |_, ask| ask.window != window);
+        for (turn, mut ask) in undrawn.collect::<Vec<_>>() {
+            if ask.counted {
+                ask.want = Want::Span;
+                self.place(turn, ask);
+            } else {
+                self.places.remove(&ask.change);
+            }
+        }
+    }
+
+    fn drop_counts(&mut self) {
+        for ask in std::mem::take(&mut self.counts).values() {
+            self.places.remove(&ask.change);
+        }
+        for ask in self.diffs.values_mut() {
+            ask.counted = false;
+        }
+    }
+
+    fn clear(&mut self) {
+        self.diffs.clear();
+        self.counts.clear();
+        self.places.clear();
+    }
+}
+
 #[derive(Default)]
 struct State {
-    /// Each with its turn. By file, so a paint that asks for thousands does not
-    /// search the queue for each.
-    asks: Cache<(u64, Ask)>,
-    turn: u64,
+    asks: Queue,
     running: Option<(FileId, Want)>,
     answers: Vec<Answer>,
     /// The files being counted for the first time, or counted and not taken yet.
@@ -204,8 +287,7 @@ impl State {
     }
 
     fn spans_owed(&self) -> bool {
-        self.asks.values().any(|(_, ask)| ask.want == Want::Span)
-            || matches!(self.running, Some((_, Want::Span)))
+        !self.asks.counts.is_empty() || matches!(self.running, Some((_, Want::Span)))
     }
 
     /// The next file to count for the first time, once no file asked for on its
@@ -233,12 +315,7 @@ impl State {
         if self.held {
             return None;
         }
-        let (_, first) = self
-            .asks
-            .values()
-            .min_by_key(|(turn, ask)| (ask.want != Want::Diff, *turn))?;
-        let change = first.change.clone();
-        self.asks.remove(&change).map(|(_, ask)| ask)
+        self.asks.pop()
     }
 }
 
@@ -317,10 +394,10 @@ impl Rediff {
         if state.dead {
             return false;
         }
-        if let Some((_, queued)) = state
+        if let Some(queued) = state
             .asks
             .get_mut(change)
-            .filter(|(_, queued)| queued.want >= want && queued.change.same_sides(change))
+            .filter(|queued| queued.want >= want && queued.change.same_sides(change))
         {
             match want {
                 Want::Span => queued.counted = true,
@@ -339,18 +416,9 @@ impl Rediff {
         if state.under_way(&ask.change, ask.want) {
             return Asked::Held;
         }
-        if let Some((_, queued)) = state.asks.get_mut(&ask.change) {
-            *queued = Ask {
-                want: queued.want.max(ask.want),
-                counted: queued.counted || ask.counted,
-                window: queued.window.max(ask.window),
-                ..ask
-            };
+        if !state.asks.put(ask) {
             return Asked::Held;
         }
-        state.turn += 1;
-        let turn = state.turn;
-        state.asks.put(&ask.change.clone(), (turn, ask));
         drop(state);
         self.shared.ready.notify_all();
         Asked::New
@@ -473,22 +541,13 @@ impl Rediff {
     /// Forget every queued diff that paint `window` did not ask for, down to
     /// its count where that is still wanted.
     pub(crate) fn drop_undrawn(&self, window: u64) {
-        self.shared.lock().asks.retain(|(_, ask)| {
-            if ask.want == Want::Diff && ask.window != window {
-                ask.want = Want::Span;
-                return ask.counted;
-            }
-            true
-        });
+        self.shared.lock().asks.drop_undrawn(window);
     }
 
     /// Forget every queued count, which the next frame asks for again if it
     /// still needs it.
     pub(crate) fn drop_counts(&self) {
-        self.shared.lock().asks.retain(|(_, ask)| {
-            ask.counted = false;
-            ask.want == Want::Diff
-        });
+        self.shared.lock().asks.drop_counts();
     }
 
     /// Free `old` on the worker.
@@ -609,7 +668,7 @@ fn serve(shared: &Shared, workdir: &std::path::Path, derive: Derive, wake: &dyn 
             let mut state = shared.lock();
             state.running = None;
             let awaited = state.awaited(&answer.change, answer.want);
-            let more = answer.want == Want::Span && state.asks.len() > 0;
+            let more = answer.want == Want::Span && !state.asks.is_empty();
             state.answers.push(answer);
             drop(state);
             shared.landed.notify_all();
@@ -719,5 +778,52 @@ mod tests {
             .map(|ask| ask.change.path)
             .collect();
         assert_eq!(order, ["diff_1", "diff_2", "diff_3", "count_1", "count_2"]);
+    }
+
+    /// A file keeps its turn as its ask goes from a count to a diff and back, and
+    /// one whose count nothing wants is forgotten.
+    #[test]
+    fn asks_change() {
+        let mut queue = Queue::default();
+        let put = |queue: &mut Queue, path: &str, want, counted, window| {
+            queue.put(Ask {
+                counted,
+                window,
+                ..ask(path, want)
+            })
+        };
+        assert!(put(&mut queue, "a", Want::Diff, false, 1));
+        assert!(put(&mut queue, "b", Want::Span, true, 0));
+        assert!(put(&mut queue, "c", Want::Span, true, 0));
+        assert!(put(&mut queue, "d", Want::Diff, false, 2));
+        assert!(!put(&mut queue, "b", Want::Diff, false, 1), "queued twice");
+        let order = |queue: &Queue| -> Vec<_> {
+            let asks = queue.diffs.values().chain(queue.counts.values());
+            asks.map(|ask| (ask.change.path.clone(), ask.want))
+                .collect()
+        };
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(str::to_owned);
+        assert_eq!(
+            order(&queue),
+            [
+                (a, Want::Diff),
+                (b.clone(), Want::Diff),
+                (d.clone(), Want::Diff),
+                (c.clone(), Want::Span),
+            ]
+        );
+        queue.drop_undrawn(2);
+        assert_eq!(
+            order(&queue),
+            [(d.clone(), Want::Diff), (b, Want::Span), (c, Want::Span)]
+        );
+        queue.drop_counts();
+        assert_eq!(order(&queue), [(d, Want::Diff)]);
+        assert!(
+            put(&mut queue, "b", Want::Span, true, 0),
+            "forgotten, and still held"
+        );
+        assert!(!put(&mut queue, "d", Want::Diff, false, 3));
+        assert_eq!(queue.diffs.len() + queue.counts.len(), 2);
     }
 }

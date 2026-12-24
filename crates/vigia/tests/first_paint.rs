@@ -8,12 +8,17 @@ use std::time::{Duration, Instant};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use vigia::{App, Body, Glyphs, Pointing, Row, Theme, body_layout, render};
-use vigia_core::{ChangeKind, Frame, Highlighter, History, Standing, Worktree};
+use vigia_core::{ChangeKind, Frame, Highlighter, History, Samples, Standing, Worktree};
 
-use support::{Scratch, absolute_gates_apply, budget, exclusively_timed, highlight_delta};
+use support::{
+    Scratch, absolute_gates_apply, budget, exclusively_timed, highlight_delta, holds_p99_rounds,
+};
 
 /// I7: startup to first paint.
 const I7_STARTUP: Duration = Duration::from_millis(50);
+
+/// I9: a paint in a pane that is open.
+const I9_FRAME: Duration = Duration::from_millis(16);
 
 /// The fixture the I4 and I9 gates use, so the numbers are comparable.
 const FILES: usize = 100;
@@ -842,75 +847,123 @@ fn ten_thousand_files() {
     }
 }
 
-/// What an open pane pays when ten thousand files it has counted are written
-/// again, and when ten thousand it never counted land. `SPEC.md` §10 holds the
-/// numbers.
+/// What an open pane pays when [`MANY`] files it has counted are written
+/// again, and when as many it never counted land. `SPEC.md` §10 holds the numbers.
 #[test]
 #[ignore = "a measurement for the record, not a gate"]
 fn ten_thousand_landing() {
     let _timed = exclusively_timed();
-    for (case, counted) in [("counted", MANY), ("new", 1), ("untracked", 1)] {
-        let scratch = Scratch::new("first-paint-landing");
-        let write = |files: usize, lines: usize| {
-            for at in 0..files {
-                let body = support::generated(lines, &format!("mod_{at}"));
-                scratch.write(&format!("src/d{}/mod_{at}.rs", at % 100), body);
-            }
-        };
-        write(if case == "untracked" { 1 } else { MANY }, 50);
-        scratch.commit_all("baseline");
-        write(counted, 55);
-        scratch.wait_settled();
-        let worktree = Worktree::discover(scratch.root()).expect("discover");
-        let mut frame = worktree.frame();
-        vigia::arm_frame(&mut frame, &vigia::Config::default());
-        let (tx, wakes) = std::sync::mpsc::channel();
-        frame.hand_to(vigia::rediff_in(scratch.root().to_path_buf(), move || {
-            let _ = tx.send(());
-        }));
-        let mut highlighter = Highlighter::eager();
-        let mut app = App::new();
-        let history = History::new();
-        let mut paint = |frame: &mut Frame| {
-            let began = Instant::now();
-            let files = frame.files().len();
-            let body = body_layout(area(), &chrome_of(&app), files, files);
-            let view = app
-                .view(frame, &mut highlighter, &history, body)
-                .expect("view");
-            (began.elapsed(), view.churn.map(|churn| churn.added))
-        };
-        // Steady once the total has not changed and the worker has gone quiet.
-        let mut steady = |frame: &mut Frame, added: usize| {
-            let began = Instant::now();
-            frame.advance().expect("advance");
-            let walked = began.elapsed();
-            let (first, mut total) = paint(frame);
-            let (mut worst, mut paints) = (first, 1);
-            while total.map(|total| total as usize) != Some(added) {
-                let pause = frame.settles_in(std::time::SystemTime::now());
-                let pause = pause.unwrap_or(Duration::from_secs(60));
-                if wakes.recv_timeout(pause).is_err() {
-                    frame.advance().expect("advance");
-                }
-                let (cost, now) = paint(frame);
-                worst = worst.max(cost);
-                total = now;
-                paints += 1;
-                assert!(began.elapsed() < Duration::from_secs(120), "never steady");
-            }
-            (walked, first, worst, paints, began.elapsed())
-        };
-        steady(&mut frame, counted * 5);
-        write(MANY, 60);
-        let added = if case == "untracked" {
-            MANY * 60 - 50
-        } else {
-            MANY * 10
-        };
-        let (walked, first, worst, paints, whole) = steady(&mut frame, added);
+    for case in ["counted", "new", "untracked"] {
+        let run = landing(case, MANY);
+        let worst = run.paints.max().expect("a paint");
         eprintln!(
-            "note: {MANY} {case} files written: walk {walked:?}, first paint {first:?}, worst paint {worst:?}, {paints} paints, right total after {whole:?}"
+            "note: {MANY} {case} files written: walk {:?}, first paint {:?}, worst paint {worst:?}, {} paints, right total after {:?}",
+            run.walked,
+            run.first,
+            run.paints.len(),
+            run.whole
         );
     }
+}
+
+/// I9 while files the pane has counted are all written again, for the paints
+/// that ask for them and those that take them.
+#[test]
+fn rewritten_files_budget() {
+    if !absolute_gates_apply("cargo test --release -p vigia --test first_paint") {
+        return;
+    }
+    let _timed = exclusively_timed();
+    for files in [MANY / 4, MANY] {
+        let run = landing("counted", files);
+        holds_p99_rounds(
+            &format!("I9: a paint while {files} rewritten files are read again"),
+            budget(I9_FRAME),
+            &run.paints,
+            || format!("({} paints)", run.paints.len()),
+            || {
+                let again = landing("counted", files);
+                (again.paints, Some(again.cpu))
+            },
+        );
+    }
+}
+
+/// The paints from a write of many files until the total is right.
+struct Landing {
+    walked: Duration,
+    first: Duration,
+    paints: Samples,
+    cpu: Samples,
+    whole: Duration,
+}
+
+/// `files` files written under an open pane: `counted` ones it has counted
+/// before, `new` ones it has not, or `untracked` ones git has not seen.
+fn landing(case: &str, files: usize) -> Landing {
+    let scratch = Scratch::new("first-paint-landing");
+    let write = |files: usize, lines: usize| {
+        for at in 0..files {
+            let body = support::generated(lines, &format!("mod_{at}"));
+            scratch.write(&format!("src/d{}/mod_{at}.rs", at % 100), body);
+        }
+    };
+    let counted = if case == "counted" { files } else { 1 };
+    write(if case == "untracked" { 1 } else { files }, 50);
+    scratch.commit_all("baseline");
+    write(counted, 55);
+    scratch.wait_settled();
+    let worktree = Worktree::discover(scratch.root()).expect("discover");
+    let mut frame = worktree.frame();
+    vigia::arm_frame(&mut frame, &vigia::Config::default());
+    let (tx, wakes) = std::sync::mpsc::channel();
+    frame.hand_to(vigia::rediff_in(scratch.root().to_path_buf(), move || {
+        let _ = tx.send(());
+    }));
+    let mut highlighter = Highlighter::eager();
+    let mut app = App::new();
+    let history = History::new();
+    let mut paint = |frame: &mut Frame| {
+        let (churn, wall, cpu) = support::timed_cpu(|| {
+            let files = frame.files().len();
+            let body = body_layout(area(), &chrome_of(&app), files, files);
+            app.view(frame, &mut highlighter, &history, body)
+                .expect("view")
+                .churn
+        });
+        (churn.map(|churn| churn.added as usize), wall, cpu)
+    };
+    // Until the total is `added`, whichever clock or answer brings the next paint.
+    let mut steady = |frame: &mut Frame, added: usize| {
+        let began = Instant::now();
+        frame.advance().expect("advance");
+        let walked = began.elapsed();
+        let (mut paints, mut cpu) = (Samples::new(4096), Samples::new(4096));
+        let (mut total, first, spent) = paint(frame);
+        paints.push(first);
+        cpu.push(spent);
+        while total != Some(added) {
+            let pause = frame.settles_in(std::time::SystemTime::now());
+            let pause = pause.unwrap_or(Duration::from_secs(60));
+            if wakes.recv_timeout(pause).is_err() {
+                frame.advance().expect("advance");
+            }
+            let (now, wall, spent) = paint(frame);
+            paints.push(wall);
+            cpu.push(spent);
+            total = now;
+            assert!(began.elapsed() < Duration::from_secs(120), "never steady");
+        }
+        Landing {
+            walked,
+            first,
+            paints,
+            cpu,
+            whole: began.elapsed(),
+        }
+    };
+    steady(&mut frame, counted * 5);
+    write(files, 60);
+    let known = if case == "untracked" { 50 } else { files * 50 };
+    steady(&mut frame, files * 60 - known)
 }
