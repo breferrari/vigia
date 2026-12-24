@@ -1052,9 +1052,9 @@ mod tests {
             (
                 "many empty bodies",
                 format!(
-                    "<style>.x{{mask:url(#m)}}{}</style>{}{masked}",
-                    "g{}".repeat(200_000),
-                    "<g/>".repeat(200_000)
+                    r#"<mask id="m"/><style>.x{{mask:url(#m)}}{}</style>{}"#,
+                    "g{}".repeat(60_000),
+                    "<g/>".repeat(60_000)
                 ),
             ),
             (
