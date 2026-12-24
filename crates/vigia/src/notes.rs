@@ -98,7 +98,7 @@ impl NoteDrag {
     /// The number the pressed line has among `rows`, each a number and a text on
     /// its side. Of several with its text, the one with the most of the lines
     /// it was pressed among still around it, then the nearest. Where a line with
-    /// its text came or went, that one needs [`SURE`] of them, or it could be
+    /// its text came or went, that one needs two of them, or it could be
     /// another line.
     #[must_use]
     pub fn line_in(&self, rows: &[(u32, &str)]) -> Option<u32> {
