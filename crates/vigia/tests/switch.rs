@@ -2961,7 +2961,7 @@ struct Pressed {
 /// The line that is pressed.
 const HELD: &str = "watched_0";
 
-fn pressed(name: &str, column: u16) -> Pressed {
+fn pressed(name: &str, column: u16, text: &str) -> Pressed {
     let scratch = Scratch::new(name);
     scratch.write(".gitignore", "b/\n");
     scratch.write("a.txt", "first\n");
@@ -2976,7 +2976,7 @@ fn pressed(name: &str, column: u16) -> Pressed {
     on_screen(&seen, "alpha_edit");
     watched(&seen, &scratch.root().join("a.txt"));
     // Every write it made is drawn, so nothing else moves the line.
-    std::fs::write(scratch.root().join("a.txt"), format!("{HELD}\n")).expect("write");
+    std::fs::write(scratch.root().join("a.txt"), text).expect("write");
     let row = on_screen(&seen, HELD);
     std::thread::sleep(Duration::from_millis(500));
     let from = written(&seen);
@@ -2995,7 +2995,12 @@ fn pressed(name: &str, column: u16) -> Pressed {
 
 impl Pressed {
     fn on_number(name: &str) -> Self {
-        let pressed = pressed(name, 3);
+        Self::among(name, &format!("{HELD}\n"))
+    }
+
+    /// The same, with `text` in the file and its first [`HELD`] pressed.
+    fn among(name: &str, text: &str) -> Self {
+        let pressed = pressed(name, 3, text);
         on_screen(&pressed.seen, "✎");
         pressed
     }
@@ -3094,21 +3099,31 @@ fn press_holds_follow() {
 #[test]
 fn press_on_removed_line() {
     // The line is gone at the release, so nothing opens and the keys stay the
-    // pane's.
-    let mut held = Pressed::on_number("press-removed");
-    held.scratch.write("a.txt", "other_line\n");
-    on_screen(&held.seen, "other_line");
-    held.release();
-    on_screen(&held.seen, "follow ▶");
-    held.keys.write_all(b"f").expect("f");
-    off_screen(&held.seen, "follow ▶");
-    assert!(!screen(&held.seen).concat().contains("note · a.txt"));
-    held.quit();
+    // pane's. Another line with its text is not it.
+    let twins = format!("{HELD}\nmiddle\n{HELD}\n");
+    for (name, text, left) in [
+        (
+            "press-removed",
+            format!("{HELD}\n"),
+            "other_line\n".to_owned(),
+        ),
+        ("press-twin", twins, format!("middle\n{HELD}\nlast\n")),
+    ] {
+        let mut held = Pressed::among(name, &text);
+        held.scratch.write("a.txt", &left);
+        on_screen(&held.seen, left.lines().last().expect("a line"));
+        held.release();
+        on_screen(&held.seen, "follow ▶");
+        held.keys.write_all(b"f").expect("f");
+        off_screen(&held.seen, "follow ▶");
+        assert!(!screen(&held.seen).concat().contains("note · a.txt"));
+        held.quit();
+    }
 }
 
 #[test]
 fn copy_outlives_header() {
-    let mut held = pressed("copy-header", 12);
+    let mut held = pressed("copy-header", 12, &format!("{HELD}\n"));
     held.scratch.git(&["branch", "-m", "longer-than-before"]);
     on_screen(&held.seen, "longer-than-before");
     held.release();
