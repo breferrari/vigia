@@ -861,21 +861,38 @@ fn remade_registry_read() {
     });
     let registry = vigia_core::Registry::open(&state, scratch.root()).expect("registry");
     let dir = registry.dir().to_path_buf();
+    let key = others.own_key().to_path_buf();
+    let read = |id: &str| {
+        register(&state, scratch.root(), id);
+        until(
+            &others,
+            "a session in the remade folder was never read",
+            || others.agents(&key).iter().any(|agent| agent.id == id),
+        );
+    };
+
+    // Emptied first, so nothing but the folder's own end is told then.
+    for file in fs::read_dir(&dir).expect("list") {
+        fs::remove_file(file.expect("entry").path()).expect("empty");
+    }
+    std::thread::sleep(IDLE);
     #[cfg(unix)]
-    let _shell = support::Shell::in_folder(&dir);
+    let shell = support::Shell::in_folder(&dir);
+    fs::remove_dir(&dir).expect("remove");
+    support::wait_for("the folder was never made again", || {
+        fs::create_dir(&dir).is_ok()
+    });
+    std::thread::sleep(IDLE * 3);
+    read("00000002-0000-4000-8000-000000000002");
+    #[cfg(unix)]
+    drop(shell);
+
     let (fresh, old) = (state.join("fresh"), state.join("old"));
     fs::create_dir(&fresh).expect("fresh");
     fs::rename(&dir, &old).expect("move away");
     fs::rename(&fresh, &dir).expect("a new folder");
     std::thread::sleep(IDLE * 3);
-    let second = "00000002-0000-4000-8000-000000000002";
-    register(&state, scratch.root(), second);
-    let key = others.own_key().to_path_buf();
-    until(
-        &others,
-        "a session in the remade folder was never read",
-        || others.agents(&key).iter().any(|agent| agent.id == second),
-    );
+    read("00000003-0000-4000-8000-000000000003");
 }
 
 /// A session whose process changed directory shows on that worktree's row with
