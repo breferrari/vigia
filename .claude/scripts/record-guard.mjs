@@ -40,10 +40,9 @@ if (!branch || branch === "main" || branch === "HEAD") process.exit(0);
 // `task-<n>-<slug>` is the convention. `issue-<n>-<slug>` and `<n>-<slug>` are
 // the older ones and name an issue. A number anywhere else in a name, such as
 // a date, is neither.
-const named = /^(?:(task|issue)-)?([0-9]{1,5})(?:-|$)/.exec(branch);
-if (!named) process.exit(0);
-const issue = named[2];
-const label = named[1] === "task" ? `VIGIA-${issue}` : `#${issue}`;
+const [, kind, n] = /^(?:(task|issue)-)?([0-9]{1,5})(?:-|$)/.exec(branch) ?? [];
+if (!n) process.exit(0);
+const label = kind === "task" ? `VIGIA-${n}` : `#${n}`;
 
 const state = process.env.RECORD_GUARD_STATE ?? run("gh", ["pr", "view", "--json", "state", "--jq", ".state"]);
 if (state !== "MERGED") process.exit(0);

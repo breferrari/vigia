@@ -3,10 +3,10 @@
 # task free.
 #
 # Everything reads from an explicit git ref (default origin/main), never the
-# working tree. A task's fields are read from its file's front matter, so this
-# needs no network and no Node.
+# working tree. A task's fields are read from its file's front matter, so only
+# the last check needs Node.
 #
-# Exit: 0 clean, 1 any mechanical finding. Checks 0 and 5 are printed for
+# Exit: 0 clean, 1 any mechanical finding. Checks 0 and 4 are printed for
 # reading and never counted.
 #
 # Test seams, never set in a real run: PREFLIGHT_SPEC_FILE and
@@ -15,7 +15,7 @@
 # Backlog.md reports for the task across branches, and PREFLIGHT_BEFORE the
 # invariants that predate the backlog.
 #
-# Usage: preflight.sh [task number]. Check 6 runs only when given the task.
+# Usage: preflight.sh [task number]. Check 5 runs only when given the task.
 set -u
 TAKEN="${1:-}"
 case "$TAKEN" in *[!0-9]*) echo "usage: preflight.sh [task number]" >&2; exit 2 ;; esac
@@ -24,6 +24,10 @@ findings=0
 say() { printf '%s\n' "$1"; }
 hit() { printf '  DRIFT %s\n' "$1"; findings=$((findings + 1)); }
 ok() { printf '  ok    %s\n' "$1"; }
+# report FILE MESSAGE: the findings a check wrote, or the message when none.
+report() {
+  if [ -s "$1" ]; then cat "$1"; findings=$((findings + $(wc -l < "$1"))); else ok "$2"; fi
+}
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -41,21 +45,23 @@ fi
 
 # One line per task: id, status, milestone, title. Only the front matter is
 # read, so a body that quotes a field changes nothing.
+# One awk for every file: a process per task is most of the run. Backlog.md
+# folds a long title onto the lines after `title: >-`.
 : > "$tmp/tasks.tsv"
-for f in "$BACKLOG"/tasks/*.md "$BACKLOG"/completed/*.md; do
-  [ -f "$f" ] || continue
-  tr -d '\r' < "$f" | awk '
-    NR == 1 && $0 == "---" { on = 1; next }
-    on && $0 == "---" { exit }
-    on && /^id: / { id = toupper(substr($0, 5)) }
-    on && /^status: / { status = substr($0, 9) }
-    on && /^milestone: / { ms = substr($0, 12) }
-    on && /^title: / { title = substr($0, 8) }
-    END { printf "%s\t%s\t%s\t%s\n", id, status, (ms == "" ? "NONE" : ms), title }' >> "$tmp/tasks.tsv"
-done
-# The invariants that landed before the backlog existed. Closed issues name
-# them, and no task ever will.
-BEFORE="I1 I2a I2b I3 I4 I5 I6 I7 I8 I9 I10"
+set -- "$BACKLOG"/tasks/*.md "$BACKLOG"/completed/*.md
+for f; do [ -f "$f" ] && set -- "$@" "$f"; shift; done
+[ $# -gt 0 ] && awk '
+  function row() { if (seen) printf "%s\t%s\t%s\t%s\n", id, status, (ms == "" ? "NONE" : ms), title }
+  { sub(/\r$/, "") }
+  FNR == 1 { row(); seen = 1; id = status = ms = title = ""; on = ($0 == "---"); next }
+  on && $0 == "---" { on = 0 }
+  on && /^id: / { id = toupper(substr($0, 5)) }
+  on && /^status: / { status = substr($0, 9) }
+  on && /^milestone: / { ms = substr($0, 12) }
+  on && fold && /^[ \t]/ { sub(/^[ \t]+/, ""); title = title (title == "" ? "" : " ") $0; next }
+  on { fold = 0 }
+  on && /^title: / { title = substr($0, 8); if (title ~ /^[>|][-+]?$/) { fold = 1; title = "" } }
+  END { row() }' "$@" > "$tmp/tasks.tsv"
 
 grep -oE '^\| \*\*I[0-9]+[a-z]?\*\*' "$tmp/spec.md" | grep -oE 'I[0-9]+[a-z]?' | sort -u > "$tmp/spec-invariants.txt"
 B='(^|[^A-Za-z0-9])'; A='([^A-Za-z0-9]|$)'
@@ -92,42 +98,33 @@ else
   say "  ok    no measurement window in flight"
 fi
 
+# The invariants in the default landed before the backlog existed. Closed
+# issues name them, and no task ever will.
 say "1. untracked: spec invariants no task title names:"
-found=0
-{ cut -f4 "$tmp/tasks.tsv"; printf '%s\n' "${PREFLIGHT_BEFORE-$BEFORE}"; } > "$tmp/named.txt"
+{ cut -f4 "$tmp/tasks.tsv"; printf '%s\n' "${PREFLIGHT_BEFORE-I1 I2a I2b I3 I4 I5 I6 I7 I8 I9 I10}"; } > "$tmp/named.txt"
 while IFS= read -r inv; do
-  if ! grep -qE "${B}${inv}${A}" "$tmp/named.txt"; then
-    hit "$inv is declared by SPEC.md and no task title names it"; found=1
-  fi
-done < "$tmp/spec-invariants.txt"
-[ "$found" -eq 0 ] && ok "every declared invariant is named"
+  grep -qE "${B}${inv}${A}" "$tmp/named.txt" || printf '  DRIFT %s is declared by SPEC.md and no task title names it\n' "$inv"
+done < "$tmp/spec-invariants.txt" > "$tmp/untracked.out"
+report "$tmp/untracked.out" "every declared invariant is named"
 
 say "2. orphan: open task titles naming an invariant the spec no longer declares:"
-found=0
 awk -F'\t' '$2 != "Done"' "$tmp/tasks.tsv" | cut -f4 | grep -oE "${B}I[0-9]+[a-z]?${A}" | grep -oE 'I[0-9]+[a-z]?' | sort -u > "$tmp/task-invariants.txt"
 while IFS= read -r inv; do
-  if ! grep -qxF "$inv" "$tmp/spec-invariants.txt"; then
-    hit "an open task names $inv and SPEC.md no longer declares it"; found=1
-  fi
-done < "$tmp/task-invariants.txt"
-[ "$found" -eq 0 ] && ok "no open task names a retired invariant"
+  grep -qxF "$inv" "$tmp/spec-invariants.txt" || printf '  DRIFT an open task names %s and SPEC.md no longer declares it\n' "$inv"
+done < "$tmp/task-invariants.txt" > "$tmp/orphan.out"
+report "$tmp/orphan.out" "no open task names a retired invariant"
 
-# Two clones that have not fetched each other give two tasks the same id.
-say "3. duplicate: tasks that share an id:"
-cut -f1 "$tmp/tasks.tsv" | sort | uniq -d | sed 's/^/  DRIFT two tasks carry the id /' > "$tmp/dup.out"
-if [ -s "$tmp/dup.out" ]; then cat "$tmp/dup.out"; findings=$((findings + $(wc -l < "$tmp/dup.out"))); else ok "every task id is its own"; fi
-
-say "4. unfiled: open tasks with no milestone:"
+say "3. unfiled: open tasks with no milestone:"
 awk -F'\t' '$2 != "Done" && $3 == "NONE" { printf "  DRIFT %s has no milestone: %s\n", $1, $4 }' "$tmp/tasks.tsv" > "$tmp/unfiled.out"
-if [ -s "$tmp/unfiled.out" ]; then cat "$tmp/unfiled.out"; findings=$((findings + $(wc -l < "$tmp/unfiled.out"))); else ok "every open task has a milestone"; fi
+report "$tmp/unfiled.out" "every open task has a milestone"
 
-say "5. judgment: open SPEC.md §10 bullets (read these; ordering language means a blocker):"
+say "4. judgment: open SPEC.md §10 bullets (read these; ordering language means a blocker):"
 sed -n '/^## 10\./,/^## 11\./p' "$tmp/spec.md" | grep -E '^- \[ \]' | cut -c1-160 | sed 's/^/  /'
 
 # A session holds a task on its branch before main says so: the claim is a
 # commit on `task-<n>-<slug>`, and main changes only at the merge.
 if [ -n "$TAKEN" ]; then
-  say "6. in flight: another session's work on VIGIA-$TAKEN:"
+  say "5. in flight: another session's work on VIGIA-$TAKEN:"
   if [ -n "${PREFLIGHT_REFS_FILE:-}" ]; then cp "$PREFLIGHT_REFS_FILE" "$tmp/refs.txt"
   else
     { git worktree list --porcelain | awk '/^worktree / { w = substr($0, 10) } /^branch refs\/heads\// { print "worktree " w " on " substr($0, 19) }'
@@ -135,13 +132,13 @@ if [ -n "$TAKEN" ]; then
   fi
   grep -E "(^|[^a-z])task-${TAKEN}([^0-9]|\$)" "$tmp/refs.txt" | sed 's/^/  DRIFT /' > "$tmp/flight.out"
   if [ -n "${PREFLIGHT_STATUS+x}" ]; then status="$PREFLIGHT_STATUS"
-  else status=$(sh "$(dirname "$0")/../../../tools/backlog" task view "VIGIA-$TAKEN" --json 2>/dev/null | jq -r '(.task // .).status // empty' 2>/dev/null | tr -d '\r'); fi
+  else status=$(sh "$(dirname "$0")/../../../tools/backlog" task view "VIGIA-$TAKEN" --json 2>/dev/null | jq -r '.task.status // empty' 2>/dev/null | tr -d '\r'); fi
   case "$status" in
     "To Do") ;;
     "") printf '  DRIFT the status of VIGIA-%s could not be read\n' "$TAKEN" >> "$tmp/flight.out" ;;
     *) printf '  DRIFT VIGIA-%s is %s on some branch\n' "$TAKEN" "$status" >> "$tmp/flight.out" ;;
   esac
-  if [ -s "$tmp/flight.out" ]; then cat "$tmp/flight.out"; findings=$((findings + $(wc -l < "$tmp/flight.out"))); else ok "no worktree or branch names task $TAKEN, and it is To Do"; fi
+  report "$tmp/flight.out" "no worktree or branch names task $TAKEN, and it is To Do"
 fi
 
 if [ "$findings" -eq 0 ]; then say "pre-flight clean"; else say "$findings finding(s): fix in this pass, not a note"; exit 1; fi

@@ -61,19 +61,19 @@ if (
 const base = (git("merge-base", "HEAD", "origin/main") ?? "").trim();
 if (!base) process.exit(0);
 
-// The task files that carry the `decision` label at a commit. A task that
-// only changes status keeps its file name, so the two sides compare as sets.
+// The ids of the tasks that carry the `decision` label at a commit. The id
+// survives a new title, which renames the file.
 const decisions = (commit) =>
 	new Set(
 		(git("grep", "-l", "-E", "^  - decision$", commit, "--", "backlog/tasks") ?? "")
 			.split("\n")
-			.map((line) => line.slice(line.indexOf(":") + 1).trim())
+			.map((line) => /\/(vigia-\d+)[^/]*$/i.exec(line)?.[1].toLowerCase())
 			.filter(Boolean),
 	);
 
 const head = decisions("HEAD");
 const before = decisions(base);
-const filed = [...head].filter((row) => !before.has(row));
+const filed = [...head].filter((id) => !before.has(id));
 if (filed.length === 0) process.exit(0);
 
 const spec = git("diff", `${base}...HEAD`, "--", "SPEC.md") ?? "";

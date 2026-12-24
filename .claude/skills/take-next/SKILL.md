@@ -47,7 +47,7 @@ After you edit `preflight.sh` or these rules, run `sh .claude/skills/take-next/s
 
 ### Pre-flight
 
-`preflight.sh` reads `SPEC.md` and `backlog/` from `origin/main`, not from the working tree. It exits non-zero on any hit in checks 1 to 4 and 6. Fix each of those hits in this pass. Checks 0 and 5 are advisory: read them and act as they say.
+`preflight.sh` reads `SPEC.md` and `backlog/` from `origin/main`, not from the working tree. It exits non-zero on any hit in checks 1 to 3 and 5. Fix each of those hits in this pass. Checks 0 and 4 are advisory: read them and act as they say.
 
 0. No soak test runs on this machine (advisory).
 1. A task title names each invariant in the spec that landed after the backlog began.

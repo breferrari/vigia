@@ -2420,11 +2420,7 @@ fn shared_task_ids(root: &Path) -> Vec<String> {
 /// No two tasks share an id.
 #[test]
 fn task_ids_unique() {
-    let root = repo_root();
-    if !root.join("backlog").is_dir() {
-        return;
-    }
-    let shared = shared_task_ids(&root);
+    let shared = shared_task_ids(&repo_root());
     assert!(
         shared.is_empty(),
         "more than one task file carries {}. Two checkouts that had not fetched \
