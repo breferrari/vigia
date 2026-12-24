@@ -375,10 +375,8 @@ fn deleted_once() {
 
 #[test]
 fn stdout_flags() {
-    let (mut running, mut master) = pty::start(child("flags"), &pty::Script::default());
-    let mut seen = Vec::new();
-    let _ = running.finish(&mut master, &mut seen, Duration::from_secs(10));
-    let shown = String::from_utf8_lossy(&seen);
+    let script = pty::Script::default();
+    let (shown, _) = pty::ended(child("flags"), &script, Duration::from_secs(10));
     assert!(
         shown.contains("flags before=false during=false"),
         "the writer's descriptor changed standard output's flags: {shown}"

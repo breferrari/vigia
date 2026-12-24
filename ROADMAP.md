@@ -557,6 +557,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ⬜ | Hold the last diff when both worktrees are gone. **Found by review on #1119** | [#1120](https://github.com/breferrari/vigia/issues/1120) |
 | ✅ | Watch a worktree again when its folder is remade. **Found while fixing #1115** | [#1121](https://github.com/breferrari/vigia/issues/1121) |
 | ✅ | Make `failed_reads_bounded` hold on a slow runner. **Found in CI on #1118** | [#1122](https://github.com/breferrari/vigia/issues/1122) |
+| ✅ | Make `caught_panic_keeps_screen` hold on a slow runner. **Found in CI on #1116** | [#1124](https://github.com/breferrari/vigia/issues/1124) |
 
 ## Phase 13 — testable by construction
 

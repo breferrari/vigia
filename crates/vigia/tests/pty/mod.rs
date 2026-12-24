@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 mod ceiling;
@@ -38,7 +38,7 @@ pub struct Script<'a> {
 /// Run `command` in a fresh terminal under `script`, wait for its `asked`
 /// line, then type a byte. Everything the terminal showed.
 pub fn run(command: Command, script: Script<'_>) -> String {
-    let (_child, mut master) = start(command, &script);
+    let (_child, _slave, mut master) = held(command, &script);
     let mut seen = Vec::new();
     if let Some(answer) = script.answer {
         read_until(
@@ -58,11 +58,75 @@ pub fn run(command: Command, script: Script<'_>) -> String {
     String::from_utf8_lossy(&seen).into_owned()
 }
 
+/// Run `command` in a fresh terminal under `script` to its end, within `limit`:
+/// everything the terminal showed, and how the child ended.
+pub fn ended(command: Command, script: &Script<'_>, limit: Duration) -> (String, ExitStatus) {
+    let (mut child, slave, mut master) = held(command, script);
+    let mut seen = Vec::new();
+    let until = Instant::now() + ceiling(limit);
+    let status = loop {
+        let exited = child.0.try_wait().expect("wait for the child");
+        while Instant::now() < until
+            && read_some(&mut master, &mut seen, Duration::from_millis(10)) == Some(true)
+        {}
+        if let Some(status) = exited {
+            break status;
+        }
+        assert!(
+            Instant::now() < until,
+            "the child never ended: {}",
+            String::from_utf8_lossy(&seen)
+        );
+    };
+    // On Linux some output can still be on its way: read to the terminal's end.
+    drop(slave);
+    while read_some(&mut master, &mut seen, Duration::from_millis(10)) != Some(false) {
+        assert!(
+            Instant::now() < until,
+            "the child ended and its terminal did not: {}",
+            String::from_utf8_lossy(&seen)
+        );
+    }
+    (String::from_utf8_lossy(&seen).into_owned(), status)
+}
+
+/// Read what the terminal has into `seen`, waiting up to `wait` for it. `None`
+/// when nothing came, and false at the terminal's end.
+fn read_some(master: &mut File, seen: &mut Vec<u8>, wait: Duration) -> Option<bool> {
+    let mut fds = libc::pollfd {
+        fd: master.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd.
+    if unsafe { libc::poll(&mut fds, 1, wait.as_millis() as libc::c_int) } <= 0 {
+        return None;
+    }
+    let mut buffer = [0u8; 4096];
+    let read = master.read(&mut buffer).unwrap_or(0);
+    seen.extend_from_slice(&buffer[..read]);
+    Some(read > 0)
+}
+
+/// [`start`], with a slave end held open too, for reading a child's last output:
+/// macOS drops what is not read within 600 ms of the last slave closing. While
+/// it is held the terminal has no end. Bind them in that order, as for [`start`].
+pub fn held(command: Command, script: &Script<'_>) -> (Reaped, OwnedFd, File) {
+    let (terminal, slave) = open();
+    let child = started(command, script, &terminal, &slave);
+    (child, slave, terminal)
+}
+
 /// Start `command` in a fresh terminal: the child, and the terminal's master.
 /// Bind them in that order, so the master is closed first on every way out: a
 /// child exiting on a terminal waits for its output to drain.
-pub fn start(mut command: Command, script: &Script<'_>) -> (Reaped, File) {
-    let (terminal, slave) = open();
+pub fn start(command: Command, script: &Script<'_>) -> (Reaped, File) {
+    let (child, _slave, terminal) = held(command, script);
+    (child, terminal)
+}
+
+/// Start `command` on `slave`, whose master is `terminal`.
+fn started(mut command: Command, script: &Script<'_>, terminal: &File, slave: &OwnedFd) -> Reaped {
     if let Some((columns, rows, width, height)) = script.size {
         let size = libc::winsize {
             ws_row: rows,
@@ -101,9 +165,7 @@ pub fn start(mut command: Command, script: &Script<'_>) -> (Reaped, File) {
             Ok(())
         });
     }
-    let child = Reaped(command.spawn().expect("spawn the child"));
-    drop(slave);
-    (child, terminal)
+    Reaped(command.spawn().expect("spawn the child"))
 }
 
 /// Start `command` with its input and controlling terminal on one terminal and
@@ -118,12 +180,8 @@ pub fn split(mut command: Command) -> (Reaped, File, File, std::process::ChildSt
         ws_ypixel: 800,
     };
     for master in [&input, &output] {
-        // SAFETY: descriptors this test owns, and a valid winsize. Closed on
-        // exec, or the child would hold the masters open and never see a hangup.
-        unsafe {
-            libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &size);
-            libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
-        }
+        // SAFETY: descriptors this test owns, and a valid winsize.
+        unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &size) };
     }
     command
         .stdin(Stdio::from(input_slave.try_clone().expect("dup")))
@@ -177,6 +235,12 @@ fn open() -> (File, OwnedFd) {
         )
     };
     assert_eq!(opened, 0, "openpty failed");
+    // Closed on exec, or a child holds the master open and never sees a hangup,
+    // and one that another test started keeps this terminal open.
+    for end in [master, slave] {
+        // SAFETY: a descriptor openpty just opened.
+        unsafe { libc::fcntl(end, libc::F_SETFD, libc::FD_CLOEXEC) };
+    }
     // SAFETY: openpty handed back two open descriptors this test owns.
     unsafe {
         (
@@ -198,50 +262,13 @@ impl Reaped {
 
     /// How the child ended, waiting up to `limit` without reading the
     /// terminal, so a child that waits on its terminal is caught doing so.
-    pub fn exited_unread(&mut self, limit: Duration) -> Option<std::process::ExitStatus> {
+    pub fn exited_unread(&mut self, limit: Duration) -> Option<ExitStatus> {
         let until = Instant::now() + ceiling(limit);
         while Instant::now() < until {
             if let Ok(Some(status)) = self.0.try_wait() {
                 return Some(status);
             }
             std::thread::sleep(Duration::from_millis(5));
-        }
-        None
-    }
-
-    /// How the child ended, waiting up to `limit` and reading `master` into
-    /// `seen` meanwhile: a child exiting on a terminal waits for its output to
-    /// be read.
-    pub fn finish(
-        &mut self,
-        master: &mut File,
-        seen: &mut Vec<u8>,
-        limit: Duration,
-    ) -> Option<std::process::ExitStatus> {
-        let until = Instant::now() + ceiling(limit);
-        while Instant::now() < until {
-            let exited = self.0.try_wait().ok().flatten();
-            // Read until the terminal is quiet, and after an exit to its end:
-            // the child's last output can still be waiting in it.
-            loop {
-                let mut fds = libc::pollfd {
-                    fd: master.as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                // SAFETY: one valid pollfd.
-                if unsafe { libc::poll(&mut fds, 1, 10) } <= 0 {
-                    break;
-                }
-                let mut buffer = [0u8; 4096];
-                match master.read(&mut buffer) {
-                    Ok(0) | Err(_) => break,
-                    Ok(read) => seen.extend_from_slice(&buffer[..read]),
-                }
-            }
-            if exited.is_some() {
-                return exited;
-            }
         }
         None
     }
@@ -264,20 +291,8 @@ pub fn read_until(master: &mut File, seen: &mut Vec<u8>, needle: &str, limit: Du
             "no {needle:?} from the child: {}",
             String::from_utf8_lossy(seen)
         );
-        let mut fds = libc::pollfd {
-            fd: master.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: one valid pollfd.
-        let ready = unsafe { libc::poll(&mut fds, 1, left.as_millis() as libc::c_int) };
-        if ready <= 0 {
-            continue;
-        }
-        let mut buffer = [0u8; 4096];
-        match master.read(&mut buffer) {
-            Ok(0) | Err(_) => break,
-            Ok(read) => seen.extend_from_slice(&buffer[..read]),
+        if read_some(master, seen, left) == Some(false) {
+            break;
         }
     }
 }

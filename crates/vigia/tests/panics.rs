@@ -322,12 +322,20 @@ fn child(which: &str) -> std::process::Command {
 /// Run the child `which` to its end: what the terminal showed, and how it ended.
 #[cfg(unix)]
 fn ran(which: &str, script: pty::Script<'_>) -> (String, std::process::ExitStatus) {
-    let (mut running, mut master) = pty::start(child(which), &script);
-    let mut seen = Vec::new();
-    let status = running
-        .finish(&mut master, &mut seen, Duration::from_secs(30))
-        .expect("the child ended");
-    (String::from_utf8_lossy(&seen).into_owned(), status)
+    pty::ended(child(which), &script, Duration::from_secs(30))
+}
+
+/// A test that is slow to read a child's last output still gets it.
+#[cfg(unix)]
+#[test]
+fn late_read_whole() {
+    let (mut running, _slave, mut master) = pty::held(child("caught"), &pty::Script::default());
+    // With no slave held, macOS has dropped it after 600 ms.
+    let _ = running.exited_unread(Duration::from_secs(1));
+    let (mut seen, limit) = (Vec::new(), Duration::from_secs(5));
+    pty::read_until(&mut master, &mut seen, "survived caught=true", limit);
+    let seen = String::from_utf8_lossy(&seen);
+    assert!(seen.contains("survived caught=true"), "lost: {seen}");
 }
 
 #[cfg(unix)]
