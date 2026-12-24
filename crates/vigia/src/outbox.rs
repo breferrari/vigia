@@ -91,6 +91,8 @@ pub struct Outbox {
     chosen: String,
     /// A send asked for before the agents were read, and who it was for.
     waiting: Option<To>,
+    /// The choice for the next note, set aside while the send that waited is made.
+    next: To,
 }
 
 /// What a press of Send comes to.
@@ -300,12 +302,43 @@ impl Outbox {
         self.open
     }
 
-    /// Open or close the list, with the choice back on [`To::Auto`], so one made
-    /// once takes no later note along. Opening waits for the agents again.
+    /// Open or close the list. Closing puts the choice back on [`To::Auto`], so one
+    /// made once takes no later note along, but with no notes it is for the next
+    /// one, which cannot be written with the list open. Opening waits for the
+    /// agents again.
     pub fn show(&mut self, open: bool) {
         self.open = open;
         self.read &= !open;
-        self.to = To::Auto;
+        if let Some(to) = self.waiting.as_ref().filter(|_| open) {
+            // The send under way, which is what the list is to show.
+            self.to = to.clone();
+        }
+        if !open && !self.entries.is_empty() {
+            self.to = To::Auto;
+        }
+    }
+
+    /// Whether the agents were read since the list opened.
+    #[must_use]
+    pub const fn has_read(&self) -> bool {
+        self.read
+    }
+
+    /// The agent chosen for the next note: with no notes in the list, or with the
+    /// list closed.
+    #[must_use]
+    pub fn next_agent(&self) -> Option<Holder> {
+        let To::Named(id) = &self.to else {
+            return None;
+        };
+        if self.open && !self.entries.is_empty() {
+            return None;
+        }
+        let name = self.target().map_or(&self.chosen, |agent| &agent.name);
+        Some(Holder {
+            session: id.clone(),
+            name: name.clone(),
+        })
     }
 
     /// Send was pressed. With the list closed the agents may be long out of date,
@@ -325,7 +358,8 @@ impl Outbox {
             };
         }
         self.read = false;
-        self.waiting = Some(self.to.clone());
+        // With the list closed a choice is for the next note, and nothing shows it.
+        self.waiting = Some(if self.open { self.to.clone() } else { To::Auto });
         Press::Waits
     }
 
@@ -343,15 +377,16 @@ impl Outbox {
         let Some(to) = self.waiting.take() else {
             return false;
         };
-        self.to = to;
+        self.next = std::mem::replace(&mut self.to, to);
         true
     }
 
     /// The send that waited is over, whatever it came to. Its choice goes with it
-    /// unless the list is open to show it.
+    /// unless the list is open to show it, and the one for the next note is back.
     pub fn sent_waiting(&mut self) {
+        let next = std::mem::take(&mut self.next);
         if !self.open {
-            self.to = To::Auto;
+            self.to = next;
         }
     }
 
@@ -484,7 +519,8 @@ impl Outbox {
         &self.to
     }
 
-    /// Choose who the next send goes to, until that send or the list's close.
+    /// Choose who the next send goes to, until that send or [`Outbox::show`] says
+    /// otherwise.
     pub fn choose(&mut self, to: To) {
         self.to = to;
         self.chosen = self
@@ -966,6 +1002,43 @@ mod tests {
             posts,
             [Post::Held, Post::Open],
             "a note no agent can read is not due"
+        );
+    }
+
+    #[test]
+    fn closed_send_is_auto() {
+        // Chosen with no notes, and then another pane wrote some.
+        let mut outbox = Outbox::default();
+        outbox.show(true);
+        outbox.set_agents(vec![agent("one", None), agent("two", None)]);
+        outbox.choose(To::Named("two".to_owned()));
+        outbox.show(false);
+        assert_eq!(outbox.press(), Press::Nothing);
+        assert!(
+            outbox.next_agent().is_some(),
+            "no send, and the choice went"
+        );
+        outbox.set_entries(filled().entries().to_vec());
+        assert_eq!(outbox.press(), Press::Waits);
+        assert!(outbox.next_agent().is_some(), "a box opened now drops it");
+        outbox.set_agents(vec![agent("one", None), agent("two", None)]);
+        assert!(outbox.take_waiting());
+        assert_eq!(*outbox.to(), To::Auto, "sent to an agent nothing shows");
+        assert!(outbox.take_recipient().is_ok());
+        outbox.sent_waiting();
+        let next = outbox.next_agent().map(|agent| (agent.session, agent.name));
+        let two = "two".to_owned();
+        assert_eq!(
+            next,
+            Some((two.clone(), two)),
+            "the send used up the choice"
+        );
+        assert_eq!(outbox.press(), Press::Waits);
+        outbox.show(true);
+        assert_eq!(
+            *outbox.to(),
+            To::Auto,
+            "the list names another than the send"
         );
     }
 

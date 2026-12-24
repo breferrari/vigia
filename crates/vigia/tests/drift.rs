@@ -134,15 +134,18 @@ fn counted_without_a_watch() {
 }
 
 fn header_on(theme: &Theme, width: u16, chrome: &Chrome) -> (String, TestBackend) {
+    header_of(&view(), theme, width, chrome)
+}
+
+fn header_of(view: &View, theme: &Theme, width: u16, chrome: &Chrome) -> (String, TestBackend) {
     let mut terminal = Terminal::new(TestBackend::new(width, 8)).expect("terminal");
-    let view = view();
     terminal
         .draw(|frame| {
             let area = frame.area();
             render(
                 frame.buffer_mut(),
                 area,
-                &view,
+                view,
                 theme,
                 Glyphs::Braille,
                 chrome,
@@ -257,9 +260,27 @@ fn held(row: &str, branch: &str, token: &str) -> [bool; 7] {
 fn marks_ladder() {
     for branch in ["main", "issue-1045-ahead-behind"] {
         let chrome = on(branch, 2, 1);
+        let mut offered = chrome.clone();
+        offered.tray.offered = true;
         let mut seen = [false; 8];
         for width in 1..=120 {
             let row = header(width, &chrome);
+            let entry = header(width, &offered);
+            if entry.contains("notes ▾") {
+                let (had, kept) = (
+                    held(&row, branch, "current"),
+                    held(&entry, branch, "current"),
+                );
+                // The pulse and the counts give way to it, and nothing else.
+                for part in [1, 3, 4, 6] {
+                    assert!(
+                        kept[part] || !had[part],
+                        "at {width}: {row:?} became {entry:?}"
+                    );
+                }
+            } else {
+                assert_eq!(entry, row, "at {width}");
+            }
             // With the pulse drawn the chevron follows its cells.
             let mut parts = held(&row, branch, "current");
             parts[5] |= parts[0];
@@ -278,6 +299,27 @@ fn marks_ladder() {
         }
         assert!(seen[4], "{branch}: the marks never go before the branch");
     }
+}
+
+/// The entry is there while the total is still being counted, and the whole word
+/// `counting` with it.
+#[test]
+fn entry_beside_counting() {
+    let mut chrome = on("main", 0, 0);
+    chrome.pulse = None;
+    chrome.tray.offered = true;
+    let mut view = view();
+    view.counting = true;
+    let row = |width| header_of(&view, &Theme::default(), width, &chrome).0;
+    let words = |width| {
+        let row = row(width);
+        row.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(words(40), "app · main notes ▾ counting");
+    assert_eq!(
+        words(80),
+        "app · main · current ▾ · 2 changed notes ▾ counting"
+    );
 }
 
 /// Standing elsewhere, the position outlives the branch and so the marks.

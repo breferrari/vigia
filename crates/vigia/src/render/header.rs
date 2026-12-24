@@ -582,7 +582,7 @@ fn left_room(area: Rect, chrome: &Chrome, view: &View, margins: (u16, u16)) -> (
 
 /// The notes' count as the header draws it: whole, then short, then not at all.
 /// It takes only what the name, the branch, its marks, the position and the right side
-/// leave.
+/// leave. With no notes it says `notes`.
 fn tray_of(area: Rect, chrome: &Chrome, view: &View, margins: (u16, u16)) -> Option<String> {
     let words = chrome.tray.words()?;
     let text = text_within(Rect { height: 1, ..area }, margins);
@@ -757,6 +757,8 @@ impl Painter<'_> {
                 self.theme.path_hover
             } else if chrome.tray.held > 0 {
                 self.theme.note_ink("to send")
+            } else if chrome.tray.total == 0 {
+                self.theme.chrome_dim
             } else {
                 self.theme.chrome
             };

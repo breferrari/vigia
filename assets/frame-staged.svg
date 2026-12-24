@@ -59,6 +59,8 @@
 <text x="404.9" y="35.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">·</text>
 <text x="421.1" y="35.8" textLength="8.1" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">2</text>
 <text x="437.3" y="35.8" textLength="48.6" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="700">staged</text>
+<text x="575.0" y="35.8" textLength="40.5" lengthAdjust="spacingAndGlyphs" fill="#8b949e">notes</text>
+<path d="M624.5 29.0h6.4l-3.2 4.6z" fill="#8b949e"/>
 <text x="656.0" y="35.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#3fb950">+8</text>
 <text x="704.6" y="35.8" textLength="16.2" lengthAdjust="spacingAndGlyphs" fill="#f85149">-6</text>
 <text x="56.6" y="85.8" textLength="64.8" lengthAdjust="spacingAndGlyphs" fill="#39c5cf" font-weight="700">unstaged</text>

@@ -91,9 +91,9 @@ pub use motion::{
 };
 pub use notes::{
     Alerts, BoxRoute, Change, Committed, ENDED_NARROW, Enter, Ledger, NoteBox, NoteDrag,
-    NoteEffects, Recipient, SWEEP, Settled, TRANSITION, box_entrance, box_exit, box_route, commit,
-    drag_after, edge_at, ended_narrow, ended_said, has_room, leaving, opening, press_at,
-    resolve_arrival, take_back, withdraw, word_arrival,
+    NoteEffects, Recipient, SWEEP, Settled, TRANSITION, box_entrance, box_exit, box_route,
+    choice_ended_said, commit, drag_after, edge_at, ended_narrow, ended_said, has_room, leaving,
+    opening, press_at, resolve_arrival, take_back, withdraw, word_arrival,
 };
 pub use positions::{Facts, Places, Positions, PositionsRoute, positions_route, resume_from};
 pub use post::Posted;
@@ -1162,9 +1162,9 @@ fn visit<'w>(
                         shell.grant(Wish::Send, tx, frame, worktree);
                         continue;
                     }
-                    if action == Action::ToggleNotesList && shell.app.outbox().entries().is_empty()
+                    if action == Action::ToggleNotesList && !shell.app.opens_notes(frame.is_live())
                     {
-                        let said = "no notes yet · click a line number".to_owned();
+                        let said = "no notes on a past commit".to_owned();
                         shell.say(said, Voice::Said, Instant::now());
                     }
                     if action == Action::ToggleNotesList {
@@ -2110,6 +2110,9 @@ impl Shell {
         sessions.extend(worktrees::agents_here(&started, &self.session_names()));
         let aim = self.app.note_box().and_then(notes::NoteBox::recipient);
         let heir = aim.and_then(|aim| Some((aim.id.clone(), others.went_on(&aim.id)?)));
+        let next = self.app.outbox().next_agent().map(|agent| agent.session);
+        let next_heir = next.as_ref().and_then(|id| others.went_on(id));
+        let next_ended = next.is_some_and(|id| ended.contains(&id) || silent.contains(&id));
         let far = worktrees::agents_away(others.away());
         let fallback = worktrees::finished_last(&started).map(|it| it.session.clone());
         let agents = sessions
@@ -2133,6 +2136,9 @@ impl Shell {
         if let Some((was, now)) = heir {
             self.app.box_follow(&was, &now);
         }
+        if let Some(said) = self.app.settle_choice(next_heir, next_ended) {
+            self.say(said, Voice::Alert, now);
+        }
         match far {
             Some(session) => self.app.set_box_elsewhere(session),
             None => self.app.set_box_sessions(sessions),
@@ -2144,14 +2150,15 @@ impl Shell {
         }
     }
 
-    /// The agents the pane needs to know the end of: those with a note here, and
-    /// the one the open box is aimed at.
+    /// The agents the pane needs to know the end of: those with a note here, the
+    /// one the open box is aimed at, and the one chosen for the next note.
     fn sought(&self) -> std::collections::HashSet<String> {
         let holders = self.app.outbox().holders();
         let aimed = self.app.note_box().and_then(notes::NoteBox::recipient);
         holders
             .map(|agent| agent.session.clone())
             .chain(aimed.map(|agent| agent.id.clone()))
+            .chain(self.app.outbox().next_agent().map(|agent| agent.session))
             .collect()
     }
 
@@ -2509,14 +2516,18 @@ impl Shell {
         }
         let opened = self.app.positions_open();
         let menu_was_open = self.app.menu_open();
+        let list_was_open = self.app.notes_list_open();
         let stood = frame.standing().clone();
         let carried = self.app.apply(action, frame, height)?;
         self.stand(frame, worktree);
-        if !menu_was_open && self.app.menu_open() {
+        let menu_opened = !menu_was_open && self.app.menu_open();
+        if menu_opened {
             self.count_unused();
-            if !self.app.fixing_claude() {
-                self.ask_claude(worktree, false);
-            }
+        }
+        // The list says when Claude Code is not connected, once it has no notes.
+        let list_opened = !list_was_open && self.app.notes_list_open();
+        if (menu_opened || list_opened) && !self.app.fixing_claude() {
+            self.ask_claude(worktree, false);
         }
         // Owed where the list opened or the pane moved and on no other keystroke: the
         // facts are a walk, and a caret crossing a row re-measures nothing.
@@ -2739,7 +2750,11 @@ impl Shell {
             }
             None => None,
         };
-        self.app.take_box();
+        let taken = self.app.take_box();
+        // The agent chosen for the next note was for this one.
+        if arrived.is_some() && taken.is_some_and(|open| open.over().is_none()) {
+            self.app.outbox_mut().choose(outbox::To::Auto);
+        }
         self.box_effect = None;
         // The first write made the directory, so there is something to watch.
         if arrived.is_some() && self.store_watch.as_ref().is_none_or(StoreWatch::stale) {
@@ -2996,7 +3011,9 @@ impl Shell {
                         .is_some_and(|registry| setup::registered(&registry, post::probe));
                     let fixed = complete
                         .then(|| setup::fix(&files, windows, registered, setup::add_server));
-                    (setup::read(&files, windows, registered), fixed)
+                    let mut setup = setup::read(&files, windows, registered);
+                    setup.in_use = files.in_use(windows, env);
+                    (setup, fixed)
                 }
                 None => no_setup("no home directory", complete),
             };
@@ -3028,8 +3045,9 @@ impl Shell {
         match wish {
             Wish::Send => {
                 let refused = self.app.outbox().recipient().is_err();
+                let none = self.app.outbox().entries().is_empty();
                 // With nobody to take them the list stays, for another choice.
-                if self.send_due(tx, now) == outbox::Press::Now && refused {
+                if self.send_due(tx, now) == outbox::Press::Now && refused || none {
                     return;
                 }
                 self.app.close_notes_list();
@@ -3047,6 +3065,10 @@ impl Shell {
             Wish::Open(id) => self.open_note(&id, frame, worktree, now),
             Wish::Shown => self.flip_menu(Action::ToggleNotes, frame, worktree),
             Wish::AutoSend => self.flip_menu(Action::ToggleAutoSend, frame, worktree),
+            Wish::Connect => {
+                self.app.point_at_claude(true);
+                self.apply_menu(Action::ToggleMenu, frame, worktree);
+            }
             Wish::Chose => self.arm_receipt(),
             Wish::Close => self.app.close_notes_list(),
         }

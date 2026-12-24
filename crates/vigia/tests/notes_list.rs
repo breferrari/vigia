@@ -10,7 +10,7 @@ use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::Rect;
-use vigia::notes_list::{Routed, Wish};
+use vigia::notes_list::{Lead, Routed, Wish};
 use vigia::outbox::{Agent, Entry, Post, To};
 use vigia::{
     Action, App, Chrome, Glyphs, Hovered, Pointing, Regions, Theme, action_for, body_layout,
@@ -370,9 +370,7 @@ fn tray_counts() {
         assert!(pane.paint()[0].contains(said), "{:?}", pane.paint()[0]);
     }
     let mut none = Pane::new(&worktree, 80, 12);
-    assert!(!none.paint()[0].contains("note"));
-    none.open();
-    assert!(!none.app.notes_list_open(), "a list with no notes opened");
+    assert!(none.paint()[0].contains("  notes ▾  "));
 }
 
 #[test]
@@ -692,10 +690,9 @@ fn caret_follows() {
     pane.app.outbox_mut().fill(more, agents());
     assert!(pane.caret().contains("about c9"));
     pane.app.outbox_mut().fill(Vec::new(), agents());
-    pane.paint();
     assert!(
-        !pane.app.notes_list_open(),
-        "the list outlived its last note"
+        pane.caret().contains("No notes yet"),
+        "the list closed under the reader, or lost its caret"
     );
 }
 
@@ -904,16 +901,414 @@ fn setting_keeps_caret() {
     }
 }
 
-/// `N` with no notes leaves another overlay open.
 #[test]
-fn empty_list_closes_nothing() {
-    let scratch = fixture("notes-list-empty");
+fn empty_frame() {
+    pane!(wide, "notes-list-empty", 80 x 16, Vec::new());
+    let closed = wide.paint().join("\n");
+    wide.key(KeyCode::Tab);
+    let agents = wide.paint().join("\n");
+    pane!(narrow, "notes-list-empty-narrow", 40 x 16, Vec::new());
+    let narrow = narrow.paint().join("\n");
+    insta::assert_snapshot!([closed, agents, narrow].join("\n\n"));
+}
+
+/// The entry takes the place of the changed count, and of nothing else.
+#[test]
+fn entry_widths() {
+    let scratch = fixture("notes-list-entry");
+    let worktree = scratch.worktree();
+    let mut drawn = Vec::new();
+    let mut pane = Pane::new(&worktree, 80, 12);
+    let mut header = |width: u16| {
+        pane.at.width = width;
+        let flip = Action::ToggleNotes;
+        pane.app.apply(flip, &mut pane.frame, 0).expect("flip");
+        (pane.paint()[0].clone(), pane.laid.tray)
+    };
+    for width in 1..=120 {
+        let (without, none) = header(width);
+        let (with, token) = header(width);
+        assert!(!without.contains("notes") && none.is_none());
+        let Some(token) = token else {
+            assert_eq!(with, without, "at {width}");
+            continue;
+        };
+        let cells = with.chars().enumerate();
+        let entry = usize::from(token.left)..usize::from(token.left + token.width);
+        let (said, rest): (Vec<_>, Vec<_>) = cells.partition(|(x, _)| entry.contains(x));
+        let text = |cells: Vec<(usize, char)>| cells.into_iter().map(|it| it.1).collect::<String>();
+        assert_eq!(text(said), "notes ▾", "at {width}");
+        let rest = text(rest);
+        for part in ["main", "current ▾", "+", "-"] {
+            assert!(
+                rest.contains(part) || !without.contains(part),
+                "it cost {part} at {width}: {with}"
+            );
+        }
+        assert!(
+            rest.contains("fixture"),
+            "it cut the name at {width}: {with}"
+        );
+        drawn.push((width, rest.contains("changed"), without.contains("changed")));
+    }
+    let widths: Vec<u16> = drawn.iter().map(|it| it.0).collect();
+    let all: Vec<u16> = (widths[0]..=120).collect();
+    assert_eq!(widths, all, "a wider header lost it");
+    assert!(widths[0] <= 40, "not at 40, first at {}", widths[0]);
+    assert!(
+        drawn.contains(&(40, false, true)) && drawn.contains(&(80, true, true)),
+        "the changed count did not give way at 40 alone: {drawn:?}"
+    );
+}
+
+#[test]
+fn entry_is_dim() {
+    let scratch = fixture("notes-list-dim");
+    let worktree = scratch.worktree();
+    let mut pane = Pane::new(&worktree, 80, 12);
+    let theme = Theme::default();
+    let ink = |pane: &mut Pane| {
+        let (buf, _) = pane.buffer(&theme);
+        let token = pane.laid.tray.expect("the entry");
+        buf[(token.left, 0)].style().fg
+    };
+    assert_eq!(ink(&mut pane), theme.chrome_dim.fg);
+    pane.hovered = Some(Hovered::Tray);
+    assert_eq!(ink(&mut pane), theme.path_hover.fg);
+}
+
+/// A pane of a past commit takes no notes, so it offers none, and `N` with none
+/// leaves another overlay open.
+#[test]
+fn entry_not_on_commit() {
+    let scratch = fixture("notes-list-commit");
+    let at = scratch.git(&["rev-parse", "HEAD"]);
+    let at = at.trim().parse().expect("an id");
     let worktree = scratch.worktree();
     let mut pane = Pane::new(&worktree, 80, 24);
+    let offered = |pane: &Pane, standing: &Standing| {
+        let stood = vigia::Stood { standing, now: 0 };
+        let chrome = pane.app.chrome(
+            "fixture",
+            Some("main"),
+            stood,
+            Pointing::default(),
+            Default::default(),
+            "",
+        );
+        chrome.tray.offered
+    };
+    let named = "abc1234".to_owned();
+    let since = Standing::Since {
+        at,
+        named: named.clone(),
+    };
+    let only = Standing::Only { at, named };
+    assert!(offered(&pane, &Standing::Current) && offered(&pane, &since));
+    assert!(!offered(&pane, &only));
+
+    pane.open();
+    pane.app.close_notes_list();
+    pane.frame.stand(only);
+    pane.frame.advance().expect("walk");
     for action in [Action::ToggleMenu, Action::ToggleNotesList] {
         pane.app.apply(action, &mut pane.frame, 0).expect("apply");
     }
+    assert!(!pane.app.opens_notes(pane.frame.is_live()));
     assert!(pane.chrome().menu.is_some(), "the menu closed for nothing");
+
+    // One opened there with notes goes with the last of them.
+    pane.app.outbox_mut().fill(four(), agents());
+    pane.open();
+    assert!(pane.app.notes_list_open());
+    pane.app.outbox_mut().fill(Vec::new(), agents());
+    pane.paint();
+    assert!(!pane.app.notes_list_open(), "it says how to write one");
+}
+
+/// Turning the notes off in the list keeps the list, and its entry until it closes.
+#[test]
+fn notes_off_keeps_list() {
+    pane!(pane, "notes-list-off", 80 x 16, Vec::new());
+    pane.key(KeyCode::Down);
+    assert!(pane.caret().contains("Show notes in the code"));
+    assert_eq!(pane.key(KeyCode::Char(' ')), asked(Wish::Shown));
+    let flip = |pane: &mut Pane| {
+        let hide = Action::ToggleNotes;
+        pane.app.apply(hide, &mut pane.frame, 0).expect("flip");
+    };
+    flip(&mut pane);
+    assert!(pane.caret().trim_end().contains("  off  "));
+    assert!(pane.paint()[0].contains("┌notes ▴┐"));
+    flip(&mut pane);
+    assert!(pane.caret().trim_end().contains("  on  "));
+    flip(&mut pane);
+    pane.app.close_notes_list();
+    assert!(!pane.paint()[0].contains("notes"));
+    pane.open();
+    assert!(pane.app.notes_list_open(), "N no longer opens it");
+}
+
+/// Every key in the list with no notes: each does what the bottom edge says, and
+/// none sends or removes.
+#[test]
+fn empty_keys() {
+    pane!(pane, "notes-list-empty-keys", 80 x 16, Vec::new());
+    for key in ['s', 'x'] {
+        assert_eq!(pane.key(KeyCode::Char(key)), Routed::Taken);
+    }
+    let edge = |pane: &mut Pane| {
+        let rows = pane.paint();
+        rows.into_iter()
+            .rfind(|row| row.contains("Esc"))
+            .expect("an edge")
+    };
+    assert!(edge(&mut pane).contains(" ↑↓ move · Tab changes who · Esc close "));
+    for key in [KeyCode::Char(' '), KeyCode::Enter, KeyCode::Tab] {
+        pane.key(key);
+        assert!(pane.paint().join("\n").contains("active last"), "{key:?}");
+        assert_eq!(pane.key(KeyCode::Esc), Routed::Taken);
+    }
+    // The line that says how to write one is no stop.
+    for said in ["Show notes in the code", "Send each note as I write it"] {
+        pane.key(KeyCode::Down);
+        assert!(pane.caret().contains(said));
+        assert!(edge(&mut pane).contains(" ↑↓ move · Space change · Esc close "));
+    }
+    assert_eq!(pane.key(KeyCode::Char(' ')), asked(Wish::AutoSend));
+    pane.key(KeyCode::Up);
+    pane.key(KeyCode::Up);
+    assert!(pane.caret().contains("No notes yet"));
+    assert_eq!(pane.key(KeyCode::Esc), asked(Wish::Close));
+}
+
+#[test]
+fn empty_clicks() {
+    pane!(pane, "notes-list-empty-clicks", 80 x 16, Vec::new());
+    let (x, y) = pane.find("Click a line number");
+    assert_eq!(pane.click(x, y), Routed::Taken);
+    assert!(pane.caret().contains("No notes yet"));
+    let (x, y) = pane.find("Send each note");
+    assert_eq!(pane.click(x, y), asked(Wish::AutoSend));
+    for said in ["No notes yet", "auto: agent-1"] {
+        let (x, y) = pane.find(said);
+        assert_eq!(pane.click(x, y), Routed::Taken);
+        let (x, y) = pane.find("agent-2");
+        assert_eq!(pane.click(x, y), asked(Wish::Chose));
+        assert_eq!(*pane.app.outbox().to(), To::Named("2".into()));
+        assert!(pane.caret().contains("to agent-2 ▾"));
+        pane.app.outbox_mut().choose(To::Auto);
+    }
+    assert_eq!(pane.click(0, 14), asked(Wish::Close));
+}
+
+/// The agent is in the same cells with notes and without.
+#[test]
+fn agent_stays_put() {
+    for width in [80, 40] {
+        pane!(pane, "notes-list-put", width x 24, Vec::new());
+        let empty = pane.find("auto: agent-1 ▾");
+        pane.app.outbox_mut().fill(four(), agents());
+        assert_eq!(pane.find("auto: agent-1 ▾"), empty, "at {width}");
+    }
+}
+
+/// With the agent chosen at the send there is none to choose here.
+#[test]
+fn held_notes_name_nobody() {
+    pane!(pane, "notes-list-empty-held", 80 x 16, Vec::new());
+    pane.app.outbox_mut().choose(To::Named("2".into()));
+    pane.app
+        .apply(Action::ToggleAutoSend, &mut pane.frame, 0)
+        .expect("off");
+    let drawn = pane.paint().join("\n");
+    assert!(!drawn.contains("agent-"), "{drawn}");
+    assert!(pane.caret().contains("Show notes in the code"));
+    pane.key(KeyCode::Up);
+    assert!(pane.caret().contains("Show notes in the code"));
+    assert_eq!(pane.key(KeyCode::Tab), Routed::Taken);
+    let (x, y) = pane.find("No notes yet");
+    assert_eq!(pane.click(x, y), Routed::Taken);
+    assert!(!pane.paint().join("\n").contains("Elsewhere"));
+    pane.app.close_notes_list();
+    pane.paint();
+    assert_eq!(
+        *pane.app.outbox().to(),
+        To::Auto,
+        "kept with no name on screen"
+    );
+}
+
+/// With no agent and Claude Code not connected, the row leads to where it is.
+#[test]
+fn unconnected_points_at_menu() {
+    for (width, said) in [
+        (80, "connect Claude Code"),
+        (40, "connect Claude Code"),
+        (34, "connect"),
+    ] {
+        pane!(pane, "notes-list-connect", width x 16, Vec::new());
+        let setup = |in_use| {
+            let mut setup = vigia::setup::Setup::default();
+            setup.in_use = in_use;
+            setup
+        };
+        let asks = pane.app.ask_claude();
+        pane.app.set_claude(asks, setup(true), None);
+        assert!(pane.paint().join("\n").contains("agent-1"), "one is there");
+        pane.app.outbox_mut().set_agents(Vec::new());
+        let lead = pane.chrome().notes_list.map(|menu| menu.list.lead);
+        assert_eq!(lead, Some(Lead::Connect), "drawn a frame late");
+        pane.find(said);
+        let hint = pane.paint().join("\n");
+        assert!(hint.contains("· Space") && !hint.contains("Tab"), "{hint}");
+        assert_eq!(pane.key(KeyCode::Tab), Routed::Taken);
+        assert_eq!(pane.key(KeyCode::Char(' ')), asked(Wish::Connect));
+        let (x, y) = pane.find(said);
+        assert_eq!(pane.click(x, y), asked(Wish::Connect));
+        let asks = pane.app.ask_claude();
+        pane.app.set_claude(asks, setup(false), None);
+        assert!(
+            !pane.paint().join("\n").contains("connect"),
+            "not in use here"
+        );
+        let asks = pane.app.ask_claude();
+        pane.app.set_claude(asks, setup(true), None);
+        pane.app.close_notes_list();
+        pane.open();
+        assert!(
+            !pane.paint().join("\n").contains("connect"),
+            "said before the agents were read"
+        );
+    }
+}
+
+#[test]
+fn no_agent_still_opens() {
+    pane!(pane, "notes-list-nobody", 80 x 16, Vec::new());
+    pane.app.outbox_mut().set_agents(agents().split_off(2));
+    pane.find("no agent here ▾");
+    pane.key(KeyCode::Tab);
+    pane.find("Elsewhere");
+}
+
+/// A press aimed at the first row before the first note came sends nothing.
+#[test]
+fn first_note_under_press() {
+    pane!(pane, "notes-list-first", 80 x 16, Vec::new());
+    let cells = pane.laid.notes;
+    let (x, y) = pane.find("No notes yet");
+    let click = mouse(MouseEventKind::Down(MouseButton::Left), x, y);
+    let (x, y) = pane.find("auto: ");
+    let agent = mouse(MouseEventKind::Down(MouseButton::Left), x, y);
+    let space = Event::Key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+    pane.app.outbox_mut().fill(four(), agents());
+    for event in [click, agent, space] {
+        let routed = pane.app.notes_list_event(&event, cells.as_ref(), pane.now);
+        assert_eq!(routed, Routed::Taken, "{event:?}");
+    }
+    assert!(!pane.paint().join("\n").contains("Elsewhere"), "it opened");
+    assert_eq!(pane.key(KeyCode::Char(' ')), asked(Wish::Send));
+}
+
+/// A press aimed at what the last note took with it changes no setting and opens
+/// nothing.
+#[test]
+fn last_note_under_press() {
+    let gone = |pane: &mut Pane, aimed: &[(u16, u16)]| {
+        let cells = pane.laid.notes;
+        pane.app.outbox_mut().fill(Vec::new(), agents());
+        for (x, y) in aimed {
+            let click = mouse(MouseEventKind::Down(MouseButton::Left), *x, *y);
+            let routed = pane.app.notes_list_event(&click, cells.as_ref(), pane.now);
+            assert_eq!(routed, Routed::Taken, "at {x}, {y}");
+        }
+        assert!(!pane.paint().join("\n").contains("Elsewhere"), "it opened");
+    };
+    pane!(pane, "notes-list-last", 80 x 16, four());
+    pane.key(KeyCode::Up);
+    pane.key(KeyCode::Up);
+    let aimed = [pane.find("Clear 4 notes"), pane.find("auto: ")];
+    gone(&mut pane, &aimed);
+
+    for notes in 1..=4 {
+        let some = four().into_iter().take(notes).collect();
+        pane!(pane, "notes-list-last-asked", 80 x 16, some);
+        for _ in 0..notes + 2 {
+            pane.key(KeyCode::Up);
+        }
+        pane.key(KeyCode::Down);
+        assert!(pane.caret().contains("Clear"), "{}", pane.caret());
+        pane.key(KeyCode::Enter);
+        let aimed = [pane.find("Keep them"), pane.find("Clear them")];
+        gone(&mut pane, &aimed);
+    }
+}
+
+/// The question goes with the last note.
+#[test]
+fn question_ends_empty() {
+    pane!(pane, "notes-list-asked");
+    pane.key(KeyCode::Down);
+    pane.key(KeyCode::Enter);
+    pane.app.outbox_mut().fill(Vec::new(), agents());
+    let drawn = pane.paint().join("\n");
+    assert!(
+        !drawn.contains("Keep them") && drawn.contains("No notes yet"),
+        "{drawn}"
+    );
+    assert_eq!(pane.key(KeyCode::Esc), asked(Wish::Close));
+}
+
+/// One chosen with no notes is for the next one, whose box names it.
+#[test]
+fn choice_kept_for_next() {
+    pane!(pane, "notes-list-next", 80 x 24, Vec::new());
+    pane.app.outbox_mut().choose(To::Named("2".into()));
+    pane.app.close_notes_list();
+    pane.paint();
+    let row = pane.laid.diff.top + 2;
+    let anchor = {
+        let body = body_layout(pane.at, &pane.chrome(), FILES, FILES);
+        let view = pane
+            .app
+            .view(&mut pane.frame, &mut pane.highlighter, &pane.history, body)
+            .expect("view");
+        let at = usize::from(row - pane.laid.diff.top);
+        (at..).find_map(|at| view.anchor_at(at)).expect("a line")
+    };
+    pane.app.open_box(anchor.clone(), None);
+    let named = |pane: &Pane| {
+        let open = pane.app.note_box().expect("a box");
+        open.aim().map(|to| to.label.clone())
+    };
+    assert_eq!(named(&pane).as_deref(), Some("agent-2"));
+    // Named though it is the only one here.
+    pane.app.set_box_sessions(vec![vigia::Recipient {
+        id: "2".into(),
+        label: "agent-2".into(),
+    }]);
+    assert_eq!(named(&pane).as_deref(), Some("agent-2"));
+
+    // It went on as another session, then that one ended.
+    let mut left = agents();
+    left[1].id = "2b".into();
+    pane.app.outbox_mut().set_agents(left.clone());
+    assert_eq!(pane.app.settle_choice(Some("2b".into()), true), None);
+    assert_eq!(*pane.app.outbox().to(), To::Named("2b".into()));
+    left.remove(1);
+    pane.app.outbox_mut().set_agents(left);
+    assert_eq!(
+        pane.app.settle_choice(None, false),
+        None,
+        "not known to have ended"
+    );
+    assert_eq!(
+        pane.app.settle_choice(None, true).as_deref(),
+        Some("agent-2 ended; back to Auto")
+    );
+    assert_eq!(pane.app.settle_choice(None, true), None, "said twice");
+    assert_eq!(*pane.app.outbox().to(), To::Auto);
 }
 
 /// A press in a list laid out again since it was drawn takes the drawn row.

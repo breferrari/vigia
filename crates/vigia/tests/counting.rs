@@ -338,8 +338,13 @@ fn short_count_opening() {
         assert!(before.view.counting);
         assert_eq!(before.bar, None);
         let right = before.rows[0].trim_end();
-        assert!(right.ends_with("40 changed"), "{right}");
+        assert!(right.ends_with("notes ▾"), "{right}");
+        // At 40 columns the entry has the place of the changed count.
+        assert_eq!(right.contains("40 changed"), width == 80, "{right}");
         let after = pane.counted(&mut frame, &wakes);
+        let right = after.rows[0].trim_end();
+        assert!(right.contains("notes ▾   +"), "{right}");
+        assert_eq!(right.contains("40 changed"), width == 80, "{right}");
         assert_eq!(after.body(), before.body());
     }
 }

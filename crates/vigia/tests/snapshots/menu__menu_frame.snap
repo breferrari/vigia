@@ -3,7 +3,7 @@ source: crates/vigia/tests/menu.rs
 assertion_line: 1161
 expression: "text_of(&buf, area())"
 ---
-  fixture · main · current ▾ · 3 changed                            +120  -120  
+  fixture · main · current ▾ · 3 changed                  notes ▾   +120  -120  
                                                                                 
 ▸ M src/mod_0.rs                         ■■■■■■■■■■■■ ▁▁▁▁▁▁▁▁▁▁▁▁   +40   -40  
   M src/┌─ config ────────────────────────────────────────────────── ✕ ┐   -40  
