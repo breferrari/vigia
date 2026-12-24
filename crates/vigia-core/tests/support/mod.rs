@@ -78,6 +78,27 @@ pub fn wait_for(what: &str, done: impl Fn() -> bool) {
     }
 }
 
+/// A process working in `tree`, as an agent's shell does, until it is dropped.
+/// Linux then tells the folder's own watch nothing of its end.
+#[cfg(unix)]
+pub struct Shell(std::process::Child);
+
+#[cfg(unix)]
+impl Shell {
+    pub fn in_folder(tree: &Path) -> Self {
+        let mut sleep = Command::new("sleep");
+        Self(sleep.arg("600").current_dir(tree).spawn().expect("sleep"))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Shell {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// How long `work` took, for a stage whose result nothing downstream needs.
 pub fn time(work: impl FnOnce()) -> Duration {
     timed(work).1

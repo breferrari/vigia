@@ -3481,10 +3481,11 @@ impl Shell {
             self.reload_notes(now);
         }
         let settled = self.ledger.settle(now);
+        if settled.changed {
+            self.publish_notes();
+        }
         if settled.reread {
             self.reload_notes(now);
-        } else if settled.changed {
-            self.publish_notes();
         }
         self.app.outbox_mut().forget(&settled.prune);
         self.app.settle_notes_list();

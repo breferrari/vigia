@@ -22,6 +22,7 @@ use crate::error::{Error, Result};
 use crate::filewatch::{FileWatch, Within, watch_in};
 use crate::frame::Frame;
 use crate::hunk::LineKind;
+use crate::others::canonical;
 use crate::session::{Lineage, SentFrom};
 use crate::watch::{ENDS_WITH_FOLDER, roots_of};
 
@@ -435,11 +436,19 @@ impl StoreWatch {
     }
 }
 
-/// The folder to hear a store at `dir` from: its own, the state root above it, or
-/// the one above that. No higher, since on macOS a watch on a home folder is a
-/// stream over all of it.
+/// How often a watch is tried on a folder that goes as it arms.
+const ARM_TRIES: u32 = 3;
+
+/// The folders a store at `dir` can be heard from: its own, the state root above
+/// it, and the one above that. No higher, since on macOS a watch on a home folder
+/// is a stream over all of it.
+fn hearing(dir: &Path) -> impl Iterator<Item = &Path> {
+    dir.ancestors().take(3)
+}
+
+/// The first of [`hearing`] that is there.
 fn nearest(dir: &Path) -> Option<PathBuf> {
-    let found = dir.ancestors().take(3).find(|folder| folder.is_dir());
+    let found = hearing(dir).find(|folder| folder.is_dir());
     found.map(Path::to_path_buf)
 }
 
@@ -447,13 +456,9 @@ fn nearest(dir: &Path) -> Option<PathBuf> {
 /// on macOS an event carries the resolved path.
 fn spellings(path: &Path) -> Vec<PathBuf> {
     let mut all = roots_of(path);
-    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
-        && let Ok(resolved) = parent.canonicalize()
-    {
-        let spelled = resolved.join(name);
-        if !all.contains(&spelled) {
-            all.push(spelled);
-        }
+    let resolved = canonical(path);
+    if !all.contains(&resolved) {
+        all.push(resolved);
     }
     all
 }
@@ -1173,20 +1178,27 @@ impl Store {
         changed: impl Fn() + Send + 'static,
     ) -> Result<Option<StoreWatch>> {
         let changed = Arc::new(Mutex::new(changed));
+        let mut tries = 0;
         loop {
             let Some(on) = nearest(&self.dir) else {
                 return Ok(None);
             };
+            tries += 1;
             let woken = Arc::clone(&changed);
-            match self.arm_on(&on, exts, move || {
+            let armed = self.arm_on(&on, exts, move || {
                 (woken.lock().unwrap_or_else(PoisonError::into_inner))();
-            }) {
+            });
+            match armed {
                 Ok(watch) => {
                     let dir = self.dir.clone();
                     return Ok(Some(StoreWatch { watch, on, dir }));
                 }
-                // It went as it was armed on.
-                Err(_) if nearest(&self.dir).as_ref() != Some(&on) => {}
+                // It can have gone, and come back, as it was armed on.
+                Err(_) if tries < ARM_TRIES => {}
+                // There is no store yet, so nothing is lost by not waiting for one.
+                Err(_) if hearing(&self.dir).nth(2) == Some(on.as_path()) => {
+                    return Ok(None);
+                }
                 Err(e) => return Err(e),
             }
         }
@@ -1199,11 +1211,12 @@ impl Store {
         exts: &'static [&'static str],
         changed: impl Fn() + Send + 'static,
     ) -> Result<FileWatch> {
-        let (own, root) = (on == self.dir, self.dir.parent());
-        let known = if own || root == Some(on) {
+        let own = on == self.dir;
+        let from_root = self.dir.parent() == Some(on);
+        let known = if own || from_root {
             spellings(&self.dir)
         } else {
-            root.map(spellings).unwrap_or_default()
+            self.dir.parent().map(spellings).unwrap_or_default()
         };
         // From above, Windows tells each write in the folder as a change to it.
         let ours = move |path: &Path| {
@@ -1211,13 +1224,13 @@ impl Store {
                 .iter()
                 .any(|it| concerns(it, path, exts) && !(own && path == it))
         };
-        let mode = if root == Some(on) {
+        let mode = if from_root {
             RecursiveMode::Recursive
         } else {
             RecursiveMode::NonRecursive
         };
         let above: Vec<PathBuf> = if ENDS_WITH_FOLDER {
-            let higher = self.dir.ancestors().take(3).skip_while(|it| *it != on);
+            let higher = hearing(&self.dir).skip_while(|it| *it != on);
             higher.skip(1).map(Path::to_path_buf).collect()
         } else {
             Vec::new()

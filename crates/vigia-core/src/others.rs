@@ -1938,7 +1938,12 @@ fn read_agents(
         // Dropped outside the lock, as in `arm`.
         let old = lock(shared).registry.take();
         drop(old);
-        let registry = registry_watch(dirs.clone(), targets.clone(), requests);
+        let registry = registry_watch(
+            dirs.clone(),
+            targets.clone(),
+            registry_above(&dirs, &targets, left),
+            requests,
+        );
         lock(shared).registry = registry;
         // A registry made while this armed is watched by the next read, and
         // that read sees what was written into it meanwhile.
@@ -2090,10 +2095,31 @@ fn registry_targets(dirs: &[PathBuf], room: u64) -> Vec<PathBuf> {
     targets
 }
 
-/// Watch `targets` for a change in one of `dirs`.
+/// The folders above `targets`, which hear one go when its own watch does not,
+/// within `room` units.
+fn registry_above(dirs: &[PathBuf], targets: &[PathBuf], room: u64) -> Vec<PathBuf> {
+    let mut above: Vec<PathBuf> = Vec::new();
+    if ENDS_WITH_FOLDER {
+        for parent in dirs
+            .iter()
+            .filter(|dir| targets.contains(dir))
+            .filter_map(|dir| dir.parent())
+        {
+            if !targets.iter().chain(&above).any(|known| known == parent) {
+                above.push(parent.to_path_buf());
+            }
+        }
+    }
+    let left = room.saturating_sub(targets.len() as u64);
+    above.truncate(usize::try_from(left).unwrap_or(usize::MAX));
+    above
+}
+
+/// Watch `targets` for a change in one of `dirs`, and `above` for one of them going.
 fn registry_watch(
     dirs: Vec<PathBuf>,
     targets: Vec<PathBuf>,
+    above: Vec<PathBuf>,
     requests: &Sender<Asked>,
 ) -> Option<RegistryWatch> {
     if targets.is_empty() {
@@ -2101,15 +2127,18 @@ fn registry_watch(
     }
     // Every spelling: FSEvents reports `/private/var` for a watch armed on `/var`.
     let spellings: Vec<PathBuf> = dirs.iter().flat_map(|dir| roots_of(dir)).collect();
-    let watched = targets.iter().flat_map(|target| roots_of(target)).collect();
+    let watched: Vec<PathBuf> = targets.iter().flat_map(|target| roots_of(target)).collect();
     let requests = requests.clone();
     let lost = Arc::new(AtomicBool::new(false));
     // A file in a registry, or a folder on the way to one. Another
-    // repository's registry appearing beside them is neither.
+    // repository's registry appearing beside them is neither, nor is a watched
+    // folder, which Windows names from above for each write in it.
+    let known = watched.clone();
     let ours = move |path: &Path| {
-        spellings
-            .iter()
-            .any(|dir| dir.starts_with(path) || path.parent() == Some(dir.as_path()))
+        !known.iter().any(|it| it == path)
+            && spellings
+                .iter()
+                .any(|dir| dir.starts_with(path) || path.parent() == Some(dir.as_path()))
     };
     let asks = move || {
         let _ = requests.send(Asked::Agents);
@@ -2117,14 +2146,16 @@ fn registry_watch(
     let heard = listener(ours, watched, Arc::clone(&lost), asks);
     let mut watcher = notify::recommended_watcher(heard).ok()?;
     // One batch: FSEvents restarts its stream once for it, not once a path.
-    let ops = targets
+    let ops = above
         .iter()
+        .chain(&targets)
         .map(notify::PathOp::watch_non_recursive)
         .collect();
     let failed = change_paths(&mut watcher, ops);
     let mut targets = targets;
     targets.retain(|target| !failed.contains(target));
-    let units = targets.len() as u64;
+    let held = above.iter().filter(|it| !failed.contains(it)).count();
+    let units = (targets.len() + held) as u64;
     Some(RegistryWatch {
         _watcher: watcher,
         dirs,
@@ -3242,6 +3273,7 @@ mod tests {
         let watch = registry_watch(
             vec![base.clone(), gone.clone()],
             vec![base.clone(), gone],
+            Vec::new(),
             &requests,
         )
         .expect("a watcher");

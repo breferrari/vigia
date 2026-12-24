@@ -9,11 +9,11 @@ mod support;
 
 use std::fs::File;
 use std::io::{Read, Write};
-use std::process::{Child, Command};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use support::{Scratch, TempDir};
+use support::{Scratch, Shell, TempDir};
 use vigia_core::{Registration, Registry, Store};
 
 /// A main worktree and a linked one beside it, each with a change of its own.
@@ -315,23 +315,6 @@ fn remake(tree: &std::path::Path, text: &str) {
     std::fs::create_dir(tree).expect("make");
     std::fs::write(tree.join(".git"), link).expect("link");
     std::fs::write(tree.join("a.txt"), text).expect("write");
-}
-
-/// A process working in `tree`, as an agent's shell does, until it is dropped.
-struct Shell(Child);
-
-impl Shell {
-    fn in_folder(tree: &std::path::Path) -> Self {
-        let mut sleep = Command::new("sleep");
-        Self(sleep.arg("600").current_dir(tree).spawn().expect("sleep"))
-    }
-}
-
-impl Drop for Shell {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
 }
 
 #[test]

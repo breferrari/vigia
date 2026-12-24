@@ -83,11 +83,7 @@ pub fn watch_file(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Op
         return watch_above(path, changed);
     }
     let ours = move |path: &Path| spellings.iter().any(|file| file == path);
-    let within = Within {
-        above: &[],
-        folders: &folders,
-        mode: RecursiveMode::NonRecursive,
-    };
+    let within = Within::only(&folders);
     watch_in(&within, spelled_folders, ours, changed).map(Some)
 }
 
@@ -98,11 +94,8 @@ pub fn watch_file(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Op
 ///
 /// The platform's watcher cannot be created or cannot watch the folder.
 pub fn watch_folder(path: &Path, changed: impl Fn() + Send + 'static) -> Result<FileWatch> {
-    let within = Within {
-        above: &[],
-        folders: &[path.to_path_buf()],
-        mode: RecursiveMode::NonRecursive,
-    };
+    let folders = [path.to_path_buf()];
+    let within = Within::only(&folders);
     watch_in(&within, roots_of(path), |_| true, changed)
 }
 
@@ -114,6 +107,17 @@ pub(crate) struct Within<'a> {
     pub folders: &'a [PathBuf],
     /// How `folders` are watched.
     pub mode: RecursiveMode,
+}
+
+impl<'a> Within<'a> {
+    /// `folders`, without what is in the folders inside them.
+    fn only(folders: &'a [PathBuf]) -> Self {
+        Self {
+            above: &[],
+            folders,
+            mode: RecursiveMode::NonRecursive,
+        }
+    }
 }
 
 /// Watch `within` for a path `ours` takes. The watch is lost when one of
@@ -133,7 +137,7 @@ pub(crate) fn watch_in(
     })
 }
 
-/// What [`watch_in`] does with each message about `folders` and what is in them:
+/// What a watch does with each message about `folders` and what is in them:
 /// call `changed` for a path `ours` takes, and set `lost` first for a folder gone.
 pub(crate) fn listener(
     ours: impl Fn(&Path) -> bool,
@@ -151,7 +155,7 @@ pub(crate) fn listener(
         if gone {
             lost.store(true, Ordering::Relaxed);
         }
-        if gone || names(&heard, |path, _| ours(path)) {
+        if gone || names(&heard, &ours) {
             changed();
         }
     }
@@ -165,14 +169,10 @@ pub(crate) fn ended(error: &notify::Error) -> bool {
     matches!(&error.kind, notify::ErrorKind::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied)
 }
 
-/// Whether `heard` is a change, not a read, to a path that `wanted` takes for its kind.
-fn names(
-    heard: &notify::Result<notify::Event>,
-    wanted: impl Fn(&Path, &EventKind) -> bool,
-) -> bool {
+/// Whether `heard` is a change, not a read, to a path that `wanted` takes.
+fn names(heard: &notify::Result<notify::Event>, wanted: impl Fn(&Path) -> bool) -> bool {
     heard.as_ref().is_ok_and(|event| {
-        !matches!(event.kind, EventKind::Access(_))
-            && event.paths.iter().any(|path| wanted(path, &event.kind))
+        !matches!(event.kind, EventKind::Access(_)) && event.paths.iter().any(|path| wanted(path))
     })
 }
 
@@ -190,12 +190,11 @@ fn watch_above(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Optio
         .into_iter()
         .map(|spelled| spelled.join(name))
         .collect();
-    let backend = arm(
-        &[above.to_path_buf()],
-        RecursiveMode::NonRecursive,
-        move |seen, _| spellings.iter().any(|made| made == seen),
-        changed,
-    )?;
+    let backend = backend(&Within::only(&[above.to_path_buf()]), move |heard| {
+        if names(&heard, |seen| spellings.iter().any(|made| made == seen)) {
+            changed();
+        }
+    })?;
     Ok(Some(FileWatch {
         _backend: backend,
         waiting: true,
@@ -212,26 +211,6 @@ fn split(path: &Path) -> Option<(&Path, &std::ffi::OsStr)> {
         folder
     };
     Some((folder, name))
-}
-
-/// Watch each of `targets` in `mode`, and call `changed` for an event naming a
-/// path that `wanted` takes for its kind. A read is not an event.
-pub(crate) fn arm(
-    targets: &[PathBuf],
-    mode: RecursiveMode,
-    wanted: impl Fn(&Path, &EventKind) -> bool + Send + 'static,
-    changed: impl Fn() + Send + 'static,
-) -> Result<notify::RecommendedWatcher> {
-    let within = Within {
-        above: &[],
-        folders: targets,
-        mode,
-    };
-    backend(&within, move |heard| {
-        if names(&heard, &wanted) {
-            changed();
-        }
-    })
 }
 
 /// Watch the folders of `within`, sending every message to `heard`.

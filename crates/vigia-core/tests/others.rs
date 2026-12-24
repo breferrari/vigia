@@ -322,13 +322,8 @@ fn listed_folder_remade() {
     let (others, woken) = started(&scratch);
     let tree = scratch.path_of("one");
     let link = std::fs::read(tree.join(".git")).expect("link");
-    // A process working in the folder keeps Linux from ending its watch.
     #[cfg(unix)]
-    let mut shell = std::process::Command::new("sleep")
-        .arg("60")
-        .current_dir(&tree)
-        .spawn()
-        .expect("sleep");
+    let _shell = support::Shell::in_folder(&tree);
     fs::remove_dir_all(&tree).expect("remove");
     support::wait_for("the folder was never made again", || {
         fs::create_dir(&tree).is_ok()
@@ -337,14 +332,8 @@ fn listed_folder_remade() {
     std::thread::sleep(IDLE * 3);
     let before = woken.load(Ordering::SeqCst);
     fs::write(tree.join("a.txt"), "y\n").expect("write");
-    let heard = woke(&woken, before);
-    #[cfg(unix)]
-    {
-        let _ = shell.kill();
-        let _ = shell.wait();
-    }
     assert!(
-        heard,
+        woke(&woken, before),
         "a write in the remade worktree was not heard{}",
         explain(&others, &scratch)
     );
@@ -860,6 +849,10 @@ fn remade_registry_read() {
     let scratch = three_trees("others-agents-remade");
     let state = scratch.path_of("state");
     register(&state, scratch.root(), SESSION);
+    // Every folder it reads is there, so none is watched for from above.
+    for beside in ["where", "agents"] {
+        fs::create_dir_all(state.join("sessions").join(beside)).expect("mkdir");
+    }
     let (others, _woken) = started_with(&scratch, Some(state.clone()));
     let reads = others.agent_reads();
     others.want_sessions(true);
@@ -868,6 +861,8 @@ fn remade_registry_read() {
     });
     let registry = vigia_core::Registry::open(&state, scratch.root()).expect("registry");
     let dir = registry.dir().to_path_buf();
+    #[cfg(unix)]
+    let _shell = support::Shell::in_folder(&dir);
     let (fresh, old) = (state.join("fresh"), state.join("old"));
     fs::create_dir(&fresh).expect("fresh");
     fs::rename(&dir, &old).expect("move away");

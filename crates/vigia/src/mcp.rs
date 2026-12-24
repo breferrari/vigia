@@ -2588,6 +2588,11 @@ fn arm(server: &Server, out: &Arc<Mutex<io::Stdout>>) -> Armed {
             return Armed::Failed;
         }
     };
+    // What changed as it armed can have sent nothing. The client's next request
+    // arms again.
+    if watch.stale() {
+        let _ = emit(out, LIST_CHANGED);
+    }
     Armed::Watching(Box::new(watch))
 }
 

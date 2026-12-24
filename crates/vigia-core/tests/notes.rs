@@ -941,27 +941,6 @@ fn followed(store: &Store, id: &str) {
     drop(watch);
 }
 
-/// A process working in `folder` until it is dropped. Linux then tells the
-/// folder's own watch nothing of its end.
-#[cfg(unix)]
-struct Shell(std::process::Child);
-
-#[cfg(unix)]
-impl Shell {
-    fn in_folder(folder: &std::path::Path) -> Self {
-        let mut sleep = std::process::Command::new("sleep");
-        Self(sleep.arg("60").current_dir(folder).spawn().expect("sleep"))
-    }
-}
-
-#[cfg(unix)]
-impl Drop for Shell {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 #[test]
 fn removed_store_followed() {
     let (_scratch, _root, store) = store("notes-removed");
@@ -969,7 +948,7 @@ fn removed_store_followed() {
     let (watch, rx) = armed(&store);
     assert!(!watch.stale(), "stale as it armed");
     #[cfg(unix)]
-    let shell = Shell::in_folder(store.dir());
+    let shell = support::Shell::in_folder(store.dir());
     fs::remove_dir_all(store.dir()).expect("remove");
     // Made again before anyone looks, so only the watch can tell.
     support::wait_for("the folder was never made again", || {
@@ -1014,6 +993,22 @@ fn renamed_store_followed() {
     ended(&watch, &rx, "the folder's end");
     drop(watch);
     followed(&store, "n2");
+}
+
+#[test]
+fn renamed_root_followed() {
+    // Nothing inside is watched, or Windows would refuse the rename.
+    let scratch = Scratch::new("notes-root-renamed");
+    let above = TempDir::new("state-renamed");
+    let root = above.path().join("vigia");
+    fs::create_dir(&root).expect("mkdir");
+    let store = Store::open(&root, scratch.root()).expect("open");
+    let (watch, rx) = armed(&store);
+    fs::rename(&root, above.path().join("old")).expect("move away");
+    fs::create_dir(&root).expect("make again");
+    ended(&watch, &rx, "the state folder's end");
+    drop(watch);
+    followed(&store, "n1");
 }
 
 /// A folder above that cannot be watched costs only what it would have heard.
