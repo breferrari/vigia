@@ -21,7 +21,7 @@ Ruled 2026-12-24, reader. User-facing: none
 ## Consequences
 
 <!-- SECTION:CONSEQUENCES:BEGIN -->
-The roadmap file is gone. Its principles and permanent non-goals are in .specify/memory/constitution.md, and its shelf, pull-forward log and done rows are in backlog/docs/. take-next reads the ready list, and its pre-flight no longer compares two lists. Two checkouts that have not fetched each other can give two tasks one id: a test fails on it and tools/backlog doctor --fix renumbers. Backlog.md is pinned in tools/backlog and needs Node through npx. SPEC.md stays one file for now; splitting it is a later step with its own plan.
+The roadmap file is gone. Its principles and permanent non-goals are in .specify/memory/constitution.md, and its shelf, pull-forward log and done rows are in backlog/docs/. next-task reads the ready list, and its pre-flight no longer compares two lists. Two checkouts that have not fetched each other can give two tasks one id: a test fails on it and tools/backlog doctor --fix renumbers. Backlog.md is pinned in tools/backlog and needs Node through npx. SPEC.md stays one file for now; splitting it is a later step with its own plan.
 <!-- SECTION:CONSEQUENCES:END -->
 
 ## Alternatives

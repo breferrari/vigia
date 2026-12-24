@@ -559,7 +559,7 @@ A `stat` on its own is not proof. The gap is the one git calls *racily clean*: `
 
 ## 8. Phases
 
-Live status is in [`backlog/`](backlog/), one file per task. This section is the shape. The backlog is the state. Work is taken one task at a time via `.claude/skills/take-next/`.
+Live status is in [`backlog/`](backlog/), one file per task. This section is the shape. The backlog is the state. Work is taken one task at a time via `.claude/skills/next-task/`.
 
 **Phase 1 — core engine.** `vigia-core` plus a `main` that prints frame timings. Prove `gix` gives working-tree-vs-index diffs at the fidelity and speed needed. It is the least-precedented dependency in the stack and everything sits on it. Land **I1, I2a, I4, I7, I9**, each gated. No TUI.
 
@@ -725,7 +725,7 @@ This section has two parts. §11.1 records what the shell already does, because 
 > [!WARNING]
 > **Behaviour decided in code without a line here is a defect**
 >
-> The README says this file is the source of truth, written before the code. On 2026-07-30 that was **not true** for the whole interaction surface: the keymap and the treatment of untracked files were both settled in the code and appeared nowhere above. §11.1 fixes that. The rule it leaves has §3's shape. An invariant without a failing test does not count, and **a behaviour without a spec line is an accident.** The pre-flight of `take-next` catches neither, because it compares invariant tokens, not behaviour.
+> The README says this file is the source of truth, written before the code. On 2026-07-30 that was **not true** for the whole interaction surface: the keymap and the treatment of untracked files were both settled in the code and appeared nowhere above. §11.1 fixes that. The rule it leaves has §3's shape. An invariant without a failing test does not count, and **a behaviour without a spec line is an accident.** The pre-flight of `next-task` catches neither, because it compares invariant tokens, not behaviour.
 
 ### 11.1 What the shell does today
 
@@ -1478,7 +1478,7 @@ A question lands here with a recommendation marked **(proposed)**. It is not set
 **B5 — Not a git repository, and submodules.** The two halves are separate because only one of them is decided.
 
 
-**Not a repository: ruled 2026-07-31, session, and it had already shipped. See §11.1.** [#40](https://github.com/breferrari/vigia/issues/40) found it while B3 was being ruled. This is the drift that §11's warning box describes. `take-next`'s pre-flight cannot see it, because it compares invariant tokens, not behaviour.
+**Not a repository: ruled 2026-07-31, session, and it had already shipped. See §11.1.** [#40](https://github.com/breferrari/vigia/issues/40) found it while B3 was being ruled. This is the drift that §11's warning box describes. `next-task`'s pre-flight cannot see it, because it compares invariant tokens, not behaviour.
 
 
 **Submodules: still open.** *(proposed)* Out of v1. A submodule is shown as an opaque directory, and the pane says so. Recursing into submodules would cost the incremental guarantees of I2a.

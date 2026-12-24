@@ -1,6 +1,6 @@
-# take-next: unattended-loop
+# next-task: unattended-loop
 
-The reader invoked `/take-next unattended-loop`. That invocation is plan approval for every pass the loop takes. Run `SKILL.md` pass after pass, until the queue is dry. **Where this file and `SKILL.md` differ, this file wins.**
+The reader invoked `/next-task unattended-loop`. That invocation is plan approval for every pass the loop takes. Run `SKILL.md` pass after pass, until the queue is dry. **Where this file and `SKILL.md` differ, this file wins.**
 
 ## What changes in a pass
 

@@ -2351,7 +2351,7 @@ fn note_marker_rejected() {
 /// A ledger is not prose and carries no ceiling. [`LEDGERS`] says which and why.
 const WRITTEN_LAYER_BUDGET: [(&str, usize); 2] = [
     ("CLAUDE.md", 17_700),
-    (".claude/skills/take-next/SKILL.md", 22_400),
+    (".claude/skills/next-task/SKILL.md", 22_400),
 ];
 
 /// Every invariant id the spec's table declares. One leaving fails the build.

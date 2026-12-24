@@ -1,9 +1,9 @@
 ---
-name: take-next
+name: next-task
 description: Take the next ready task from the backlog (tools/backlog) and ship it end to end. Use when starting work with no specific task named, or when the user says "take next", "next task", "what's next and do it", or "keep going". Enforces one task per pass, a failing test per invariant, and a recorded trail.
 ---
 
-# take-next
+# next-task
 
 Take **one** task from the backlog and carry it to merged. Do not take part of a task, several tasks, or a survey of possible work.
 
@@ -34,7 +34,7 @@ Take **one** task from the backlog and carry it to merged. Do not take part of a
 
 ```sh
 tools/backlog task list --ready --plain        # what can be taken now, in take order
-sh .claude/skills/take-next/preflight.sh       # does the spec still agree with the backlog
+sh .claude/skills/next-task/preflight.sh       # does the spec still agree with the backlog
 ```
 
 Tasks, their order, state and questions live in `backlog/` and nowhere else. Change a task with `tools/backlog` (Backlog.md, pinned), not an editor. A GitHub issue is a user's report or request: the reader turns one he approves into a task that links back.
@@ -43,7 +43,7 @@ Tasks, their order, state and questions live in `backlog/` and nowhere else. Cha
 - **Ready means To Do with nothing it depends on open.** A task that waits for a release depends on that release's task. An empty list means all is done, taken or blocked: say which.
 - **Under a coordinator, it names the task.** Two sessions can read the same first line.
 
-After you edit `preflight.sh` or these rules, run `sh .claude/skills/take-next/selftest.sh`.
+After you edit `preflight.sh` or these rules, run `sh .claude/skills/next-task/selftest.sh`.
 
 ### Pre-flight
 
