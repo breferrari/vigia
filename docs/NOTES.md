@@ -166,7 +166,7 @@ Without the hook a row asks for, the session moves at its next prompt. The serve
 - Reading does not list an agent: opening a file, a search, `ls`, `cat`, `git log` or `git diff`. Nor does `git pull`, `git merge` or `git push`, or a command that works in two worktrees at once. So an agent that only reviews a worktree is missing from the menu there.
 - Once listed, it moves when two such calls in a row are in another worktree, so one build elsewhere does not move it. Two in its session's worktree take it off the list.
 - vigia cannot tell where a script or a command with a variable works, such as `cd $DIR && make`, and does not read PowerShell commands. Such an agent is listed at its next plain command or edit. An agent that calls `worktree` with `agent: true` is listed there at once.
-- An agent about to finish with a note unread is given the note first, and goes on. One that has already handed back its report reads nothing more, so its note stays unread and goes to its session.
+- An agent that ends with a written answer while a note is unread is given the note first, and goes on. One that ends by handing back a report does not read it, and at times vigia cannot tell which it was. The note then stays unread and goes to its session.
 - When an agent has finished, the notes it had are its session's. A new note in that worktree goes to that session, with the agent's name, so the session can resume it or do the work itself.
 - An agent that works in the same worktree as its session is not listed. The session gets the notes there.
 - An agent stopped by an API error can stay listed until its session ends.
