@@ -494,6 +494,15 @@ mod tests {
         super::super::svg_tree(svg.as_bytes()).expect("a tree").0
     }
 
+    /// The price of what is refused before it has a tree.
+    fn unchecked(width: u32, height: u32, body: &str) -> Price {
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">{body}</svg>"##
+        );
+        let (options, resolvers) = (Default::default(), Default::default());
+        Price::of(&Tree::from_str(&svg, &options, &resolvers).expect("a tree"))
+    }
+
     fn cells(body: &str) -> f64 {
         price(body).cells.round()
     }
@@ -871,7 +880,7 @@ mod tests {
     fn shared_chains_stopped() {
         for (kind, using) in [("mask", "mask"), ("clipPath", "clip-path")] {
             let began = std::time::Instant::now();
-            let price = price(&chains(kind, using, 40));
+            let price = unchecked(24, 24, &chains(kind, using, 40));
             assert!(price.cells.is_infinite(), "{kind} chains were priced low");
             let took = began.elapsed();
             assert!(took.as_secs() < 10, "{kind} chains took {took:?}");
@@ -879,7 +888,7 @@ mod tests {
         // Few layers, so that only the count of nodes can stop the walk.
         let shapes = r#"<path d="M0 0H9V9Z"/>"#.repeat(1000);
         let uses = r#"<rect width="24" height="24" mask="url(#m)"/>"#.repeat(5000);
-        let many = paged(
+        let many = unchecked(
             100_000,
             1,
             &format!(r#"<mask id="m">{shapes}</mask>{uses}"#),

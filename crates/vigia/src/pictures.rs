@@ -21,6 +21,7 @@ use crate::view::{Near, Row};
 mod nesting;
 mod pool;
 mod price;
+mod visits;
 
 use pool::{Finished, Leave, Look, Pool, Stop, panel_pixels};
 
@@ -2014,6 +2015,9 @@ fn svg_tree(bytes: &[u8]) -> Option<(resvg::usvg::Tree, u64)> {
         font: &LazyFonts::default(),
     };
     let document = nesting::document(std::str::from_utf8(bytes).ok()?)?;
+    if visits::multiplied(&document) {
+        return None;
+    }
     let tree = Tree::from_xmltree(&document, &Options::default(), &resolvers).ok()?;
     (!embeds.over.load(Ordering::Relaxed)).then(|| (tree, embeds.largest.load(Ordering::Relaxed)))
 }

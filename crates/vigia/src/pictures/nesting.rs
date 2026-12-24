@@ -287,18 +287,18 @@ fn held(
 }
 
 /// The ids of `node`, whatever their namespace.
-fn ids<'a>(node: Node<'a, '_>) -> impl Iterator<Item = &'a str> {
+pub(super) fn ids<'a>(node: Node<'a, '_>) -> impl Iterator<Item = &'a str> {
     let ids = node.attributes().filter(|held| held.name() == "id");
     ids.map(|id| id.value())
 }
 
 /// The id an `href` holds.
-fn fragment(href: &str) -> Option<&str> {
+pub(super) fn fragment(href: &str) -> Option<&str> {
     href.trim_start().strip_prefix('#')?.split(' ').next()
 }
 
 /// The ids `text` names as `url(#id)`, read as `usvg` reads one.
-fn urls(text: &str) -> impl Iterator<Item = &str> {
+pub(super) fn urls(text: &str) -> impl Iterator<Item = &str> {
     text.split("url(").skip(1).filter_map(|rest| {
         let rest = rest.trim_start();
         let quote = rest
@@ -366,7 +366,7 @@ fn naming(text: &str, follows: &HashSet<&str>) -> Naming {
 /// Whether the braces and semicolons in `text` are where a style sheet's rules
 /// and declarations end: it has no comment, no `!important` and nothing else
 /// that hides one, and in quotes or brackets only names.
-fn plain(text: &str) -> bool {
+pub(super) fn plain(text: &str) -> bool {
     let (mut quote, mut bracket) = (None, false);
     let known = text.chars().all(|c| match (quote, c) {
         (Some(open), _) if c == open => {
@@ -446,8 +446,8 @@ mod tests {
         ),
         (
             "filter images",
-            r##"<filter id="f#"><feImage xlink:href="#p~"/></filter><rect id="p#" BOX filter="url(#f#)"/>"##,
-            "",
+            r##"<filter id="f#"><feImage xlink:href="#p~"/></filter><defs><rect id="p#" BOX filter="url(#f#)"/></defs>"##,
+            r##"<use href="#p0"/>"##,
         ),
         (
             "uses",
