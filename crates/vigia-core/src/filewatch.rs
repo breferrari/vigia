@@ -1,4 +1,4 @@
-//! Watching single files through the folders that hold them.
+//! Watching a single file through the folder that holds it, or one folder.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

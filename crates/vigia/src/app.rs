@@ -636,9 +636,12 @@ impl App {
         self.mode = Mode::Lost;
     }
 
-    /// Record that a watch is armed, the first or one after a lost one.
+    /// Record that a watch is armed. After a lost one, the reason it was lost
+    /// goes too: a pane parked at a commit has no walk to clear it.
     pub fn watching(&mut self) {
-        self.mode = Mode::Watching;
+        if std::mem::take(&mut self.mode) == Mode::Lost {
+            self.clear_notice();
+        }
     }
 
     /// Record that something went wrong without giving up the screen. A runtime
@@ -2806,6 +2809,7 @@ mod tests {
             Mode::Lost
         );
         app.watching();
+        assert!(app.notice.is_none(), "the alert outlived the lost watch");
         assert_eq!(
             app.chrome(
                 "fixture",

@@ -445,6 +445,12 @@ impl<'repo> Watcher<'repo> {
         backend
             .watch(workdir, RecursiveMode::Recursive)
             .map_err(|e| Error::Watch(Box::new(e)))?;
+        // Linux tells a watch that its folder went only once no process has it as
+        // its working folder, and Windows never tells it of a rename. The folder
+        // above hears both at once. One that cannot be watched is left out.
+        if ENDS_WITH_FOLDER && let Some(above) = roots[0].parent() {
+            let _ = backend.watch(above, RecursiveMode::NonRecursive);
+        }
         // Not recursive: `objects/` churns on every write.
         let inside = |dir: &Path| roots.iter().any(|root| dir.starts_with(root));
         for dir in [git_dir.first(), common_dir.first()].into_iter().flatten() {
@@ -796,6 +802,18 @@ impl<'repo> Watcher<'repo> {
         {
             self.lost = true;
             return None;
+        }
+        // Windows tells the folder above of every write in the worktree's own.
+        if cfg!(windows)
+            && matches!(
+                event.kind,
+                EventKind::Modify(notify::event::ModifyKind::Any)
+            )
+            && !event.paths.is_empty()
+            && event.paths.iter().all(|path| self.roots.contains(path))
+        {
+            self.stats.filtered += 1;
+            return Some(Accepted::default());
         }
         // A dropped event may have been a ref's, or a write to any file.
         let lost = event.need_rescan();
@@ -1153,16 +1171,6 @@ pub(crate) fn leaves(kind: &EventKind) -> bool {
         kind,
         EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_))
     )
-}
-
-/// Whether `heard` is the end of the watch on one of `folders`.
-pub(crate) fn ends(heard: &notify::Result<notify::Event>, folders: &[PathBuf]) -> bool {
-    let names = |paths: &[PathBuf]| paths.iter().any(|path| folders.contains(path));
-    ENDS_WITH_FOLDER
-        && match heard {
-            Ok(event) => leaves(&event.kind) && names(&event.paths),
-            Err(error) => cfg!(windows) && ended(error) && names(&error.paths),
-        }
 }
 
 /// An OS watch whose events, and their count, go to `tx`.

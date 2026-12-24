@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::ops::{Deref, DerefMut};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -19,7 +19,7 @@ use crate::pulse::{PULSE_CELLS, PULSE_STEP, Pulse, ROW_CELLS};
 use crate::session::{
     Directories, Lineage, Place, Registration, Registry, Servers, Subagent, Subagents, Whereabouts,
 };
-use crate::watch::{IndexWatch, ends, roots_of, within};
+use crate::watch::{ENDS_WITH_FOLDER, IndexWatch, leaves, roots_of, within};
 use crate::worktree::Worktree;
 
 /// Watch units every other worktree may take together, off Linux: a `FSEvents`
@@ -171,7 +171,7 @@ type GitName = Option<std::ffi::OsString>;
 /// only while the rows are shown.
 #[derive(Default)]
 struct Touched {
-    showing: std::sync::atomic::AtomicBool,
+    showing: AtomicBool,
     names: Mutex<Vec<GitName>>,
 }
 
@@ -294,9 +294,9 @@ struct Shared {
     /// Each listed worktree's own pulse, by canonical tree.
     rows: HashMap<PathBuf, Row>,
     watches: Vec<notify::RecommendedWatcher>,
-    /// Whether one of `watches` ended with its folder. One made again at the
-    /// same path lists the same and takes a new watch.
-    over: bool,
+    /// Whether a listed folder went, and its watch with it. One made again at
+    /// the same path lists the same and takes a new watch.
+    over: Arc<AtomicBool>,
     arms: u64,
     refreshes: u64,
     /// Times the arming thread has woken.
@@ -448,6 +448,7 @@ impl Others {
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let beside = Arc::new(Mutex::new(Vec::new()));
         let touched = Arc::new(Touched::default());
+        let over = Arc::new(AtomicBool::new(false));
         let (requests, asked) = mpsc::channel::<Asked>();
         let shared = Arc::new(Mutex::new(Shared {
             beside: Arc::clone(&beside),
@@ -459,7 +460,7 @@ impl Others {
             refreshes: 0,
             passes: 0,
             rereads: 0,
-            over: false,
+            over: Arc::clone(&over),
             showing: false,
             sessions: false,
             left: 0,
@@ -501,6 +502,7 @@ impl Others {
                 Arc::clone(&touched),
                 requests.clone(),
                 Arc::clone(&heard),
+                over,
             ),
             listed: Vec::new(),
             held: Vec::new(),
@@ -513,13 +515,6 @@ impl Others {
             let folder = common_dir.join("worktrees");
             let requests = requests.clone();
             let touched = Arc::clone(&touched);
-            let over: Arc<dyn Fn() + Send + Sync> = {
-                let (shared, requests) = (Arc::clone(&shared), requests.clone());
-                Arc::new(move || {
-                    lock(&shared).over = true;
-                    let _ = requests.send(Asked::Refresh);
-                })
-            };
             move || {
                 let mut counting = Counting::new(&workdir, Arc::clone(&touched));
                 // When the listing is read again with nothing heard: every few
@@ -607,7 +602,7 @@ impl Others {
                         }
                         Some(_) => {
                             watch_listing(&mut listing, &folder);
-                            arm(&workdir, &session, &shared, &mut listing, &over, &wake);
+                            arm(&workdir, &session, &shared, &mut listing, &requests, &wake);
                             true
                         }
                     };
@@ -1107,6 +1102,7 @@ fn list_watch(
     touched: Arc<Touched>,
     requests: Sender<Asked>,
     heard: Arc<Heard>,
+    over: Arc<AtomicBool>,
 ) -> Option<notify::RecommendedWatcher> {
     // Every spelling: FSEvents reports `/private/var` for a watch armed on `/var`.
     let commons = roots_of(common_dir);
@@ -1119,6 +1115,7 @@ fn list_watch(
         let Some(event) = written(res) else {
             return;
         };
+        let went = ENDS_WITH_FOLDER && leaves(&event.kind);
         let names: Vec<GitName> = event
             .paths
             .iter()
@@ -1136,10 +1133,12 @@ fn list_watch(
             .iter()
             .any(|path| folders.iter().any(|folder| lists(folder, path)))
         {
+            over.fetch_or(went, Ordering::Relaxed);
             let _ = requests.send(Asked::Relist);
-        } else if event.paths.iter().any(|path| {
-            refreshes(&commons, &folders, path) || lock(&beside).iter().any(|tree| tree == path)
-        }) {
+        } else if (event.paths.iter()).any(|path| lock(&beside).contains(path)) {
+            over.fetch_or(went, Ordering::Relaxed);
+            let _ = requests.send(Asked::Refresh);
+        } else if (event.paths.iter()).any(|path| refreshes(&commons, &folders, path)) {
             let _ = requests.send(Asked::Refresh);
         }
     })
@@ -1781,7 +1780,7 @@ fn arm(
     session: &impl Fn(&Path) -> bool,
     shared: &Arc<Mutex<Shared>>,
     listing: &mut Listing,
-    over: &Arc<dyn Fn() + Send + Sync>,
+    requests: &Sender<Asked>,
     wake: &Arc<dyn Fn() + Send + Sync>,
 ) {
     // Dropped first and outside the lock: a watcher's drop waits for its event
@@ -1789,7 +1788,7 @@ fn arm(
     // would also count against the budget twice.
     let old = std::mem::take(&mut lock(shared).watches);
     drop(old);
-    lock(shared).over = false;
+    lock(shared).over.store(false, Ordering::Relaxed);
     let mut found = others_of(workdir);
     // Sessions first, then the most recently written.
     found.sort_by_cached_key(|found| {
@@ -1819,22 +1818,26 @@ fn arm(
     let mut kept = HashMap::new();
     let mut watches = Vec::new();
     let mut others = Vec::new();
+    let mut unready = false;
     for found in found {
         let row = rows
             .remove(&found.key)
             .unwrap_or_else(|| Arc::new(Mutex::new(Pulse::new(Instant::now()))));
         let mut coverage = Coverage::Unwatched;
         if found.reach != Reach::Open {
-            // Listed, not watched.
+            // Listed, not watched: only what makes its folder a worktree is heard.
+            if let Some(watch) = whole_watch(&found.workdir, requests) {
+                watches.push(watch);
+                unready = true;
+            }
         } else if let Some(units) = files_units(&found.workdir, left)
-            && let Some(watch) = files_watch(&found.workdir, &found.key, &row, shared, over, wake)
+            && let Some(watch) = files_watch(&found.workdir, &found.key, &row, shared, wake)
         {
             left -= units;
             watches.push(watch);
             coverage = Coverage::Files;
         } else if left >= COMMITS_UNITS
-            && let Some(watch) =
-                commits_watch(&found.git_dir, &found.key, &row, hash, shared, over, wake)
+            && let Some(watch) = commits_watch(&found.git_dir, &found.key, &row, hash, shared, wake)
         {
             left -= COMMITS_UNITS;
             watches.push(watch);
@@ -1866,6 +1869,10 @@ fn arm(
         shared.others = others;
         shared.left = left;
         shared.arms += 1;
+    }
+    if unready {
+        // Written between the listing and its watch.
+        let _ = requests.send(Asked::Refresh);
     }
     wake();
 }
@@ -2192,14 +2199,14 @@ fn away_of(
 }
 
 /// Bring each listed worktree's head and lock up to date. False when the set of
-/// worktrees, or whether one can be read, changed, or a watch on one ended,
+/// worktrees, or whether one can be read, changed, or a folder of one went,
 /// which takes an arm. A head
 /// or a lock wakes the pane only while the rows are shown.
 fn refresh(workdir: &Path, shared: &Mutex<Shared>, wake: &(dyn Fn() + Send + Sync)) -> bool {
     let found = others_of(workdir);
     let mut shared = lock(shared);
     shared.refreshes += 1;
-    let same = !shared.over
+    let same = !shared.over.load(Ordering::Relaxed)
         && found.len() == shared.others.len()
         && found.iter().all(|found| {
             shared
@@ -2381,7 +2388,6 @@ fn files_watch(
     key: &Path,
     row: &Row,
     shared: &Arc<Mutex<Shared>>,
-    over: &Arc<dyn Fn() + Send + Sync>,
     wake: &Arc<dyn Fn() + Send + Sync>,
 ) -> Option<notify::RecommendedWatcher> {
     let repo = git::open(tree).ok()?;
@@ -2399,11 +2405,7 @@ fn files_watch(
     let wake = Arc::clone(wake);
     // Links are not followed, as git does not follow them and the count above does
     // not: inotify would otherwise take a watch for every folder behind one.
-    let over = Arc::clone(over);
     let handler = move |res: notify::Result<notify::Event>| {
-        if ends(&res, &judge.roots) {
-            over();
-        }
         let Some(event) = written(res) else {
             return;
         };
@@ -2422,6 +2424,23 @@ fn files_watch(
     Some(backend)
 }
 
+/// A watch on a folder that git has not made a worktree yet, which lists again
+/// for what is written in it.
+fn whole_watch(tree: &Path, requests: &Sender<Asked>) -> Option<notify::RecommendedWatcher> {
+    if !tree.is_dir() {
+        return None;
+    }
+    let requests = requests.clone();
+    let mut backend = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        if written(res).is_some() {
+            let _ = requests.send(Asked::Refresh);
+        }
+    })
+    .ok()?;
+    watch_one(&mut backend, notify::PathOp::watch_non_recursive(tree))?;
+    Some(backend)
+}
+
 /// Non-recursive watches on `git_dir` and its `logs`, for commits and staging.
 fn commits_watch(
     git_dir: &Path,
@@ -2429,10 +2448,8 @@ fn commits_watch(
     row: &Row,
     hash: gix::hash::Kind,
     shared: &Arc<Mutex<Shared>>,
-    over: &Arc<dyn Fn() + Send + Sync>,
     wake: &Arc<dyn Fn() + Send + Sync>,
 ) -> Option<notify::RecommendedWatcher> {
-    let (roots, over) = (roots_of(git_dir), Arc::clone(over));
     let key = key.to_path_buf();
     let row = Arc::clone(row);
     let shared = Arc::clone(shared);
@@ -2441,9 +2458,6 @@ fn commits_watch(
     // Seeded, so the first stat refresh after arming is not a write.
     index.moved();
     let mut backend = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if ends(&res, &roots) {
-            over();
-        }
         let Some(event) = written(res) else {
             return;
         };
@@ -2721,6 +2735,7 @@ mod tests {
                 Arc::default(),
                 requests.clone(),
                 Arc::new(Heard::default()),
+                Arc::default(),
             ),
             listed: Vec::new(),
             held: Vec::new(),

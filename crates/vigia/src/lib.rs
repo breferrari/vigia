@@ -154,7 +154,7 @@ enum Wake {
     /// The files the watcher named: sent just before their tick, and only where
     /// the frame asks.
     Named(vigia_core::Named),
-    /// The watch stopped, so the shell is a still picture.
+    /// The watch stopped, so the shell is a still picture until another arms.
     WatchLost(String),
     /// The worktree's folder was removed or renamed away, and the watch ended
     /// with it. Another can be there already.
@@ -642,6 +642,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         registry,
         store_watch: None,
         watch_over: false,
+        rearmed: false,
         folder_watches: Vec::new(),
         notes_stale: false,
         places_stale: false,
@@ -1266,23 +1267,31 @@ fn visit<'w>(
                         break 'awake Leave::Removed(Box::new(home));
                     }
                     shell.watch_folders(worktree, tx);
+                    // What failed the arm can be over before the watches above
+                    // stood. Once, or a lasting failure would arm without end.
+                    if !std::mem::replace(&mut shell.rearmed, true)
+                        && open_tree(worktree.workdir()).is_ok()
+                    {
+                        let _ = shell.follow_folder(worktree, tx, began);
+                    }
                 }
                 Wake::FolderLost => {
                     frame.watch_lost();
                     shell.watch_over = true;
-                    if !there(worktree.workdir()) {
-                        shell.app.watch_lost();
-                        shell.app.warn("not watching: the folder is gone");
-                    } else if let Err(e) = open_tree(worktree.workdir()) {
-                        shell.app.watch_lost();
-                        shell.app.warn(format!("not watching: {e}"));
-                    }
                     if let Some(home) = shell.follow_folder(worktree, tx, began) {
                         shell.carried.extend(wakes);
                         break 'awake Leave::Removed(Box::new(home));
                     }
+                    if shell.watch_over {
+                        shell.app.watch_lost();
+                        let dir = worktree.workdir();
+                        let why = open_tree(dir).err().filter(|_| there(dir));
+                        let why = why.unwrap_or_else(|| "the folder is gone".to_owned());
+                        shell.app.warn(format!("not watching: {why}"));
+                    }
                 }
                 Wake::Folder => {
+                    shell.rearmed = false;
                     if let Some(home) = shell.follow_folder(worktree, tx, began) {
                         shell.carried.extend(wakes);
                         break 'awake Leave::Removed(Box::new(home));
@@ -1320,6 +1329,7 @@ fn visit<'w>(
                     hider.hide(shell.hide.clone());
                     shell.hider = Some(hider);
                     shell.app.watching();
+                    shell.rearmed = false;
                     shell.folder_watches.clear();
                     shell.watch_stop = Some(stop);
                 }
@@ -1895,6 +1905,8 @@ struct Shell {
     store_watch: Option<StoreWatch>,
     /// Whether the tree's watch ended or never armed, and no other is arming.
     watch_over: bool,
+    /// Whether a failed arm was tried again since a watch or a folder last spoke.
+    rearmed: bool,
     /// While the pane waits for its worktree's folder or home's: each, watched
     /// from the folder above, or with `true` for what is in it.
     folder_watches: Vec<((PathBuf, bool), vigia_core::FileWatch)>,
@@ -3646,9 +3658,14 @@ impl Shell {
     /// worktree is gone. One that is there and is no worktree yet, as while git
     /// makes it, is watched inside too.
     fn watch_folders(&mut self, worktree: &Worktree, tx: &Sender<Wake>) {
-        let mut folders = vec![worktree.workdir().to_path_buf()];
+        let dir = worktree.workdir();
+        let git_dir = worktree.git_dir();
+        let mut folders = vec![dir.to_path_buf()];
         if self.gone(worktree) {
             folders.push(self.home.clone());
+        } else if there(dir) {
+            // One whose git dir went is no worktree until that is back.
+            folders.push(git_dir.clone());
         }
         // Whether each is there, and whether it is no worktree yet.
         let found = || -> Vec<(bool, bool)> {
@@ -3662,12 +3679,14 @@ impl Shell {
         let mut wanted = Vec::new();
         for (folder, &(_, unready)) in folders.iter().zip(&before) {
             wanted.push((folder.clone(), false));
-            if unready {
+            if unready && *folder != git_dir {
                 wanted.push((folder.clone(), true));
             }
         }
-        self.folder_watches
-            .retain(|(held, watch)| wanted.contains(held) && !watch.waiting() && !watch.lost());
+        // A watch inside a folder can be on one that was made again since.
+        self.folder_watches.retain(|(held, watch)| {
+            wanted.contains(held) && !held.1 && !watch.waiting() && !watch.lost()
+        });
         let wakes = TreeWakes::new(tx, self.visit);
         for (folder, inside) in wanted {
             let key = (folder, inside);
@@ -3751,6 +3770,7 @@ impl Shell {
         self.pager = None;
         self.store_watch = None;
         self.watch_over = false;
+        self.rearmed = false;
         self.folder_watches.clear();
         self.hider = None;
         self.ledger = Ledger::default();

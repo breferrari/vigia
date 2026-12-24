@@ -345,6 +345,11 @@ impl Worktree {
         &self.workdir
     }
 
+    /// This worktree's own git dir, which for a linked one is not the common one.
+    pub fn git_dir(&self) -> PathBuf {
+        self.repo().git_dir().to_path_buf()
+    }
+
     /// The repository's common git dir, which every linked worktree of it shares.
     pub fn common_dir(&self) -> &Path {
         &self.common_dir

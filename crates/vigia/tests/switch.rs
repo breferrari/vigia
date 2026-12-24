@@ -9,7 +9,7 @@ mod support;
 
 use std::fs::File;
 use std::io::{Read, Write};
-use std::process::Command;
+use std::process::{Child, Command};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -36,6 +36,9 @@ fn pane_at(root: &std::path::Path, home: &TempDir) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vigia"));
     command
         .arg(root)
+        // As `vigia .`: Linux tells a watch of its folder's end only once no
+        // process works in it.
+        .current_dir(root)
         .env("HOME", home.path())
         .env("XDG_CONFIG_HOME", home.path().join("config"))
         .env("XDG_STATE_HOME", home.path().join("state"))
@@ -314,21 +317,36 @@ fn remake(tree: &std::path::Path, text: &str) {
     std::fs::write(tree.join("a.txt"), text).expect("write");
 }
 
+/// A process working in `tree`, as an agent's shell does, until it is dropped.
+struct Shell(Child);
+
+impl Shell {
+    fn in_folder(tree: &std::path::Path) -> Self {
+        let mut sleep = Command::new("sleep");
+        Self(sleep.arg("600").current_dir(tree).spawn().expect("sleep"))
+    }
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 #[test]
 fn remade_worktree_watched() {
-    // Removed and made again at once, twice: the pane stays, and hears of a
-    // file made afterwards.
+    // Removed and made again at once, twice: the pane hears of a file made
+    // afterwards. It was launched there, so it cannot go home in between.
     let scratch = fixture("switch-remade");
     let home = TempDir::new("switch-remade-home");
-    let (mut child, mut keys, seen) = launched(&scratch, &home);
-    shown_after(&seen, 0, "alpha_edit");
-    let from = written(&seen);
-    open_other(&mut keys, &seen);
-    shown_after(&seen, from, "beta_edit");
     let tree = scratch.root().join("b");
+    let (mut child, mut keys, seen) = started(pane_at(&tree, &home));
+    shown_after(&seen, 0, "beta_edit");
     watched(&seen, &tree.join("a.txt"));
 
     for name in ["fresh_1", "fresh_2"] {
+        let _shell = Shell::in_folder(&tree);
         let text = format!("remade_{name}");
         let from = written(&seen);
         remake(&tree, &format!("{text}\n"));
@@ -397,6 +415,31 @@ fn launch_folder_returns() {
         "the pane watches again and does not say so:\n{}",
         screen(&seen).join("\n")
     );
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn git_dir_returns() {
+    // Only the git dir goes and comes back, which nothing in the folder tells.
+    let scratch = fixture("switch-git-dir");
+    let home = TempDir::new("switch-git-dir-home");
+    let tree = scratch.root().join("b");
+    let (mut child, mut keys, seen) = started(pane_at(&tree, &home));
+    shown_after(&seen, 0, "beta_edit");
+    watched(&seen, &tree.join("a.txt"));
+
+    let known = scratch.root().join(".git/worktrees/b");
+    let away = scratch.root().join(".git/b.off");
+    let from = written(&seen);
+    std::fs::rename(&known, &away).expect("forget");
+    if let Some(word) = UNWATCHED {
+        shown_after(&seen, from, word);
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    std::fs::rename(&away, &known).expect("know it again");
+    std::thread::sleep(Duration::from_millis(1000));
+    std::fs::write(tree.join("fresh_1"), "x\n").expect("write");
+    shown_after(&seen, from, "fresh_1");
     quit(&mut child, &mut keys);
 }
 

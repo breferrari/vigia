@@ -75,7 +75,8 @@ pub enum Mode {
     /// The watch is live, so the screen follows the working tree.
     #[default]
     Watching,
-    /// The watch never armed, or it ended, so this is a still picture.
+    /// The watch never armed, or it ended, so this is a still picture until
+    /// another arms.
     Lost,
 }
 
