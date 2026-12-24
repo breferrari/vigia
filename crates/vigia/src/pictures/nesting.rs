@@ -156,6 +156,9 @@ fn levels(document: &Document<'_>) -> usize {
         node.attributes().for_each(|held| words(held.value()));
     }
 
+    if sheets.iter().any(|sheet| siblings(sheet) > DEEPEST) {
+        return usize::MAX;
+    }
     let named = |text: &str| naming(text, &follows);
     let mut entered: HashSet<&str> = sheets.iter().flat_map(|sheet| urls(sheet)).collect();
     // What a style sheet says of any element, and of those of one class.
@@ -308,6 +311,24 @@ fn urls(text: &str) -> impl Iterator<Item = &str> {
         let id = rest[1..].trim_start().strip_prefix('#')?;
         id.split(quote).next().map(str::trim_end)
     })
+}
+
+/// The most elements side by side that a selector of `sheet` can ask for, as in
+/// `a+b+c`, or a number above it: each is matched by one more call. The data of
+/// a font is left out, since it is full of `+`.
+fn siblings(sheet: &str) -> usize {
+    let data = |c: char| c.is_ascii_alphanumeric() || "+/=;:,.-".contains(c);
+    let mut parts = sheet.split("url(");
+    let first = parts.next().unwrap_or_default().matches('+').count();
+    let rest = parts.map(|part| {
+        let held = part.strip_prefix(['"', '\'']).unwrap_or(part);
+        let rest = match held.starts_with("data:") {
+            true => held.trim_start_matches(data),
+            false => part,
+        };
+        rest.matches('+').count()
+    });
+    first + rest.sum::<usize>()
 }
 
 /// What a piece of style names among the elements that are followed.
@@ -648,6 +669,31 @@ mod tests {
             let sheet = format!("<style>.a{{{hidden}fill:url(#q)}}</style>");
             let classed = chain(&sheet.replace(".a", ".b"));
             assert!(!classed, "{hidden} hid whose rule it is");
+        }
+    }
+
+    #[test]
+    fn siblings_limited() {
+        let drawn = |selector: &str, count: usize| {
+            let styled = format!("<style>{selector}rect{{fill:red}}</style>");
+            let svg = format!("{ROOT}{styled}{}<rect BOX/></svg>", "<g/>".repeat(count));
+            let svg = svg.replace("BOX", BOX);
+            on_builder(move || super::super::svg_tree(svg.as_bytes()).is_some())
+        };
+        assert!(
+            drawn(&"g+".repeat(DEEPEST), DEEPEST),
+            "the most let through"
+        );
+        assert!(!drawn(&"g+".repeat(500 * DEEPEST), 500 * DEEPEST));
+        let hidden = format!("g[a='url(data:']+{}", "g+".repeat(DEEPEST));
+        assert!(!drawn(&hidden, DEEPEST), "a selector passed for data");
+        let font = "Ab+/".repeat(2 * DEEPEST);
+        for font in [
+            format!("url({font})"),
+            format!("url(data:a/b;base64,{font}==)"),
+        ] {
+            let face = format!("@font-face{{src:{font}}}");
+            assert_eq!(drawn(&face, 1), font.contains("data:"), "{}", &font[..9]);
         }
     }
 
