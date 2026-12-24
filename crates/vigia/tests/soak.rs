@@ -877,6 +877,7 @@ fn drive(
         // shell that holds a buffer, and a soak that stopped short of it would
         // leave the one allocation per frame nobody measured.
         render(&mut buffer, area, &view, &theme, Glyphs::default(), &chrome);
+        highlighter.parse_ahead(Box::new(|| ()));
         app.record_frame(frame_began.elapsed());
         if view.rows.len() == body.diff {
             full_frames += 1;

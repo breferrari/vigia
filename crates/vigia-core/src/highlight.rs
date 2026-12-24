@@ -56,6 +56,11 @@
 //! every frame, for as long as the file being read was the file being written:
 //! 53ms p99 five hundred rows in. See [`CHECKPOINT_STRIDE`].
 //!
+//! A row far below what is parsed does not make the paint wait. It is drawn
+//! plain, or with the colours it had before an edit, and
+//! [`Highlighter::parse_ahead`] parses the lines above it on a thread, a run at
+//! a time. See [`PAINTED_GAP`].
+//!
 //! What this module does not do is decide a colour. It maps a syntax scope
 //! onto one of nine [`Class`]es and stops, because `SPEC.md` §6 puts no terminal
 //! in this crate and §11.1 leaves the palette to the shell.
@@ -66,7 +71,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::io::Read as _;
 use std::path::Path;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
@@ -167,6 +174,26 @@ pub const CHECKPOINT_STRIDE: usize = 32;
 /// Hunks kept after they have left the screen.
 pub const RETAINED_HUNKS: usize = 4;
 
+/// Lines above a row that a paint parses itself. Past this the row is drawn
+/// without them and [`Highlighter::parse_ahead`] parses them.
+pub const PAINTED_GAP: usize = CHECKPOINT_STRIDE;
+
+/// Lines one run of [`Highlighter::parse_ahead`] parses at most, a whole number
+/// of strides.
+pub const RUN_LINES: usize = 32 * CHECKPOINT_STRIDE;
+
+/// How long a run goes on, past which it stops at the next stride: about what a
+/// jump elsewhere waits for. Some grammars take six times as long a line as
+/// Rust's.
+const RUN_FOR: Duration = Duration::from_millis(150);
+
+/// Bytes of text one run takes, past which it stops at the next stride. It
+/// bounds what a paint copies for it.
+const RUN_BYTES: usize = 256 * 1024;
+
+/// Lines a run aims past the row that asked, so a tall screen is parsed whole.
+const RUN_PAST: usize = 4 * CHECKPOINT_STRIDE;
+
 /// Both sides of one hunk, each parsed as the file it describes.
 #[derive(Clone)]
 struct Sides {
@@ -249,10 +276,11 @@ impl Sides {
         }
     }
 
-    /// Advance the sides `line` exists on, and hand back its spans.
+    /// Advance the sides a line of `kind` exists on, and hand back its spans.
     fn parse(
         &mut self,
-        line: &Line,
+        kind: LineKind,
+        text: &str,
         buf: &mut String,
         syntaxes: &SyntaxSet,
         table: &[(Scope, Class)],
@@ -262,15 +290,15 @@ impl Sides {
         // lines-include-newline); the no-newline form is documented as unreliable
         // because grammars anchor on end of line.
         buf.clear();
-        buf.push_str(&line.text);
+        buf.push_str(text);
         buf.push('\n');
 
-        match line.kind {
-            LineKind::Removed => self.old.spans(buf, &line.text, syntaxes, table),
-            LineKind::Added => self.new.spans(buf, &line.text, syntaxes, table),
+        match kind {
+            LineKind::Removed => self.old.spans(buf, text, syntaxes, table),
+            LineKind::Added => self.new.spans(buf, text, syntaxes, table),
             LineKind::Context => {
                 self.old.advance(buf, syntaxes);
-                self.new.spans(buf, &line.text, syntaxes, table)
+                self.new.spans(buf, text, syntaxes, table)
             }
         }
     }
@@ -336,9 +364,124 @@ struct Entry {
     /// Whether this entry is parsing, waiting on a warm, or will never parse.
     parse: Parse,
     /// Spans per display line, filled forward on demand and never rebuilt.
+    /// Empty unless this entry parses.
     lines: Vec<Vec<Span>>,
+    /// [`print_of`] each of `lines`.
+    prints: Vec<u64>,
+    /// Lines of the hunk this parse describes.
+    len: usize,
+    /// What the lines an edit rewound had, drawn until they are parsed again.
+    earlier: Option<Earlier>,
+    /// The run of a row nothing coloured, kept so a frame can borrow it.
+    plain: Vec<Span>,
     /// Scratch for the newline the grammars expect. One per hunk, not per line.
     buf: String,
+}
+
+/// The tail of a parse an edit rewound.
+struct Earlier {
+    /// Where in the hunk `lines` began.
+    from: usize,
+    /// How many lines that hunk had.
+    len: usize,
+    lines: Vec<Vec<Span>>,
+    prints: Vec<u64>,
+}
+
+impl Earlier {
+    /// The spans `line` had before the edit, where it is the same line. Looked
+    /// for at its own index, then as far from the hunk's end as it is now, which
+    /// is where an edit above it leaves it.
+    fn spans(&self, index: usize, line: &Line, len: usize) -> Option<&[Span]> {
+        let print = print_of(line.kind, &line.text);
+        let from_end = (index + self.len).checked_sub(len);
+        [Some(index), from_end]
+            .into_iter()
+            .flatten()
+            .filter_map(|at| at.checked_sub(self.from))
+            .find(|&at| self.prints.get(at) == Some(&print))
+            .map(|at| &self.lines[at][..])
+    }
+}
+
+/// Lines of one hunk to parse away from the paint, and where to start.
+struct Piece {
+    path: String,
+    ordinal: usize,
+    /// Lines already parsed, which is the first line this one parses.
+    from: usize,
+    /// The hunk's digest at each stride past `from`, which covers every line
+    /// before it.
+    marks: Vec<u64>,
+    /// The parse after `from` lines.
+    sides: Sides,
+    /// The lines' text, one after another.
+    text: String,
+    /// Each line's kind, and where in `text` it ends.
+    ends: Vec<(LineKind, usize)>,
+}
+
+/// What a [`Piece`] parsed into.
+struct Run {
+    path: String,
+    ordinal: usize,
+    from: usize,
+    /// The hunk's digest where this ends, which is a whole stride.
+    mark: Option<u64>,
+    /// The parse after the last line.
+    sides: Sides,
+    /// The parse at each stride boundary passed, one at `from` included.
+    checkpoints: Vec<Sides>,
+    lines: Vec<Vec<Span>>,
+    prints: Vec<u64>,
+    bytes: u64,
+}
+
+impl Piece {
+    /// Parse these lines for `limit`, and on to the end where that is less than a
+    /// screen away, so a screen is not coloured in two parts.
+    fn parse(self, syntaxes: &SyntaxSet, table: &[(Scope, Class)], limit: Duration) -> Run {
+        let began = Instant::now();
+        let Self {
+            path,
+            ordinal,
+            from,
+            marks,
+            mut sides,
+            text,
+            ends,
+        } = self;
+        let mut checkpoints = Vec::new();
+        let mut lines = Vec::with_capacity(ends.len());
+        let mut prints = Vec::with_capacity(ends.len());
+        let mut buf = String::new();
+        let mut start = 0;
+        let to = from + ends.len();
+        for (at, (kind, end)) in (from..).zip(ends) {
+            if at > 0 && at.is_multiple_of(CHECKPOINT_STRIDE) {
+                if at > from && to - at > RUN_PAST && began.elapsed() >= limit {
+                    break;
+                }
+                checkpoints.push(sides.clone());
+            }
+            let line = &text[start..end];
+            start = end;
+            lines.push(sides.parse(kind, line, &mut buf, syntaxes, table));
+            prints.push(print_of(kind, line));
+        }
+        let strides = (from + lines.len()) / CHECKPOINT_STRIDE - from / CHECKPOINT_STRIDE;
+        Run {
+            path,
+            ordinal,
+            from,
+            mark: strides.checked_sub(1).and_then(|at| marks.get(at).copied()),
+            sides,
+            checkpoints,
+            lines,
+            prints,
+            bytes: start as u64,
+        }
+    }
 }
 
 /// What an entry is doing about colour, which is three things and not two.
@@ -360,6 +503,7 @@ impl Entry {
         path: &str,
         ordinal: usize,
         content: Content,
+        len: usize,
         syntaxes: &SyntaxSet,
         first_line: Option<&str>,
         attempted: Option<&Mutex<HashSet<Scope>>>,
@@ -378,6 +522,10 @@ impl Entry {
                 Some(syntax) => Parse::Ready(Sides::new(syntax)),
             },
             lines: Vec::new(),
+            prints: Vec::new(),
+            len,
+            earlier: None,
+            plain: Vec::new(),
             buf: String::new(),
         }
     }
@@ -397,7 +545,7 @@ impl Entry {
 
     /// Keep as much of this parse as `content` still agrees with, and report
     /// whether anything survived.
-    fn rewind(&mut self, content: &Content) -> bool {
+    fn rewind(&mut self, content: &Content, len: usize) -> bool {
         // How many whole strides of the new content match what is cached, and
         // of those, how many were actually parsed deep enough to have a
         // position to resume from.
@@ -408,21 +556,114 @@ impl Entry {
             .take_while(|(cached, fresh)| cached == fresh)
             .count();
         let usable = agreed.min(self.checkpoints.len());
+        self.set_aside(usable * CHECKPOINT_STRIDE);
         if usable == 0 {
             return false;
         }
 
         self.checkpoints.truncate(usable);
-        self.lines.truncate(usable * CHECKPOINT_STRIDE);
         // Cloned rather than taken: the reader may sit here for many frames, and
         // each one needs to rewind to this same position again.
         self.parse = Parse::Ready(self.checkpoints[usable - 1].clone());
         self.digest = content.digest;
         self.marks.clone_from(&content.marks);
+        self.len = len;
         true
     }
 
-    /// Parse forward until line `index` has spans.
+    /// Take the lines from `keep` on out of the parse, to be drawn until they
+    /// are parsed again. What an earlier edit set aside stays, since nothing has
+    /// been parsed over it yet.
+    fn set_aside(&mut self, keep: usize) {
+        let lines = self.lines.split_off(keep);
+        let prints = self.prints.split_off(keep);
+        if self.earlier.is_none() && !lines.is_empty() {
+            self.earlier = Some(Earlier {
+                from: keep,
+                len: self.len,
+                lines,
+                prints,
+            });
+        }
+    }
+
+    /// Whether line `index` has more unparsed lines above it than a paint parses.
+    fn behind(&self, index: usize) -> bool {
+        matches!(self.parse, Parse::Ready(_)) && index > self.lines.len() + PAINTED_GAP
+    }
+
+    /// The lines to parse next towards row `index`. Runs end a whole number of
+    /// [`RUN_LINES`] short of where the last one does, so the last is a full one
+    /// and reaches the end of the screen.
+    fn piece(&self, index: usize, hunk: &Hunk) -> Option<Piece> {
+        let Parse::Ready(sides) = &self.parse else {
+            return None;
+        };
+        let from = self.lines.len();
+        let aim = (index + RUN_PAST).min(hunk.lines.len());
+        let aim = aim - aim % CHECKPOINT_STRIDE;
+        let left = aim.checked_sub(from + 1)?;
+        let to = aim - left / RUN_LINES * RUN_LINES;
+
+        let mut text = String::new();
+        let mut ends = Vec::with_capacity(to - from);
+        for line in &hunk.lines[from..to] {
+            if text.len() > RUN_BYTES && (from + ends.len()).is_multiple_of(CHECKPOINT_STRIDE) {
+                break;
+            }
+            text.push_str(&line.text);
+            ends.push((line.kind, text.len()));
+        }
+        let strides = from / CHECKPOINT_STRIDE..(from + ends.len()) / CHECKPOINT_STRIDE;
+        Some(Piece {
+            path: self.path.clone(),
+            ordinal: self.ordinal,
+            from,
+            marks: self.marks.get(strides)?.to_vec(),
+            sides: sides.clone(),
+            text,
+            ends,
+        })
+    }
+
+    /// Take a run's lines where they still belong: the hunk is the same down to
+    /// the run's end, and the parse reaches its start and not past its end.
+    fn land(&mut self, run: Run) {
+        let to = run.from + run.lines.len();
+        let mark = (to / CHECKPOINT_STRIDE)
+            .checked_sub(1)
+            .and_then(|at| self.marks.get(at));
+        if mark.is_none()
+            || mark != run.mark.as_ref()
+            || !(run.from..to).contains(&self.lines.len())
+        {
+            return;
+        }
+        // The run holds the boundary at its start, so only those before it stay.
+        let before = run.from.saturating_sub(1) / CHECKPOINT_STRIDE;
+        self.checkpoints.truncate(before);
+        self.checkpoints.extend(run.checkpoints);
+        self.lines.truncate(run.from);
+        self.lines.extend(run.lines);
+        self.prints.truncate(run.from);
+        self.prints.extend(run.prints);
+        self.parse = Parse::Ready(run.sides);
+    }
+
+    /// The spans a row nothing has parsed yet is drawn with: what it had before
+    /// the edit that rewound it, or none.
+    fn unparsed(&mut self, index: usize, hunk: &Hunk) -> &[Span] {
+        let line = &hunk.lines[index];
+        if let Some(earlier) = &self.earlier
+            && let Some(spans) = earlier.spans(index, line, hunk.lines.len())
+        {
+            return spans;
+        }
+        self.plain = plain(line.text.len());
+        &self.plain
+    }
+
+    /// Parse forward until line `index` has spans, where this entry parses.
     fn fill_to(
         &mut self,
         index: usize,
@@ -442,18 +683,14 @@ impl Entry {
                 self.checkpoints.push(sides.clone());
             }
 
-            let line = &hunk.lines[self.lines.len()];
-            let spans = match &mut self.parse {
-                Parse::Ready(sides) => {
-                    stats.lines += 1;
-                    stats.bytes += line.text.len() as u64;
-                    sides.parse(line, &mut self.buf, syntaxes, table)
-                }
-                // Either nothing recognises the file type, or its grammar is
-                // uncompiled and a warm has been asked for. Every byte is plain
-                // and nothing is parsed, counted nowhere for that reason.
-                Parse::Unsupported | Parse::Deferred(_) => plain(line.text.len()),
+            let Parse::Ready(sides) = &mut self.parse else {
+                return;
             };
+            let line = &hunk.lines[self.lines.len()];
+            stats.lines += 1;
+            stats.bytes += line.text.len() as u64;
+            let spans = sides.parse(line.kind, &line.text, &mut self.buf, syntaxes, table);
+            self.prints.push(print_of(line.kind, &line.text));
             self.lines.push(spans);
         }
     }
@@ -507,6 +744,11 @@ pub struct Highlighter {
     uncompiled: Vec<Uncompiled>,
     /// Scopes already on `wanted` this pass, so the dedup above costs no scan.
     demanded: HashSet<Scope>,
+    /// What the first row of this pass too far below its parse waits for. One
+    /// at most, so a jump elsewhere replaces it.
+    owed: Option<Piece>,
+    /// The run on its thread, if any. One at a time.
+    running: Option<Receiver<Run>>,
 }
 
 impl Highlighter {
@@ -543,6 +785,8 @@ impl Highlighter {
             wanted: Vec::new(),
             uncompiled: Vec::new(),
             demanded: HashSet::new(),
+            owed: None,
+            running: None,
         }
     }
 
@@ -633,6 +877,54 @@ impl Highlighter {
             }
             report
         })
+    }
+
+    /// Parse towards the first row the last pass drew without its lines above
+    /// it, on a thread. `done` is called when the next pass has more to draw
+    /// with, which is short of the row where it is far below: the pass after
+    /// asks again if its rows still need it.
+    pub fn parse_ahead(&mut self, done: Warmed) {
+        if self.running.is_some() {
+            return;
+        }
+        let Some(piece) = self.owed.take() else {
+            return;
+        };
+        let syntaxes = Arc::clone(&self.syntaxes);
+        let table = self.table.clone();
+        let (landed, running) = std::sync::mpsc::sync_channel(1);
+        let spawned = std::thread::Builder::new()
+            .name("vigia-colour".to_owned())
+            .spawn(move || {
+                // Refused only where the highlighter has gone.
+                let _ = landed.send(piece.parse(&syntaxes, &table, RUN_FOR));
+                done();
+            });
+        self.running = spawned.is_ok().then_some(running);
+    }
+
+    /// Take a finished run into the hunk it is of, on the screen or off it.
+    fn land(&mut self) {
+        let Some(running) = &self.running else {
+            return;
+        };
+        match running.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {}
+            Ok(run) => {
+                self.stats.lines += run.lines.len() as u64;
+                self.stats.bytes += run.bytes;
+                if let Some(entry) = self
+                    .entries
+                    .iter_mut()
+                    .chain(&mut self.retired)
+                    .find(|entry| entry.is(&run.path, run.ordinal))
+                {
+                    entry.land(run);
+                }
+            }
+        }
+        self.running = None;
     }
 
     /// Compile the grammars this repository leads with, on a thread.
@@ -773,6 +1065,8 @@ impl Highlighter {
         self.wanted.clear();
         self.uncompiled.clear();
         self.demanded.clear();
+        self.owed = None;
+        self.land();
         Pass { highlighter: self }
     }
 
@@ -849,6 +1143,8 @@ impl Highlighter {
             attempted,
             wanted,
             demanded,
+            owed,
+            running,
             ..
         } = self;
         let attempted = attempted.as_deref();
@@ -882,15 +1178,19 @@ impl Highlighter {
                 } else {
                     // A deferred entry always starts over, whether or not its grammar
                     // has arrived.
-                    if entries[slot].deferred().is_some() || !entries[slot].rewind(&content) {
+                    let len = hunk.lines.len();
+                    if entries[slot].deferred().is_some() || !entries[slot].rewind(&content, len) {
+                        let earlier = entries[slot].earlier.take();
                         entries[slot] = Entry::new(
                             path,
                             ordinal,
                             content.into_owned(),
+                            len,
                             syntaxes,
                             first_line,
                             attempted,
                         );
+                        entries[slot].earlier = earlier;
                     }
                     entries[slot].live = true;
                     built = true;
@@ -902,6 +1202,7 @@ impl Highlighter {
                     path,
                     ordinal,
                     content_of(hunk).into_owned(),
+                    hunk.lines.len(),
                     syntaxes,
                     first_line,
                     attempted,
@@ -926,7 +1227,18 @@ impl Highlighter {
         }
 
         let entry = &mut entries[slot];
+        // An eager highlighter has nobody to hand a run to, so it parses here.
+        if attempted.is_some() && entry.behind(index) {
+            if owed.is_none() && running.is_none() {
+                *owed = entry.piece(index, hunk);
+            }
+            return entry.unparsed(index, hunk);
+        }
         entry.fill_to(index, hunk, syntaxes, table, stats);
+        if index >= entry.lines.len() {
+            return entry.unparsed(index, hunk);
+        }
+        entry.earlier = None;
         &entry.lines[index]
     }
 
@@ -1494,6 +1806,14 @@ pub(crate) struct Content {
     marks: Vec<u64>,
 }
 
+/// A digest of one line, which tells whether a line an edit moved is the same.
+fn print_of(kind: LineKind, text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (kind as u8).hash(&mut hasher);
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Content digest of a quoted block, the grammar it named included: a fence that
 /// changes language over the same lines is a different block.
 fn digest_of(token: Option<&str>, lines: &[String]) -> u64 {
@@ -1948,5 +2268,283 @@ mod tests {
         // The lines move and the digest does not, so nothing hashed them again.
         taken.lines.clear();
         assert_eq!(*content_of(&taken), fresh);
+    }
+
+    /// Lines of every kind, with a comment and a string that run over many of
+    /// them, so a parse that starts in the wrong place shows.
+    fn long_hunk(lines: usize) -> Hunk {
+        hunk(
+            (0..lines)
+                .map(|n| {
+                    let kind = match n % 11 {
+                        3 => LineKind::Removed,
+                        5 => LineKind::Context,
+                        _ => LineKind::Added,
+                    };
+                    match n % 700 {
+                        50 => line(LineKind::Context, "/* a comment that goes on"),
+                        90 => line(LineKind::Context, "until here */ let shut = 1;"),
+                        _ => line(kind, &format!("    let v{n} = compute({n}, \"t\");")),
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    /// A highlighter that hands off, with Rust's grammar compiled.
+    fn handing() -> Highlighter {
+        let highlighter = Highlighter::new();
+        let rust = syntax_for(&highlighter.syntaxes, "a.rs", None).expect("the Rust grammar");
+        let attempted = highlighter.attempted.as_ref().expect("a warmer's record");
+        attempted.lock().expect("the record").insert(rust.scope);
+        highlighter
+    }
+
+    fn drawn(
+        highlighter: &mut Highlighter,
+        hunk: &Hunk,
+        rows: std::ops::Range<usize>,
+    ) -> Vec<Vec<Span>> {
+        let mut pass = highlighter.pass();
+        rows.map(|at| pass.spans("a.rs", 0, hunk, at, None).to_vec())
+            .collect()
+    }
+
+    /// Run what the last pass left owed, and wait for it. False with nothing owed.
+    fn run_owed(highlighter: &mut Highlighter) -> bool {
+        let (tx, rx) = std::sync::mpsc::channel();
+        highlighter.parse_ahead(Box::new(move || tx.send(()).expect("the test waits")));
+        rx.recv().is_ok()
+    }
+
+    /// Draw `rows` and run what they owe until they owe nothing: every screen on
+    /// the way.
+    fn settled(
+        highlighter: &mut Highlighter,
+        hunk: &Hunk,
+        rows: std::ops::Range<usize>,
+    ) -> Vec<Vec<Vec<Span>>> {
+        let mut screens = vec![drawn(highlighter, hunk, rows.clone())];
+        while run_owed(highlighter) {
+            screens.push(drawn(highlighter, hunk, rows.clone()));
+        }
+        screens
+    }
+
+    fn all_plain(hunk: &Hunk, rows: std::ops::Range<usize>) -> Vec<Vec<Span>> {
+        rows.map(|at| plain(hunk.lines[at].text.len())).collect()
+    }
+
+    #[test]
+    fn far_rows_follow() {
+        let source = long_hunk(6_000);
+        let rows = 5_000..5_060;
+        let right = drawn(&mut Highlighter::eager(), &source, rows.clone());
+        let mut highlighter = handing();
+
+        let first = drawn(&mut highlighter, &source, rows.clone());
+        assert_eq!(first, all_plain(&source, rows.clone()), "the first screen");
+        assert_eq!(highlighter.stats().lines, 0, "the paint parsed lines");
+
+        let screens = settled(&mut highlighter, &source, rows.clone());
+        assert_eq!(screens.last(), Some(&right), "the colours that landed");
+        for screen in &screens[..screens.len() - 1] {
+            assert_eq!(screen, &first, "a screen on the way changed");
+        }
+        assert!(
+            highlighter.stats().lines <= (rows.end + RUN_PAST) as u64,
+            "lines were parsed twice or past the screen: {}",
+            highlighter.stats().lines
+        );
+    }
+
+    #[test]
+    fn near_rows_stay_on_paint() {
+        let source = long_hunk(200);
+        let right = drawn(&mut Highlighter::eager(), &source, 0..200);
+        let mut highlighter = handing();
+        assert_eq!(
+            drawn(&mut highlighter, &source, PAINTED_GAP..60),
+            right[PAINTED_GAP..60],
+            "a row with a stride above it waited"
+        );
+        assert_eq!(
+            drawn(&mut highlighter, &source, 60 + PAINTED_GAP + 1..100),
+            all_plain(&source, 60 + PAINTED_GAP + 1..100),
+            "a row with more than a stride above it was parsed on the paint"
+        );
+    }
+
+    #[test]
+    fn jumps_do_not_queue() {
+        let source = long_hunk(20_000);
+        let mut highlighter = handing();
+        drawn(&mut highlighter, &source, 19_000..19_040);
+        assert!(run_owed(&mut highlighter), "a jump asks for a run");
+        // Before that run is taken, the reader goes elsewhere twice.
+        let mut pass = highlighter.pass();
+        pass.spans("b.rs", 0, &source, 9_000, None);
+        drop(pass);
+        drawn(&mut highlighter, &source, 0..40);
+        assert!(
+            !run_owed(&mut highlighter),
+            "a run for a screen left behind"
+        );
+        assert!(
+            highlighter.stats().lines <= RUN_LINES as u64 + 40,
+            "{} lines for one run and one screen",
+            highlighter.stats().lines
+        );
+    }
+
+    #[test]
+    fn edit_above_keeps_colours() {
+        let source = long_hunk(6_000);
+        let mut highlighter = handing();
+        let rows = 5_000..5_060;
+        let before = settled(&mut highlighter, &source, rows.clone())
+            .pop()
+            .expect("a screen");
+
+        // One line in and one out in turn, faster than the parse can follow.
+        let mut edited = source.clone();
+        for round in 0..3 {
+            let text = format!("let added_{round} = 1;");
+            edited.lines.insert(5 + round, line(LineKind::Added, &text));
+            let moved = rows.start + round + 1..rows.end + round + 1;
+            assert_eq!(
+                drawn(&mut highlighter, &edited, moved),
+                before,
+                "round {round}: rows an edit moved lost their colours"
+            );
+        }
+        let moved = rows.start + 3..rows.end + 3;
+        let screens = settled(&mut highlighter, &edited, moved.clone());
+        assert!(screens.iter().all(|screen| screen == &before), "a flicker");
+
+        // An edit that changes what the rows are: the old colours, then the new.
+        edited.lines[2].text = "/* never shut".to_owned();
+        for shut in edited
+            .lines
+            .iter_mut()
+            .filter(|line| line.text.contains("*/"))
+        {
+            shut.text = "until nowhere".to_owned();
+        }
+        let right = drawn(&mut Highlighter::eager(), &edited, moved.clone());
+        assert_ne!(right, before, "the fixture changes the colours");
+        let screens = settled(&mut highlighter, &edited, moved);
+        assert_eq!(screens.last(), Some(&right));
+        assert!(
+            screens[..screens.len() - 1]
+                .iter()
+                .all(|screen| screen == &before),
+            "a screen that was neither"
+        );
+    }
+
+    #[test]
+    fn overtaken_run_is_dropped() {
+        let source = long_hunk(3_000);
+        let mut highlighter = handing();
+        drawn(&mut highlighter, &source, 900..940);
+        assert!(run_owed(&mut highlighter));
+        let mut edited = source.clone();
+        edited.lines[400].text = "/* opened since".to_owned();
+        let right = drawn(&mut Highlighter::eager(), &edited, 900..940);
+        let screens = settled(&mut highlighter, &edited, 900..940);
+        assert_eq!(
+            screens.last(),
+            Some(&right),
+            "the old version's colours stood"
+        );
+    }
+
+    #[test]
+    fn run_meets_a_scroll() {
+        let source = long_hunk(3_000);
+        let right = drawn(&mut Highlighter::eager(), &source, 0..3_000);
+        // The reader scrolls on from the top while the run for a jump is out.
+        for reached in [1, 31, 32, 33, 64, 200] {
+            let mut highlighter = handing();
+            drawn(&mut highlighter, &source, 0..reached);
+            drawn(&mut highlighter, &source, 1_500..1_540);
+            let piece = highlighter.owed.take().expect("a jump owes a run");
+            assert_eq!(piece.from, reached);
+            for on in reached..reached + 100 {
+                drawn(&mut highlighter, &source, on..on + 20);
+            }
+            let run = piece.parse(&highlighter.syntaxes, &highlighter.table, RUN_FOR);
+            let entry = &mut highlighter.entries[0];
+            entry.land(run);
+            assert_eq!(
+                entry.lines[..],
+                right[..entry.lines.len()],
+                "from {reached}"
+            );
+            // The positions around the join have to resume the parse.
+            let join = reached / CHECKPOINT_STRIDE;
+            for keep in join.max(1)..join + 3 {
+                let mut again = source.clone();
+                let at = keep * CHECKPOINT_STRIDE;
+                again.lines[at].text = "\"open".to_owned();
+                let eager = drawn(&mut Highlighter::eager(), &again, 0..at + 40);
+                let entry = &mut highlighter.entries[0];
+                let (lines, prints) = (entry.lines.clone(), entry.prints.clone());
+                let checkpoints = entry.checkpoints.clone();
+                assert_eq!(
+                    drawn(&mut highlighter, &again, at..at + 40),
+                    eager[at..],
+                    "resumed at {at}, from {reached}"
+                );
+                let entry = &mut highlighter.entries[0];
+                let content = hashed(&source);
+                (entry.lines, entry.prints) = (lines, prints);
+                entry.checkpoints = checkpoints;
+                (entry.digest, entry.marks) = (content.digest, content.marks);
+            }
+        }
+    }
+
+    #[test]
+    fn slow_run_stops_short() {
+        let source = long_hunk(3_000);
+        let right = drawn(&mut Highlighter::eager(), &source, 900..940);
+        let mut highlighter = handing();
+        let mut runs = 0;
+        loop {
+            let screen = drawn(&mut highlighter, &source, 900..940);
+            let Some(piece) = highlighter.owed.take() else {
+                assert_eq!(screen, right);
+                break;
+            };
+            let run = piece.parse(&highlighter.syntaxes, &highlighter.table, Duration::ZERO);
+            assert!(
+                run.lines.len() <= RUN_PAST + CHECKPOINT_STRIDE,
+                "a run out of time parsed {} lines",
+                run.lines.len()
+            );
+            highlighter.entries[0].land(run);
+            runs += 1;
+        }
+        assert!(runs > 20, "{runs} runs, so none was cut short");
+    }
+
+    #[test]
+    fn long_lines_split_runs() {
+        let mut source = long_hunk(3_000);
+        for line in &mut source.lines {
+            line.text = format!("// {}", "x".repeat(2_000));
+        }
+        let mut highlighter = handing();
+        drawn(&mut highlighter, &source, 900..940);
+        let piece = highlighter.owed.take().expect("a jump owes a run");
+        let most = RUN_BYTES + CHECKPOINT_STRIDE * 2_003;
+        assert!(
+            piece.text.len() <= most,
+            "{} bytes copied",
+            piece.text.len()
+        );
+        assert!(!piece.ends.is_empty() && piece.ends.len() % CHECKPOINT_STRIDE == 0);
     }
 }
