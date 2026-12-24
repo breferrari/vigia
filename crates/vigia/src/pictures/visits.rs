@@ -3,6 +3,7 @@
 //! step, inside a conversion that cannot be stopped.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 use resvg::usvg::roxmltree::{Document, Node, NodeId};
 
@@ -30,10 +31,14 @@ pub(super) fn multiplied(document: &Document<'_>) -> bool {
     for sheet in &sheets {
         // Most sheets name nothing that is followed.
         if names.value((None, sheet)).is_some() {
-            for (key, body) in read(sheet).unwrap_or_else(|| vec![(Key::Any, sheet)]) {
+            let all = || vec![(HashSet::from([Key::Any]), sheet.as_str())];
+            for (keys, body) in read(sheet).unwrap_or_else(all) {
                 let values = declarations(body).into_iter();
                 let values = values.filter_map(|held| names.value(held));
-                rules.entry(key).or_default().extend(values);
+                let values: Rc<[_]> = values.collect();
+                for key in keys {
+                    rules.entry(key).or_default().push(Rc::clone(&values));
+                }
             }
         }
     }
@@ -326,7 +331,8 @@ impl Walk {
             .chain(ids(node).map(Key::Id))
             .chain([Key::Tag(tag), Key::Any])
         {
-            for held in rules.get(&key).into_iter().flatten() {
+            let bodies = rules.get(&key).into_iter().flatten();
+            for held in bodies.flat_map(|body| body.iter()) {
                 self.work += held.lists.len().max(1);
                 if self.passed() {
                     return;
@@ -337,7 +343,8 @@ impl Walk {
         for held in node.attributes() {
             if held.name() == "style" {
                 for held in declarations(held.value()) {
-                    names.value(held).iter().for_each(|held| add(held, true));
+                    // `usvg` stops at the first it cannot read, so none is sure.
+                    names.value(held).iter().for_each(|held| add(held, false));
                 }
             } else {
                 let held = names.value((Some(held.name()), held.value()));
@@ -655,10 +662,10 @@ enum Key<'a> {
 
 /// A property and its value, or all of a text that is not read, for any property.
 type Declaration<'a> = (Option<&'a str>, &'a str);
-type Rules<'a> = HashMap<Key<'a>, Vec<Value<'a>>>;
+type Rules<'a> = HashMap<Key<'a>, Vec<Rc<[Value<'a>]>>>;
 
 /// The rules of `sheet`, or `None` when it is written in a way not known here.
-fn read(sheet: &str) -> Option<Vec<(Key<'_>, &str)>> {
+fn read(sheet: &str) -> Option<Vec<(HashSet<Key<'_>>, &str)>> {
     let mut rules = Vec::new();
     let mut rest = sheet;
     loop {
@@ -683,9 +690,8 @@ fn read(sheet: &str) -> Option<Vec<(Key<'_>, &str)>> {
         if !settled(body) {
             return None;
         }
-        for selector in selectors.split(',') {
-            rules.push((key(selector)?, body));
-        }
+        let keys = selectors.split(',').map(key).collect::<Option<_>>()?;
+        rules.push((keys, body));
         rest = after;
     }
 }
@@ -774,7 +780,7 @@ mod tests {
 
     /// Ways to meet the next element twice: what each step adds, `#` its number
     /// and `~` the next one's, and what draws the first.
-    const DOUBLED: [(&str, &str, &str); 20] = [
+    const DOUBLED: [(&str, &str, &str); 21] = [
         (
             "patterns",
             r##"<pattern id="p#" patternUnits="userSpaceOnUse" BOX><rect BOX fill="url(#p~)"/><rect BOX stroke="url(#p~)"/></pattern>"##,
@@ -857,6 +863,12 @@ mod tests {
             // An underline takes the paint of what is around the text.
             "underlined letters",
             r##"<pattern id="p#" patternUnits="userSpaceOnUse" BOX><g fill="url(#p~)" text-decoration="underline"><text fill="url(#c#)">ab</text></g></pattern><pattern id="c#"/>"##,
+            r##"<rect BOX fill="url(#p0)"/>"##,
+        ),
+        (
+            // The value left out ends the style, so the paint around it holds.
+            "broken styles",
+            r##"<pattern id="p#" patternUnits="userSpaceOnUse" BOX><g fill="url(#p~)"><rect BOX style="x:;fill:url(#c#)"/><rect BOX style="x:;fill:url(#c#)"/></g></pattern><pattern id="c#"/>"##,
             r##"<rect BOX fill="url(#p0)"/>"##,
         ),
         (
@@ -1031,6 +1043,14 @@ mod tests {
                     nested.0,
                     (0..20_000).map(own).collect::<String>(),
                     nested.1
+                ),
+            ),
+            (
+                "one body for many selectors",
+                format!(
+                    "<style>{}a{{{}}}</style>{pattern}</pattern>{masked}",
+                    "a,".repeat(100_000),
+                    "fill:url(#p);".repeat(100_000)
                 ),
             ),
             (
