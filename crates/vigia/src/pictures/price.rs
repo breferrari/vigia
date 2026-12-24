@@ -1115,6 +1115,22 @@ mod tests {
             stroked(&sharp, &miter, 100)
         };
         assert!(limit("99") < limit("4"), "the points of sharp joins");
+        let dotted = |line: &str| price(&format!(r#"<path d="{line}" stroke="red"/>"#));
+        let many: String = (0..20).map(|at| format!("M{at} {at}h0")).collect();
+        let (one, many) = (dotted("M9 9h0").paint, dotted(&many).paint);
+        assert!(many > 10.0 * one, "20 dots cost {many}, one {one}");
+        let beside = dotted(&format!("M40 3{}", "l.1 .1-.1 0".repeat(100)));
+        assert!(beside.edges < 1e-6, "joins beside the page");
+    }
+
+    #[test]
+    fn long_drawing_shortest() {
+        let price = Price {
+            cells: 1.0,
+            segments: 8.0 * BUDGET,
+            ..Price::default()
+        };
+        assert_eq!(price.long_side(), Some(super::super::SHORTEST_SIDE));
     }
 
     #[test]
