@@ -2,11 +2,11 @@
 // Stop guard: a pass whose pull request has merged ends with a record in the
 // vault, or is told so, once. The record is the requirement and the tool is
 // only the route, so the check is on the note rather than on the call: any
-// note under the project's notes that names the branch's issue counts, filed
+// note under the project's notes that names the branch's task counts, filed
 // by hand or not.
 //
 // Fails OPEN on anything it cannot read. Never fires on `main`, on a branch
-// whose name carries no issue number, or before that branch's pull request has
+// whose name carries no task or issue number, or before that branch's pull request has
 // merged, because until then there is nothing to record. Blocks at most once
 // per session, so a note the vault refuses cannot hold a session hostage.
 //
@@ -37,10 +37,12 @@ const run = (cmd, args) => {
 
 const branch = run("git", ["rev-parse", "--abbrev-ref", "HEAD"]);
 if (!branch || branch === "main" || branch === "HEAD") process.exit(0);
-// `issue-<n>-<slug>` is the convention and `<n>-<slug>` the older one. A number
-// anywhere else in a name, such as a date, is not an issue.
-const issue = /^(?:issue-)?([0-9]{1,5})(?:-|$)/.exec(branch)?.[1];
-if (!issue) process.exit(0);
+// `task-<n>-<slug>` is the convention. `issue-<n>-<slug>` and `<n>-<slug>` are
+// the older ones and name an issue. A number anywhere else in a name, such as
+// a date, is neither.
+const [, kind, n] = /^(?:(task|issue)-)?([0-9]{1,5})(?:-|$)/.exec(branch) ?? [];
+if (!n) process.exit(0);
+const label = kind === "task" ? `VIGIA-${n}` : `#${n}`;
 
 const state = process.env.RECORD_GUARD_STATE ?? run("gh", ["pr", "view", "--json", "state", "--jq", ".state"]);
 if (state !== "MERGED") process.exit(0);
@@ -56,7 +58,7 @@ const vault = process.env.VIGIL_VAULT ?? resolve(projectDir, "..", "vigil-mind")
 const notes = join(vault, "projects", project, "notes");
 if (!existsSync(notes)) process.exit(0);
 
-const names = new RegExp(`#${issue}(?![0-9])`);
+const names = new RegExp(`${label}(?![0-9])`, "i");
 let recorded = false;
 try {
 	recorded = readdirSync(notes)
@@ -76,7 +78,7 @@ try {
 }
 
 console.error(
-	`The pull request for #${issue} has merged and no note under projects/${project}/notes names #${issue}.\n` +
+	`The pull request for ${label} has merged and no note under projects/${project}/notes names ${label}.\n` +
 		`Record the work before finishing: record_work through vigil, or file the note by hand in the vault. ` +
 		`This fires once per session; if the note exists elsewhere, finish and say where.`,
 );

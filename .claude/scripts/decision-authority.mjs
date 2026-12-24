@@ -10,7 +10,7 @@
 // was quoted back while being breached.
 //
 // What it catches. On 2026-08-29 a pass took #177 — a feature request carrying
-// no labels — wrote the ROADMAP.md row classifying it as a decision, wrote the
+// no labels — wrote the roadmap row classifying it as a decision, wrote the
 // SPEC.md ruling declining it, and closed the issue, in one commit. Every other
 // guard here is evadable that way: a session that can decide what KIND of issue
 // it is holding can always satisfy the rules about how that kind is handled.
@@ -61,23 +61,22 @@ if (
 const base = (git("merge-base", "HEAD", "origin/main") ?? "").trim();
 if (!base) process.exit(0);
 
-// A decision row that merely CHANGES STATUS reads as an added line in a diff,
-// so the two sides are compared as sets of `decision:` text. Flipping a row to
-// done leaves the text identical on both sides and is not a filing.
-const decisions = (text) =>
+// The ids of the tasks that carry the `decision` label at a commit. The id
+// survives a new title, which renames the file.
+const decisions = (commit) =>
 	new Set(
-		(text ?? "")
+		(git("grep", "-l", "-E", "^  - decision$", commit, "--", ":/backlog/tasks", ":/backlog/completed") ?? "")
 			.split("\n")
-			.map((line) => line.match(/decision:.*/i)?.[0]?.trim())
+			.map((line) => /\/(vigia-\d+(?:\.\d+)*)[^/]*$/i.exec(line)?.[1].toLowerCase())
 			.filter(Boolean),
 	);
 
-const head = decisions(git("show", "HEAD:ROADMAP.md"));
-const before = decisions(git("show", `${base}:ROADMAP.md`));
-const filed = [...head].filter((row) => !before.has(row));
+const head = decisions("HEAD");
+const before = decisions(base);
+const filed = [...head].filter((id) => !before.has(id));
 if (filed.length === 0) process.exit(0);
 
-const spec = git("diff", `${base}...HEAD`, "--", "SPEC.md") ?? "";
+const spec = git("diff", `${base}...HEAD`, "--", ":/SPEC.md") ?? "";
 const ruled = spec
 	.split("\n")
 	.filter((line) => line.startsWith("+") && !line.startsWith("+++"))
@@ -87,12 +86,12 @@ if (ruled.length === 0) process.exit(0);
 const show = (lines) => lines.map((l) => `    ${l.slice(0, 160)}`).join("\n");
 process.stderr.write(
 	`BLOCKED: this branch both filed a decision and ruled on it.\n\n` +
-		`decision rows this branch introduced:\n${show(filed)}\n\n` +
+		`decision tasks this branch introduced:\n${show(filed)}\n\n` +
 		`rulings this branch added to SPEC.md:\n${show(ruled)}\n\n` +
 		`A decision the reader has not seen cannot be answered in the branch that\n` +
-		`invents it. The label is his. File the row, let it be labelled, and rule in\n` +
+		`invents it. The label is his. Create the task, let it be labelled, and rule in\n` +
 		`a second branch — or, if this started as a feature request, build the thing\n` +
 		`and put the question in the report.\n\n` +
-		`See .claude/skills/take-next/SKILL.md, "A decision issue is ruled first".\n`,
+		`See .claude/skills/take-next/SKILL.md, "A decision task is ruled first".\n`,
 );
 process.exit(2);

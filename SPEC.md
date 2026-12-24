@@ -85,7 +85,7 @@ A regression past any budget **fails the build.**
 
 **In:** working-tree diff (unstaged by default), where in the history the pane stands (§11.1), event-driven refresh, follow mode, scroll (keyboard + mouse wheel), syntax highlighting, per-file churn visualisation, a pinned file list above the diff (§11.1), a note on a diff line carried to the agent (§11.2 B21), responsive layout, theming.
 
-**Out of v1, deliberately:** staging, committing, rebasing, AI features, remote operations. `ROADMAP.md` carries a reason for each, and the first three are reviewer-class: each costs an invariant if built.
+**Out of v1, deliberately:** staging, committing, rebasing, AI features, remote operations. The constitution (`.specify/memory/constitution.md`) carries a reason for each, and the first three are reviewer-class: each costs an invariant if built.
 
 **In, and being built:** the repository's other worktrees (several agent sessions at once, the strongest differentiator after glanceability, and the most btop-shaped). The header's pulse is the first part (§11.1). *Ruled 2026-12-13, reader.* User-facing: the header shows when another worktree of the repository is being written.
 
@@ -559,7 +559,7 @@ A `stat` on its own is not proof. The gap is the one git calls *racily clean*: `
 
 ## 8. Phases
 
-Live status, issue-linked, is in [`ROADMAP.md`](ROADMAP.md). This section is the shape. That file is the state. Work is taken one task at a time via `.claude/skills/take-next/`.
+Live status is in [`backlog/`](backlog/), one file per task. This section is the shape. The backlog is the state. Work is taken one task at a time via `.claude/skills/take-next/`.
 
 **Phase 1 — core engine.** `vigia-core` plus a `main` that prints frame timings. Prove `gix` gives working-tree-vs-index diffs at the fidelity and speed needed. It is the least-precedented dependency in the stack and everything sits on it. Land **I1, I2a, I4, I7, I9**, each gated. No TUI.
 
@@ -573,7 +573,7 @@ Live status, issue-linked, is in [`ROADMAP.md`](ROADMAP.md). This section is the
 
 **Phase 7 — distribution.** `cargo-dist`, crates.io publish, personal Homebrew tap, prebuilt binaries on GitHub releases.
 
-**Phase 8 — look and feel.** Layout, colour, keys and chrome. It comes after distribution on purpose: the minimal real thing ships first, and polish lands as post-release momentum guided by the real-use evidence rather than ahead of it. **Missing from this list until 2026-08-09**, when [#12](https://github.com/breferrari/vigia/issues/12) corrected the README's phase table and found the same gap here. That is the drift the parenthetical below already records, one phase later: this section is the shape and `ROADMAP.md` is the authority on numbering, so a phase that exists there and not here means this file is behind again.
+**Phase 8 — look and feel.** Layout, colour, keys and chrome. It comes after distribution on purpose: the minimal real thing ships first, and polish lands as post-release momentum guided by the real-use evidence rather than ahead of it. **Missing from this list until 2026-08-09**, when [#12](https://github.com/breferrari/vigia/issues/12) corrected the README's phase table and found the same gap here. That is the drift the parenthetical below already records, one phase later: this section is the shape and the backlog's milestones are the authority on numbering, so a phase that exists there and not here means this file is behind again.
 
 **Phase 9 — pictures.** A changed image, SVG or PDF shows what changed, in any terminal, without the pane stopping being a monitor.
 
@@ -587,9 +587,9 @@ Live status, issue-linked, is in [`ROADMAP.md`](ROADMAP.md). This section is the
 
 **Phase 14 — the instruments.** The take-order, the workflow gates and publishing hold by mechanism, not by reading.
 
-**Every open issue sits in a phase**, so the take-order reaches all of it. `ROADMAP.md` says which release ships each phase. *Ruled 2026-10-19, reader.* User-facing: none.
+**Every open task sits in a phase**, so the take-order reaches all of it. A phase's milestone says which release ships it. *Ruled 2026-10-19, reader.* User-facing: none.
 
-*(This list said "Phase 4 — distribution, Phase 5 — deferred items" until 2026-08-05, a whole phase-numbering behind the roadmap it defers to. The pre-flight cannot see this file's own phase prose, because it compares invariant tokens and milestone titles. So the drift sat here across two renumberings. This section is the shape. `ROADMAP.md` is the state and the authority on numbering.)*
+*(This list said "Phase 4 — distribution, Phase 5 — deferred items" until 2026-08-05, a whole phase-numbering behind the roadmap it defers to. The pre-flight cannot see this file's own phase prose, because it compares invariant tokens. So the drift sat here across two renumberings. This section is the shape. The backlog is the state and the authority on numbering.)*
 
 ## 9. Distribution
 
@@ -705,7 +705,7 @@ Two narrower gaps travel with this one. File handles can be counted only from `/
 - [x] ~~Default view: unstaged only, or working-tree-vs-HEAD?~~ **Closed 2026-10-20, reader: unstaged only** ([#50](https://github.com/breferrari/vigia/issues/50), §11.2 B17).
 
 
-- [ ] Windows: supported target or best-effort? This is a posture question with no work left in it: whether the README and the release notes say *supported* or *best-effort*. It belongs with the first release. `ROADMAP.md` has recorded that placement since before the technical halves closed. Tracked by [#11](https://github.com/breferrari/vigia/issues/11).
+- [ ] Windows: supported target or best-effort? This is a posture question with no work left in it: whether the README and the release notes say *supported* or *best-effort*. It belongs with the first release. It was placed there before the technical halves closed. Tracked by [#11](https://github.com/breferrari/vigia/issues/11).
 
 
 **The colour half closed 2026-07-31**: degradation is a mechanism with a gate over every rung rather than a hope, so a console that cannot draw 24-bit gets 256 by detection and not by accident.

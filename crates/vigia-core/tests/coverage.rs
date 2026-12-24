@@ -1085,7 +1085,7 @@ fn the_repositorys_own_markdown_parses_identically_under_the_guard() {
     let mut total = 0;
     for name in [
         "SPEC.md",
-        "ROADMAP.md",
+        "backlog/docs/Shipped-work.md",
         "RULINGS.md",
         "CLAUDE.md",
         "README.md",

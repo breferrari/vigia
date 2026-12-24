@@ -16,7 +16,7 @@ Open an issue. What helps most:
 - what you expected to see and what the pane actually drew
 - a screenshot if it is about what the pane looks like
 
-**Reports from use are the scarcest thing this project has.** An audit or a mutation pass found most of the open issues, and not somebody watching the tool work. A report that begins *"I was watching an agent write and…"* is worth more than a well-formed proposal.
+**Reports from use are the scarcest thing this project has.** An audit or a mutation pass found most of the open tasks, and not somebody watching the tool work. A report that begins *"I was watching an agent write and…"* is worth more than a well-formed proposal.
 
 ## Before you write code
 
@@ -28,7 +28,7 @@ That is a real ask. A change that contradicts a ruling is sent back, and the spe
 - **§11.1**: what the shell does today, rule by rule
 - **§11.2**: questions that are open, and what was ruled on the ones that are not
 
-`ROADMAP.md` says what is next. `RULINGS.md` is the evidence behind the rulings. You do not need it to write code or to open your first PR. You need it only to argue with a ruling.
+The tasks, their order and their state are in `backlog/`, one file per task. `tools/backlog task list --ready --plain` says what is next. It runs a pinned Backlog.md through `npx`, so it needs Node and installs nothing. An issue is a report or a request from someone who uses vigia. When the maintainer approves one, it becomes a task that links back, and the issue closes when that task ships. `RULINGS.md` is the evidence behind the rulings. You do not need it to write code or to open your first PR. You need it only to argue with a ruling.
 
 ## House rules
 
@@ -49,7 +49,7 @@ A first PR is most likely to break these rules.
 Every pull request carries one of two labels before it merges: `release` or `internal`. A maintainer applies it, so you do not need write access to contribute. If you can set labels, set it yourself.
 
 - **`release`** means the change ships in the binary: any file under `crates/*/src/` or `crates/*/assets/`, a dependency, or how `vigia` is installed. A change a user cannot see, such as a frame that costs less, is still a release. The pull request is listed in `CHANGELOG.md` and in the GitHub Release.
-- **`internal`** means everything else: CI, tests, documentation, the roadmap, the spec, scripts. The pull request is not listed anywhere.
+- **`internal`** means everything else: CI, tests, documentation, the backlog, the spec, scripts. The pull request is not listed anywhere.
 
 What you control is the line a user reads. Put `Release-note: <one sentence>` in the Release note section of the pull request description, or in a commit message body on your branch, and that sentence becomes the changelog line instead of your title. Put `Release-note: none` when the change is internal. Write the sentence for someone who has never opened this repository: name what changed for them, not the rule behind it. If you write nothing, the title of a `release` pull request becomes the line, so make the title readable on its own.
 
@@ -57,7 +57,7 @@ When a change makes an earlier pull request's line wrong, add `Release-note-repl
 
 The release reads the commit message first and the pull request description second, so a line in a commit wins. A line that an older `release` pull request in the same release already has is written once, so a stacked pull request does not repeat the notes of those below it. If that leaves a `release` pull request with no line, its description is read instead. The release log warns when a description has a line its commit lacks. The CI check on wording, described below, reads commits only.
 
-Start the title of an `internal` pull request with a prefix that says what kind of work it is: `ci:`, `docs:`, `spec:`, `roadmap:`, `skill:`, `test:`, or `chore:` for anything else. A `release` pull request starts with `fix:` for a defect or `feat:` for a new feature. Its title can become the changelog line, prefix included. The prefix is for people reading the log and the changelog. The label is what the release reads.
+Start the title of an `internal` pull request with a prefix that says what kind of work it is: `ci:`, `docs:`, `spec:`, `backlog:`, `skill:`, `test:`, or `chore:` for anything else. A `release` pull request starts with `fix:` for a defect or `feat:` for a new feature. Its title can become the changelog line, prefix included. The prefix is for people reading the log and the changelog. The label is what the release reads.
 
 A release stops when a merged pull request carries no label, both labels, or a `Release-note:` line that disagrees with its label, such as `none` on a `release` pull request. The stop names the pull request so a maintainer can fix the label. It is not something you need to watch. If every change since the last release is internal, no version is released.
 
@@ -66,7 +66,7 @@ A release stops when a merged pull request carries no label, both labels, or a `
 Two kinds of document live here, and they are written differently.
 
 - **Public files** are `README.md`, `CHANGELOG.md`, this file, the issue template and the pull request template. Release notes are copied from `CHANGELOG.md`. Write them in ordinary English: the fact first, short sentences, common words. Name what a user sees change, not the rule behind it.
-- **Contract files** are `SPEC.md`, `RULINGS.md`, `REVOCATIONS.md`, `ROADMAP.md` and `CLAUDE.md`. They keep their own style: present tense, and each ruling names who made it and when.
+- **Contract files** are `SPEC.md`, `RULINGS.md`, `REVOCATIONS.md`, `CLAUDE.md` and everything under `backlog/`. They keep their own style: present tense, and each ruling names who made it and when.
 
 Phrases from the contract style are not allowed in public files. `.github/public-dialect.txt` lists them, and a test checks it. CI also checks your PR title and commit subjects against that list, and fails unless a commit body carries a `Release-note:` line. It also fails when a `Release-note:` line starts with `-`, `*` or `+` and a space, because the changelog would draw it as an empty list. CI does not rerun when you only edit the PR title, so push a commit after renaming.
 
@@ -107,7 +107,7 @@ The dependency check reads `deny.toml`. It fails on a known advisory, a licence 
 
 ## What this project will not do
 
-What this project will not do is listed in [ROADMAP.md](ROADMAP.md#non-goals-permanent).
+What this project will not do is listed in [the constitution](.specify/memory/constitution.md#non-goals-permanent).
 
 ## Licence
 

@@ -93,6 +93,8 @@ ignore:
   - crates/
   - docs/
   - xtask/
+  - backlog/
+  - tools/
   - vendor/
   - Cargo.*
   - deny.toml
