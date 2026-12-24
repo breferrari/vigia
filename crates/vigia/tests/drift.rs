@@ -257,9 +257,23 @@ fn held(row: &str, branch: &str, token: &str) -> [bool; 7] {
 fn marks_ladder() {
     for branch in ["main", "issue-1045-ahead-behind"] {
         let chrome = on(branch, 2, 1);
+        let mut offered = chrome.clone();
+        offered.tray.offered = true;
         let mut seen = [false; 8];
         for width in 1..=120 {
             let row = header(width, &chrome);
+            let entry = header(width, &offered);
+            if entry.contains("notes ▾") {
+                let mut parts = held(&entry, branch, "current");
+                parts[5] |= parts[0];
+                let whole = parts.iter().all(|part| *part);
+                assert!(
+                    whole,
+                    "at {width} the notes entry outlived a part: {entry:?}"
+                );
+            } else {
+                assert_eq!(entry, row, "at {width}");
+            }
             // With the pulse drawn the chevron follows its cells.
             let mut parts = held(&row, branch, "current");
             parts[5] |= parts[0];

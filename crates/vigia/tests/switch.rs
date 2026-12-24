@@ -1065,6 +1065,28 @@ fn chosen_agent_ended() {
 }
 
 #[test]
+fn chosen_ended_in_list() {
+    // It ends with nothing open, and the list says so as it opens.
+    let scratch = fixture("next-list");
+    let home = TempDir::new("next-list-home");
+    let state = home.path().join("state/vigia");
+    let registry = Registry::open(&state, scratch.root()).expect("registry");
+    let ids = ["qa", "qb"];
+    let _agents = ids.map(|id| Agent::new(&state, scratch.root(), id));
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "alpha_edit");
+    let other = next_chosen(ids, &mut keys, &seen);
+    registry.remove(ids[other]).expect("end");
+    keys.write_all(b"N").expect("N");
+    on_screen(
+        &seen,
+        &format!("session {} ended; back to Auto", ids[other]),
+    );
+    on_screen(&seen, &format!("auto: session {} ▾", ids[1 - other]));
+    quit(&mut child, &mut keys);
+}
+
+#[test]
 fn box_agent_ended() {
     // The agent the box names has ended: nothing is written. With only the
     // other left, Enter then sends to it.

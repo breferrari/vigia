@@ -1158,6 +1158,8 @@ fn unconnected_points_at_menu() {
         let lead = pane.chrome().notes_list.map(|menu| menu.list.lead);
         assert_eq!(lead, Some(Lead::Connect), "drawn a frame late");
         pane.find(said);
+        let hint = pane.paint().join("\n");
+        assert!(hint.contains("· Space") && !hint.contains("Tab"), "{hint}");
         assert_eq!(pane.key(KeyCode::Tab), Routed::Taken);
         assert_eq!(pane.key(KeyCode::Char(' ')), asked(Wish::Connect));
         let (x, y) = pane.find(said);
@@ -1167,6 +1169,14 @@ fn unconnected_points_at_menu() {
         assert!(
             !pane.paint().join("\n").contains("connect"),
             "not in use here"
+        );
+        let asks = pane.app.ask_claude();
+        pane.app.set_claude(asks, setup(true), None);
+        pane.app.close_notes_list();
+        pane.open();
+        assert!(
+            !pane.paint().join("\n").contains("connect"),
+            "said before the agents were read"
         );
     }
 }
