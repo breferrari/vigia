@@ -18,6 +18,7 @@ use vigia_core::{Format, ImageSide, Picture, Source, Sources};
 
 use crate::view::{Near, Row};
 
+mod nesting;
 mod pool;
 mod price;
 
@@ -2012,7 +2013,8 @@ fn svg_tree(bytes: &[u8]) -> Option<(resvg::usvg::Tree, u64)> {
         },
         font: &LazyFonts::default(),
     };
-    let tree = Tree::from_data(bytes, &Options::default(), &resolvers).ok()?;
+    let document = nesting::document(std::str::from_utf8(bytes).ok()?)?;
+    let tree = Tree::from_xmltree(&document, &Options::default(), &resolvers).ok()?;
     (!embeds.over.load(Ordering::Relaxed)).then(|| (tree, embeds.largest.load(Ordering::Relaxed)))
 }
 
