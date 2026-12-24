@@ -893,6 +893,20 @@ fn remade_registry_read() {
     fs::rename(&fresh, &dir).expect("a new folder");
     std::thread::sleep(IDLE * 3);
     read("00000003-0000-4000-8000-000000000003");
+
+    // The folder they are all in. Windows does not rename one with a watch inside.
+    #[cfg(unix)]
+    {
+        let (all, moved) = (state.join("sessions"), state.join("moved"));
+        for inside in fs::read_dir(&all).expect("list") {
+            let name = inside.expect("entry").file_name();
+            fs::create_dir_all(fresh.join(name)).expect("mkdir");
+        }
+        fs::rename(&all, &moved).expect("move away");
+        fs::rename(&fresh, &all).expect("a new folder");
+        std::thread::sleep(IDLE * 3);
+        read("00000004-0000-4000-8000-000000000004");
+    }
 }
 
 /// A session whose process changed directory shows on that worktree's row with

@@ -2127,7 +2127,8 @@ fn registry_watch(
     }
     // Every spelling: FSEvents reports `/private/var` for a watch armed on `/var`.
     let spellings: Vec<PathBuf> = dirs.iter().flat_map(|dir| roots_of(dir)).collect();
-    let watched: Vec<PathBuf> = targets.iter().flat_map(|target| roots_of(target)).collect();
+    let folders = above.iter().chain(&targets);
+    let watched: Vec<PathBuf> = folders.flat_map(|folder| roots_of(folder)).collect();
     let requests = requests.clone();
     let lost = Arc::new(AtomicBool::new(false));
     // A file in a registry, or a folder on the way to one. Another
