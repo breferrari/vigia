@@ -5060,6 +5060,26 @@ fn a_beat_that_has_run_names_its_sweep_once_however_often_the_pane_settles() {
 }
 
 #[test]
+fn returned_note_reread() {
+    // A note whose file is back before its rows are gone, as when the store's
+    // folder is made again at once. No later event says so.
+    let now = Instant::now();
+    let mut ledger = Ledger::default();
+    let listed = || vec![note("n1", 5, EDITED, "short")];
+    ledger.reload(listed(), now);
+    ledger.reload(Vec::new(), now);
+    ledger.reload(listed(), now);
+    assert!(!ledger.settle(now).reread, "read before it had left");
+    assert!(ledger.settle(now + LEAVING).reread, "it stays undrawn");
+    ledger.reload(listed(), now + LEAVING);
+    assert_eq!(ledger.drawn().len(), 1);
+
+    // One that stayed away is not read for.
+    ledger.reload(Vec::new(), now);
+    assert!(!ledger.settle(now + LEAVING).reread, "a read for nothing");
+}
+
+#[test]
 fn departures_in_different_phases_each_keep_their_own_clock() {
     // One ledger holding a resolve mid-beat, a resolve already sweeping and a
     // withdrawal, which is every phase a `Departing` has. `ends_in` folds them to

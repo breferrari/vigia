@@ -1312,8 +1312,8 @@ type Watch = Option<vigia_core::FileWatch>;
 
 /// Whether the store's changes are being announced, and if not, why not.
 enum Armed {
-    /// Held for its drop: the watch lives as long as the loop does.
-    Watching { _held: StoreWatch },
+    /// Armed again before the next request is answered, once it is stale.
+    Watching(Box<StoreWatch>),
     /// Nothing on disk to watch yet; asked again after the next request.
     NotYet,
     /// The platform refused, said once; not asked again.
@@ -2516,6 +2516,10 @@ pub fn serve() -> ExitCode {
         if let Some(offered) = &offered {
             keep(&offered.0);
         }
+        // Before the answer, so what it reads is what the new watch goes on from.
+        if matches!(&armed, Armed::Watching(watch) if watch.stale()) {
+            armed = arm(&server, &out);
+        }
         if let Some(reply) = server.handle(&line)
             && emit(&out, &reply).is_err()
         {
@@ -2584,7 +2588,12 @@ fn arm(server: &Server, out: &Arc<Mutex<io::Stdout>>) -> Armed {
             return Armed::Failed;
         }
     };
-    Armed::Watching { _held: watch }
+    // What changed as it armed can have sent nothing. The client's next request
+    // arms again.
+    if watch.stale() {
+        let _ = emit(out, LIST_CHANGED);
+    }
+    Armed::Watching(Box::new(watch))
 }
 
 /// A callback that announces `list_changed` from a thread of its own, which

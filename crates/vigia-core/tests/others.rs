@@ -322,13 +322,8 @@ fn listed_folder_remade() {
     let (others, woken) = started(&scratch);
     let tree = scratch.path_of("one");
     let link = std::fs::read(tree.join(".git")).expect("link");
-    // A process working in the folder keeps Linux from ending its watch.
     #[cfg(unix)]
-    let mut shell = std::process::Command::new("sleep")
-        .arg("60")
-        .current_dir(&tree)
-        .spawn()
-        .expect("sleep");
+    let _shell = support::Shell::in_folder(&tree);
     fs::remove_dir_all(&tree).expect("remove");
     support::wait_for("the folder was never made again", || {
         fs::create_dir(&tree).is_ok()
@@ -337,14 +332,8 @@ fn listed_folder_remade() {
     std::thread::sleep(IDLE * 3);
     let before = woken.load(Ordering::SeqCst);
     fs::write(tree.join("a.txt"), "y\n").expect("write");
-    let heard = woke(&woken, before);
-    #[cfg(unix)]
-    {
-        let _ = shell.kill();
-        let _ = shell.wait();
-    }
     assert!(
-        heard,
+        woke(&woken, before),
         "a write in the remade worktree was not heard{}",
         explain(&others, &scratch)
     );
@@ -851,6 +840,77 @@ fn wanted_agents_read() {
         woke(&woken, before),
         "the second box waits for a read that found nothing new"
     );
+}
+
+/// With only the sessions wanted, no timed read covers a registry folder that
+/// was removed and made again at once.
+#[test]
+fn remade_registry_read() {
+    let scratch = three_trees("others-agents-remade");
+    let state = scratch.path_of("state");
+    register(&state, scratch.root(), SESSION);
+    // Every folder it reads is there, so none is watched for from above.
+    for beside in ["where", "agents"] {
+        fs::create_dir_all(state.join("sessions").join(beside)).expect("mkdir");
+    }
+    for tree in ["one", "two"] {
+        let there = vigia_core::Registry::open(&state, &scratch.path_of(tree)).expect("registry");
+        fs::create_dir_all(there.dir()).expect("mkdir");
+    }
+    let (others, _woken) = started_with(&scratch, Some(state.clone()));
+    let reads = others.agent_reads();
+    others.want_sessions(true);
+    until(&others, "the wanted sessions were never read", || {
+        others.agent_reads() > reads
+    });
+    let registry = vigia_core::Registry::open(&state, scratch.root()).expect("registry");
+    let dir = registry.dir().to_path_buf();
+    let key = others.own_key().to_path_buf();
+    let read = |id: &str| {
+        register(&state, scratch.root(), id);
+        until(
+            &others,
+            "a session in the remade folder was never read",
+            || others.agents(&key).iter().any(|agent| agent.id == id),
+        );
+    };
+
+    // Emptied first, so nothing but the folder's own end is told then.
+    for file in fs::read_dir(&dir).expect("list") {
+        fs::remove_file(file.expect("entry").path()).expect("empty");
+    }
+    std::thread::sleep(IDLE);
+    #[cfg(unix)]
+    let shell = support::Shell::in_folder(&dir);
+    fs::remove_dir(&dir).expect("remove");
+    support::wait_for("the folder was never made again", || {
+        fs::create_dir(&dir).is_ok()
+    });
+    std::thread::sleep(IDLE * 3);
+    read("00000002-0000-4000-8000-000000000002");
+    #[cfg(unix)]
+    drop(shell);
+
+    let (fresh, old) = (state.join("fresh"), state.join("old"));
+    fs::create_dir(&fresh).expect("fresh");
+    fs::rename(&dir, &old).expect("move away");
+    fs::rename(&fresh, &dir).expect("a new folder");
+    std::thread::sleep(IDLE * 3);
+    read("00000003-0000-4000-8000-000000000003");
+
+    // The folder they are all in. Windows does not rename one with a watch inside.
+    #[cfg(unix)]
+    {
+        let (all, moved) = (state.join("sessions"), state.join("moved"));
+        for inside in fs::read_dir(&all).expect("list") {
+            let name = inside.expect("entry").file_name();
+            fs::create_dir_all(fresh.join(name)).expect("mkdir");
+        }
+        fs::rename(&all, &moved).expect("move away");
+        fs::rename(&fresh, &all).expect("a new folder");
+        std::thread::sleep(IDLE * 3);
+        read("00000004-0000-4000-8000-000000000004");
+    }
 }
 
 /// A session whose process changed directory shows on that worktree's row with

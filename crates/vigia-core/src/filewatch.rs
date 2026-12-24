@@ -83,7 +83,8 @@ pub fn watch_file(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Op
         return watch_above(path, changed);
     }
     let ours = move |path: &Path| spellings.iter().any(|file| file == path);
-    watch_in(&folders, spelled_folders, ours, changed).map(Some)
+    let within = Within::only(&folders);
+    watch_in(&within, spelled_folders, ours, changed).map(Some)
 }
 
 /// Call `changed` from the platform's watch thread whenever something directly
@@ -93,22 +94,42 @@ pub fn watch_file(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Op
 ///
 /// The platform's watcher cannot be created or cannot watch the folder.
 pub fn watch_folder(path: &Path, changed: impl Fn() + Send + 'static) -> Result<FileWatch> {
-    watch_in(&[path.to_path_buf()], roots_of(path), |_| true, changed)
+    let folders = [path.to_path_buf()];
+    let within = Within::only(&folders);
+    watch_in(&within, roots_of(path), |_| true, changed)
 }
 
-/// Watch `folders`, which events can name as in `spelled`, for a path `ours` takes.
-fn watch_in(
-    folders: &[PathBuf],
+/// The folders one watch listens in.
+pub(crate) struct Within<'a> {
+    /// Those above, which hear one of the rest go when its own watch does not.
+    /// One that cannot be watched is left out.
+    pub above: &'a [PathBuf],
+    pub folders: &'a [PathBuf],
+    /// How `folders` are watched.
+    pub mode: RecursiveMode,
+}
+
+impl<'a> Within<'a> {
+    /// `folders`, without what is in the folders inside them.
+    fn only(folders: &'a [PathBuf]) -> Self {
+        Self {
+            above: &[],
+            folders,
+            mode: RecursiveMode::NonRecursive,
+        }
+    }
+}
+
+/// Watch `within` for a path `ours` takes. The watch is lost when one of
+/// `spelled` goes, which are the ways an event can name each of its folders.
+pub(crate) fn watch_in(
+    within: &Within<'_>,
     spelled: Vec<PathBuf>,
     ours: impl Fn(&Path) -> bool + Send + 'static,
     changed: impl Fn() + Send + 'static,
 ) -> Result<FileWatch> {
     let lost = Arc::new(AtomicBool::new(false));
-    let backend = backend(
-        folders,
-        RecursiveMode::NonRecursive,
-        listener(ours, spelled, Arc::clone(&lost), changed),
-    )?;
+    let backend = backend(within, listener(ours, spelled, Arc::clone(&lost), changed))?;
     Ok(FileWatch {
         _backend: backend,
         waiting: false,
@@ -116,9 +137,9 @@ fn watch_in(
     })
 }
 
-/// What [`watch_in`] does with each message about `folders` and what is in them:
+/// What a watch does with each message about `folders` and what is in them:
 /// call `changed` for a path `ours` takes, and set `lost` first for a folder gone.
-fn listener(
+pub(crate) fn listener(
     ours: impl Fn(&Path) -> bool,
     folders: Vec<PathBuf>,
     lost: Arc<AtomicBool>,
@@ -134,7 +155,7 @@ fn listener(
         if gone {
             lost.store(true, Ordering::Relaxed);
         }
-        if gone || names(&heard, |path, _| ours(path)) {
+        if gone || names(&heard, &ours) {
             changed();
         }
     }
@@ -148,14 +169,10 @@ pub(crate) fn ended(error: &notify::Error) -> bool {
     matches!(&error.kind, notify::ErrorKind::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied)
 }
 
-/// Whether `heard` is a change, not a read, to a path that `wanted` takes for its kind.
-fn names(
-    heard: &notify::Result<notify::Event>,
-    wanted: impl Fn(&Path, &EventKind) -> bool,
-) -> bool {
+/// Whether `heard` is a change, not a read, to a path that `wanted` takes.
+fn names(heard: &notify::Result<notify::Event>, wanted: impl Fn(&Path) -> bool) -> bool {
     heard.as_ref().is_ok_and(|event| {
-        !matches!(event.kind, EventKind::Access(_))
-            && event.paths.iter().any(|path| wanted(path, &event.kind))
+        !matches!(event.kind, EventKind::Access(_)) && event.paths.iter().any(|path| wanted(path))
     })
 }
 
@@ -173,12 +190,11 @@ fn watch_above(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Optio
         .into_iter()
         .map(|spelled| spelled.join(name))
         .collect();
-    let backend = arm(
-        &[above.to_path_buf()],
-        RecursiveMode::NonRecursive,
-        move |seen, _| spellings.iter().any(|made| made == seen),
-        changed,
-    )?;
+    let backend = backend(&Within::only(&[above.to_path_buf()]), move |heard| {
+        if names(&heard, |seen| spellings.iter().any(|made| made == seen)) {
+            changed();
+        }
+    })?;
     Ok(Some(FileWatch {
         _backend: backend,
         waiting: true,
@@ -197,31 +213,19 @@ fn split(path: &Path) -> Option<(&Path, &std::ffi::OsStr)> {
     Some((folder, name))
 }
 
-/// Watch each of `targets` in `mode`, and call `changed` for an event naming a
-/// path that `wanted` takes for its kind. A read is not an event.
-pub(crate) fn arm(
-    targets: &[PathBuf],
-    mode: RecursiveMode,
-    wanted: impl Fn(&Path, &EventKind) -> bool + Send + 'static,
-    changed: impl Fn() + Send + 'static,
-) -> Result<notify::RecommendedWatcher> {
-    backend(targets, mode, move |heard| {
-        if names(&heard, &wanted) {
-            changed();
-        }
-    })
-}
-
-/// Watch each of `targets` in `mode`, sending every message to `heard`.
+/// Watch the folders of `within`, sending every message to `heard`.
 fn backend(
-    targets: &[PathBuf],
-    mode: RecursiveMode,
+    within: &Within<'_>,
     heard: impl Fn(notify::Result<notify::Event>) + Send + 'static,
 ) -> Result<notify::RecommendedWatcher> {
     let mut backend = notify::recommended_watcher(heard).map_err(|e| Error::Watch(Box::new(e)))?;
-    for target in targets {
+    // First, so nothing below goes unheard while the rest arm.
+    for folder in within.above {
+        let _ = backend.watch(folder, RecursiveMode::NonRecursive);
+    }
+    for folder in within.folders {
         backend
-            .watch(target, mode)
+            .watch(folder, within.mode)
             .map_err(|e| Error::Watch(Box::new(e)))?;
     }
     Ok(backend)

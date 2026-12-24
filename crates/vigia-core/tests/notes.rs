@@ -831,7 +831,8 @@ fn a_write_from_another_handle_wakes_the_store_watch() {
 fn a_store_whose_root_is_not_there_yet_has_nothing_to_watch() {
     let scratch = Scratch::new("notes-watch-nothing");
     let holder = TempDir::new("state");
-    let store = Store::open(&holder.path().join("never-made"), scratch.root()).expect("open");
+    let state = holder.path().join("never-made").join("vigia");
+    let store = Store::open(&state, scratch.root()).expect("open");
     let armed = store
         .watch(|| {})
         .expect("nothing to watch is not an error");
@@ -911,6 +912,148 @@ fn a_rewrite_refuses_a_note_that_was_withdrawn() {
         files_in(store.dir()).is_empty(),
         "no file came back, and no temporary stayed"
     );
+}
+
+/// A watch on `store`, and what it says.
+fn armed(store: &Store) -> (vigia_core::StoreWatch, mpsc::Receiver<()>) {
+    let (tx, rx) = mpsc::channel();
+    let watch = store.watch(move || {
+        let _ = tx.send(());
+    });
+    (watch.expect("arm").expect("a folder to watch"), rx)
+}
+
+/// Wait until `watch` says that it has to be armed again, having woken its caller.
+fn ended(watch: &vigia_core::StoreWatch, rx: &mpsc::Receiver<()>, what: &str) {
+    rx.recv_timeout(support::ceiling(budget(Duration::from_secs(5))))
+        .unwrap_or_else(|_| panic!("{what}: nothing woke the caller"));
+    support::wait_for(what, || watch.stale());
+}
+
+/// A write in `store` reaches a watch armed on it now.
+fn followed(store: &Store, id: &str) {
+    let (watch, rx) = armed(store);
+    // What the platform still owes for what went before.
+    while rx.recv_timeout(Duration::from_millis(500)).is_ok() {}
+    store.put(&named(id)).expect("put");
+    rx.recv_timeout(support::ceiling(budget(Duration::from_secs(5))))
+        .expect("a write in the new folder was not reported");
+    drop(watch);
+}
+
+#[test]
+fn removed_store_followed() {
+    let (_scratch, _root, store) = store("notes-removed");
+    store.put(&named("n1")).expect("put");
+    let (watch, rx) = armed(&store);
+    assert!(!watch.stale(), "stale as it armed");
+    #[cfg(unix)]
+    let shell = support::Shell::in_folder(store.dir());
+    fs::remove_dir_all(store.dir()).expect("remove");
+    // Made again before anyone looks, so only the watch can tell.
+    support::wait_for("the folder was never made again", || {
+        fs::create_dir(store.dir()).is_ok()
+    });
+    ended(&watch, &rx, "the folder's end");
+    #[cfg(unix)]
+    drop(shell);
+    drop(watch);
+    followed(&store, "n2");
+}
+
+#[test]
+fn removed_root_followed() {
+    let scratch = Scratch::new("notes-root");
+    let above = TempDir::new("state-above");
+    let root = above.path().join("vigia");
+    let store = Store::open(&root, scratch.root()).expect("open");
+    store.put(&named("n1")).expect("put");
+    let (watch, rx) = armed(&store);
+    fs::remove_dir_all(&root).expect("remove");
+    ended(&watch, &rx, "the state folder's end");
+    drop(watch);
+
+    // Waited for from the folder above it.
+    let (watch, rx) = armed(&store);
+    support::wait_for("the state folder was never made again", || {
+        fs::create_dir_all(&root).is_ok()
+    });
+    ended(&watch, &rx, "the state folder's return");
+    drop(watch);
+    followed(&store, "n2");
+}
+
+#[test]
+fn renamed_store_followed() {
+    let (_scratch, root, store) = store("notes-renamed");
+    store.put(&named("n1")).expect("put");
+    let (watch, rx) = armed(&store);
+    fs::rename(store.dir(), root.path().join("old")).expect("move away");
+    fs::create_dir(store.dir()).expect("make again");
+    ended(&watch, &rx, "the folder's end");
+    drop(watch);
+    followed(&store, "n2");
+}
+
+#[test]
+fn renamed_root_followed() {
+    // Nothing inside is watched, or Windows would refuse the rename.
+    let scratch = Scratch::new("notes-root-renamed");
+    let above = TempDir::new("state-renamed");
+    let root = above.path().join("vigia");
+    fs::create_dir(&root).expect("mkdir");
+    let store = Store::open(&root, scratch.root()).expect("open");
+    let (watch, rx) = armed(&store);
+    fs::rename(&root, above.path().join("old")).expect("move away");
+    fs::create_dir(&root).expect("make again");
+    ended(&watch, &rx, "the state folder's end");
+    drop(watch);
+    followed(&store, "n1");
+}
+
+/// A folder above that cannot be watched costs only what it would have heard.
+#[cfg(unix)]
+#[test]
+fn closed_folder_above_followed() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("notes-closed");
+    let above = TempDir::new("state-closed");
+    let store = Store::open(&above.path().join("vigia"), scratch.root()).expect("open");
+    store.put(&named("n1")).expect("put");
+    let mode = |bits| fs::set_permissions(above.path(), fs::Permissions::from_mode(bits));
+    mode(0o311).expect("close");
+    followed(&store, "n2");
+    mode(0o755).expect("open");
+}
+
+#[test]
+fn store_made_followed() {
+    let (_scratch, _root, store) = store("notes-made");
+    let (watch, rx) = armed(&store);
+    assert!(!watch.stale(), "stale as it armed");
+    store.put(&named("n1")).expect("put");
+    ended(&watch, &rx, "the folder being made");
+}
+
+/// The state folder holds more than this store, and an agent writes there often.
+#[test]
+fn neighbours_wake_nothing() {
+    let (_scratch, root, store) = store("notes-neighbours");
+    store.put(&named("n1")).expect("put");
+    let (watch, rx) = armed(&store);
+    while rx.recv_timeout(Duration::from_millis(500)).is_ok() {}
+    let other = root.path().join("sessions");
+    fs::create_dir(&other).expect("mkdir");
+    fs::write(other.join("a.json"), "{}").expect("write");
+    fs::write(root.path().join("b.note"), "x").expect("write");
+    fs::remove_dir_all(&other).expect("remove");
+    // Its own, but no note: a change to the folder and to nothing in the store.
+    fs::write(store.dir().join("n1.tmp"), "x").expect("write");
+    assert!(
+        rx.recv_timeout(Duration::from_millis(500)).is_err(),
+        "a write beside the store woke the pane"
+    );
+    assert!(!watch.stale());
 }
 
 /// A state root reached through a symlink, which is every macOS temporary
