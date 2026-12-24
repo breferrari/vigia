@@ -30,6 +30,18 @@ That is a real ask. A change that contradicts a ruling is sent back, and the spe
 
 The tasks, their order and their state are in `backlog/`, one file per task. `tools/backlog task list --ready --plain` says what is next. It runs a pinned Backlog.md through `npx`, so it needs Node and installs nothing. An issue is a report or a request from someone who uses vigia. When the maintainer approves one, it becomes a task that links back, and the issue closes when that task ships. `backlog/decisions/` is the evidence behind the rulings. You do not need it to write code or to open your first PR. You need it only to argue with a ruling.
 
+## How work moves
+
+A small fix goes straight to a task and a pull request. Anything larger is shaped first.
+
+1. **Shape.** `/speckit-specify` writes what the feature does in `specs/NNN-name/spec.md`, `/speckit-clarify` asks what is unclear, and `/speckit-plan` writes how it is built in `plan.md`. The maintainer approves the spec, then the plan. Stop after the plan.
+2. **Split.** `/split-plan` turns the approved plan into tasks in `backlog/`. Then `/check-spec` reports what does not fit between the spec, the plan and the tasks, before the first one is taken.
+3. **Build.** `/next-task` takes one task to a pull request.
+4. **Merge.** The maintainer merges.
+5. **Look back.** When a feature's tasks are all done, `/find-gaps` compares the code with its spec. What is missing becomes new tasks after the maintainer's yes.
+
+The commands are skills under `.claude/skills/`. Spec Kit's own files, version 1.5.1, are under `.specify/` and in the `speckit-*` skills. Two things differ from what it installs. Its plan template does not name a tasks file, and its tasks, implement, analyse and constitution skills are left out: tasks live only in `backlog/`, and the constitution is edited by hand. The sections of the spec that were written before this (0 to 11) keep their numbers, and [`specs/README.md`](specs/README.md) says where each one is.
+
 ## House rules
 
 A first PR is most likely to break these rules.

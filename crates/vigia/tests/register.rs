@@ -471,6 +471,16 @@ fn a_comment_cites_no_more_of_the_tracker_than_it_did() {
 /// Walked rather than asked of `git`, which is [`sources`]'s own idiom: a gate
 /// that shells out cannot run where the shell is absent, and this one has no
 /// reason to know what is tracked.
+/// Whether `path` is one of Spec Kit's own files. The constitution is ours.
+fn spec_kit(path: &Path) -> bool {
+    let root = crates_root().join("..");
+    let inside = path.strip_prefix(&root).unwrap_or(path);
+    inside.starts_with(".specify") && !inside.ends_with("memory/constitution.md")
+        || inside
+            .components()
+            .any(|part| part.as_os_str().to_string_lossy().starts_with("speckit-"))
+}
+
 fn markdown() -> Vec<(String, String)> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -489,6 +499,8 @@ fn markdown() -> Vec<(String, String)> {
                 && !name.contains("NOTICE")
                 // A vendored crate's own documents are its authors' text.
                 && !(path.components().any(|c| c.as_os_str() == "vendor") && name != "PATCHES.md")
+                // Spec Kit's templates and skills are its authors' text too.
+                && !spec_kit(&path)
             {
                 out.push(path);
             }
