@@ -1225,6 +1225,7 @@ fn visit<'w>(
                         shell.watch_folders(worktree, tx);
                         continue;
                     }
+                    restore_cwd(worktree.workdir());
                     // Standing at one commit the body is two trees, so nothing below
                     // could move it. I5 says correct with zero interaction, so what the
                     // reader is owed is that it happened, in the unasked-for-news voice.
@@ -1284,10 +1285,13 @@ fn visit<'w>(
                     }
                     if shell.watch_over {
                         shell.app.watch_lost();
-                        let dir = worktree.workdir();
-                        let why = open_tree(dir).err().filter(|_| there(dir));
-                        let why = why.unwrap_or_else(|| "the folder is gone".to_owned());
-                        shell.app.warn(format!("not watching: {why}"));
+                        // One with a home that cannot be opened has said so.
+                        if !shell.gone(worktree) {
+                            let dir = worktree.workdir();
+                            let why = open_tree(dir).err().filter(|_| there(dir));
+                            let why = why.unwrap_or_else(|| "the folder is gone".to_owned());
+                            shell.app.warn(format!("not watching: {why}"));
+                        }
                     }
                 }
                 Wake::Folder => {
@@ -1451,6 +1455,14 @@ fn removed_alert(name: &str, home: &str) -> (String, String) {
     )
 }
 
+/// Work in `dir` when the process's own working folder was deleted. No
+/// repository opens without one, and `vigia .` runs in its worktree.
+fn restore_cwd(dir: &Path) {
+    if std::env::current_dir().is_err() {
+        let _ = std::env::set_current_dir(dir);
+    }
+}
+
 /// Whether `folder` is there. One that cannot be read counts as there.
 fn there(folder: &Path) -> bool {
     !matches!(folder.try_exists(), Ok(false))
@@ -1458,6 +1470,7 @@ fn there(folder: &Path) -> bool {
 
 /// The worktree at `to`, and not the repository above a folder that is not one.
 fn open_tree(to: &Path) -> Result<Worktree, String> {
+    restore_cwd(to);
     let found = Worktree::discover(to).map_err(|e| e.to_string())?;
     if vigia_core::worktree_key(found.workdir()) != vigia_core::worktree_key(to) {
         return Err("not a worktree".to_owned());

@@ -345,9 +345,9 @@ fn remade_worktree_watched() {
     shown_after(&seen, 0, "beta_edit");
     watched(&seen, &tree.join("a.txt"));
 
-    for name in ["fresh_1", "fresh_2"] {
+    for (round, name) in [("one", "fresh_1"), ("two", "fresh_2")] {
         let _shell = Shell::in_folder(&tree);
-        let text = format!("remade_{name}");
+        let text = format!("remade_{round}");
         let from = written(&seen);
         remake(&tree, &format!("{text}\n"));
         shown_after(&seen, from, &text);

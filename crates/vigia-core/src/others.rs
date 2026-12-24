@@ -2200,8 +2200,8 @@ fn away_of(
 
 /// Bring each listed worktree's head and lock up to date. False when the set of
 /// worktrees, or whether one can be read, changed, or a folder of one went,
-/// which takes an arm. A head
-/// or a lock wakes the pane only while the rows are shown.
+/// which takes an arm. A head or a lock wakes the pane only while the rows are
+/// shown.
 fn refresh(workdir: &Path, shared: &Mutex<Shared>, wake: &(dyn Fn() + Send + Sync)) -> bool {
     let found = others_of(workdir);
     let mut shared = lock(shared);
