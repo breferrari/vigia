@@ -338,7 +338,8 @@ fn short_count_opening() {
         assert!(before.view.counting);
         assert_eq!(before.bar, None);
         let right = before.rows[0].trim_end();
-        assert!(right.ends_with("40 changed"), "{right}");
+        assert!(right.ends_with("notes ▾"), "{right}");
+        assert!(right.contains("40 changed") || width == 40, "{right}");
         let after = pane.counted(&mut frame, &wakes);
         assert_eq!(after.body(), before.body());
     }

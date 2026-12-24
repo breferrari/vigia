@@ -631,6 +631,10 @@ fn unwatched_store_said() {
     let from = written(&seen);
     std::fs::rename(home.path().join("state"), home.path().join("moved")).expect("move away");
     shown_after(&seen, from, "not watching the notes");
+    // Beside the open list the footer still says it.
+    keys.write_all(b"N").expect("N");
+    on_screen(&seen, "Show notes in the code");
+    on_screen(&seen, "not watching the notes");
     quit(&mut child, &mut keys);
 }
 
