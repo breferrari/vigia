@@ -948,8 +948,14 @@ fn entry_widths() {
             words(&without),
             "it cost a word at {width}"
         );
+        assert!(
+            with.contains("current ▾") && with.contains("3 changed"),
+            "something went before it at {width}"
+        );
         drawn.push(width);
     }
+    let all: Vec<u16> = (drawn[0]..=120).collect();
+    assert_eq!(drawn, all, "a wider header lost it");
     assert!(drawn.contains(&80), "{drawn:?}");
 }
 

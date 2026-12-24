@@ -180,7 +180,7 @@ const MOUSE: [Gesture; 13] = [
         verb: ["where it stands", "where it stands"],
     },
     Gesture {
-        keys: ["click name or notes", "click name"],
+        keys: ["click name or count", "click name"],
         verb: ["worktrees, note list", "worktrees"],
     },
     Gesture {

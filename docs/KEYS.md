@@ -45,7 +45,7 @@
 | click `▲` `▼` | one row, and repeats held |
 | click a file | jump the diff to it |
 | click the position | everywhere it can stand |
-| click name or notes | the worktree menu, or your notes |
+| click name or count | the worktree menu, or your notes |
 | drag the diff | copy those rows |
 | click a line number | open a note there |
 | click a note's side | take that note back |

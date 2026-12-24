@@ -846,11 +846,11 @@ impl App {
     pub fn settle_choice(&mut self, heir: Option<String>, ended: bool) -> Option<String> {
         use crate::outbox::To;
         let next = self.outbox.next_agent()?;
-        let listed = |id: &str| self.outbox.agents().iter().any(|agent| agent.id == id);
-        if listed(&next.session) {
+        if self.outbox.target().is_some() {
             return None;
         }
-        if let Some(heir) = heir.filter(|id| listed(id)) {
+        let agents = self.outbox.agents();
+        if let Some(heir) = heir.filter(|id| agents.iter().any(|agent| &agent.id == id)) {
             self.outbox.choose(To::Named(heir));
             return None;
         }
@@ -859,7 +859,7 @@ impl App {
         }
         self.outbox.choose(To::Auto);
         if let Some(open) = self.open_mut().filter(|open| open.over().is_none()) {
-            open.drop_target(&next.session);
+            open.end_choice(&next.session);
         }
         Some(next.name)
     }

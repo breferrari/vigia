@@ -989,17 +989,20 @@ fn box_sends_to_one() {
 /// and closed again. Which one that is comes back, as a place among the two.
 fn next_chosen(ids: [&str; 2], keys: &mut File, seen: &Arc<Mutex<Vec<u8>>>) -> usize {
     keys.write_all(b"N").expect("N");
-    let auto = |id: &&str| {
+    let auto = |id: &str| {
         screen(seen)
             .concat()
             .contains(&format!("auto: session {id}"))
     };
-    support::wait_for("Auto named nobody", || ids.iter().any(|id| auto(&id)));
-    let other = usize::from(auto(&ids[0]));
+    support::wait_for("Auto named nobody", || ids.iter().any(|id| auto(id)));
+    let other = usize::from(auto(ids[0]));
     keys.write_all(b"\t").expect("tab");
     on_screen(seen, "Space pick");
     keys.write_all(b"\x1b[B\x1b[B ").expect("pick");
     on_screen(seen, &format!("to session {} ▾", ids[other]));
+    keys.write_all(b"S").expect("S");
+    on_screen(seen, "nothing to send");
+    on_screen(seen, "No notes yet");
     keys.write_all(b"N").expect("N");
     off_screen(seen, "Click a line number");
     other
@@ -1642,6 +1645,23 @@ fn without_claude(scratch: &Scratch, home: &TempDir) -> Command {
     let mut command = pane(scratch, home);
     command.env("PATH", "").env_remove("CLAUDE_CONFIG_DIR");
     command
+}
+
+#[test]
+fn no_notes_on_commit() {
+    let scratch = fixture("no-notes-past");
+    let home = TempDir::new("no-notes-past-home");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "alpha_edit");
+    keys.write_all(b"B").expect("B");
+    std::thread::sleep(Duration::from_millis(800));
+    keys.write_all(b"\x1b[B\r").expect("stand");
+    std::thread::sleep(Duration::from_millis(800));
+    keys.write_all(b"O").expect("O");
+    off_screen(&seen, "notes ▾");
+    keys.write_all(b"N").expect("N");
+    on_screen(&seen, "no notes on a past commit");
+    quit(&mut child, &mut keys);
 }
 
 #[test]

@@ -91,9 +91,9 @@ pub use motion::{
 };
 pub use notes::{
     Alerts, BoxRoute, Change, Committed, ENDED_NARROW, Enter, Ledger, NoteBox, NoteDrag,
-    NoteEffects, Recipient, SWEEP, Settled, TRANSITION, box_entrance, box_exit, box_route, commit,
-    drag_after, edge_at, ended_narrow, ended_said, has_room, leaving, opening, press_at,
-    resolve_arrival, take_back, withdraw, word_arrival,
+    NoteEffects, Recipient, SWEEP, Settled, TRANSITION, box_entrance, box_exit, box_route,
+    choice_ended_said, commit, drag_after, edge_at, ended_narrow, ended_said, has_room, leaving,
+    opening, press_at, resolve_arrival, take_back, withdraw, word_arrival,
 };
 pub use positions::{Facts, Places, Positions, PositionsRoute, positions_route, resume_from};
 pub use post::Posted;
@@ -2524,10 +2524,9 @@ impl Shell {
         if menu_opened {
             self.count_unused();
         }
-        // The list with no notes says when Claude Code is not connected.
+        // The list says when Claude Code is not connected, once it has no notes.
         let list_opened = !list_was_open && self.app.notes_list_open();
-        let bare = list_opened && self.app.outbox().entries().is_empty();
-        if (menu_opened || bare) && !self.app.fixing_claude() {
+        if (menu_opened || list_opened) && !self.app.fixing_claude() {
             self.ask_claude(worktree, false);
         }
         // Owed where the list opened or the pane moved and on no other keystroke: the
@@ -3044,13 +3043,11 @@ impl Shell {
     ) {
         let now = Instant::now();
         match wish {
-            Wish::Send if self.app.outbox().entries().is_empty() => {
-                self.say(NOTHING_DUE.to_owned(), Voice::Said, now);
-            }
             Wish::Send => {
                 let refused = self.app.outbox().recipient().is_err();
+                let none = self.app.outbox().entries().is_empty();
                 // With nobody to take them the list stays, for another choice.
-                if self.send_due(tx, now) == outbox::Press::Now && refused {
+                if self.send_due(tx, now) == outbox::Press::Now && refused || none {
                     return;
                 }
                 self.app.close_notes_list();

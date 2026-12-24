@@ -355,8 +355,7 @@ pub(super) fn header_left(
     view: &View,
     margins: (u16, u16),
 ) -> Vec<Rung> {
-    // With no notes its entry takes only what this leaves.
-    let tray = chrome.tray.total > 0 && tray_of(area, chrome, view, margins).is_some();
+    let tray = tray_of(area, chrome, view, margins).is_some();
     let (worktree, branch, position) = (
         chrome.worktree.as_str(),
         chrome.branch.as_deref(),
@@ -574,20 +573,16 @@ fn left_room(area: Rect, chrome: &Chrome, view: &View, margins: (u16, u16)) -> (
     let header = Rect { height: 1, ..area };
     let text = text_within(header, margins);
     let edge = counts_edge(area.width, margins.1);
-    let right = Right::of(view, chrome, usize::from(text.width), edge).width(chrome, edge)
+    let room = usize::from(text.width);
+    let right = Right::of(view, chrome, room, edge).width(chrome, edge)
         + tray_of(area, chrome, view, margins).map_or(0, |tray| width_of(&tray) + TRAY_GAP);
-    (text, room_beside(text, right))
-}
-
-/// The columns of `text` left of a right side `right` wide.
-fn room_beside(text: Rect, right: usize) -> usize {
     let taken = flush_right(text, right).map_or(0, |_| right + 1);
-    usize::from(text.width).saturating_sub(taken)
+    (text, room.saturating_sub(taken))
 }
 
 /// The notes' count as the header draws it: whole, then short, then not at all.
 /// It takes only what the name, the branch, its marks, the position and the right side
-/// leave. With no notes its place says `notes`, in columns nothing else would use.
+/// leave. With no notes it says `notes`, and only beside a header that dropped nothing.
 fn tray_of(area: Rect, chrome: &Chrome, view: &View, margins: (u16, u16)) -> Option<String> {
     let words = chrome.tray.words()?;
     let text = text_within(Rect { height: 1, ..area }, margins);
@@ -595,7 +590,8 @@ fn tray_of(area: Rect, chrome: &Chrome, view: &View, margins: (u16, u16)) -> Opt
     let edge = counts_edge(area.width, margins.1);
     let right = Right::of(view, chrome, room, edge).width(chrome, edge);
     let name = worktree_name(&chrome.worktree);
-    let name = name_text(chrome, &name, false).unwrap_or(name);
+    let none = chrome.tray.total == 0;
+    let name = name_text(chrome, &name, none).unwrap_or(name);
     let marked = marked_branch(chrome);
     let branch = chrome.branch.as_deref().map_or("", str::trim);
     let branch = marked.as_deref().unwrap_or(branch);
@@ -612,17 +608,6 @@ fn tray_of(area: Rect, chrome: &Chrome, view: &View, margins: (u16, u16)) -> Opt
     };
     let [whole, short] = words.map(|word| format!("{word} {mark}"));
     let fits = |left: usize, word: &str| left + 1 + width_of(word) + TRAY_GAP + right <= room;
-    if chrome.tray.total == 0 {
-        let rungs = header_left(area, chrome, view, margins);
-        let drawn = rungs.get(drawn_rung(&rungs, room_beside(text, right)))?;
-        return fits(width_of(&drawn.text), &whole).then_some(whole);
-    }
-    let placed = joined(&[&name, branch, &token]);
-    if let Some(word) = [&whole, &short].into_iter().find(|word| fits(placed, word)) {
-        return Some(word.clone());
-    }
-    // `current` goes before the facts do, so on a pane that draws no position
-    // anyway the count costs it nothing.
     let facts = facts_of(
         view.files,
         view.drawn_churn().map_or(0, |run| run.binary),
@@ -630,6 +615,15 @@ fn tray_of(area: Rect, chrome: &Chrome, view: &View, margins: (u16, u16)) -> Opt
         chrome.staged,
     );
     let all = joined(&[&name, branch, &token, &facts.join(FACT_SEPARATOR)]);
+    if none {
+        return fits(all, &whole).then_some(whole);
+    }
+    let placed = joined(&[&name, branch, &token]);
+    if let Some(word) = [&whole, &short].into_iter().find(|word| fits(placed, word)) {
+        return Some(word.clone());
+    }
+    // `current` goes before the facts do, so on a pane that draws no position
+    // anyway the count costs it nothing.
     let unplaced = chrome.position == vigia_core::Standing::CURRENT && all + 1 + right > room;
     (unplaced && fits(joined(&[&name, branch]), &short)).then_some(short)
 }

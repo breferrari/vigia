@@ -1280,8 +1280,8 @@ fn mouse_phrases() -> Vec<&'static str> {
             Action::ListTo(_) | Action::DiffTo(_) => vec!["click a track"],
             Action::ListRow(_) => vec!["click a listed file"],
             Action::TogglePositions => vec!["click the position"],
-            Action::ToggleWorktrees => vec!["click name or notes"],
-            Action::ToggleNotesList => vec!["click name or notes"],
+            Action::ToggleWorktrees => vec!["click name or count"],
+            Action::ToggleNotesList => vec!["click name or count"],
             Action::CloseSheet => vec!["click  ✕"],
             Action::Quit
             | Action::AskQuit

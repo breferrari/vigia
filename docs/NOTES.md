@@ -60,7 +60,7 @@ When a session other than the one `auto` picks has the note, its name comes firs
 
 **Before the first note**, the list shows who your next note goes to. Press `Tab` to choose another session, close the list, and click a line number: the note box names the session you chose. The choice is for that one note, and then it is `auto` again. If the session ends first, the footer says so and it is `auto` again. When there is no session at all and Claude Code is not set up, the row says `connect Claude Code`, and `Space` takes you to the setting.
 
-Turning off `Show notes in the code` also takes `notes ▾` out of the header while you have no notes. `N` still opens the list, so you can turn it on again there.
+Turning off `Show notes in the code` also takes `notes ▾` out of the header while you have no notes, once you close the list. `N` still opens the list, so you can turn it on again there.
 
 A note is with one session at a time. Send it to another and it moves there, and the first one no longer sees it. The first row says so before you do it: `Send 5 notes, 2 from another agent`. With two or more sessions in the worktree, the note box names the one it sends to: the one you prompted last, or for a note you are editing, the one that has it. `Tab` there picks another. If the note cannot be saved, the footer says why and the box stays open with your text.
 

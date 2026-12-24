@@ -351,6 +351,10 @@ impl Outbox {
                 Press::Now
             };
         }
+        if !self.open {
+            // A choice still held is for the next note, and nothing shows it here.
+            self.to = To::Auto;
+        }
         self.read = false;
         self.waiting = Some(self.to.clone());
         Press::Waits
@@ -995,6 +999,24 @@ mod tests {
             [Post::Held, Post::Open],
             "a note no agent can read is not due"
         );
+    }
+
+    #[test]
+    fn closed_send_is_auto() {
+        // Chosen with no notes, and then another pane wrote some.
+        let mut outbox = Outbox::default();
+        outbox.show(true);
+        outbox.set_agents(vec![agent("one", None), agent("two", None)]);
+        outbox.choose(To::Named("two".to_owned()));
+        outbox.show(false);
+        assert_eq!(outbox.press(), Press::Nothing);
+        assert!(
+            outbox.next_agent().is_some(),
+            "no send, and the choice went"
+        );
+        outbox.set_entries(filled().entries().to_vec());
+        assert_eq!(outbox.press(), Press::Waits);
+        assert_eq!(*outbox.to(), To::Auto, "sent to an agent nothing shows");
     }
 
     #[test]

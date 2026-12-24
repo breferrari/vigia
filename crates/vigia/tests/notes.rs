@@ -7998,6 +7998,8 @@ fn box_aim_ended() {
     let said = vigia::ended_said("review pass");
     assert_eq!(vigia::ended_narrow(&said), Some(vigia::ENDED_NARROW));
     assert_eq!(vigia::ended_narrow("sent to review pass"), None);
+    let chosen = vigia::choice_ended_said("review pass");
+    assert_eq!(vigia::ended_narrow(&chosen), Some("back to Auto"));
     let flash = |rig: &mut Rig| {
         rig.app.flash(
             said.clone(),
@@ -8356,6 +8358,25 @@ fn edited_note_names_holder() {
     assert_eq!(alone.aim().map(|agent| agent.id.as_str()), Some("id-0"));
     alone.set_targets(sessions(&["mind"]));
     assert_eq!(alone.aim(), None, "it works here now");
+
+    // Chosen before the box opened, and ended: the aim is on the one Auto now
+    // picks, and stays where Tab moved it.
+    let [mind, review]: [_; 2] = sessions(&["mind", "review pass"]).try_into().expect("two");
+    let other = vigia::Recipient {
+        id: "id-2".to_owned(),
+        label: "docs".to_owned(),
+    };
+    for (tabbed, aimed) in [(false, "id-2"), (true, "id-1")] {
+        let mut chosen = vigia::NoteBox::open(away.anchor().clone(), None);
+        chosen = chosen.with_choice(Some(mind.clone()));
+        chosen.set_targets(vec![mind.clone(), review.clone(), other.clone()]);
+        if tabbed {
+            assert!(chosen.step_aim());
+        }
+        chosen.end_choice("id-0");
+        chosen.set_targets(vec![other.clone(), review.clone()]);
+        assert_eq!(chosen.aim().map(|agent| agent.id.as_str()), Some(aimed));
+    }
 
     // Its note moved to one that is not listed: named before the next read.
     alone.follow("id-0", sessions(&["mind", "review pass"])[1].clone());

@@ -184,7 +184,7 @@ pub struct Setup {
     pub hooks_off: bool,
     /// Why a file could not be read, when one could not.
     pub trouble: Option<String>,
-    /// Claude Code is in use here. The shell says, since [`read`] is not asked.
+    /// Claude Code is in use here. Set by the shell: [`read`] does not look.
     pub in_use: bool,
     missing: Vec<Hook>,
 }
