@@ -1816,18 +1816,16 @@ const REPORT_TOOL: &str = "SubagentHandback";
 /// How the messages begin that keep an agent from stopping: Claude Code's own, that
 /// its text is no report, and the one of another hook that refuses the stop. The
 /// agent still reads what this hook answers (observed on 2.1.358, macOS, 2026-12-24).
-const REFUSALS: [&str; 2] = ["[handback-send-enforce]", "Stop hook feedback:"];
+const REFUSALS: [&str; 2] = ["[handback-send-enforce]", "Stop hook feedback:\n"];
 
 /// The attachments that can follow an agent's last answer while it still reads: a
 /// copy of its prompt, and what other hooks of the same stop left (observed on
 /// 2.1.358, macOS, 2026-12-24). After `hook_stopped_continuation` it reads nothing.
-const BESIDE_ANSWER: [&str; 7] = [
+const BESIDE_ANSWER: [&str; 5] = [
     "hook_success",
     "hook_additional_context",
     "hook_system_message",
     "hook_non_blocking_error",
-    "hook_blocking_error",
-    "hook_cancelled",
     "prompt_snapshot",
 ];
 
@@ -1877,13 +1875,14 @@ fn ended_with_text(hook: &Value) -> bool {
         return false;
     };
     let said = said.trim();
-    let ended = fs::File::open(path).and_then(|file| answer_is(file, said));
+    let first = hook["stop_hook_active"] != true;
+    let ended = fs::File::open(path).and_then(|file| answer_is(file, said, first));
     !said.is_empty() && ended.unwrap_or(false)
 }
 
 /// Whether the agent of `transcript` ended with the text `said`. Read from the end,
 /// since a transcript can be 20 MB.
-fn answer_is(mut transcript: impl Read + Seek, said: &str) -> io::Result<bool> {
+fn answer_is(mut transcript: impl Read + Seek, said: &str, first: bool) -> io::Result<bool> {
     let end = transcript.seek(SeekFrom::End(0))?;
     let mut length = TAIL;
     loop {
@@ -1896,7 +1895,7 @@ fn answer_is(mut transcript: impl Read + Seek, said: &str) -> io::Result<bool> {
             // It can begin before what was read.
             lines.next();
         }
-        if let Some(ended) = lines.rev().find_map(|line| line_verdict(line, said)) {
+        if let Some(ended) = lines.rev().find_map(|line| line_verdict(line, said, first)) {
             return Ok(ended);
         }
         if start == 0 {
@@ -1908,8 +1907,10 @@ fn answer_is(mut transcript: impl Read + Seek, said: &str) -> io::Result<bool> {
 
 /// Whether a transcript whose newest line is `line` ends with the text `said`.
 /// `None` where an older line decides. A line that does not parse is half written,
-/// and a message or a request after the answer began another turn.
-fn line_verdict(line: &[u8], said: &str) -> Option<bool> {
+/// and a message or a request after the answer began another turn. A refusal keeps
+/// the agent reading only at the `first` stop of a run: at a later one it can be
+/// that earlier stop's, with the report still missing.
+fn line_verdict(line: &[u8], said: &str, first: bool) -> Option<bool> {
     if line.trim_ascii().is_empty() {
         return None;
     }
@@ -1924,12 +1925,15 @@ fn line_verdict(line: &[u8], said: &str) -> Option<bool> {
             let whole = message["stop_reason"] == "end_turn";
             return Some(whole && shown.is_some_and(|shown| shown.trim() == said));
         }
-        Some("attachment") => record["attachment"]["type"]
-            .as_str()
-            .is_some_and(|kind| BESIDE_ANSWER.contains(&kind)),
+        Some("attachment") => match record["attachment"]["type"].as_str() {
+            Some("hook_blocking_error") => first,
+            // Without it the user cancelled the agent.
+            Some("hook_cancelled") => record["attachment"]["timedOut"] == true,
+            kind => kind.is_some_and(|kind| BESIDE_ANSWER.contains(&kind)),
+        },
         Some("user") => message["content"]
             .as_str()
-            .is_some_and(|told| REFUSALS.iter().any(|begins| told.starts_with(begins))),
+            .is_some_and(|told| first && REFUSALS.iter().any(|begins| told.starts_with(begins))),
         _ => false,
     };
     (!passes).then_some(false)
@@ -2835,7 +2839,7 @@ mod tests {
         }});
         let whole = format!("{}\n{answer}\n{}\n", record(2_000_000), record(after));
         let mut file = Counted(io::Cursor::new(whole.into_bytes()), 0);
-        (answer_is(&mut file, "done").expect("read"), file.1)
+        (answer_is(&mut file, "done", true).expect("read"), file.1)
     }
 
     #[test]

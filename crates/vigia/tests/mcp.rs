@@ -4808,6 +4808,11 @@ fn unreported() -> Value {
     )
 }
 
+/// The record of another hook's word that an agent may not stop yet.
+fn refused() -> Value {
+    asked("Stop hook feedback:\nmore please")
+}
+
 /// An agent's transcript that ends with `last`.
 fn transcript(last: &[Value]) -> String {
     let task = asked("the task");
@@ -5080,6 +5085,12 @@ fn unsure_stop_leaves_note() {
             "my report",
         ),
         ("sent a message", beside("queued_command"), "my report"),
+        ("cancelled", beside("hook_cancelled"), "my report"),
+        (
+            "sent the words of a hook",
+            transcript(&[ended("my report"), asked("Stop hook feedback: go on")]),
+            "my report",
+        ),
         (
             "ended by another hook",
             beside("hook_stopped_continuation"),
@@ -5102,6 +5113,19 @@ fn unsure_stop_leaves_note() {
     unread("no path", moves.agent_hook(&payload));
     payload["agent_transcript_path"] = json!(moves.root.path().join("gone.jsonl"));
     unread("no file", moves.agent_hook(&payload));
+
+    // Kept from stopping before, it can have reported since: the transcript is late.
+    let blocked = json!({ "type": "attachment", "attachment": { "type": "hook_blocking_error" } });
+    for (case, refusal) in [
+        ("told to report before", unreported()),
+        ("refused before", refused()),
+        ("refused before, by JSON", blocked),
+    ] {
+        let ends = transcript(&[ended("my report"), refusal]);
+        let mut payload = moves.stop_payload("a1", &moves.linked, &ends, "my report");
+        payload["stop_hook_active"] = json!(true);
+        unread(case, moves.agent_hook(&payload));
+    }
 }
 
 /// Records of other kinds follow the last answer, as does Claude Code's word that
@@ -5111,6 +5135,8 @@ fn unsure_stop_leaves_note() {
 fn text_stop_hands_note() {
     let (moves, _) = two_agents("agents-text-stop");
     let after = |kind: &str, content: &str| json!({ "type": "attachment", "attachment": { "type": kind, "content": content } });
+    let mut late = after("hook_cancelled", "");
+    late["attachment"]["timedOut"] = json!(true);
     let ends = transcript(&[
         reported("earlier"),
         ended("all done\n"),
@@ -5119,16 +5145,17 @@ fn text_stop_hands_note() {
         after("hook_system_message", ""),
         after("hook_non_blocking_error", ""),
         after("hook_blocking_error", ""),
-        after("hook_cancelled", ""),
+        late,
         after("prompt_snapshot", ""),
         unreported(),
-        asked("Stop hook feedback:\nmore please"),
+        refused(),
     ]);
     let mut blocks = ended("all done");
     blocks["message"]["content"] = json!([
         { "type": "text", "text": "first" },
         { "type": "text", "text": "all done" },
     ]);
+    let again = transcript(&[ended("all done"), after("hook_success", "")]);
     let long = transcript(&[
         ended("all done"),
         after("hook_success", &"x".repeat(300_000)),
@@ -5138,9 +5165,12 @@ fn text_stop_hands_note() {
         ("n2", ends.replace('\n', "\r\n")),
         ("n3", transcript(&[blocks])),
         ("n4", long),
+        ("n5", again),
     ] {
         moves.send(&moves.linked, id, "a1", "before you go");
-        let said = moves.stops("a1", &moves.linked, &ends, "all done");
+        let mut payload = moves.stop_payload("a1", &moves.linked, &ends, "all done");
+        payload["stop_hook_active"] = json!(id == "n5");
+        let said = moves.agent_hook(&payload);
         assert!(
             said.is_some_and(|said| said.contains("before you go")),
             "{id}"
