@@ -89,6 +89,7 @@ supplementaryDoctorChecks:
 # is absent by requirement rather than by oversight.
 ignore:
   - .claude/
+  - .agents/
   - assets/
   - crates/
   - docs/

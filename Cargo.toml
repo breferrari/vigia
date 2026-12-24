@@ -48,7 +48,7 @@ authors = ["Brenno Ferrari"]
 # Gated: `crates/vigia/tests/package.rs::the_internal_dependency_tracks_the_workspace_version`.
 vigia-core = { path = "crates/vigia-core", version = "1.10.0" }
 # Pure Rust throughout. Adding a dependency with a C build script is a spec
-# change, not an implementation detail; see CLAUDE.md.
+# change, not an implementation detail; see AGENTS.md.
 #
 # `default-features = false` is deliberate. gix's defaults pull in credentials,
 # mailmap, blame, worktree-archive and worktree-mutation, none of which a
@@ -322,7 +322,7 @@ inherits = "release"
 # The workflow's own header carries the full reasoning and what it costs.
 #
 # Four targets, and Linux is musl alone: one static binary that runs on any
-# distribution beats two that need selection logic, and CLAUDE.md already names
+# distribution beats two that need selection logic, and AGENTS.md already names
 # musl as this project's static-binary story. arm64 Linux and arm64 Windows are
 # deferred on the cross linker, which section 9 records.
 #

@@ -51,8 +51,8 @@
  {
   "name": "a byte ceiling goes on section 8",
   "file": "crates/vigia/tests/package.rs",
-  "old": "const WRITTEN_LAYER_BUDGET: [(&str, usize); 2] = [\n    (\"CLAUDE.md\", 17_700),",
-  "new": "const WRITTEN_LAYER_BUDGET: [(&str, usize); 3] = [\n    (\"backlog/docs/Phases.md\", 99_999),\n    (\"CLAUDE.md\", 17_700),",
+  "old": "const WRITTEN_LAYER_BUDGET: [(&str, usize); 1] = [",
+  "new": "const WRITTEN_LAYER_BUDGET: [(&str, usize); 2] = [\n    (\"backlog/docs/Phases.md\", 99_999),",
   "command": "cargo nextest run -p vigia --test package -E 'test(contract_uncapped)'"
  },
  {

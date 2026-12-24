@@ -1107,7 +1107,7 @@ fn the_repositorys_own_markdown_parses_identically_under_the_guard() {
         ".specify/memory/constitution.md",
         "backlog/docs/Shipped-work.md",
         "backlog/decisions",
-        "CLAUDE.md",
+        "AGENTS.md",
         "README.md",
     ] {
         let body = corpus(&root.join(name));

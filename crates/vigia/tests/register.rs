@@ -490,7 +490,7 @@ fn markdown() -> Vec<(String, String)> {
             let path = entry.path();
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name == ".git" || name == "node_modules" || name == "target" {
+            if name == ".git" || name == ".agents" || name == "node_modules" || name == "target" {
                 continue;
             }
             if path.is_dir() {

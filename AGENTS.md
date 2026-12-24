@@ -44,10 +44,12 @@ cargo metadata --format-version 1 | jq -r '.packages[] | select(.name=="ratatui-
 The spec (`specs/README.md` maps its sections) is the source of truth. Code is written against it.
 
 1. If the code and the spec disagree, **stop.** One of them is wrong. Decide which, and change that one deliberately, in its own commit.
-2. Every invariant in the spec has a test that fails when it is violated. An invariant without a failing test is a wish. The spec and `backlog/decisions/` have no size cap: `package.rs` fails only when an invariant id leaves the table. This file keeps a hard byte ceiling there.
+2. Every invariant in the spec has a test that fails when it is violated. An invariant without a failing test is a wish. The spec and `backlog/decisions/` have no size cap: `package.rs` fails only when an invariant id leaves the table.
 3. Performance budgets are tests, not aspirations. The thesis is a measurable claim, so a regression past budget **fails the build**.
 
 Do not add a dependency, a flag, or a subcommand that the spec does not name. Propose it, get it into the spec, then build it.
+
+A new feature is shaped before it is built: spec, plan, tasks, then one task per pull request. `CONTRIBUTING.md` has the steps under How work moves.
 
 ## Where design decisions live
 
