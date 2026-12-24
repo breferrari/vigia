@@ -473,6 +473,10 @@ impl Walk {
             LineJoin::Round | LineJoin::Bevel => 1.0,
         });
         let reach = across * joint;
+        if !scale.is_finite() || !reach.is_finite() {
+            self.price.cells = f64::INFINITY;
+            return;
+        }
         let long = f64::from(self.long());
         let Cut {
             sides: (x, y),
@@ -1223,9 +1227,11 @@ mod tests {
         let dashed = |cap: &str| {
             let line =
                 r#"<path d="M0 0L24 24" stroke="red" stroke-width="9" stroke-dasharray=".05""#;
-            price(&format!(r#"{line} stroke-linecap="{cap}"/>"#).repeat(300)).long_side()
+            price(&format!(r#"{line} stroke-linecap="{cap}"/>"#).repeat(300))
         };
-        assert!(dashed("round") < dashed("butt"), "round dashes");
+        let (round, butt) = (dashed("round"), dashed("butt"));
+        assert!(round.long_side() < butt.long_side(), "round dashes");
+        assert!(round.edges > 2.0 * butt.edges, "the edges of round dashes");
     }
 
     #[test]
@@ -1289,6 +1295,10 @@ mod tests {
             None,
             "curves off the page"
         );
+        for more in ["", r#"stroke="red" stroke-width="9""#] {
+            let huge = format!(r#"<g transform="scale(1e20)"><path d="M0 0h1v1z" {more}/></g>"#);
+            assert_eq!(price(&huge).long_side(), None, "a scale past a number");
+        }
         let near = r#"<path d="M9 0C9 0 9 9 9 9" fill="none" stroke="red"/>"#;
         assert_eq!(price(&near.repeat(10_000)).long_side(), Some(1024.0));
     }
