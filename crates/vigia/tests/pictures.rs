@@ -2473,7 +2473,7 @@ fn ahead_during_count() {
     assert!(view.counting);
     // Near enough to be measured, and past the end of the list.
     assert!(
-        !frame.count_held(10),
+        !frame.count_held(7),
         "a file put off was read on the paint"
     );
     assert_eq!((view.near.len(), pane.pictures.kept()), (1, 1));
