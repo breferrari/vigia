@@ -1,13 +1,23 @@
 //! What an SVG costs to draw, worked out from the parsed tree before it is
 //! drawn: it is untrusted, and a render cannot be stopped once it starts.
 
+use resvg::tiny_skia::{self, PathSegment, Point};
 use resvg::usvg::filtra_types::Primitive;
-use resvg::usvg::{BlendMode, ClipPath, Group, Mask, Node, NonZeroRect, Paint, Path, Pattern};
+use resvg::usvg::{
+    BaseGradient, BlendMode, ClipPath, ColorInterpolation, Group, LineCap, LineJoin, Mask, Node,
+    NonZeroRect, Paint, Path, Pattern,
+};
 use resvg::usvg::{Size, Stop, Transform, Tree};
+use std::f64::consts::PI;
 
 /// What one SVG's layers and filters may cost, in kernel cells times pixels.
 /// Sixty-four blurs at 362 pixels a side, about 185ms.
 pub(super) const BUDGET: f64 = 2.0 * 1024.0 * 256.0 * 256.0;
+/// What one render is made smaller to cost in all, its plain shapes included:
+/// about a second.
+const RENDER_BUDGET: f64 = 7.0 * BUDGET;
+/// What the shortest render may cost before it is refused: about four seconds.
+const REFUSED_BUDGET: f64 = 22.0 * BUDGET;
 /// What a filter primitive costs, the layer it is drawn on included, in kernel
 /// cells.
 const PRIMITIVE_CELLS: f64 = 16.0;
@@ -37,19 +47,41 @@ const MOST_NODES: u64 = 4_000_000;
 const EARLY_BUDGET: f64 = BUDGET / 2.0;
 /// The most nodes the two sides of one may have.
 const EARLY_NODES: u64 = 10_000;
-/// What a pixel of a fill or a stroke costs in one colour, and in a
-/// gradient. Like the ones below it is in the cells a layer costs, not a filter,
-/// which is cheaper than its price.
+/// What a pixel of a fill or a stroke costs in one colour, in one that is
+/// blended with what is under it, and in a gradient. Like the ones below it is
+/// in the cells a layer costs, not a filter, which is cheaper than its price.
 const FLAT_CELLS: f64 = 0.25;
+const BLENDED_CELLS: f64 = 1.5;
 const SHADED_CELLS: f64 = 4.0;
 /// What each stop of a gradient adds.
 const STOP_CELLS: f64 = 0.03;
-/// What a pixel an embedded image or a pattern is drawn over costs.
+/// What a stop costs each time its gradient is used, and one `resvg` splits to
+/// mix colours in linear light.
+const READ_CELLS: f64 = 15.0;
+const MIXED_CELLS: f64 = 1000.0;
+/// What a pixel an embedded image is drawn over costs, and one a pattern is.
 const STAMP_CELLS: f64 = 26.0;
-/// What an edge costs for each pixel along it, and what a segment or a dash
-/// costs however short, once a drawing.
+const PATTERN_CELLS: f64 = 40.0;
+/// What an edge costs for each pixel along it.
 const EDGE_CELLS: f64 = 24.0;
-const SEGMENT_CELLS: f64 = 450.0;
+/// What a line and a curve cost however short, once a drawing, filled and
+/// stroked.
+const LINE_CELLS: [f64; 2] = [50.0, 90.0];
+const CURVE_CELLS: [f64; 2] = [250.0, 900.0];
+/// What the two round ends of a line or a dash add.
+const ROUND_CELLS: f64 = 300.0;
+/// What a stroked curve longer than the page adds, times the square root of its
+/// length in long sides of the page.
+const FAR_CELLS: f64 = 2_500.0;
+/// What two edges of one path that cross cost, once a drawing: its edges are
+/// kept in order across each row. Counted by their boxes.
+const CROSSED_CELLS: f64 = 1.8;
+/// The least lines a path has for those to be counted, and the most cells the
+/// count lays along each side of it.
+const CROWDED: usize = 100;
+const MOST_ALONG: f32 = 1024.0;
+/// The most widths the point of a sharp join is priced to reach.
+const MOST_MITER: f32 = 64.0;
 /// The segments one dash is made of.
 const DASH_SEGMENTS: f64 = 4.0;
 /// What an embedded image's pixel costs to decode, once a drawing.
@@ -72,7 +104,7 @@ pub(super) struct Price {
     paint: f64,
     /// The length of its edges, in long sides of the page.
     edges: f64,
-    /// Its paths' segments, those of their dashes included.
+    /// What its paths' segments and dashes cost at any size, in kernel cells.
     segments: f64,
     /// The most layers open at once, in [`Walk::pages`].
     open: f64,
@@ -106,6 +138,7 @@ impl Price {
                 most,
                 pages: walk.pages(across, down),
                 open: 0.0,
+                placed: true,
             };
             walk.children(tree.root(), space);
         }
@@ -113,6 +146,28 @@ impl Price {
             walk.price.cells = f64::INFINITY;
         }
         walk.price
+    }
+
+    /// The side to draw at: the longest at which one render keeps within its
+    /// budget, or the shortest. `None` when even that one takes far too long.
+    pub(super) fn long_side(&self) -> Option<f32> {
+        let long = super::long_side(self.cells)?;
+        let (square, line) = (self.cells + self.paint, self.edges * EDGE_CELLS);
+        if self.too_long() {
+            return None;
+        }
+        let left = (RENDER_BUDGET - self.segments).max(1.0);
+        // Where `square * side² + line * side` is what is left.
+        let side = 2.0 * left / (line + (line * line + 4.0 * square * left).sqrt());
+        Some(long.min(side.floor() as f32).max(super::SHORTEST_SIDE))
+    }
+
+    /// Whether even the shortest render is refused.
+    fn too_long(&self) -> bool {
+        let side = f64::from(super::SHORTEST_SIDE);
+        let square = (self.cells + self.paint) * side * side;
+        let cost = square + self.edges * EDGE_CELLS * side + self.segments;
+        cost.is_nan() || cost > REFUSED_BUDGET
     }
 
     /// What this and `other` cost together.
@@ -135,7 +190,7 @@ impl Price {
         let squares: f64 = sides.iter().map(|side| side * side).sum();
         let cost = (self.cells + self.paint) * squares
             + self.edges * EDGE_CELLS * sides.iter().sum::<f64>()
-            + self.segments * SEGMENT_CELLS * sides.len() as f64
+            + self.segments * sides.len() as f64
             + self.decoded as f64 * DECODE_CELLS * sides.len() as f64;
         self.nodes <= EARLY_NODES && cost <= EARLY_BUDGET
     }
@@ -162,11 +217,25 @@ struct Space {
     pages: f64,
     /// That layer and the ones under it.
     open: f64,
+    /// Whether `to` says where the content is on the page, and not only its size.
+    placed: bool,
+}
+
+/// The lines of a path where they are drawn.
+struct Cut {
+    /// How wide and high all of them are, cut at the page's edges.
+    sides: (f32, f32),
+    /// Those on the page.
+    seen: Vec<[Point; 2]>,
+    /// How long all of them are and those on the page, in the path's units.
+    length: f64,
+    shown: f64,
+    /// The part of them on the page, by number.
+    part: f64,
 }
 
 /// Follows resvg's own walk, so that each layer is priced at the size resvg
-/// gives it. Only sizes are compared, never places: a layer off the page is
-/// priced as one on it.
+/// gives it. A layer off the page is priced as one on it, a path is not.
 struct Walk {
     page: Size,
     /// The fewest pixels on the page's long side the price holds for.
@@ -178,7 +247,8 @@ impl Walk {
     /// Whether the document is already past what may be drawn, so that the
     /// walk can stop.
     fn over(&self) -> bool {
-        self.price.cells > MOST_CELLS || self.price.nodes > MOST_NODES
+        let price = &self.price;
+        price.cells > MOST_CELLS || price.nodes > MOST_NODES || price.too_long()
     }
 
     fn children(&mut self, group: &Group, space: Space) {
@@ -250,7 +320,15 @@ impl Walk {
             _ if filtered => 0.0,
             _ => LAYER_CELLS,
         };
-        let inside = self.layer(Space { to, most, ..space }, pages, cells);
+        // A filter can move what is off the page onto it.
+        let placed = space.placed && !filtered;
+        let inside = Space {
+            to,
+            most,
+            placed,
+            ..space
+        };
+        let inside = self.layer(inside, pages, cells);
         self.children(group, inside);
         for node in group.filters().iter().flat_map(|filter| filter.nodes()) {
             self.price.cells += primitive_cells(&node.primitive, node.inputs.len()) * pages;
@@ -322,7 +400,7 @@ impl Walk {
                     self.clipped(child, inside);
                 }
                 Node::Text(text) => self.clipped(text.flattened(), space),
-                Node::Path(path) => self.painted(path, space),
+                Node::Path(path) => self.painted(path, space, true),
                 Node::Image(_) => {}
             }
         }
@@ -332,7 +410,7 @@ impl Walk {
         if !path.is_visible() {
             return;
         }
-        self.painted(path, space);
+        self.painted(path, space, false);
         let fill = path.fill().map(|fill| fill.paint());
         let stroke = path.stroke().map(|stroke| stroke.paint());
         for paint in fill.into_iter().chain(stroke) {
@@ -342,46 +420,136 @@ impl Walk {
         }
     }
 
-    /// Adds what a path costs beside its pattern's tile. Only [`Price::early`]
-    /// counts it.
-    fn painted(&mut self, path: &Path, space: Space) {
+    /// `lines` in the page's units, cut `reach` past its edges.
+    fn cut(&self, lines: &[[Point; 2]], space: Space, reach: f32) -> Cut {
+        let (width, height) = (self.page.width() + reach, self.page.height() + reach);
+        let (mut length, mut shown) = (0.0, 0.0);
+        let mut seen = Vec::with_capacity(lines.len());
+        // Not a `Rect`, which cannot be a dot. A shape can cover the page with
+        // no line on it, so these are of all the lines.
+        let (mut x, mut y) = ((f32::MAX, f32::MIN), (f32::MAX, f32::MIN));
+        for line in lines {
+            length += taken(line);
+            let mut ends = *line;
+            space.to.map_points(&mut ends);
+            let [from, end] = ends;
+            // One left of the page still takes its height.
+            let off = from.x.min(end.x) > width
+                || from.y.min(end.y) > height
+                || from.y.max(end.y) < -reach;
+            for end in &mut ends {
+                if space.placed {
+                    end.x = end.x.clamp(-reach, width);
+                    end.y = end.y.clamp(-reach, height);
+                }
+                x = (x.0.min(end.x), x.1.max(end.x));
+                y = (y.0.min(end.y), y.1.max(end.y));
+            }
+            if !(space.placed && off) {
+                shown += taken(line);
+                seen.push(ends);
+            }
+        }
+        Cut {
+            sides: ((x.1 - x.0).max(0.0), (y.1 - y.0).max(0.0)),
+            part: seen.len() as f64 / lines.len().max(1) as f64,
+            seen,
+            length,
+            shown,
+        }
+    }
+
+    /// Adds what a path costs beside its pattern's tile. One that `clips` is
+    /// blended with the layer it cuts.
+    fn painted(&mut self, path: &Path, space: Space, clips: bool) {
         let (across, down) = space.to.get_scale();
         let (data, stroke) = (path.data(), path.stroke());
         let wide = stroke.map_or(0.0, |stroke| stroke.width().get());
-        let bounds = data.bounds();
-        let pages = self
-            .pages(
-                (bounds.width() + wide) * across,
-                (bounds.height() + wide) * down,
-            )
-            .min(space.pages);
-        let fill = path.fill().map(|fill| fill.paint());
+        let scale = across.max(down);
+        let across = wide * scale;
+        // How far the point of a sharp join reaches, in widths.
+        let joint = stroke.map_or(1.0, |stroke| match stroke.linejoin() {
+            LineJoin::Miter | LineJoin::MiterClip => stroke.miterlimit().get().min(MOST_MITER),
+            LineJoin::Round | LineJoin::Bevel => 1.0,
+        });
+        let reach = across * joint;
+        if !scale.is_finite() || !reach.is_finite() {
+            self.price.cells = f64::INFINITY;
+            return;
+        }
+        let long = f64::from(self.long());
+        let Cut {
+            sides: (x, y),
+            seen,
+            length,
+            shown,
+            part,
+        } = self.cut(&lines(data, path.fill().is_some()), space, reach);
+        let drawn = seen.iter().map(taken).sum::<f64>() / long;
+        let boxed = |more: f32| self.pages(x + more, y + more).min(space.pages);
+        let (filled, widest) = (boxed(0.0), boxed(reach));
+        let across = f64::from(across) / long;
+        let fill = path.fill().map(|fill| (fill.paint(), fill.opacity()));
+        let line = stroke.map(|stroke| (stroke.paint(), stroke.opacity()));
         let shaded = |stops: &[Stop]| SHADED_CELLS + STOP_CELLS * stops.len() as f64;
-        for paint in fill.into_iter().chain(stroke.map(|stroke| stroke.paint())) {
+        // A stroke covers no more than its lines do.
+        let ends = seen.len() as f64 * f64::from(joint) * across;
+        let stroked = widest.min((drawn + ends) * across);
+        let fill = fill.map(|fill| (fill, filled));
+        for ((paint, opacity), pages) in fill.into_iter().chain(line.map(|line| (line, stroked))) {
+            self.price.segments += stops(paint);
             self.price.paint += pages
                 * match paint {
+                    Paint::Color(_) if clips || opacity.get() < 1.0 => BLENDED_CELLS,
                     Paint::Color(_) => FLAT_CELLS,
                     Paint::LinearGradient(shade) => shaded(shade.stops()),
                     Paint::RadialGradient(shade) => shaded(shade.stops()),
-                    Paint::Pattern(_) => STAMP_CELLS,
+                    Paint::Pattern(_) => PATTERN_CELLS,
                 };
-        }
-        let (mut length, mut drawn) = (0.0, 0.0);
-        for ends in data.points().windows(2) {
-            let (x, y) = (ends[1].x - ends[0].x, ends[1].y - ends[0].y);
-            length += f64::from(x.abs() + y.abs());
-            let to = space.to;
-            drawn += f64::from((to.sx * x + to.kx * y).abs() + (to.ky * x + to.sy * y).abs());
         }
         let dashes = stroke.and_then(|stroke| stroke.dasharray());
         let dashes = dashes.map_or(0.0, |dashes| {
             let round: f32 = dashes.iter().sum();
-            length / f64::from(round) * dashes.len() as f64 / 2.0
+            dashes.len() as f64 / 2.0 / f64::from(round)
         });
-        // A stroke has an edge on each side.
-        let edges = f64::from(u8::from(fill.is_some()) + 2 * u8::from(stroke.is_some()));
-        self.price.edges += edges * drawn / f64::from(self.long());
-        self.price.segments += data.len() as f64 + dashes * DASH_SEGMENTS;
+        let curved =
+            |verb: &PathSegment| matches!(verb, PathSegment::QuadTo(..) | PathSegment::CubicTo(..));
+        let curves = data.segments().filter(curved).count() as f64;
+        let straight = data.len() as f64 - curves;
+        let thin = crossed(&seen, 0.0);
+        let price = &mut self.price;
+        if fill.is_some() {
+            price.edges += drawn;
+            price.segments += straight * LINE_CELLS[0] + curves * CURVE_CELLS[0];
+            price.segments += thin * CROSSED_CELLS;
+        }
+        if let Some(stroke) = stroke {
+            // An edge on each side, and some across it at each join and dash,
+            // with half a circle on both when it is round. A curve is stroked
+            // as many short ones.
+            let turn = |round: bool| if round { PI } else { 0.0 };
+            let join = f64::from(joint).max(4.0) + turn(stroke.linejoin() == LineJoin::Round);
+            let dash = 2.0 + turn(stroke.linecap() == LineCap::Round);
+            let joins = part * (straight * join + curves * 24.0) + shown * dashes * dash;
+            price.edges += 2.0 * drawn + joins * across;
+            let dashes = length * dashes;
+            let straight = straight + dashes * DASH_SEGMENTS;
+            price.segments += straight * LINE_CELLS[1] + curves * CURVE_CELLS[1];
+            if stroke.linecap() == LineCap::Round {
+                let starts = |verb: &PathSegment| matches!(verb, PathSegment::MoveTo(_));
+                let starts = data.segments().filter(starts).count() as f64;
+                price.segments += (starts + dashes) * ROUND_CELLS;
+            }
+            // Split by its length, on the page or not.
+            let far = far(data).map(|far| far * f64::from(scale) / long);
+            let far = far.filter(|&far| far > 1.0);
+            price.segments += far.map(f64::sqrt).sum::<f64>() * FAR_CELLS;
+            // Each has two edges, so a pair crosses four times. One that meets
+            // only for its width costs less.
+            let wide = (across * long) as f32;
+            let met = (4.0 * thin).max(crossed(&seen, wide));
+            price.segments += met * CROSSED_CELLS;
+        }
     }
 
     /// resvg draws a pattern's whole tile, however little of it shows, and
@@ -395,7 +563,16 @@ impl Walk {
         let down = (down + half / tile.height()).min(2.0 * down);
         let pages = self.pages(tile.width() * across, tile.height() * down);
         let to = Transform::from_scale(across, down);
-        let inside = self.layer(Space { to, ..space }, pages, LAYER_CELLS);
+        let placed = false;
+        let inside = self.layer(
+            Space {
+                to,
+                placed,
+                ..space
+            },
+            pages,
+            LAYER_CELLS,
+        );
         self.children(pattern.root(), inside);
     }
 
@@ -425,6 +602,159 @@ impl Walk {
         let long = f64::from(self.long());
         f64::from(width) / long * (f64::from(height) / long)
     }
+}
+
+/// What the stops of a gradient cost each time it is used, at any size.
+fn stops(paint: &Paint) -> f64 {
+    let shade: &BaseGradient = match paint {
+        Paint::LinearGradient(shade) => shade,
+        Paint::RadialGradient(shade) => shade,
+        _ => return 0.0,
+    };
+    let each = match shade.color_interpolation() {
+        ColorInterpolation::SRGB => READ_CELLS,
+        ColorInterpolation::LinearRGB => MIXED_CELLS,
+    };
+    shade.stops().len() as f64 * each
+}
+
+fn taken([from, end]: &[Point; 2]) -> f64 {
+    let far = |from: f32, end: f32| (f64::from(end) - f64::from(from)).abs();
+    far(from.x, end.x) + far(from.y, end.y)
+}
+
+/// How long each curve of `path` is at most.
+fn far(path: &tiny_skia::Path) -> impl Iterator<Item = f64> {
+    let mut last = Point::zero();
+    path.segments().filter_map(move |segment| {
+        let from = last;
+        match segment {
+            PathSegment::MoveTo(end) | PathSegment::LineTo(end) => {
+                last = end;
+                None
+            }
+            PathSegment::QuadTo(bend, end) => {
+                last = end;
+                Some(taken(&[from, bend]) + taken(&[bend, end]))
+            }
+            PathSegment::CubicTo(bend, back, end) => {
+                last = end;
+                Some(taken(&[from, bend]) + taken(&[bend, back]) + taken(&[back, end]))
+            }
+            PathSegment::Close => None,
+        }
+    })
+}
+
+/// The lines of `path`, a curve as those between its points. A fill closes what
+/// is left open.
+fn lines(path: &tiny_skia::Path, filled: bool) -> Vec<[Point; 2]> {
+    let mut lines = Vec::with_capacity(path.points().len());
+    let (mut start, mut last) = (Point::zero(), Point::zero());
+    for segment in path.segments() {
+        let ends = match segment {
+            PathSegment::MoveTo(end) => {
+                if filled && last != start {
+                    lines.push([last, start]);
+                }
+                (start, last) = (end, end);
+                continue;
+            }
+            PathSegment::LineTo(end) => [Some(end), None, None],
+            PathSegment::QuadTo(bend, end) => [Some(bend), Some(end), None],
+            PathSegment::CubicTo(bend, back, end) => [Some(bend), Some(back), Some(end)],
+            PathSegment::Close => [Some(start), None, None],
+        };
+        for end in ends.into_iter().flatten() {
+            lines.push([last, end]);
+            last = end;
+        }
+    }
+    if filled && last != start {
+        lines.push([last, start]);
+    }
+    lines
+}
+
+/// About how many pairs of `lines`, each `wide`, cross, and never too few.
+fn crossed(lines: &[[Point; 2]], wide: f32) -> f64 {
+    if lines.len() < CROWDED {
+        return 0.0;
+    }
+    let met = boxes_met(lines, wide);
+    if met < 10.0 * lines.len() as f64 {
+        return met;
+    }
+    // Lines side by side meet by their boxes and do not cross. Turned to where
+    // most of them go, the boxes are thin.
+    let (sin, cos) = lines.iter().fold((0.0, 0.0), |(sin, cos), [from, end]| {
+        let (x, y) = (end.x - from.x, end.y - from.y);
+        (
+            sin + f64::from(x) * f64::from(y),
+            cos + f64::from(x * x - y * y) / 2.0,
+        )
+    });
+    let (sin, cos) = (sin.atan2(cos) / 2.0).sin_cos();
+    let (sin, cos) = (sin as f32, cos as f32);
+    let turn = |at: Point| Point::from_xy(at.x * cos + at.y * sin, at.y * cos - at.x * sin);
+    let turned: Vec<_> = lines.iter().map(|ends| ends.map(turn)).collect();
+    met.min(boxes_met(&turned, wide))
+}
+
+/// How many pairs of `lines`, each `wide`, have boxes that meet, not counting
+/// each line and the next one it is joined to. The boxes are rounded out to a
+/// grid, so it is never too few, and it takes as long as reading the lines a few
+/// times.
+fn boxes_met(lines: &[[Point; 2]], wide: f32) -> f64 {
+    let side = (lines.len() as f32).sqrt().ceil().min(MOST_ALONG) as usize;
+    let cells = |of: fn(&Point) -> f32| {
+        let least = lines.iter().flatten().map(of).fold(f32::MAX, f32::min);
+        let most = lines.iter().flatten().map(of).fold(f32::MIN, f32::max);
+        let cell = ((most - least) / side as f32).max(f32::MIN_POSITIVE);
+        // A cast stops at 0, and at the largest number.
+        let at = move |place: f32| (((place - least) / cell) as usize).min(side - 1);
+        move |[a, b]: &[Point; 2]| {
+            let (a, b) = (of(a), of(b));
+            (at(a.min(b) - wide / 2.0), at(a.max(b) + wide / 2.0))
+        }
+    };
+    let (across, down) = (cells(|point| point.x), cells(|point| point.y));
+    let boxes: Vec<_> = lines
+        .iter()
+        .map(|line| (across(line), down(line)))
+        .collect();
+    // What two boxes share is a box, which has one more cell and inner corner
+    // than inner edges.
+    let pairs = |right: usize, below: usize| {
+        let row = side + 1;
+        let mut held = vec![0_i32; row * row];
+        for &((left, end), (top, bottom)) in &boxes {
+            if left + right <= end && top + below <= bottom {
+                let (end, bottom) = (end + 1 - right, bottom + 1 - below);
+                held[top * row + left] += 1;
+                held[top * row + end] -= 1;
+                held[bottom * row + left] -= 1;
+                held[bottom * row + end] += 1;
+            }
+        }
+        let mut all = 0.0;
+        for at in 0..held.len() {
+            let before = if at % row > 0 { held[at - 1] } else { 0 };
+            let above = if at >= row { held[at - row] } else { 0 };
+            let both = if at % row > 0 && at >= row {
+                held[at - row - 1]
+            } else {
+                0
+            };
+            held[at] += before + above - both;
+            let held = f64::from(held[at]);
+            all += held * (held - 1.0) / 2.0;
+        }
+        all
+    };
+    let met = pairs(0, 0) - pairs(1, 0) - pairs(0, 1) + pairs(1, 1);
+    let joined = lines.windows(2).filter(|two| two[0][1] == two[1][0]);
+    met - joined.count() as f64
 }
 
 /// `to` and `most` in the axes of a filtered group's layer. resvg draws that
@@ -787,6 +1117,421 @@ mod tests {
             (54_990.0..56_000.0).contains(&turned),
             "a turned filter cost {turned}"
         );
+    }
+
+    #[test]
+    fn shapes_priced() {
+        let long = |shape: &str, uses: usize| {
+            let uses = r##"<use xlink:href="#s"/>"##.repeat(uses);
+            price(&format!(r#"<defs><g id="s">{shape}</g></defs>{uses}"#)).long_side()
+        };
+        let page = |more: &str| format!(r#"<rect width="24" height="24" {more}/>"#);
+        let blended = page(r#"fill-opacity=".5""#);
+        assert_eq!(long(&blended, 100), Some(1024.0));
+        // Drawn at 1024 these take two seconds, and ten times as many twenty.
+        assert!(long(&blended, 1_000).is_some_and(|side| (600.0..900.0).contains(&side)));
+        assert!(long(&blended, 10_000).is_some_and(|side| (150.0..300.0).contains(&side)));
+        let least = Some(super::super::SHORTEST_SIDE);
+        assert_eq!(long(&blended, 100_000), least, "within four seconds");
+        assert_eq!(
+            long(&blended.repeat(4), 100_000),
+            None,
+            "a render of minutes"
+        );
+        assert_eq!(
+            long(&page(""), 1_000),
+            Some(1024.0),
+            "opaque ones are cheap"
+        );
+        let shades = |shade: &str| {
+            format!(
+                r##"<{shade} id="g"><stop/><stop offset="1" stop-color="red"/></{shade}>{}"##,
+                page(r##"fill="url(#g)""##)
+            )
+        };
+        for shade in ["linearGradient", "radialGradient"] {
+            assert!(
+                long(&shades(shade), 1_000).is_some_and(|side| side < 600.0),
+                "{shade}"
+            );
+        }
+        let tiled = format!(
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="1" height="1"><rect width="9" height="9"/></pattern>{}"##,
+            page(r##"fill="url(#p)""##)
+        );
+        assert!(
+            long(&tiled, 500).is_some_and(|side| side < 240.0),
+            "a pattern"
+        );
+        let zigzag = format!(r#"<path d="M0 0{}"/>"#, "L24 24L0 0".repeat(500));
+        assert!(long(&zigzag, 100).is_some_and(|side| side < 500.0), "edges");
+        let clip = format!(
+            r##"<clipPath id="c">{}</clipPath><rect width="24" height="24" clip-path="url(#c)"/>"##,
+            page("").repeat(1_000)
+        );
+        assert!(
+            long(&clip, 10).is_some_and(|side| side < 300.0),
+            "a clip's shapes"
+        );
+        // As a chart or a map holds them.
+        let dot = r#"<circle cx="3" cy="3" r=".1" fill-opacity=".4"/>"#;
+        assert_eq!(long(dot, 20_000), Some(1024.0), "small shapes");
+        let stroke = |body: &str| format!(r#"<g fill="none" stroke="red">{body}</g>"#);
+        let short = "l.3 .2l-.3-.2".repeat(500);
+        let wide = format!(r#"<path d="M12 12{short}" stroke-width="6"/>"#);
+        assert!(
+            long(&stroke(&wide), 100).is_some_and(|side| side < 500.0),
+            "joins"
+        );
+        let round = stroke(&wide.replace("/>", r#" stroke-linejoin="round"/>"#));
+        assert!(long(&round, 100) < long(&stroke(&wide), 100), "round joins");
+        let bends = "c.1 .2 .2-.1 .3 0s-.1 .2-.3 0".repeat(500);
+        let bends = format!(r#"<path d="M12 12{bends}" stroke-width="6"/>"#);
+        assert!(
+            long(&stroke(&bends), 10).is_some_and(|side| side < 700.0),
+            "curves"
+        );
+        let dashed = r#"<path d="M0 0L24 24" stroke-width="9" stroke-dasharray=".05"/>"#;
+        assert!(
+            long(&stroke(dashed), 1_000).is_some_and(|side| side < 200.0),
+            "dashes"
+        );
+    }
+
+    #[test]
+    fn small_shapes_priced() {
+        let shape = r##"<path d="M1 1h.01v.01z" fill="url(#g)"/>"##;
+        let shaded = |mix: &str, uses: usize| {
+            // `usvg` drops one at the place of another.
+            let stop = |at: usize| format!(r#"<stop offset="{}"/>"#, at as f64 / 2_000.0);
+            let stops: String = (0..2_000).map(stop).collect();
+            let shade = format!(r#"<linearGradient id="g" color-interpolation="{mix}">"#);
+            price(&format!(
+                "{shade}{stops}</linearGradient>{}",
+                shape.repeat(uses)
+            ))
+        };
+        let side = |mix: &str, uses: usize| shaded(mix, uses).long_side();
+        let least = Some(super::super::SHORTEST_SIDE);
+        assert_eq!(side("sRGB", 1_000), Some(1024.0));
+        assert_eq!(side("linearRGB", 1_000), least, "a render of 2.6 s");
+        assert_eq!(side("sRGB", 32_000), least, "stops read for each use");
+        let mixed = shaded("linearRGB", 10_000);
+        assert_eq!(mixed.long_side(), None, "stops mixed for each use");
+        assert!(mixed.cells.is_infinite(), "walked to its end");
+        let bends = "c.01 0 .01 .01 0 .01".repeat(500);
+        let bends = format!(r#"<path d="M9 9{bends}"/>"#).repeat(8_000);
+        assert_eq!(price(&bends).long_side(), least, "filled curves");
+        let dashed = |cap: &str| {
+            let line =
+                r#"<path d="M0 0L24 24" stroke="red" stroke-width="9" stroke-dasharray=".05""#;
+            price(&format!(r#"{line} stroke-linecap="{cap}"/>"#).repeat(300))
+        };
+        let (round, butt) = (dashed("round"), dashed("butt"));
+        assert!(round.long_side() < butt.long_side(), "round dashes");
+        assert!(round.edges > 2.0 * butt.edges, "the edges of round dashes");
+    }
+
+    #[test]
+    fn stroke_ends_priced() {
+        let stroked = |line: &str, more: &str, uses: usize| {
+            let line = format!(r#"<path d="{line}" fill="none" stroke="red" {more}/>"#);
+            price(&line.repeat(uses)).long_side()
+        };
+        let disc = r#"stroke-width="24" stroke-linecap="round" stroke-opacity=".5""#;
+        let page = stroked("M12 12h0", disc, 2_000);
+        assert!(
+            page.is_some_and(|side| side < 700.0),
+            "a dot as large as the page"
+        );
+        let dots = "M12 12h0".repeat(2_000);
+        let shade = r#"stroke-width="24" stroke-linecap="round" stroke-linejoin="bevel""#;
+        assert!(stroked(&dots, shade, 5) < Some(1024.0), "dots in one path");
+        let away = "M-99-99h.001".repeat(1_000);
+        let dashes = r#"stroke-width="9" stroke-dasharray=".05""#;
+        let mixed = stroked(&format!("M0 0L24 24{away}"), dashes, 300);
+        assert!(
+            mixed.is_some_and(|side| side < 500.0),
+            "dashes among lines not seen"
+        );
+        let sharp = "M0 12L9 12.1L0 12.2".repeat(100);
+        let limit = |limit: &str| {
+            let miter = format!(r#"stroke-width="1" stroke-miterlimit="{limit}""#);
+            stroked(&sharp, &miter, 100)
+        };
+        assert!(limit("60") < limit("4"), "the points of sharp joins");
+        assert_eq!(limit("64"), limit("1000000"), "no point reaches further");
+        let dotted = |line: &str| price(&format!(r#"<path d="{line}" fill="none" stroke="red"/>"#));
+        let many: String = (0..20).map(|at| format!("M{at} {at}h0")).collect();
+        let (one, many) = (dotted("M9 9h0").paint, dotted(&many).paint);
+        assert!(many > 10.0 * one, "20 dots cost {many}, one {one}");
+        let wide = |fill: &str| {
+            let stroke = r#"stroke="red" stroke-width="2" stroke-miterlimit="10""#;
+            price(&format!(r#"<path d="M9 9h1v1z" fill="{fill}" {stroke}/>"#)).paint
+        };
+        let bare = price(r#"<path d="M9 9h1v1z"/>"#).paint;
+        let fill = wide("red") - wide("none");
+        assert!(fill < 2.0 * bare, "a fill as wide as its joins");
+        let beside = dotted(&format!("M40 3{}", "l.1 .1-.1 0".repeat(100)));
+        assert!(beside.edges < 1e-6, "joins beside the page");
+        let moved = r##"<filter id="f"><feOffset dx="9"/></filter><g filter="url(#f)"><path d="M40 3l1 1" stroke="red"/></g>"##;
+        assert!(price(moved).edges > 0.1, "a filter can bring them back");
+        let ends =
+            |more: &str| price(&format!(r#"<path d="M1 1h9" stroke="red" {more}/>"#)).segments;
+        let (flat, dashed) = (ends(""), ends(r#"stroke-dasharray=".1""#));
+        assert!(dashed > flat + 30_000.0 / 2.0, "90 dashes cost {dashed}");
+        assert_eq!(ends(r#"stroke-linecap="round""#), flat + 300.0);
+    }
+
+    #[test]
+    fn far_lines_priced() {
+        let shapes = r#"<path d="M0 0h24v24H0z" fill-opacity=".5"/>"#.repeat(2_000);
+        let far = |line: &str| {
+            let far = format!(r#"<path d="{line}" fill="none" stroke="red" stroke-width=".1"/>"#);
+            price(&format!("{far}{shapes}")).long_side()
+        };
+        assert!(
+            far("M0 0L2e38 2e38") < Some(1024.0),
+            "a length past a number"
+        );
+        let curve = r#"<path d="M99 0C90000 0 99 90000 90000 90000" fill="none" stroke="red"/>"#;
+        assert_eq!(
+            price(&curve.repeat(10_000)).long_side(),
+            None,
+            "curves off the page"
+        );
+        for more in ["", r#"stroke="red" stroke-width="9""#] {
+            let huge = format!(r#"<g transform="scale(1e20)"><path d="M0 0h1v1z" {more}/></g>"#);
+            assert_eq!(price(&huge).long_side(), None, "a scale past a number");
+        }
+        let near = r#"<path d="M9 0C9 0 9 9 9 9" fill="none" stroke="red"/>"#;
+        assert_eq!(price(&near.repeat(10_000)).long_side(), Some(1024.0));
+        let near = price(near).segments;
+        assert!(
+            (900.0..1_100.0).contains(&near),
+            "a curve on the page: {near}"
+        );
+    }
+
+    #[test]
+    fn open_fills_closed() {
+        let edges = |line: &str| price(&format!(r#"<path d="{line}"/>"#)).edges;
+        let closed = edges("M0 0H24V24zM0 24H24V0z");
+        assert_eq!(edges("M0 0H24V24M0 24H24V0"), closed);
+    }
+
+    #[test]
+    fn sides_add_up() {
+        let one = Price {
+            cells: 1.0,
+            paint: 2.0,
+            edges: 3.0,
+            segments: 4.0,
+            ..Price::default()
+        };
+        let both = one.with(&one);
+        let sums = [both.cells, both.paint, both.edges, both.segments];
+        assert_eq!(sums, [2.0, 4.0, 6.0, 8.0]);
+    }
+
+    #[test]
+    fn long_drawing_shortest() {
+        let price = Price {
+            cells: 1.0,
+            segments: 8.0 * BUDGET,
+            ..Price::default()
+        };
+        assert_eq!(price.long_side(), Some(super::super::SHORTEST_SIDE));
+        let lost = Price {
+            edges: f64::NAN,
+            ..Price::default()
+        };
+        assert_eq!(lost.long_side(), None, "a price that is not a number");
+    }
+
+    #[test]
+    fn thin_strokes_kept() {
+        // As a graph or a chart holds them.
+        let line = |at: usize| {
+            let (from, to) = (at * 7919 % 2399, at * 104_729 % 2399);
+            let (from, to) = (from as f64 / 100.0, to as f64 / 100.0);
+            format!(r#"<path d="M0 {from:.2}L24 {to:.2}"/>"#)
+        };
+        let lines: String = (0..3_000).map(line).collect();
+        let shade = r#"<linearGradient id="g"><stop/><stop offset="1"/></linearGradient>"#;
+        for paint in [r#"red" stroke-opacity=".5"#, "url(#g)"] {
+            let drawn = format!(r#"{shade}<g stroke-width=".02" stroke="{paint}">{lines}</g>"#);
+            assert_eq!(price(&drawn).long_side(), Some(1024.0), "{paint}");
+        }
+    }
+
+    #[test]
+    fn unseen_lines_free() {
+        // A map of which one hundredth shows.
+        let line = "l.05 .02l-.02 .05l-.05-.02l.02-.05".repeat(25);
+        let places = (0..5_000).map(|at| (at * 7919 % 2399, at * 104_729 % 2399));
+        let line = |(x, y): (usize, usize)| {
+            let (x, y) = (x as f64 / 100.0, y as f64 / 100.0);
+            format!(r#"<path d="M{x} {y}{line}" fill="none" stroke="red" stroke-width=".002"/>"#)
+        };
+        let lines: String = places.map(line).collect();
+        let around = r#"<path d="M-900-900H900V900H-900z" fill-opacity=".5"/>"#;
+        let around = price(&around.repeat(2_000)).long_side();
+        assert!(
+            around < Some(1024.0),
+            "no edge of it shows, and it covers the page"
+        );
+        let near = |more: &str| {
+            let near = r#"transform="scale(100)translate(-12-12)""#;
+            price(&format!("{more}<g {near}>{lines}</g></g>")).long_side()
+        };
+        assert_eq!(near("<g>"), Some(1024.0));
+        assert_eq!(
+            near(r#"<g opacity=".9">"#),
+            Some(1024.0),
+            "a layer ends at the page"
+        );
+        let moved = r##"<filter id="f"><feOffset dx="9"/></filter><g filter="url(#f)">"##;
+        assert!(near(moved) < Some(1024.0), "a filter can bring them back");
+    }
+
+    /// `count` countries of `points` points each, outlined.
+    fn map(count: usize, points: u16, within: &str) -> Price {
+        let mut around = String::new();
+        for point in 0..points {
+            let (y, x) = (f64::from(point) / f64::from(points) * 2.0 * PI).sin_cos();
+            let far = if point % 2 == 0 { 5.0 } else { 4.9 };
+            around += &format!("{:.2} {:.2} ", x * far, y * far);
+        }
+        let place = |at: usize| {
+            let (x, y) = (at * 7919 % 1000, at * 104_729 % 800);
+            format!(r##"<use xlink:href="#c" x="{x}" y="{y}"/>"##)
+        };
+        let places: String = (0..count).map(place).collect();
+        let country = format!(
+            r##"<path id="c" d="M{around}z" fill="#8a4" stroke="#333" stroke-width=".3"/>"##
+        );
+        let page = r#"<clipPath id="p"><path d="M0 0H1000V800H0z"/></clipPath>"#;
+        let body = format!("<defs>{country}{page}</defs><g {within}>{places}</g>");
+        paged(1000, 800, &body)
+    }
+
+    #[test]
+    fn large_maps_drawn() {
+        let zoomed = r##"clip-path="url(#p)" transform="translate(-9e3-8e3)scale(20)""##;
+        for (count, points, within) in [
+            (20_000, 50, ""),
+            (60_000, 50, ""),
+            (1_000, 1_000, ""),
+            (20_000, 50, zoomed),
+        ] {
+            let side = map(count, points, within).long_side();
+            assert_eq!(side, Some(1024.0), "{count} of {points} points, {within}");
+        }
+    }
+
+    #[test]
+    fn crossings_counted() {
+        let place = |at: usize, by: usize| (at * by % 2399) as f32;
+        let counts = |far: usize, reach: f32, wide: f32| {
+            let line = |at: usize| {
+                // Every fourth is in one corner, where a sample could miss it.
+                let scale = if at.is_multiple_of(4) { 0.01 } else { 1.0 };
+                let from = [place(at, 7919), place(at, 104_729)].map(|to| to * scale);
+                let end = [place(at, 31), place(at, 577)].map(|by| by / 2399.0 * reach * scale);
+                [
+                    Point::from_xy(from[0], from[1]),
+                    Point::from_xy(from[0] + end[0], from[1] + end[1]),
+                ]
+            };
+            let lines: Vec<_> = (0..far).map(line).collect();
+            let meet = |a: &[Point; 2], b: &[Point; 2]| {
+                a[0].x <= b[1].x + wide
+                    && b[0].x <= a[1].x + wide
+                    && a[0].y <= b[1].y + wide
+                    && b[0].y <= a[1].y + wide
+            };
+            let pairs = lines.iter().enumerate();
+            let met = pairs.map(|(at, a)| lines[at + 1..].iter().filter(|b| meet(a, b)).count());
+            (boxes_met(&lines, wide), met.sum::<usize>() as f64)
+        };
+        for (far, reach, wide) in [
+            (150, 900.0, 0.0),
+            (2_000, 900.0, 0.0),
+            (2_000, 90.0, 0.0),
+            (2_000, 9.0, 300.0),
+            (2_000, 0.0, 0.0),
+        ] {
+            let (counted, met) = counts(far, reach, wide);
+            let next = far as f64;
+            assert!(counted >= met, "{counted} of {met}, {reach} long");
+            // Those that share a cell without meeting, most of them in the corner.
+            let most = met * 1.3 + next * next / 16.0;
+            assert!(counted <= most, "{counted} for {met}, {reach} long");
+        }
+    }
+
+    #[test]
+    fn apart_all_counted() {
+        // Pairs that cross, each far from the others, and no two joined.
+        let place = |at: u16| f32::from(at / 2 % 16) * 10.0;
+        let line = |at: u16| {
+            let (x, y) = (place(at), f32::from(at / 32) * 10.0);
+            let lean = if at.is_multiple_of(2) { 0.0 } else { 1.0 };
+            [
+                Point::from_xy(x + lean, y),
+                Point::from_xy(x + 1.0 - lean, y + 1.0),
+            ]
+        };
+        let lines: Vec<_> = (0..512).map(line).collect();
+        assert_eq!(boxes_met(&lines, 0.0), 256.0);
+    }
+
+    #[test]
+    fn hatching_not_crossed() {
+        let hatch = |lean: f32| -> Vec<_> {
+            let line = |at: u16| {
+                let x = f32::from(at) / 100.0;
+                [Point::from_xy(x, 0.0), Point::from_xy(x + lean, 24.0)]
+            };
+            (0..2_000).map(line).collect()
+        };
+        for lean in [0.0, 3.0, 24.0, -9.0] {
+            let met = crossed(&hatch(lean), 0.0);
+            assert!(met < 200_000.0, "{met} of 2,000,000, leaning {lean}");
+        }
+        let mut both = hatch(24.0);
+        both.extend(hatch(-24.0));
+        assert!(crossed(&both, 0.0) > 1_000_000.0, "two that cross");
+    }
+
+    #[test]
+    fn crossings_priced() {
+        // Multiples of a number with no factor in common with the count.
+        let point = |at: usize| (at * 7919 % 2399) as f64 / 100.0;
+        let drawn = |line: &dyn Fn(usize) -> String, count: usize| {
+            let lines: String = (0..count).map(line).collect();
+            price(&format!(r#"<path d="M0 0{lines}"/>"#)).long_side()
+        };
+        let across = |at: usize| format!("L{:.2} {:.2}", point(at), point(at * at % 2399));
+        assert_eq!(drawn(&across, 900), Some(1024.0));
+        assert!(drawn(&across, 40_000).is_some_and(|side| side < 500.0));
+        // As one path these take four seconds at 64 pixels, and four times as
+        // many a minute.
+        assert_eq!(drawn(&across, 100_000), None, "lines that all cross");
+        let dots = |at: usize| format!("M{:.2} {:.2}h.1v.1z", point(at), point(at * at % 2399));
+        assert_eq!(drawn(&dots, 100_000), Some(1024.0), "dots that do not");
+        let fat: String = (0..100_000).map(dots).collect();
+        let fat = format!(r#"<path d="{fat}" fill="none" stroke="red" stroke-width="10"/>"#);
+        assert_eq!(
+            price(&fat).long_side(),
+            None,
+            "dots that do for their width"
+        );
+        let long: String = (0..60_000).map(across).collect();
+        let stroke = r#"fill="none" stroke="red" stroke-width=".01""#;
+        let long = format!(r#"<path d="M0 0{long}" {stroke}/>"#);
+        assert_eq!(price(&long).long_side(), None, "four edges at each");
     }
 
     #[test]

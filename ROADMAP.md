@@ -499,7 +499,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ⬜ | Skip fallback fonts with empty glyphs. **Found while building #977** | [#1089](https://github.com/breferrari/vigia/issues/1089) |
 | ✅ | Refuse an SVG nested too deep to draw. **Found while starting #1091** | [#1131](https://github.com/breferrari/vigia/issues/1131) |
 | ✅ | Refuse SVGs whose patterns multiply. **Found in the review of #977** | [#1091](https://github.com/breferrari/vigia/issues/1091) |
-| ⬜ | Price an SVG's plain shapes. **Found in the review of #977** | [#1092](https://github.com/breferrari/vigia/issues/1092) |
+| ✅ | Price an SVG's plain shapes. **Found in the review of #977** | [#1092](https://github.com/breferrari/vigia/issues/1092) |
 | 🔨 | Survive a worktree removed during its status walk. **Found on #1052**. The pane survives; the report to gitoxide is left | [#1058](https://github.com/breferrari/vigia/issues/1058) |
 | ✅ | Find why a remade worktree keeps no marks. **Found in CI on #1058** | [#1068](https://github.com/breferrari/vigia/issues/1068) |
 | ✅ | Go to the end of a file in the paint that reads it. **Found in CI on #1080** | [#1082](https://github.com/breferrari/vigia/issues/1082) |

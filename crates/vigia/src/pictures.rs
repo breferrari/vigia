@@ -2041,14 +2041,14 @@ fn render_svg(tree: &resvg::usvg::Tree, long: f32) -> Option<RgbaImage> {
 struct SvgDrawn {
     old: Option<resvg::usvg::Tree>,
     new: Option<resvg::usvg::Tree>,
-    /// The longest side the filter budget lets either render at.
+    /// The longest side either may render at.
     long: f32,
     /// Whether it may be drawn before it is on screen.
     cheap: bool,
 }
 
 /// Each side of a changed SVG rendered at its own size, no larger than the
-/// filter budget allows, so the two compare at the document's pixels.
+/// price allows, so the two compare at the document's pixels.
 fn svg_sides(
     job: &Job,
     leave: &Leave<'_>,
@@ -2068,7 +2068,7 @@ fn svg_sides(
         if price.decoded > DECODED_BUDGET {
             return Err(Stop::Undrawn);
         }
-        let side = long_side(price.cells).ok_or(Stop::Undrawn)?;
+        let side = price.long_side().ok_or(Stop::Undrawn)?;
         long = long.min(side);
         // Both trees are kept, and one side is drawn at a time.
         taken += price.tree_bytes();
