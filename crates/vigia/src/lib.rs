@@ -484,7 +484,7 @@ pub fn shown(mut paths: Vec<String>, hide: Option<&vigia_core::Hidden>) -> Vec<S
 /// terminal cannot be taken. Every one of them is reported before the takeover, on a
 /// terminal the reader can still read.
 pub fn run(path: &Path) -> Result<(), Failure> {
-    let worktree = Worktree::discover(path)?;
+    let worktree = Worktree::discover(launch_path(path))?;
     let mut frame = worktree.frame();
 
     // Same rule one input over: an error painted inside a TUI that then hands
@@ -1453,6 +1453,17 @@ fn removed_alert(name: &str, home: &str) -> (String, String) {
         format!("{name} was removed; back in {home}"),
         format!("{name} gone; back in {home}"),
     )
+}
+
+/// `path` from the root, so the worktree keeps its place when the working folder
+/// is deleted. One going up through `..` is resolved.
+fn launch_path(path: &Path) -> PathBuf {
+    let whole = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let up = |part| part == std::path::Component::ParentDir;
+    if whole.components().any(up) {
+        return whole.canonicalize().unwrap_or(whole);
+    }
+    whole
 }
 
 /// Work in `dir` when the process's own working folder was deleted. No

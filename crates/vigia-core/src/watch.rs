@@ -310,6 +310,8 @@ pub struct Watcher<'repo> {
     tx: Sender<Message>,
     /// Dropping this stops the OS watch, so it must outlive the receiver.
     backend: notify::RecommendedWatcher,
+    /// Tells of the worktree's folder going. See [`watch_above`].
+    _above: Option<notify::RecommendedWatcher>,
     arm: Arm,
     /// Owned rather than borrowed, so a config write can reload it.
     repo: gix::Repository,
@@ -445,12 +447,7 @@ impl<'repo> Watcher<'repo> {
         backend
             .watch(workdir, RecursiveMode::Recursive)
             .map_err(|e| Error::Watch(Box::new(e)))?;
-        // Linux tells a watch that its folder went only once no process has it as
-        // its working folder, and Windows never tells it of a rename. The folder
-        // above hears both at once. One that cannot be watched is left out.
-        if ENDS_WITH_FOLDER && let Some(above) = roots[0].parent() {
-            let _ = backend.watch(above, RecursiveMode::NonRecursive);
-        }
+        let above = watch_above(workdir, &roots, tx.clone());
         // Not recursive: `objects/` churns on every write.
         let inside = |dir: &Path| roots.iter().any(|root| dir.starts_with(root));
         for dir in [git_dir.first(), common_dir.first()].into_iter().flatten() {
@@ -482,6 +479,7 @@ impl<'repo> Watcher<'repo> {
             rx,
             tx,
             backend,
+            _above: above,
             arm,
             repo: repo.clone(),
             excludes,
@@ -802,18 +800,6 @@ impl<'repo> Watcher<'repo> {
         {
             self.lost = true;
             return None;
-        }
-        // Windows tells the folder above of every write in the worktree's own.
-        if cfg!(windows)
-            && matches!(
-                event.kind,
-                EventKind::Modify(notify::event::ModifyKind::Any)
-            )
-            && !event.paths.is_empty()
-            && event.paths.iter().all(|path| self.roots.contains(path))
-        {
-            self.stats.filtered += 1;
-            return Some(Accepted::default());
         }
         // A dropped event may have been a ref's, or a write to any file.
         let lost = event.need_rescan();
@@ -1171,6 +1157,36 @@ pub(crate) fn leaves(kind: &EventKind) -> bool {
         kind,
         EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_))
     )
+}
+
+/// A watch on the folder above `workdir`, telling only of `workdir` going.
+/// Linux tells the folder's own watch once no process has it as its working
+/// folder, and Windows never tells it of a rename. Apart from the tree's watch,
+/// so nothing beside the worktree reaches the [`Watcher`]. A folder that cannot
+/// be watched is left out.
+fn watch_above(
+    workdir: &Path,
+    roots: &[PathBuf],
+    tx: Sender<Message>,
+) -> Option<notify::RecommendedWatcher> {
+    if !ENDS_WITH_FOLDER {
+        return None;
+    }
+    // Resolved, since `.` names no folder above it.
+    let resolved = workdir.canonicalize().ok()?;
+    let above = resolved.parent()?;
+    let roots = roots.to_vec();
+    let mut backend = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        if let Ok(event) = res
+            && leaves(&event.kind)
+            && event.paths.iter().any(|path| roots.contains(path))
+        {
+            let _ = tx.send(Message::Event(Box::new(event)));
+        }
+    })
+    .ok()?;
+    backend.watch(above, RecursiveMode::NonRecursive).ok()?;
+    Some(backend)
 }
 
 /// An OS watch whose events, and their count, go to `tx`.

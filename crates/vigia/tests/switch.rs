@@ -35,9 +35,9 @@ fn pane(scratch: &Scratch, home: &TempDir) -> Command {
 fn pane_at(root: &std::path::Path, home: &TempDir) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vigia"));
     command
-        .arg(root)
-        // As `vigia .`: Linux tells a watch of its folder's end only once no
-        // process works in it.
+        // As a reader starts it. Linux tells a watch of its folder's end only
+        // once no process works in it.
+        .arg(".")
         .current_dir(root)
         .env("HOME", home.path())
         .env("XDG_CONFIG_HOME", home.path().join("config"))
