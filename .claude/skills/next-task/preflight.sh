@@ -1,5 +1,5 @@
 #!/bin/sh
-# take-next pre-flight: does the spec still agree with the backlog, and is the
+# next-task pre-flight: does the spec still agree with the backlog, and is the
 # task free.
 #
 # Everything reads from an explicit git ref (default origin/main), never the

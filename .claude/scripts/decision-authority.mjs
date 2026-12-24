@@ -3,7 +3,7 @@
 // RULED on it. Exit 2 blocks the call; anything the guard cannot read fails
 // OPEN (exit 0) — a guard must never block work by breaking.
 //
-// The rule this enforces already lives in `.claude/skills/take-next/SKILL.md`
+// The rule this enforces already lives in `.claude/skills/next-task/SKILL.md`
 // ("the label is the reader's"), and in CLAUDE.md's refusal section. This is the
 // part that does not depend on a session remembering it. That distinction is
 // the whole reason this file exists: the prose was correct, was in context, and
@@ -92,6 +92,6 @@ process.stderr.write(
 		`invents it. The label is his. Create the task, let it be labelled, and rule in\n` +
 		`a second branch — or, if this started as a feature request, build the thing\n` +
 		`and put the question in the report.\n\n` +
-		`See .claude/skills/take-next/SKILL.md, "A decision task is ruled first".\n`,
+		`See .claude/skills/next-task/SKILL.md, "A decision task is ruled first".\n`,
 );
 process.exit(2);

@@ -6,7 +6,7 @@
 # Each check is shown reporting drift and reporting none. Run it after any edit
 # to preflight.sh or the rules beside it in SKILL.md.
 #
-#   sh .claude/skills/take-next/selftest.sh
+#   sh .claude/skills/next-task/selftest.sh
 
 set -u
 FAIL=0
@@ -109,7 +109,7 @@ present() { # needle, file, name
   grep -qF -- "$1" "$2" 2>/dev/null && ok "$3" || no "$3" "$1" "absent"
 }
 present 'tools/backlog task list --ready' "$SKILL" "SKILL.md takes the next task from the backlog"
-present 'sh .claude/skills/take-next/preflight.sh' "$SKILL" "SKILL.md sends a session to preflight.sh"
+present 'sh .claude/skills/next-task/preflight.sh' "$SKILL" "SKILL.md sends a session to preflight.sh"
 present 'backlog.md@' "$HERE/../../../tools/backlog" "tools/backlog pins a version"
 
 echo
