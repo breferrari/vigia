@@ -2632,6 +2632,6 @@ mod tests {
             "{} bytes copied",
             piece.text.len()
         );
-        assert!(!piece.ends.is_empty() && piece.ends.len() % CHECKPOINT_STRIDE == 0);
+        assert!(!piece.ends.is_empty() && piece.ends.len().is_multiple_of(CHECKPOINT_STRIDE));
     }
 }
