@@ -156,7 +156,7 @@ fn levels(document: &Document<'_>) -> usize {
         node.attributes().for_each(|held| words(held.value()));
     }
 
-    if sheets.iter().any(|sheet| siblings(sheet) > DEEPEST) {
+    if sheets.iter().any(|sheet| calls(sheet) > DEEPEST) {
         return usize::MAX;
     }
     let named = |text: &str| naming(text, &follows);
@@ -313,20 +313,19 @@ fn urls(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// The most elements side by side that a selector of `sheet` can ask for, as in
-/// `a+b+c`, or a number above it: each is matched by one more call. The data of
-/// a font is left out, since it is full of `+`.
-fn siblings(sheet: &str) -> usize {
-    let data = |c: char| c.is_ascii_alphanumeric() || "+/=;:,.-".contains(c);
-    let mut parts = sheet.split("url(");
-    let first = parts.next().unwrap_or_default().matches('+').count();
+/// The most calls one inside the other that reading and matching a selector of
+/// `sheet` takes, or a number above it: one for each `+` in `a+b+c`, and one for
+/// each comment. The data of a font is left out, since it is full of `+`.
+fn calls(sheet: &str) -> usize {
+    let count = |text: &str| text.matches('+').count() + text.matches("/*").count();
+    let data = |c: char| c.is_ascii_alphanumeric() || "+/=".contains(c);
+    let mut parts = sheet.split(";base64,");
+    let first = parts.next().map_or(0, count);
     let rest = parts.map(|part| {
-        let held = part.strip_prefix(['"', '\'']).unwrap_or(part);
-        let rest = match held.starts_with("data:") {
-            true => held.trim_start_matches(data),
-            false => part,
-        };
-        rest.matches('+').count()
+        let after = part.trim_start_matches(data);
+        // What ends the data ends no selector.
+        let ended = after.starts_with([')', '"', '\'']);
+        count(if ended { after } else { part })
     });
     first + rest.sum::<usize>()
 }
@@ -673,28 +672,24 @@ mod tests {
     }
 
     #[test]
-    fn siblings_limited() {
-        let drawn = |selector: &str, count: usize| {
-            let styled = format!("<style>{selector}rect{{fill:red}}</style>");
+    fn calls_limited() {
+        let drawn = |sheet: &str, count: usize| {
+            let styled = format!("<style>{sheet}{{fill:red}}</style>");
             let svg = format!("{ROOT}{styled}{}<rect BOX/></svg>", "<g/>".repeat(count));
             let svg = svg.replace("BOX", BOX);
             on_builder(move || super::super::svg_tree(svg.as_bytes()).is_some())
         };
-        assert!(
-            drawn(&"g+".repeat(DEEPEST), DEEPEST),
-            "the most let through"
-        );
-        assert!(!drawn(&"g+".repeat(500 * DEEPEST), 500 * DEEPEST));
-        let hidden = format!("g[a='url(data:']+{}", "g+".repeat(DEEPEST));
-        assert!(!drawn(&hidden, DEEPEST), "a selector passed for data");
+        let chain = |count: usize| "g+".repeat(count) + "rect";
+        assert!(drawn(&chain(DEEPEST), DEEPEST), "the most let through");
+        assert!(!drawn(&chain(500 * DEEPEST), 500 * DEEPEST));
+        let hidden = format!("@i url(data:;base64,{}", chain(2 * DEEPEST));
+        assert!(!drawn(&hidden, 2 * DEEPEST), "a selector passed for data");
+        let noted = |count: usize| format!("g{}", "/**/".repeat(count));
+        assert!(drawn(&noted(DEEPEST), 1));
+        assert!(!drawn(&noted(500 * DEEPEST), 1));
         let font = "Ab+/".repeat(2 * DEEPEST);
-        for font in [
-            format!("url({font})"),
-            format!("url(data:a/b;base64,{font}==)"),
-        ] {
-            let face = format!("@font-face{{src:{font}}}");
-            assert_eq!(drawn(&face, 1), font.contains("data:"), "{}", &font[..9]);
-        }
+        let face = format!("@font-face{{src:url(data:a/b;base64,{font}==)}}g");
+        assert!(drawn(&face, 1), "a font was refused");
     }
 
     #[test]
