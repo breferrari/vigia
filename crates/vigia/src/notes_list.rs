@@ -416,6 +416,7 @@ impl NotesList {
         Some(match line {
             Line::How => return None,
             Line::Empty if self.lead == Lead::Nothing => return None,
+            Line::Send | Line::Empty | Line::Clear if self.is_redrawn(outbox) => return None,
             Line::Send | Line::Empty => 0,
             Line::Clear => 1,
             Line::Note(at) => {

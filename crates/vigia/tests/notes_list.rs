@@ -1199,14 +1199,30 @@ fn first_note_under_press() {
     let cells = pane.laid.notes;
     let (x, y) = pane.find("No notes yet");
     let click = mouse(MouseEventKind::Down(MouseButton::Left), x, y);
+    let (x, y) = pane.find("auto: ");
+    let agent = mouse(MouseEventKind::Down(MouseButton::Left), x, y);
     let space = Event::Key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
     pane.app.outbox_mut().fill(four(), agents());
-    for event in [click, space] {
+    for event in [click, agent, space] {
         let routed = pane.app.notes_list_event(&event, cells.as_ref(), pane.now);
         assert_eq!(routed, Routed::Taken, "{event:?}");
     }
-    pane.paint();
+    assert!(!pane.paint().join("\n").contains("Elsewhere"), "it opened");
     assert_eq!(pane.key(KeyCode::Char(' ')), asked(Wish::Send));
+}
+
+/// A press aimed at Clear as the last note goes changes no setting.
+#[test]
+fn last_note_under_press() {
+    pane!(pane, "notes-list-last", 80 x 16, four());
+    pane.key(KeyCode::Up);
+    pane.key(KeyCode::Up);
+    let cells = pane.laid.notes;
+    let (x, y) = pane.find("Clear 4 notes");
+    let click = mouse(MouseEventKind::Down(MouseButton::Left), x, y);
+    pane.app.outbox_mut().fill(Vec::new(), agents());
+    let routed = pane.app.notes_list_event(&click, cells.as_ref(), pane.now);
+    assert_eq!(routed, Routed::Taken);
 }
 
 /// The question goes with the last note.
