@@ -319,37 +319,6 @@ fn a_span_resolves_from_the_diff_regions_first_row() {
     );
 }
 
-/// The span moves with the diff, over the rows it was over.
-#[test]
-fn span_moves_with_the_diff() {
-    let was = regions_at(2, 20).diff;
-    let opened = standing(&press(10, was.top + 3), regions_at(2, 20), None).expect("opened");
-    let span = standing(&drag(10, was.top + 5), regions_at(2, 20), Some(opened)).expect("dragged");
-    for top in [was.top - 1, was.top, was.top + 4] {
-        let now = Region { top, ..was };
-        let moved = span.moved_with(was, now).expect("the span was dropped");
-        assert_eq!(moved.offsets(top), (3, 5), "from {} to {top}", was.top);
-    }
-    // Four rows are left, so the span ends on the last of them.
-    let short = Region { rows: 5, ..was };
-    let cut = span.moved_with(was, short).expect("dropped");
-    assert_eq!(cut.offsets(was.top), (3, 4));
-    for gone in [
-        Region { rows: 3, ..was },
-        Region { rows: 0, ..was },
-        Region {
-            width: was.width - 1,
-            ..was
-        },
-        Region {
-            left: was.left + 1,
-            ..was
-        },
-    ] {
-        assert_eq!(span.moved_with(was, gone), None, "{gone:?}");
-    }
-}
-
 /// The release's own row is not part of the span. A pointer can move between the
 /// last motion the pane saw and the button coming up, and the payload is the frame's
 /// rather than the gesture's, so what it ends is what was drawn.

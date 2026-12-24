@@ -79,6 +79,8 @@ pub struct NoteDrag {
     press: Anchor,
     /// The lines of its side that were on screen with it, by number.
     around: HashMap<u32, String>,
+    /// How many lines of its side had its text, once counted.
+    twins: Option<usize>,
     /// The screen row it was pressed on.
     row: u16,
     /// `None` until the pointer leaves that row, so a click stays on its line
@@ -95,7 +97,9 @@ impl NoteDrag {
 
     /// The number the pressed line has among `rows`, each a number and a text on
     /// its side. Of several with its text, the one with the most of the lines
-    /// it was pressed among still around it, then the nearest.
+    /// it was pressed among still around it, then the nearest. Where a line with
+    /// its text came or went, that one needs [`SURE`] of them, or it could be
+    /// another line.
     #[must_use]
     pub fn line_in(&self, rows: &[(u32, &str)]) -> Option<u32> {
         let texts: HashMap<u32, &str> = rows.iter().copied().collect();
@@ -109,10 +113,27 @@ impl NoteDrag {
             let below = (1..).take_while(same).count();
             below + (1..).map(|by: i64| -by).take_while(same).count()
         };
-        rows.iter()
-            .filter(|(_, text)| *text == self.press.text)
-            .map(|(number, _)| *number)
-            .max_by_key(|&at| (kept(at), Reverse(at.abs_diff(self.press.line))))
+        let same: Vec<u32> = twins_in(rows, &self.press.text).collect();
+        let alone = same.len() == 1 && self.twins.is_none_or(|twins| twins == 1);
+        let unmoved = self.twins == Some(same.len());
+        same.into_iter()
+            .map(|at| (kept(at), Reverse(at.abs_diff(self.press.line)), at))
+            .max()
+            .filter(|(kept, ..)| alone || unmoved || *kept >= SURE)
+            .map(|(.., at)| at)
+    }
+
+    /// The drag with how many of `rows` have its line's text.
+    #[must_use]
+    pub fn counted_in(mut self, rows: &[(u32, &str)]) -> Self {
+        self.twins = Some(twins_in(rows, &self.press.text).count());
+        self
+    }
+
+    /// Whether [`Self::counted_in`] was asked.
+    #[must_use]
+    pub const fn is_counted(&self) -> bool {
+        self.twins.is_some()
     }
 
     /// The same drag from `line`, where the pressed line stands now.
@@ -160,6 +181,17 @@ impl NoteDrag {
     }
 }
 
+/// How many of the lines around a pressed line have to stand around another with
+/// its text for the two to be the same line.
+const SURE: usize = 2;
+
+/// The numbers of the lines among `rows` with `text`.
+fn twins_in<'r>(rows: &'r [(u32, &str)], text: &'r str) -> impl Iterator<Item = u32> + 'r {
+    rows.iter()
+        .filter(move |(_, it)| *it == text)
+        .map(|(number, _)| *number)
+}
+
 /// The lines of `view` in `press`'s file and run and on its side, by number.
 fn beside(view: &View, press: &Anchor) -> HashMap<u32, String> {
     (0..view.rows.len())
@@ -190,6 +222,7 @@ pub fn drag_after(
             (
                 press.map(|press| NoteDrag {
                     around: beside(view, &press),
+                    twins: None,
                     press,
                     row: mouse.row,
                     head: None,

@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
+use ratatui::layout::Rect;
 
 /// Rows a wheel notch moves.
 pub const WHEEL_ROWS: isize = 3;
@@ -50,6 +51,11 @@ impl Region {
             gutter: (0, 0),
             text: 0,
         }
+    }
+
+    /// The cells it covers, whatever bar and gutter are drawn in them.
+    pub fn place(self) -> Rect {
+        Rect::new(self.left, self.top, self.width, self.rows)
     }
 
     /// Whether `column`, `row` is a cell of this region's gutter.
@@ -584,23 +590,6 @@ impl Selection {
         (self.anchor.min(self.head), self.anchor.max(self.head))
     }
 
-    /// The same span once the diff moved from `was` to `now`, over the rows it
-    /// was over. `None` where the columns changed, which wraps the rows afresh,
-    /// or where the span has no row left.
-    #[must_use]
-    pub fn moved_with(self, was: Region, now: Region) -> Option<Self> {
-        let last = now.rows.checked_sub(1)?;
-        if (was.left, was.width) != (now.left, now.width) {
-            return None;
-        }
-        let (from, _) = self.offsets(was.top);
-        let place = |row: u16| now.top + row.saturating_sub(was.top).min(last);
-        (from <= usize::from(last)).then(|| Self {
-            anchor: place(self.anchor),
-            head: place(self.head),
-        })
-    }
-
     /// The same span as offsets from `top`, which the collected rows are indexed by.
     pub fn offsets(self, top: u16) -> (usize, usize) {
         let (from, to) = self.rows();
@@ -711,7 +700,7 @@ pub fn hover_after(event: &Event, regions: Regions, was: Option<Hovered>) -> Opt
 }
 
 /// A screen-anchored mark after a paint: it survives only where nothing moved.
-pub fn repainted<T>(was: Option<T>, before: Regions, after: Regions) -> Option<T> {
+pub fn repainted<T, G: PartialEq>(was: Option<T>, before: G, after: G) -> Option<T> {
     (before == after).then_some(was).flatten()
 }
 

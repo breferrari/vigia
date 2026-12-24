@@ -2979,8 +2979,10 @@ fn pressed(name: &str, column: u16) -> Pressed {
     std::fs::write(scratch.root().join("a.txt"), format!("{HELD}\n")).expect("write");
     let row = on_screen(&seen, HELD);
     std::thread::sleep(Duration::from_millis(500));
+    let from = written(&seen);
     keys.write_all(format!("\x1b[<0;{column};{row}M").as_bytes())
         .expect("press");
+    support::wait_for("the press drew no mark", || written(&seen) > from);
     Pressed {
         scratch,
         _home: home,
@@ -3045,7 +3047,7 @@ fn press_outlives_branch() {
 
 #[test]
 fn press_outlives_new_file() {
-    // The file list grows by a file above, and following does not leave the line.
+    // The file list grows by a file above.
     let held = Pressed::on_number("press-file");
     held.scratch.write("0.txt", "zero\n");
     on_screen(&held.seen, "2 changed");
@@ -3062,7 +3064,7 @@ fn press_follows_moved_line() {
 }
 
 #[test]
-fn press_finds_line_off_screen() {
+fn press_finds_far_line() {
     // Sixty lines above push the line off the screen, and still it is in the diff.
     let held = Pressed::on_number("press-far");
     let above: String = (0..60).map(|at| format!("new_{at}\n")).collect();
@@ -3070,6 +3072,23 @@ fn press_finds_line_off_screen() {
     on_screen(&held.seen, "+61");
     off_screen(&held.seen, HELD);
     held.opens_at(61);
+}
+
+#[test]
+fn press_holds_follow() {
+    // A longer file changes below. The pane stays on the pressed line, and goes
+    // there once the pointer moves with no button, when the press is over.
+    let mut held = Pressed::on_number("press-follow");
+    let below: String = (0..60).map(|at| format!("below_{at}\n")).collect();
+    held.scratch.write("z.txt", below);
+    on_screen(&held.seen, "2 changed");
+    std::thread::sleep(Duration::from_millis(300));
+    let drawn = screen(&held.seen).concat();
+    assert!(drawn.contains(HELD), "it left the line: {drawn}");
+    held.keys.write_all(b"\x1b[<35;40;20M").expect("move");
+    off_screen(&held.seen, HELD);
+    on_screen(&held.seen, "below_0");
+    held.quit();
 }
 
 #[test]
@@ -3088,23 +3107,14 @@ fn press_on_removed_line() {
 }
 
 #[test]
-fn copy_outlives_layout() {
-    // The copy sends the pressed line, whether the header or the file list moved.
+fn copy_outlives_header() {
+    let mut held = pressed("copy-header", 12);
+    held.scratch.git(&["branch", "-m", "longer-than-before"]);
+    on_screen(&held.seen, "longer-than-before");
+    held.release();
     let sent = "\x1b]52;c;d2F0Y2hlZF8w\x1b\\";
-    for listed in [false, true] {
-        let mut held = pressed(&format!("copy-held-{listed}"), 12);
-        std::thread::sleep(Duration::from_millis(100));
-        if listed {
-            held.scratch.write("z.txt", "last\n");
-            on_screen(&held.seen, "2 changed");
-        } else {
-            held.scratch.git(&["branch", "-m", "longer-than-before"]);
-            on_screen(&held.seen, "longer-than-before");
-        }
-        held.release();
-        support::wait_for(&format!("listed {listed}: not copied"), || {
-            String::from_utf8_lossy(&held.seen.lock().expect("seen")).contains(sent)
-        });
-        held.quit();
-    }
+    support::wait_for("not copied", || {
+        String::from_utf8_lossy(&held.seen.lock().expect("seen")).contains(sent)
+    });
+    held.quit();
 }

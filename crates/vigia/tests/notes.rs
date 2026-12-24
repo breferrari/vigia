@@ -2327,6 +2327,8 @@ fn click_holds_its_line() {
     let (held, _) = drag_after(&before.view, before.laid, &press(left + 1, second), None);
     let held = held.expect("the press began no drag");
     assert_eq!(held.press().line, 3);
+    let held = rig.app.counted(held, &mut frame);
+    let pressed = held.clone();
 
     scratch.write(PATH, "new\ntwin\none\ntwin\ntwo\nthree\n");
     frame.advance().expect("advance after the write");
@@ -2350,11 +2352,18 @@ fn click_holds_its_line() {
     let (held, _) = drag_after(&after.view, after.laid, &drag(second), held);
     assert!(!held.expect("standing").is_click());
 
-    scratch.write(PATH, "one\ntwo\nthree\nfour\n");
+    // The pressed line goes and the other with its text stays.
+    for left in ["twin\none\ntwo\nthree\n", "one\ntwo\nthree\nfour\n"] {
+        scratch.write(PATH, left);
+        frame.advance().expect("advance");
+        let line = rig.app.line_now(&pressed, &mut frame).expect("read");
+        assert_eq!(line, None, "found in {left:?}");
+    }
+    // One more line has the text, and the lines around it tell them apart.
+    scratch.write(PATH, "twin\nnew\ntwin\none\ntwin\ntwo\nthree\n");
     frame.advance().expect("advance");
-    let (again, _) = drag_after(&before.view, before.laid, &press(left + 1, second), None);
-    let gone = rig.app.line_now(&again.expect("no drag"), &mut frame);
-    assert_eq!(gone.expect("read"), None);
+    let line = rig.app.line_now(&pressed, &mut frame).expect("read");
+    assert_eq!(line, Some(5));
 }
 
 #[test]

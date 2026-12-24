@@ -19,7 +19,7 @@ use crate::view::{Anchor, Position, View, Viewport, rows_in};
 const FRAME_SAMPLES: usize = 128;
 
 /// Rows kept over a note's line when the notes list goes to it.
-const NOTE_LEAD: usize = 3;
+pub(crate) const NOTE_LEAD: usize = 3;
 
 /// What the footer says where the reading has no commit to flip. *Places* rather
 /// than commits, because this fires under `since`, where `B`'s top rows are the live
@@ -108,7 +108,7 @@ fn file_of(anchor: &Anchor, frame: &Frame) -> Option<usize> {
     frame
         .files()
         .iter()
-        .position(|file| file.origin == anchor.origin && file.path == anchor.path)
+        .position(|file| file.origin == anchor.origin && file.paths().any(|it| it == anchor.path))
 }
 
 /// A track fraction resolved against a count, saturating at the last index.
@@ -1639,18 +1639,38 @@ impl App {
         };
         let (_, diff) = frame.diff(file)?;
         let row = crate::view::note_row(diff, note);
-        self.following = false;
-        self.landing = false;
-        self.list_follows = true;
-        self.jump_to(file);
         let owed = diff.freshness != vigia_core::Freshness::Current;
-        self.position.row = row.saturating_sub(NOTE_LEAD);
+        self.following = false;
+        self.stand_at(file, row.saturating_sub(NOTE_LEAD));
         self.sought = owed.then(|| Sought {
             path: diff.path.clone(),
             at: self.position,
             goal: Goal::Note(Box::new(note.clone())),
         });
         Ok(true)
+    }
+
+    /// Put row `row` of `file` at the top of the diff.
+    fn stand_at(&mut self, file: usize, row: usize) {
+        self.landing = false;
+        self.list_follows = true;
+        self.jump_to(file);
+        self.position.row = row;
+    }
+
+    /// `held` with how often its line's text stands in the diff, counted once.
+    pub fn counted(&self, held: NoteDrag, frame: &mut Frame) -> NoteDrag {
+        if held.is_counted() {
+            return held;
+        }
+        // A file that cannot be read says so when it is drawn.
+        match file_of(held.press(), frame).and_then(|file| frame.diff(file).ok()) {
+            Some((_, diff)) => {
+                let rows = diff.rows_on(held.press().side);
+                held.counted_in(&rows)
+            }
+            None => held,
+        }
     }
 
     /// The number the line `held` was pressed on has in the diff now. `None` once
@@ -1667,22 +1687,19 @@ impl App {
         Ok(held.line_in(&diff.rows_on(held.press().side)))
     }
 
-    /// Put `anchor`'s line near the top of the diff, still following if the pane
-    /// was.
+    /// Put `anchor`'s line in the diff under `lead` rows, still following if the
+    /// pane was.
     ///
     /// # Errors
     ///
     /// The file could not be read.
-    pub fn show_line(&mut self, anchor: &Anchor, frame: &mut Frame) -> Result<()> {
+    pub fn show_line(&mut self, anchor: &Anchor, lead: usize, frame: &mut Frame) -> Result<()> {
         let Some(file) = file_of(anchor, frame) else {
             return Ok(());
         };
         let (_, diff) = frame.diff(file)?;
         let row = crate::view::note_row(diff, &crate::notes::pinned(anchor));
-        self.landing = false;
-        self.list_follows = true;
-        self.jump_to(file);
-        self.position.row = row.saturating_sub(NOTE_LEAD);
+        self.stand_at(file, row.saturating_sub(lead));
         Ok(())
     }
 
