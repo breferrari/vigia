@@ -78,11 +78,15 @@ pub fn ended(command: Command, script: &Script<'_>, limit: Duration) -> (String,
             String::from_utf8_lossy(&seen)
         );
     };
-    // Linux can still have some on its way, and gives it before the end.
+    // On Linux some output can still be on its way: read to the terminal's end.
     drop(slave);
-    while Instant::now() < until
-        && read_some(&mut master, &mut seen, Duration::from_millis(10)) != Some(false)
-    {}
+    while read_some(&mut master, &mut seen, Duration::from_millis(10)) != Some(false) {
+        assert!(
+            Instant::now() < until,
+            "the child ended and its terminal did not: {}",
+            String::from_utf8_lossy(&seen)
+        );
+    }
     (String::from_utf8_lossy(&seen).into_owned(), status)
 }
 
@@ -176,12 +180,8 @@ pub fn split(mut command: Command) -> (Reaped, File, File, std::process::ChildSt
         ws_ypixel: 800,
     };
     for master in [&input, &output] {
-        // SAFETY: descriptors this test owns, and a valid winsize. Closed on
-        // exec, or the child would hold the masters open and never see a hangup.
-        unsafe {
-            libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &size);
-            libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
-        }
+        // SAFETY: descriptors this test owns, and a valid winsize.
+        unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &size) };
     }
     command
         .stdin(Stdio::from(input_slave.try_clone().expect("dup")))
@@ -235,10 +235,12 @@ fn open() -> (File, OwnedFd) {
         )
     };
     assert_eq!(opened, 0, "openpty failed");
-    // Closed on exec, or a child another test starts keeps the terminal from
-    // its end.
-    // SAFETY: a descriptor openpty just opened.
-    unsafe { libc::fcntl(slave, libc::F_SETFD, libc::FD_CLOEXEC) };
+    // Closed on exec, or a child holds the master open and never sees a hangup,
+    // and one that another test started keeps this terminal open.
+    for end in [master, slave] {
+        // SAFETY: a descriptor openpty just opened.
+        unsafe { libc::fcntl(end, libc::F_SETFD, libc::FD_CLOEXEC) };
+    }
     // SAFETY: openpty handed back two open descriptors this test owns.
     unsafe {
         (

@@ -334,6 +334,8 @@ fn late_read_whole() {
     let _ = running.exited_unread(Duration::from_secs(1));
     let (mut seen, limit) = (Vec::new(), Duration::from_secs(5));
     pty::read_until(&mut master, &mut seen, "survived caught=true", limit);
+    let seen = String::from_utf8_lossy(&seen);
+    assert!(seen.contains("survived caught=true"), "lost: {seen}");
 }
 
 #[cfg(unix)]
