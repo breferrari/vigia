@@ -5,7 +5,7 @@ created_date: '2026-12-24T20:34:27Z'
 ---
 Rulings that were **withdrawn on purpose**, with who withdrew them and when.
 
-**Why this file exists.** `SPEC.md` holds what is in force and `backlog/decisions/` holds the evidence that earned it. Neither can express *this rule is gone*. Without a place to say so, a deletion is indistinguishable from an accident: the acceptance test over the spec reported the first deliberate reversal as a lost ruling, which is a system that can add and cannot subtract. This is the failure this project spent a week diagnosing, reproduced inside the instrument built to guard against it.
+**Why this file exists.** The spec holds what is in force and `backlog/decisions/` holds the evidence that earned it. Neither can express *this rule is gone*. Without a place to say so, a deletion is indistinguishable from an accident: the acceptance test over the spec reported the first deliberate reversal as a lost ruling, which is a system that can add and cannot subtract. This is the failure this project spent a week diagnosing, reproduced inside the instrument built to guard against it.
 
 **A revocation is not a correction.** A correction says the rule was always meant to read otherwise. A revocation says the rule was real, was applied, and is now withdrawn, so the entry keeps what it used to say, verbatim, and names who ended it. Unattributed does not bind, and unattributed cannot revoke either.
 

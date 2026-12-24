@@ -53,7 +53,7 @@ Milestone: [Phase 2](https://github.com/breferrari/vigia/milestone/2)
 | ✅ | `vigia .` never redrew: a relative root matched no event path | [#30](https://github.com/breferrari/vigia/issues/30) |
 | ✅ | I2b re-highlight only changed hunks (`syntect`) | [#4](https://github.com/breferrari/vigia/issues/4) |
 | ✅ | The settle margin: measure before narrowing it | [#32](https://github.com/breferrari/vigia/issues/32) |
-| ✅ | I3 flat resources over days (soak) — **the gate; not the window** ([§10](SPEC.md#10-open-questions)) | [#5](https://github.com/breferrari/vigia/issues/5) |
+| ✅ | I3 flat resources over days (soak) — **the gate; not the window** ([§10](Open-questions.md)) | [#5](https://github.com/breferrari/vigia/issues/5) |
 
 **Phase 2 is closed.** The shell draws the working-tree diff and follows what changed with nothing pressed. It scrolls by key and wheel, and degrades to forty columns without cutting a hint in half. It restores the terminal on every exit the process controls, and it re-highlights only the hunks that changed. Its resources stay flat over a run measured in minutes locally and hours nightly. Every invariant in `SPEC.md` §3 now has a test that fails when it is violated. What the phase turned up and did not fix is on the shelf below, with an issue and a milestone each.
 

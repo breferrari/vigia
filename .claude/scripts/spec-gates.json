@@ -1,0 +1,9 @@
+[
+ {"name":"invariant row I7 leaves the constitution","file":".specify/memory/constitution.md","old":"| **I7** | Startup","new":"| **X7** | Startup","command":"cargo nextest run -p vigia --test package -E 'test(spec_invariant_ids)'"},
+ {"name":"heading of section 6 leaves its file","file":"specs/006-architecture/spec.md","old":"## 6. Architecture","new":"## Six. Architecture","command":"cargo nextest run -p vigia --test package -E 'test(spec_sections_present)'"},
+ {"name":"ruling id B14 leaves undecided.md","file":"specs/011-behaviour/undecided.md","old":"**B14 — ","new":"**B-14 — ","command":"cargo nextest run -p vigia --test package -E 'test(spec_sections_present)'"},
+ {"name":"config keys paragraph leaves section 11.1","file":"specs/011-behaviour/spec.md","old":"The view toggles are a preference too","new":"The view toggles are a choice too","command":"cargo nextest run -p vigia --test package"},
+ {"name":"escape bullet leaves section 9","file":"specs/009-distribution/spec.md","old":"A published `.crate` does not carry","new":"A published crate does not carry","command":"cargo nextest run -p vigia --test package"},
+ {"name":"section 6 file leaves the spec list","file":"crates/vigia/tests/package.rs","old":"    \"specs/006-architecture/spec.md\",\n    \"specs/007-testing/spec.md\",","new":"    \"specs/007-testing/spec.md\",\n    \"specs/007-testing/spec.md\",","command":"cargo nextest run -p vigia --test package"},
+ {"name":"a corpus file is missing","file":"crates/vigia-core/tests/coverage.rs","old":"        \"specs/006-architecture/spec.md\",","new":"        \"specs/006-architecture/gone.md\",","command":"cargo nextest run -p vigia-core --test coverage -E 'test(the_repositorys_own_markdown_parses_identically_under_the_guard)'"}
+]
