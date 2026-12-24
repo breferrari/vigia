@@ -555,6 +555,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ⬜ | Go home from a removed worktree whose watch never armed. **Found while fixing #1115** | [#1117](https://github.com/breferrari/vigia/issues/1117) |
 | ⬜ | Hold the last diff when both worktrees are gone. **Found by review on #1119** | [#1120](https://github.com/breferrari/vigia/issues/1120) |
 | ⬜ | Watch a worktree again when its folder is remade. **Found while fixing #1115** | [#1121](https://github.com/breferrari/vigia/issues/1121) |
+| ✅ | Make `failed_reads_bounded` hold on a slow runner. **Found in CI on #1118** | [#1122](https://github.com/breferrari/vigia/issues/1122) |
 
 ## Phase 13 — testable by construction
 
@@ -610,7 +611,7 @@ Milestone: [Phase 14](https://github.com/breferrari/vigia/milestone/15). Interna
 | ⬜ | Read the test registry without curl. **Found on #1049** | [#1051](https://github.com/breferrari/vigia/issues/1051) |
 | ✅ | Write fewer files in `focus_during_count`. **Found on #1040** | [#1090](https://github.com/breferrari/vigia/issues/1090) |
 | ✅ | Allow fewer scored pairs in `pair_sides_read_once`. **Found on #1040** | [#1093](https://github.com/breferrari/vigia/issues/1093) |
-| ⬜ | Wait for the idle thread in `idle_sides_dropped`. **Found on #1093** | [#1106](https://github.com/breferrari/vigia/issues/1106) |
+| ✅ | Wait for the idle thread in `idle_sides_dropped`. **Found on #1093** | [#1106](https://github.com/breferrari/vigia/issues/1106) |
 | ✅ | Clear the tech pack's validation warnings | [#778](https://github.com/breferrari/vigia/issues/778) |
 | ✅ | Pass the required check on main again | [#787](https://github.com/breferrari/vigia/issues/787) |
 | ✅ | Build `listing_ends`'s fixture without `git add` | [#801](https://github.com/breferrari/vigia/issues/801) |

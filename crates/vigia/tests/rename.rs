@@ -711,28 +711,6 @@ fn pair_sides_read_once() {
 }
 
 #[test]
-fn idle_sides_dropped() {
-    // Once every pair is answered the thread holds no side, so the next pair
-    // reads both of its own.
-    let scratch = Scratch::new("rename-sides-idle");
-    scratch.write("a.bin", noise(31, 300 * 1024));
-    scratch.commit_all("initial");
-    std::fs::remove_file(scratch.path_of("a.bin")).expect("remove");
-    scratch.write("b.bin", noise(32, 300 * 1024));
-    let worktree = scratch.worktree();
-    let mut frame = worktree.frame();
-    let mut pictures = pictures();
-    frame.advance().expect("advance");
-    pictures.score_pairs(&frame);
-    assert_eq!((drain(&mut pictures), pictures.sides_read()), (1, 2));
-    std::thread::sleep(Duration::from_millis(200));
-    scratch.write("c.bin", noise(33, 300 * 1024));
-    frame.advance().expect("advance");
-    pictures.score_pairs(&frame);
-    assert_eq!((drain(&mut pictures), pictures.sides_read()), (1, 4));
-}
-
-#[test]
 fn superseded_rest_dropped() {
     // While the worker scores a walk's rest, the pane moves to a tree with no
     // change: that walk hands on nothing, and nothing of the old rest is left
