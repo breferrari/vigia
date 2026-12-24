@@ -11,8 +11,8 @@ use support::{
     settle, time, time_cpu, timed_cpu,
 };
 use vigia_core::{
-    ChangeKind, ChangeOptions, FileChange, Frame, FrameStats, HighlightStats, Highlighter,
-    LineKind, RETAINED_HUNKS, Samples, Worktree,
+    CHECKPOINT_STRIDE, ChangeKind, ChangeOptions, Class, FileChange, Frame, FrameStats,
+    HighlightStats, Highlighter, LineKind, RETAINED_HUNKS, Samples, Worktree,
 };
 
 /// I4: first paint on a 100k-line diff.
@@ -1779,6 +1779,118 @@ fn fenced_markdown_budget() {
         &fence,
         String::new,
         || redraw(&mut frame, &mut highlighter, "notes.md"),
+    );
+}
+
+/// Code lines in the block [`fence_edit_budget`] edits, and the rows of it a
+/// pane shows, which are its last.
+const LONG_FENCE: usize = 200;
+const FENCE_ROWS: usize = 40;
+
+/// Each line of a long fence rewritten in turn, with the pane at its end. Every
+/// frame keeps the colours, and parses at most the lines a paint may.
+///
+/// Of `gix`: nothing. It times the highlighter.
+#[test]
+fn fence_edit_budget() {
+    const PATH: &str = "notes.md";
+    // What each line says, so an edit changes its own line and no other.
+    let mut said = [0; LONG_FENCE];
+    let text = |said: &[usize]| {
+        let mut text = String::from("# Notes\n\nSome prose before the block.\n\n```rust\n");
+        for (i, round) in said.iter().enumerate() {
+            text.push_str(&format!(
+                "    let value_{i} = compute(&input, {round:06}).map(|x| x | 1);\n"
+            ));
+        }
+        text.push_str("```\n\nSome prose after it.\n");
+        text
+    };
+    let first_row = text(&said).lines().count() - 3 - FENCE_ROWS;
+    let screen = |frame: &mut Frame, highlighter: &mut Highlighter| {
+        let (_, diff) = frame.diff(0).expect("diff");
+        timed_cpu(|| {
+            let mut pass = highlighter.pass();
+            (first_row..first_row + FENCE_ROWS)
+                .map(|row| pass.spans(PATH, 0, &diff.hunks[0], row, None).to_vec())
+                .collect::<Vec<_>>()
+        })
+    };
+
+    let scratch = Scratch::new("i9-long-fence");
+    scratch.write(PATH, "");
+    scratch.commit_all("empty");
+    scratch.write(PATH, text(&said));
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let (right, ..) = screen(&mut frame, &mut Highlighter::eager());
+    let keywords = right.iter().flatten();
+    assert!(
+        keywords.filter(|span| span.class == Class::Type).count() >= FENCE_ROWS,
+        "the rows are not the fence's, or have no colours to keep: {:?}",
+        right[0]
+    );
+
+    let mut highlighter = Highlighter::new();
+    highlighter
+        .warm_ahead(scratch.root().to_path_buf(), vec![PATH.to_owned()], None)
+        .join()
+        .expect("the warmer");
+    // Everything the last frame left to the thread, landed.
+    let settle = |frame: &mut Frame, highlighter: &mut Highlighter| {
+        loop {
+            let (tx, landed) = std::sync::mpsc::channel();
+            highlighter.parse_ahead(Box::new(move || tx.send(()).expect("the test waits")));
+            if landed.recv().is_err() {
+                return;
+            }
+            screen(frame, highlighter);
+        }
+    };
+    screen(&mut frame, &mut highlighter);
+    settle(&mut frame, &mut highlighter);
+
+    let mut edit = |line: usize| {
+        said[line] += 1;
+        scratch.write(PATH, text(&said));
+        frame.advance().expect("advance");
+        let before = highlighter.stats();
+        let (rows, wall, cpu) = screen(&mut frame, &mut highlighter);
+        let cost = highlight_delta(before, highlighter.stats());
+        assert_eq!(cost.parsed, 1, "line {line}: the edit was not seen");
+        assert_eq!(rows, right, "line {line}: a row lost its colours");
+        assert!(
+            cost.lines <= (CHECKPOINT_STRIDE + FENCE_ROWS) as u64,
+            "line {line}: the paint parsed {} lines",
+            cost.lines
+        );
+        settle(&mut frame, &mut highlighter);
+        let (rows, ..) = screen(&mut frame, &mut highlighter);
+        assert_eq!(rows, right, "line {line}: the parse landed other colours");
+        (wall, cpu)
+    };
+    for line in (1..LONG_FENCE).step_by(33) {
+        edit(line);
+    }
+
+    if !absolute_gates_apply("cargo test --release -p vigia-core --test budgets") {
+        return;
+    }
+    let mut first = Samples::new(LONG_FENCE);
+    for line in 0..LONG_FENCE {
+        first.push(edit(line).0);
+    }
+    let mut line = 0;
+    holds_p99(
+        &format!("I9: an edit of any line of a {LONG_FENCE}-line fence"),
+        budget(I9_FRAME),
+        &first,
+        String::new,
+        || {
+            line += 1;
+            edit(line % LONG_FENCE)
+        },
     );
 }
 
