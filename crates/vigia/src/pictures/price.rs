@@ -75,6 +75,8 @@ const CROSSED_CELLS: f64 = 1.8;
 /// least a path has for it to matter.
 const SAMPLED: usize = 32;
 const CROWDED: usize = 1000;
+/// The most widths the point of a sharp join is priced to reach.
+const MOST_MITER: f32 = 64.0;
 /// The segments one dash is made of.
 const DASH_SEGMENTS: f64 = 4.0;
 /// What an embedded image's pixel costs to decode, once a drawing.
@@ -300,8 +302,9 @@ impl Walk {
             _ if filtered => 0.0,
             _ => LAYER_CELLS,
         };
-        // A filter can move what is off the page onto it.
-        let placed = space.placed && !filtered;
+        // resvg draws a layer larger than the page, and a filter can move what
+        // is off the page onto it.
+        let placed = false;
         let inside = Space {
             to,
             most,
@@ -407,33 +410,46 @@ impl Walk {
         let (data, stroke) = (path.data(), path.stroke());
         let wide = stroke.map_or(0.0, |stroke| stroke.width().get());
         let across = wide * across.max(down);
+        // How far the point of a sharp join reaches, in widths.
+        let joint = stroke.map_or(1.0, |stroke| match stroke.linejoin() {
+            LineJoin::Miter | LineJoin::MiterClip => stroke.miterlimit().get().min(MOST_MITER),
+            LineJoin::Round | LineJoin::Bevel => 1.0,
+        });
+        let reach = across * joint;
+        let (width, height) = (self.page.width() + reach, self.page.height() + reach);
         let (lines, long) = (lines(data), f64::from(self.long()));
-        let mut length = 0.0;
-        // Each line in the page's units, those past an edge of the page on it.
-        let seen: Vec<_> = lines
-            .iter()
-            .map(|ends| {
-                let (x, y) = (ends[1].x - ends[0].x, ends[1].y - ends[0].y);
-                length += f64::from(x.abs() + y.abs());
-                let mut ends = *ends;
-                space.to.map_points(&mut ends);
-                if space.placed {
-                    for end in &mut ends {
-                        end.x = end.x.clamp(-across, self.page.width() + across);
-                        end.y = end.y.clamp(-across, self.page.height() + across);
-                    }
-                }
-                ends
-            })
-            .filter(|[from, end]| from != end)
-            .collect();
-        let span =
+        let taken =
             |[from, end]: &[Point; 2]| f64::from((end.x - from.x).abs() + (end.y - from.y).abs());
-        let drawn = seen.iter().map(span).sum::<f64>() / long;
-        let shown = seen.len() as f64 / lines.len().max(1) as f64;
-        let bounds = Rect::from_points(&seen.concat());
+        let (mut length, mut shown) = (0.0, 0.0);
+        // In the page's units and cut at its edges: all of them, for what a fill
+        // covers, and those on it. One left of it still takes its height.
+        let mut cut = Vec::with_capacity(lines.len());
+        let mut seen = Vec::with_capacity(lines.len());
+        for line in &lines {
+            length += taken(line);
+            let mut ends = *line;
+            space.to.map_points(&mut ends);
+            let [from, end] = ends;
+            let off = from.x.min(end.x) > width
+                || from.y.min(end.y) > height
+                || from.y.max(end.y) < -reach;
+            if space.placed {
+                for end in &mut ends {
+                    end.x = end.x.clamp(-reach, width);
+                    end.y = end.y.clamp(-reach, height);
+                }
+            }
+            cut.push(ends);
+            if !(space.placed && off) {
+                shown += taken(line);
+                seen.push(ends);
+            }
+        }
+        let drawn = seen.iter().map(taken).sum::<f64>() / long;
+        let part = seen.len() as f64 / lines.len().max(1) as f64;
+        let bounds = Rect::from_points(&cut.concat());
         let boxed = bounds.map_or(0.0, |bounds| {
-            self.pages(bounds.width() + across, bounds.height() + across)
+            self.pages(bounds.width() + reach, bounds.height() + reach)
         });
         let boxed = boxed.min(space.pages);
         let across = f64::from(across) / long;
@@ -441,7 +457,8 @@ impl Walk {
         let line = stroke.map(|stroke| (stroke.paint(), stroke.opacity()));
         let shaded = |stops: &[Stop]| SHADED_CELLS + STOP_CELLS * stops.len() as f64;
         // A stroke covers no more than its lines do.
-        let stroked = boxed.min((drawn + across) * across);
+        let ends = seen.len() as f64 * f64::from(joint) * across;
+        let stroked = boxed.min((drawn + ends) * across);
         let fill = fill.map(|fill| (fill, boxed));
         for ((paint, opacity), pages) in fill.into_iter().chain(line.map(|line| (line, stroked))) {
             self.price.segments += stops(paint);
@@ -457,7 +474,7 @@ impl Walk {
         let dashes = stroke.and_then(|stroke| stroke.dasharray());
         let dashes = dashes.map_or(0.0, |dashes| {
             let round: f32 = dashes.iter().sum();
-            length / f64::from(round) * dashes.len() as f64 / 2.0
+            dashes.len() as f64 / 2.0 / f64::from(round)
         });
         let curved =
             |verb: &PathSegment| matches!(verb, PathSegment::QuadTo(..) | PathSegment::CubicTo(..));
@@ -474,11 +491,11 @@ impl Walk {
             // with half a circle on both when it is round. A curve is stroked
             // as many short ones.
             let turn = |round: bool| if round { PI } else { 0.0 };
-            let joins = straight * (4.0 + turn(stroke.linejoin() == LineJoin::Round))
-                + curves * 24.0
-                + dashes * (2.0 + turn(stroke.linecap() == LineCap::Round));
-            price.edges += 2.0 * drawn + shown * joins * across;
-            let straight = straight + dashes * DASH_SEGMENTS;
+            let join = f64::from(joint).max(4.0) + turn(stroke.linejoin() == LineJoin::Round);
+            let dash = 2.0 + turn(stroke.linecap() == LineCap::Round);
+            let joins = part * (straight * join + curves * 24.0) + shown * dashes * dash;
+            price.edges += 2.0 * drawn + joins * across;
+            let straight = straight + length * dashes * DASH_SEGMENTS;
             price.segments += straight * LINE_CELLS[1] + curves * CURVE_CELLS[1];
             // Each has two edges, so a pair crosses four times. One that meets
             // only for its width costs less.
@@ -1015,7 +1032,7 @@ mod tests {
         let dot = r#"<circle cx="3" cy="3" r=".1" fill-opacity=".4"/>"#;
         assert_eq!(long(dot, 20_000), Some(1024.0), "small shapes");
         let stroke = |body: &str| format!(r#"<g fill="none" stroke="red">{body}</g>"#);
-        let short = "l.3 .2l-.3-.1".repeat(500);
+        let short = "l.3 .2l-.3-.2".repeat(500);
         let wide = format!(r#"<path d="M12 12{short}" stroke-width="6"/>"#);
         assert!(
             long(&stroke(&wide), 100).is_some_and(|side| side < 500.0),
@@ -1071,6 +1088,36 @@ mod tests {
     }
 
     #[test]
+    fn stroke_ends_priced() {
+        let stroked = |line: &str, more: &str, uses: usize| {
+            let line = format!(r#"<path d="{line}" fill="none" stroke="red" {more}/>"#);
+            price(&line.repeat(uses)).long_side()
+        };
+        let disc = r#"stroke-width="24" stroke-linecap="round" stroke-opacity=".5""#;
+        let page = stroked("M12 12h0", disc, 2_000);
+        assert!(
+            page.is_some_and(|side| side < 700.0),
+            "a dot as large as the page"
+        );
+        let dots = "M12 12h0".repeat(2_000);
+        let shade = r#"stroke-width="24" stroke-linecap="round" stroke-linejoin="bevel""#;
+        assert!(stroked(&dots, shade, 5) < Some(1024.0), "dots in one path");
+        let away = "M-99-99h.001".repeat(1_000);
+        let dashes = r#"stroke-width="9" stroke-dasharray=".05""#;
+        let mixed = stroked(&format!("M0 0L24 24{away}"), dashes, 300);
+        assert!(
+            mixed.is_some_and(|side| side < 500.0),
+            "dashes among lines not seen"
+        );
+        let sharp = "M0 12L9 12.1L0 12.2".repeat(100);
+        let limit = |limit: &str| {
+            let miter = format!(r#"stroke-width="1" stroke-miterlimit="{limit}""#);
+            stroked(&sharp, &miter, 100)
+        };
+        assert!(limit("99") < limit("4"), "the points of sharp joins");
+    }
+
+    #[test]
     fn thin_strokes_kept() {
         // As a graph or a chart holds them.
         let line = |at: usize| {
@@ -1096,11 +1143,21 @@ mod tests {
             format!(r#"<path d="M{x} {y}{line}" fill="none" stroke="red" stroke-width=".002"/>"#)
         };
         let lines: String = places.map(line).collect();
+        let around = r#"<path d="M-900-900H900V900H-900z" fill-opacity=".5"/>"#;
+        let around = price(&around.repeat(2_000)).long_side();
+        assert!(
+            around < Some(1024.0),
+            "no edge of it shows, and it covers the page"
+        );
         let near = |more: &str| {
             let near = r#"transform="scale(100)translate(-12-12)""#;
             price(&format!("{more}<g {near}>{lines}</g></g>")).long_side()
         };
         assert_eq!(near("<g>"), Some(1024.0));
+        assert!(
+            near(r#"<g opacity=".9">"#) < Some(1024.0),
+            "a layer reaches past the page"
+        );
         let moved = r##"<filter id="f"><feOffset dx="9"/></filter><g filter="url(#f)">"##;
         assert!(near(moved) < Some(1024.0), "a filter can bring them back");
     }
@@ -1155,7 +1212,7 @@ mod tests {
             None,
             "dots that do for their width"
         );
-        let long: String = (0..40_000).map(across).collect();
+        let long: String = (0..60_000).map(across).collect();
         let stroke = r#"fill="none" stroke="red" stroke-width=".01""#;
         let long = format!(r#"<path d="M0 0{long}" {stroke}/>"#);
         assert_eq!(price(&long).long_side(), None, "four edges at each");
