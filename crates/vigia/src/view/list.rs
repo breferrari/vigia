@@ -4,7 +4,8 @@ use vigia_core::{Frame, History, Origin, Result};
 
 use super::blocks::entry_of;
 use super::heat::{heat_of, notes_of};
-use super::{FileEntry, Pinned, View, notes_at};
+use super::notes::{Pinned, notes_at};
+use super::{FileEntry, View};
 
 /// One row of the pinned list's window.
 #[derive(Debug, Clone, PartialEq, Eq)]
