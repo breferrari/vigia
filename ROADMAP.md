@@ -436,7 +436,7 @@ Milestone: [Phase 11](https://github.com/breferrari/vigia/milestone/12). Ships i
 | ✅ | Keep an edit above a long fence off the paint | [#729](https://github.com/breferrari/vigia/issues/729) |
 | ✅ | Rename candidate matrix per walk | [#736](https://github.com/breferrari/vigia/issues/736) |
 | ✅ | Paint before counting every changed file **Found by [#48](https://github.com/breferrari/vigia/issues/48)** | [#1059](https://github.com/breferrari/vigia/issues/1059) |
-| ⬜ | Bound the paint while ten thousand rewritten files are read again **Found by [#1059](https://github.com/breferrari/vigia/issues/1059)** | [#1114](https://github.com/breferrari/vigia/issues/1114) |
+| ✅ | Bound the paint while ten thousand rewritten files are read again **Found by [#1059](https://github.com/breferrari/vigia/issues/1059)** | [#1114](https://github.com/breferrari/vigia/issues/1114) |
 | ⬜ | Bound the first diff of a screenful of new files **Found by [#73](https://github.com/breferrari/vigia/issues/73)** | [#1079](https://github.com/breferrari/vigia/issues/1079) |
 | ✅ | Hash rename candidates once, not on every walk **Found by [#48](https://github.com/breferrari/vigia/issues/48)** | [#1063](https://github.com/breferrari/vigia/issues/1063) |
 | ✅ | Ask the LFS attribute before reading the blob **Found by [#48](https://github.com/breferrari/vigia/issues/48)** | [#1060](https://github.com/breferrari/vigia/issues/1060) |

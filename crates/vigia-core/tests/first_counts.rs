@@ -361,3 +361,46 @@ fn named_until_looked_at() {
     let total = counted(&mut frame, &wakes);
     assert_eq!(total, truth(&worktree, &Standing::Current));
 }
+
+/// Counted files that are all written again are asked for a few on each paint,
+/// however many there are. The total stands meanwhile, and the wakes end with
+/// the last of them.
+#[test]
+fn asks_spread() {
+    for files in [40, 160] {
+        let scratch = changed("counts-spread", files);
+        scratch.wait_settled();
+        let worktree = scratch.worktree();
+        let (mut frame, wakes) = frame(&worktree);
+        let before = counted(&mut frame, &wakes);
+        // Each past the size a paint reads itself, however fast it is.
+        (0..files).for_each(|at| write(&scratch, at, 2_000));
+        scratch.wait_settled();
+        frame.advance().expect("advance");
+        while wakes.try_recv().is_ok() {}
+        frame.ask_for(Duration::ZERO);
+        let whole = truth(&worktree, &Standing::Current);
+        let mut asked = 0;
+        loop {
+            let handed = frame.stats().handed;
+            let total = paint(&mut frame, 0).expect("the total stands");
+            assert!((before.added..=whole.added).contains(&total.added));
+            let now = frame.stats().handed - handed;
+            assert!(now <= 1, "{files} files: one paint asked for {now}");
+            asked += now;
+            // A drag asks for the height with no paint under way.
+            frame.height(|_, _| 1).expect("height");
+            assert_eq!(frame.stats().handed, handed + now, "asked between paints");
+            if total == whole {
+                break;
+            }
+            wakes.recv_timeout(PATIENCE).expect("a file left behind");
+        }
+        assert_eq!(asked, files as u64);
+        let handed = frame.stats().handed;
+        while wakes.recv_timeout(QUIET).is_ok() {
+            assert_eq!(paint(&mut frame, 0), Some(whole));
+        }
+        assert_eq!(frame.stats().handed, handed, "asked again");
+    }
+}
