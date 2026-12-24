@@ -1363,7 +1363,7 @@ mod tests {
     }
 
     /// Every source file the crate ships, for the scans below.
-    const SOURCES: [(&str, &str); 63] = [
+    const SOURCES: [(&str, &str); 64] = [
         ("lib.rs", include_str!("lib.rs")),
         ("main.rs", include_str!("main.rs")),
         ("app.rs", include_str!("app.rs")),
@@ -1439,6 +1439,7 @@ mod tests {
         ("theme.rs", include_str!("theme.rs")),
         ("update.rs", include_str!("update.rs")),
         ("view.rs", include_str!("view.rs")),
+        ("view/blocks.rs", include_str!("view/blocks.rs")),
         ("view/heat.rs", include_str!("view/heat.rs")),
         ("view/list.rs", include_str!("view/list.rs")),
         ("view/position.rs", include_str!("view/position.rs")),
