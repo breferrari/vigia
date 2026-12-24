@@ -300,6 +300,9 @@ const COUNT_SHARE: Duration = Duration::from_millis(8);
 /// less would only blink.
 const SHORT_COUNT: Duration = Duration::from_millis(200);
 
+/// The size past which one file may take the worker longer than [`SHORT_COUNT`].
+const SHORT_BYTES: u64 = 4 * 1024 * 1024;
+
 /// How the first counts go. Told once, when the first of them is put off, and
 /// kept over every walk until all are in, or the header would change its mind.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1054,6 +1057,16 @@ impl<'w> Frame<'w> {
         self.spans
             .get(change)
             .is_some_and(|held| !held.span.pending)
+    }
+
+    /// Whether the file at `index` alone may outlast a short count, where one is
+    /// about to be told.
+    fn counts_slowly(&mut self, index: usize) -> bool {
+        if self.going != Going::No {
+            return false;
+        }
+        self.stats.probes += 1;
+        self.worktree.reads_past(&self.files[index], SHORT_BYTES)
     }
 
     /// Whether the worker already has the file at `index`, whose count is then
@@ -1834,6 +1847,12 @@ impl<'w> Frame<'w> {
         self.short_count = Some(time);
     }
 
+    /// Whether the file at `index` is counted.
+    #[must_use]
+    pub fn count_held(&self, index: usize) -> bool {
+        self.counted(&self.files[index])
+    }
+
     /// Have each paint count files never counted before for `share`, whatever
     /// its walk took. A test seam.
     #[doc(hidden)]
@@ -1951,7 +1970,7 @@ impl<'w> Frame<'w> {
         // Its worker may have ended with counts in hand.
         let aside = self.sizes_aside();
         let mut left = Vec::new();
-        let (mut first, mut made, mut pending) = (None, 0, false);
+        let (mut first, mut made, mut pending, mut slow) = (None, 0, false, false);
         for index in 0..self.files.len() {
             let held = self.spans.get(&self.files[index]);
             if held.is_some_and(|held| held.answered) {
@@ -1965,6 +1984,7 @@ impl<'w> Frame<'w> {
                 // The worker may have a drawn file already, for its diff.
                 if held.is_some() && self.asked(index) {
                     pending = true;
+                    slow |= self.counts_slowly(index);
                     continue;
                 }
                 if self.counts_spent() {
@@ -1976,11 +1996,15 @@ impl<'w> Frame<'w> {
             }
             self.fill_span(index, now)?;
             // One too large to read here, which the worker has as well.
-            pending |= !self.counted(&self.files[index]);
+            if !self.counted(&self.files[index]) {
+                pending = true;
+                slow |= self.counts_slowly(index);
+            }
         }
         if self.going == Going::No && (pending || !left.is_empty()) {
             let spent = first.map_or(Duration::ZERO, |first| first.elapsed());
-            let short = ends_soon(left.len(), made, spent).then_some(SHORT_COUNT);
+            let soon = !slow && ends_soon(left.len(), made, spent);
+            let short = soon.then_some(SHORT_COUNT);
             let short = self.short_count.or(short);
             self.going = short.map_or(Going::Long, |time| Going::Short(Instant::now() + time));
         }

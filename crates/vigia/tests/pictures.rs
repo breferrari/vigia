@@ -2465,12 +2465,17 @@ fn ahead_during_count() {
     rest_above(&mut pane, &mut frame);
     pane.build_all();
     assert_eq!(pane.pictures.kept(), 1);
-    (0..9).for_each(|at| scratch.write(&format!("zz{at}.txt"), "new\n"));
+    (0..9).for_each(|at| scratch.write(&format!("n{at}.txt"), "new\n"));
     frame.worker().expect("a worker").hold(true);
     frame.count_for(std::time::Duration::ZERO);
     frame.advance().expect("advance");
     let view = pane.view(&mut frame);
     assert!(view.counting);
+    // Near enough to be measured, and past the end of the list.
+    assert!(
+        !frame.count_held(10),
+        "a file put off was read on the paint"
+    );
     assert_eq!((view.near.len(), pane.pictures.kept()), (1, 1));
 }
 

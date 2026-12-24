@@ -2783,7 +2783,7 @@ impl View {
 
     /// The changed images within a screen below this one, which opens on `opens`,
     /// and half a screen above it, nearest first. Measured as the scrollbar
-    /// measures, from what it has already counted.
+    /// measures, from what is already counted: a file that is not takes no rows.
     fn nearby(
         &self,
         frame: &mut Frame,
@@ -2811,6 +2811,9 @@ impl View {
         let top = -((opens.row + added_above(frame, opens, self.measure)?) as i64);
         let mut at = top;
         for file in opens.file..files.end {
+            if !frame.count_held(file) {
+                continue;
+            }
             // The size line, under the heading.
             let line = at + 1;
             if line >= 2 * height {
@@ -2823,6 +2826,9 @@ impl View {
         }
         at = top;
         for file in (files.start..opens.file).rev() {
+            if !frame.count_held(file) {
+                continue;
+            }
             // The last row of its pictures is above the blank row between files.
             let above = 1 - at;
             if above >= height / 2 {

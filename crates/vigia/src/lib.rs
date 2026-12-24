@@ -2204,7 +2204,7 @@ impl Shell {
             });
         }
         // The pane's own row says what the header says.
-        let own = self.screen.churn.map(|run| vigia_core::Tally {
+        let own = self.screen.drawn_churn().map(|run| vigia_core::Tally {
             added: run.added,
             removed: run.removed,
             ahead: 0,

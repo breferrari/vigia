@@ -193,6 +193,14 @@ fn large_file_short() {
     hold(&frame, true);
     assert_eq!(paint(&mut frame, 0), None);
     assert!(frame.count_short(), "the pane would say it for one frame");
+
+    // One that takes longer is said at once, for no other file wakes the pane.
+    scratch.write("large.txt", "a line of text\n".repeat(400_000));
+    let (mut frame, _wakes) = self::frame(&worktree);
+    frame.count_for(PATIENCE);
+    hold(&frame, true);
+    assert_eq!(paint(&mut frame, 0), None);
+    assert!(!frame.count_short());
 }
 
 /// The count lands with no `stat` of its own where the walk's can say.
