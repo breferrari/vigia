@@ -20,7 +20,7 @@ workflow_history:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-One working session of real use was recorded on 2026-08-07, on this repository beside an agent, and the instrument now costs a process start; what is still missing is more sessions, on other repositories and by other readers, and the human column of "what was reached for and not found". `SPEC.md` §2 buys the product class on "correct while ignored, cheap for days, readable at a glance", and §10 asks the default-view question to be confirmed "against a week of real use". `SPEC.md` §7: "**Every instrument above measures a fixture, so one of them measures a worktree instead, and it gates nothing.**"
+One working session of real use was recorded on 2026-08-07, on this repository beside an agent, and the instrument now costs a process start; what is still missing is more sessions, on other repositories and by other readers, and the human column of "what was reached for and not found". Spec §2 buys the product class on "correct while ignored, cheap for days, readable at a glance", and §10 asks the default-view question to be confirmed "against a week of real use". Spec §7: "**Every instrument above measures a fixture, so one of them measures a worktree instead, and it gates nothing.**"
 
 ## Ask
 
@@ -46,7 +46,7 @@ VIGIA_OBSERVE_TREE=/path/to/worktree VIGIA_OBSERVE_SECS=7200 \
   /somewhere/outside/target/observe.exe --ignored --nocapture observe_a_working_session
 ```
 
-- Item 1 is taken by the sampler `SPEC.md` §11.2 B7 point 2 sanctions: `git status --porcelain --no-optional-locks`, counted, on a timer. B7 declined an observation log in the binary; this issue does not reopen it.
+- Item 1 is taken by the sampler spec §11.2 B7 point 2 sanctions: `git status --porcelain --no-optional-locks`, counted, on a timer. B7 declined an observation log in the binary; this issue does not reopen it.
 
 ## Why it matters
 
@@ -54,13 +54,13 @@ Every budget is gated over a fixture, and the class argument rests on the condit
 
 ## Constraints
 
-- `SPEC.md` §11.1: "the monitor writes nothing". Everything an instrument writes lands outside the worktree.
-- `SPEC.md` §7: the oracle runs in a separate process, because diffing every changed file in the measured process is the materialise trap.
+- Spec §11.1: "the monitor writes nothing". Everything an instrument writes lands outside the worktree.
+- Spec §7: the oracle runs in a separate process, because diffing every changed file in the measured process is the materialise trap.
 - No product code, flag, subcommand or environment variable the binary reads (B7).
 
 ## Done when
 
-- At least one more recorded window on a repository other than this one, with items 1 to 4 in `SPEC.md` §10 beside the 2026-08-07 numbers and the window, tree size and agent stated.
+- At least one more recorded window on a repository other than this one, with items 1 to 4 in spec §10 beside the 2026-08-07 numbers and the window, tree size and agent stated.
 - A window taken across one of the operations the performance issues name (`git reset --hard`, a rebase, a formatter or a generated-code sweep), so [#19](https://github.com/breferrari/vigia/issues/19), [#48](https://github.com/breferrari/vigia/issues/48) and [#73](https://github.com/breferrari/vigia/issues/73) get a number at the scale they are about.
 - Item 5 has entries from at least one more reader, posted on #50.
 - If nothing breaches, that is recorded as the result.
@@ -69,7 +69,7 @@ Every budget is gated over a fixture, and the class argument rests on the condit
 
 **Original framing.** Every performance number in this repository comes from a fixture. `crates/vigia-core/tests/budgets.rs` builds 100 files × 500 lines and rewrites them line for line; the soak drives the same shape; `examples/timings.rs` drives the core. None is a repository with an agent writing to it. Glance is gated by rendering tests and cheap-for-days by the soak; correct-and-cheap under continuous agent writes had no measurement. §10's "confirm against a week of real use" had no issue behind it, so #50 sat unresolvable, which is the hole [#34](https://github.com/breferrari/vigia/issues/34) added the fifth pre-flight comparison for. Several shelved entries were the same claim about a number nobody had: [#19](https://github.com/breferrari/vigia/issues/19) (36.71ms at 2000 files), [#16](https://github.com/breferrari/vigia/issues/16) (timestamp-preserving writes), [#48](https://github.com/breferrari/vigia/issues/48) (ten thousand files) and [#73](https://github.com/breferrari/vigia/issues/73) (the margin's recompute volume). "One session of real use converts four judgements into measurements." This is not a benchmark and should not become one. At filing, the status bar's frame p99 and RSS ([#41](https://github.com/breferrari/vigia/issues/41)) were named as the instrument.
 
-Original exit criteria: a recorded session with the numbers above, in the repository (done, `SPEC.md` §10); #50 ruled on evidence (open); each shelf entry deferred on an unmeasured likelihood keeps its reason with a number or has it corrected (done on #19, #16, #48, #73); if nothing breaches, record that.
+Original exit criteria: a recorded session with the numbers above, in the repository (done, spec §10); #50 ruled on evidence (open); each shelf entry deferred on an unmeasured likelihood keeps its reason with a number or has it corrected (done on #19, #16, #48, #73); if nothing breaches, record that.
 
 **Comment, outside reader, two things reached for and not found.** (1) **Other worktrees**: the reader expected to see the repository's worktrees and could not; that is the multi-worktree view §4 defers-not-rejects. (2) **Committed work**: files the reader committed disappeared and read as missing rather than as done. Correct for working-tree-vs-index, and #50's question arriving from outside. One reader, reported second-hand.
 
@@ -114,10 +114,10 @@ Branch `72-the-workload-gets-a-measurement`, worktree `vigia.a`. Instruments are
 
 ### What the record gave me
 
-- **`SPEC.md` §7**: *"the soak is `vigia::run` with the terminal removed"*. The home for an instrument that measures this product is the test crate, not the product.
-- **`SPEC.md` §11.2 B7, ruled 2026-08-05**: the observation log is **declined**. Point 2 is the sanctioned instrument for item 1 (`git status --porcelain`, counted, on a timer). Point 5 is the sanctioned home for the rest. **This plan builds nothing into the binary and does not reopen B7.**
-- **`SPEC.md` §11.1**: *"the monitor writes nothing"*. Everything this pass writes lands outside the worktree.
-- **`SPEC.md` §7**: *"a gate whose setup materialises every unit has measured the cheapest cache population"*. That rule is what shapes the oracle below, and it is the one that cost this repo eleven green gates over an 18.36ms p99.
+- **Spec §7**: *"the soak is `vigia::run` with the terminal removed"*. The home for an instrument that measures this product is the test crate, not the product.
+- **Spec §11.2 B7, ruled 2026-08-05**: the observation log is **declined**. Point 2 is the sanctioned instrument for item 1 (`git status --porcelain`, counted, on a timer). Point 5 is the sanctioned home for the rest. **This plan builds nothing into the binary and does not reopen B7.**
+- **Spec §11.1**: *"the monitor writes nothing"*. Everything this pass writes lands outside the worktree.
+- **Spec §7**: *"a gate whose setup materialises every unit has measured the cheapest cache population"*. That rule is what shapes the oracle below, and it is the one that cost this repo eleven green gates over an 18.36ms p99.
 
 ### Premises, and what settled each
 
@@ -142,7 +142,7 @@ No product code, no dependency, no flag, no subcommand, no env var the binary re
 
 ### Then
 
-`SPEC.md` §10 gets a new answered bullet carrying the session's numbers with the window beside each, in the shape the I3 bullet already uses, and the two open bullets naming #72 get their real-use half. `SPEC.md` §7 gets one bullet naming the harness and the separate-process rule. `ROADMAP.md` flips the row. #19, #16, #48 and #73 each get the number their deferral reason rested on, or a correction.
+Spec §10 gets a new answered bullet carrying the session's numbers with the window beside each, in the shape the I3 bullet already uses, and the two open bullets naming #72 get their real-use half. Spec §7 gets one bullet naming the harness and the separate-process rule. The task is marked done. #19, #16, #48 and #73 each get the number their deferral reason rested on, or a correction.
 
 ### Out of scope, deliberately
 
@@ -187,7 +187,7 @@ VIGIA_OBSERVE_TREE=/path/to/worktree VIGIA_OBSERVE_SECS=7200 \
   /somewhere/outside/target/observe.exe --ignored --nocapture observe_a_working_session
 ```
 
-Full numbers are in `SPEC.md` §10 beside the fixture ones. What follows is the session itself.
+Full numbers are in spec §10 beside the fixture ones. What follows is the session itself.
 
 ## What was run
 
@@ -203,7 +203,7 @@ Four shelf entries were deferred on exactly this number and each now carries its
 
 One frame at **591.74ms** against I9's 16ms, fifty-four frames into a settled session, on one changed file and nine drawn rows, **with no key pressed**. The corrected harness reproduced it at **591.09ms**, frame 140 of 151. The tick had written the first Markdown the process had drawn.
 
-`SPEC.md` §10 already knew that cost and lists the ways a reader meets it: `G`, a follow jump, scrolling up. Every one is a key the reader pressed. This is the route nobody wrote down, and it is the one this tool exists for. Filed as [#129](https://github.com/breferrari/vigia/issues/129), and re-housed to **Phase 8** rather than the shelf, because what is left of it is a hitch a reader feels rather than a likelihood nobody has measured.
+Spec §10 already knew that cost and lists the ways a reader meets it: `G`, a follow jump, scrolling up. Every one is a key the reader pressed. This is the route nobody wrote down, and it is the one this tool exists for. Filed as [#129](https://github.com/breferrari/vigia/issues/129), and re-housed to **Phase 8** rather than the shelf, because what is left of it is a hitch a reader feels rather than a likelihood nobody has measured.
 
 ## Item 3, RSS, and the answer is not the diff
 
@@ -225,7 +225,7 @@ The watch took **91,449 wakeups and filtered 91,252 of them, 99.8%, to produce 5
 
 ## A correction to the start comment on this issue
 
-That comment quoted a smoke run at *"max 6.48ms, none at or over I9's budget"* over 13 frames. **Withdrawn.** That maximum was the **first** frame, and the harness at the time left `Shell::draw`'s repaint out, so it timed the plain half of a frame the reader sees painted twice. The corrected harness measures the same shape at **558.83ms**. Everything at frame three or later is unaffected, which is where all four windows' headline figures sit; two second-frame figures (146.12ms, 53.01ms) sit exactly where a displaced first-frame debt would land and are not quoted anywhere. `SPEC.md` §10 carries the same split, and §7 carries the mechanism and the gate that now holds it.
+That comment quoted a smoke run at *"max 6.48ms, none at or over I9's budget"* over 13 frames. **Withdrawn.** That maximum was the **first** frame, and the harness at the time left `Shell::draw`'s repaint out, so it timed the plain half of a frame the reader sees painted twice. The corrected harness measures the same shape at **558.83ms**. Everything at frame three or later is unaffected, which is where all four windows' headline figures sit; two second-frame figures (146.12ms, 53.01ms) sit exactly where a displaced first-frame debt would land and are not quoted anywhere. Spec §10 carries the same split, and §7 carries the mechanism and the gate that now holds it.
 
 **The instrument found three defects in itself**, two on its first window and the third under review, which is the argument for running one rather than reading one: a p99 quoted over 55 frames where the arithmetic makes it the maximum below a hundred, a cadence line dividing by the samples that arrived rather than the ones planned, and the repaint above.
 

@@ -28,7 +28,7 @@ Ghostty's main branch replaced the decoder with Wuffs (ghostty-org/ghostty#14422
 When a Ghostty release ships the new decoder:
 - raise the version bound so that release and later get `o=z` again;
 - test a zlib-rs stream against it;
-- update SPEC §6.
+- update spec §6.
 
 Known limit meanwhile: under tmux inside Ghostty 1.3.1, vigia sees tmux, not Ghostty, so pictures are compressed and only miniz_oxide protects Ghostty's decoder.
 

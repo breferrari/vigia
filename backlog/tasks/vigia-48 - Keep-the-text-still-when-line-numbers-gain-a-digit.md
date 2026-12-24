@@ -24,7 +24,7 @@ With wrap off, the diff's text moves sideways by a column while you scroll, each
 
 Seen 2026-12-23 in the running program after #1087, at 80x40, scrolling down three files one step at a time. The text started in column 8, moved to column 9 as line 102 came up, and to column 7 in the next file, whose line numbers are short.
 
-The line number column is as wide as the numbers on the screen need. Since #1083 it is as wide as the largest number in the whole diff needs when wrap is on, so the text stands still there. `SPEC.md` B20 says that with wrap off the column follows the screen. A session decided that on 2026-12-23, to leave wrap off as it was.
+The line number column is as wide as the numbers on the screen need. Since #1083 it is as wide as the largest number in the whole diff needs when wrap is on, so the text stands still there. The spec's B20 says that with wrap off the column follows the screen. A session decided that on 2026-12-23, to leave wrap off as it was.
 
 A fixed column costs one or two columns of text on a screen of low line numbers when the diff also has high ones.
 

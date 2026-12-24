@@ -45,14 +45,14 @@ The harness shape needs a ruling before it is built, because it changes how ever
 
 - A test can build a `Shell` over a `Scratch` worktree, apply a gesture, and read the next frame and the wake channel.
 - `the_note_reaches_the_store_before_it_reaches_a_socket` is replaced by a behavioural test through that harness: committing a note with a registered socket writes the store before the post, the footer shows `sent` or `noted`, and the `Wake::Posted` arrives.
-- `SPEC.md` §7 says how a gesture inside `Shell` is tested.
+- Spec §7 says how a gesture inside `Shell` is tested.
 
 ## Background
 
 - Filed because the absence cost #420 two extractions rather than one judgement.
 - Filed rather than built because it is a change to how this repository tests every gesture, which is far wider than the issue that found it, and because nothing is blocked: each gesture's decisions are reachable today, at the cost named above.
 - The shelf's entry test is whether this would be built if it were not already written down. The original answer: it would be, the third time a decision has to move house to be seen.
-- `ROADMAP.md` carries a task row and a deferral-shelf row ("Needs a ruling on the harness shape before it is built. It changes how every gesture is tested."); the Shelf milestone was retired on 2026-10-19 and this issue is now in Phase 13.
+- `backlog/docs/Shelf.md` carries a deferral row ("Needs a ruling on the harness shape before it is built. It changes how every gesture is tested."); the Shelf milestone was retired on 2026-10-19 and this issue is now in Phase 13.
 
 **From the roadmap** (Foundation, right after 1.2.0): Let a test build a Shell and drive a gesture through it **Moved from Phase 13** / No test can build a Shell, so a gesture's decisions must move out to be seen. **Moved to Phase 13, 2026-10-19**
 <!-- SECTION:DESCRIPTION:END -->

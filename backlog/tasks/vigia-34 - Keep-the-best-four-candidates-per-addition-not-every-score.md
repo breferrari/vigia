@@ -25,7 +25,7 @@ At git's rename limit, the pane scores only the cheapest pairs, so a real rename
 ## What happens
 
 - git scores the whole matrix at 1,000 removals by 1,000 additions: `too_many_rename_candidates` in `diffcore-rename.c` skips it only when `num_destinations * num_sources` is greater than `rename_limit * rename_limit`, and 1,000 by 1,000 is equal.
-- The pane keeps at most 131,072 scores (`PAIRS_KEPT`, SPEC.md §11.1). Each walk sorts the pairs by the two sides' combined size and scores the cheapest first, so once the record is full, about 119,000 of the 1,000,000 pairs have been scored and the rest never are (`room_wanted` in `Worktree::paired`).
+- The pane keeps at most 131,072 scores (`PAIRS_KEPT`, spec §11.1). Each walk sorts the pairs by the two sides' combined size and scores the cheapest first, so once the record is full, about 119,000 of the 1,000,000 pairs have been scored and the rest never are (`room_wanted` in `Worktree::paired`).
 - So a rename whose two sides are larger than most of the others is never scored, and shows as removed and added.
 
 ## Why the record is the bound

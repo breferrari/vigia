@@ -43,7 +43,7 @@ Constraint: the suite restates the renderer on purpose, so only derivations from
 ## Background
 
 - Related: [#312](https://github.com/breferrari/vigia/issues/312) is about the renderer's own tables being audited rather than derived from the keymap; this issue is about the test file restating those tables.
-- `ROADMAP.md` carries a task row and a deferral-shelf row ("Test-only. The suite restates the renderer on purpose, so only derivations from its own tables are safe."); the Shelf milestone was retired on 2026-10-19 and this issue is now in Phase 13.
+- `backlog/docs/Shelf.md` carries a deferral row ("Test-only. The suite restates the renderer on purpose, so only derivations from its own tables are safe."); the Shelf milestone was retired on 2026-10-19 and this issue is now in Phase 13.
 
 **From the roadmap** (Phase 13 — testable by construction): Derive sheet.rs's geometry from the table's own length / `sheet.rs` restates two dozen constants the table's own length implies. **Moved to Phase 13, 2026-10-19**
 <!-- SECTION:DESCRIPTION:END -->

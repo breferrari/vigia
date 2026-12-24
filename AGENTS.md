@@ -4,6 +4,21 @@ A live diff **monitor** for the terminal. Not a review tool.
 
 `vigia` is Portuguese: a watchman, and in nautical use a porthole. The window you look through. Also the verb: `vigia .` reads as "watch this."
 
+## Start here
+
+| To | Do |
+|---|---|
+| See what is next | `tools/backlog task list --ready --plain`. The first row is the next task |
+| Take it and ship it | `/next-task`, which checks the backlog against the spec before it starts |
+| Read a task | `tools/backlog task view VIGIA-12 --plain` |
+| Find a rule | `specs/README.md` says which file holds each section of the spec. Rulings are in `backlog/decisions/`, overruled ones in `backlog/docs/Revocations.md` |
+| Shape a new feature | `/speckit-specify`, `/speckit-clarify`, `/speckit-plan`, then `/split-plan` once the reader approves the plan. `CONTRIBUTING.md` has the steps under How work moves |
+| Record a finding | Make a task with `tools/backlog task create`. Never a GitHub issue: issues are where users report |
+| Ask the reader to decide | Make a task labelled `decision`, and build nothing for it until it is ruled |
+| Check before a push | The commands under Running things in `CONTRIBUTING.md`, and `sh .claude/scripts/selftest.sh` after a change under `.claude/` |
+
+Change a task with `tools/backlog`, not an editor. The skills are in `.claude/skills/`, and `.agents/skills` is the same folder. Read the rest of this file before the first change.
+
 ## What this is, in one paragraph
 
 You run an AI coding agent in one pane and `vigia` in the pane beside it. It shows the working-tree diff as it changes, continuously, without being touched. It is ambient. It is closer to `btop` than to a git client: you read state from shape and colour, glance away, and glance back.
@@ -48,8 +63,6 @@ The spec (`specs/README.md` maps its sections) is the source of truth. Code is w
 3. Performance budgets are tests, not aspirations. The thesis is a measurable claim, so a regression past budget **fails the build**.
 
 Do not add a dependency, a flag, or a subcommand that the spec does not name. Propose it, get it into the spec, then build it.
-
-A new feature is shaped before it is built: spec, plan, tasks, then one task per pull request. `CONTRIBUTING.md` has the steps under How work moves.
 
 ## Where design decisions live
 

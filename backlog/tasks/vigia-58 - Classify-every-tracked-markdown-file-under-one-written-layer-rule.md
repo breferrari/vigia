@@ -49,7 +49,7 @@ A ruling on what the out-of-reach bucket is for (the obvious line is everything 
 - When filed, `WRITTEN_LAYER_BUDGET` held four prose documents and `LEDGERS` two. #572 later removed `SPEC.md` and `RULINGS.md` from the budget into the uncapped contract, so there are now three lists to stay out of rather than two.
 - The gap predates #374's split: the budget never covered `README.md`, `RELEASE-SMOKE.md`, `CONTRIBUTING.md`, `CHANGELOG.md` or the other skill files, and nothing asserts that it should not. #374 doubled the same class of risk without worsening it in kind.
 - Why it was not fixed in #374's pass: closing it means a ruling about each tracked `.md`, a long way past "a ledger and a prose file cannot obey one ceiling", which is what #374 asked. Folding it in would have been a session ruling on a dozen documents nobody asked about.
-- `ROADMAP.md` carries a task row and a deferral-shelf row; the Shelf milestone was retired on 2026-10-19 and this issue is now in Phase 13.
+- `backlog/docs/Shelf.md` carries a deferral row; the Shelf milestone was retired on 2026-10-19 and this issue is now in Phase 13.
 
 **From the roadmap** (Phase 13 — testable by construction): Classify every tracked markdown file under one written-layer rule / Nothing holds the written layer's two lists against the documents that exist. **Moved to Phase 13, 2026-10-19**
 <!-- SECTION:DESCRIPTION:END -->

@@ -19,7 +19,7 @@ workflow_history:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-When the opened worktree and the one the pane was launched in are both gone, `SPEC.md` §11.1 says the pane stays on the last diff it drew. It says why in the footer, and the diff under it still changes:
+When the opened worktree and the one the pane was launched in are both gone, spec §11.1 says the pane stays on the last diff it drew. It says why in the footer, and the diff under it still changes:
 
 - Each paint compares a drawn file with the disk. A file that is gone is read as empty, so the body shows every line as removed, or `the index names a missing blob` when the repository went too.
 - A wait for the heights to settle that was running at the time still ends, about two seconds later. Its walk lists every file as deleted.

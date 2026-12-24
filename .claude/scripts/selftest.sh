@@ -182,5 +182,36 @@ if [ "$got" -eq 0 ] && printf '%s' "$out" | grep -q '^KILLED *drop beta' && unch
 else no "a failed test run is a kill, not broke (said: $out)" 0 "$got"; fi
 
 echo
+echo "decision-authority:"
+# A repository per case: a base commit that origin/main names, then one commit
+# with what the branch added.
+branch() { # name, files the branch adds: d = a decision task, r = a ruling
+  repo="$FIX/da-$1"; mkdir -p "$repo/backlog/tasks" "$repo/specs"
+  git -C "$repo" init -q
+  printf 'spec\n' > "$repo/specs/spec.md"
+  printf 'labels:\n  - bug\n' > "$repo/backlog/tasks/vigia-1 - Old.md"
+  git -C "$repo" add -A
+  git -C "$repo" -c user.name=t -c user.email=t@example.com commit -qm base
+  git -C "$repo" update-ref refs/remotes/origin/main HEAD
+  case "$2" in *d*) printf 'labels:\n  - decision\n' > "$repo/backlog/tasks/vigia-2 - Ask.md" ;; esac
+  case "$2" in *r*) printf '**B25. Ruled.** No.\n' >> "$repo/specs/spec.md" ;; esac
+  printf 'x\n' > "$repo/other"
+  git -C "$repo" add -A
+  git -C "$repo" -c user.name=t -c user.email=t@example.com commit -qm branch
+}
+decides() { # expected exit, name, repo, command
+  (cd "$FIX/da-$3" && bash_call "$4" | node "$HERE/decision-authority.mjs" >/dev/null 2>&1)
+  got=$?
+  [ "$got" -eq "$1" ] && ok "$2" || no "$2" "$1" "$got"
+}
+HERE=$(cd "$HERE" && pwd)
+branch both dr; branch filed d; branch ruled r
+decides 2 "a branch that files a decision and rules on it is blocked" both "gh pr create --title x"
+decides 2 "marking it ready is blocked too" both "gh pr ready 12"
+decides 0 "a commit on that branch is not a publish" both "git commit -m x"
+decides 0 "filing a decision alone passes" filed "gh pr create --title x"
+decides 0 "ruling alone passes" ruled "gh pr create --title x"
+
+echo
 if [ "$FAIL" -eq 0 ]; then echo "all checks passed"; else echo "$FAIL check(s) failed"; fi
 exit "$FAIL"

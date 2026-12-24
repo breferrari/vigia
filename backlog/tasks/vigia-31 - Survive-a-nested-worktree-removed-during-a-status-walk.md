@@ -49,7 +49,7 @@ Plan (pre-approved by the reader for this run)
 **What a reader sees today is an exit.** The pane's panic hook ends the process on every panic that no picture's catch waits for, on any thread. So both threads end `vigia`: the menu's count of a worktree being removed, and the pane's own diff when it is in that worktree. The stopped menu is what a test sees, because tests do not install the hook. To be shown by a test that runs the hook in a child before the fix.
 
 **The change**
-- `SPEC.md`: I8 names the second panic that is left to a catch, and the walk section says what the pane does.
+- The spec: I8 names the second panic that is left to a catch, and the walk section says what the pane does.
 - `catch.rs`: `left_to_catch(info)`, which the two hooks in `terminal.rs` ask instead of `catching()`. It is true for a picture's catch, for this one assertion by its message on the `gix_status::dirwalk` thread, and for the `no panic` panics gix raises while joining a thread that already panicked. Every other panic still ends the process.
 - `git.rs`: the walk's thread catches that panic and sends an error. Any other goes on as before.
 - `worktree.rs`: a walk that ends in that error is taken again, up to four times in a row (corrected while building: once was planned, and a worktree removed and made again can meet it twice). The folder has no `.git` by then, so the same walk succeeds. Without this the existing fallback would list no untracked files and raise an alert that is not true.

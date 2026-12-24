@@ -19,7 +19,7 @@ workflow_history:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-**Needs a spec ruling before any work:** this adds `graviola` as a direct dependency, and `SPEC.md` names every dependency.
+**Needs a spec ruling before any work:** this adds `graviola` as a direct dependency, and the spec names every dependency.
 
 `vigia update` refuses to install on a CPU that rustls-graviola cannot run on. Today it decides that from a hand-kept copy of graviola's CPU feature list in `crates/vigia/src/update.rs`, and `crates/vigia/tests/package.rs` pins the graviola version that list was copied from (`GRAVIOLA_MIRRORED`, now 0.4.6). Every graviola update means reading its source again and moving the pin.
 

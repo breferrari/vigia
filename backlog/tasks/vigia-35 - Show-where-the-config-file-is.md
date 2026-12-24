@@ -26,7 +26,7 @@ Two ways to show it, to be decided:
 - The config menu names the file's path, for example on its App tab.
 - A command prints the path, so a script or an agent can find it without knowing the platform's config directory.
 
-The CLI today takes a path or the word `mcp` (`SPEC.md` §11.1, CLI). A new word or flag is a spec change.
+The CLI today takes a path or the word `mcp` (spec §11.1, CLI). A new word or flag is a spec change.
 
 Out of scope for the tabbed menu build; filed so it is not lost.
 
