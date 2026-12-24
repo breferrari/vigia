@@ -5,7 +5,7 @@ created_date: '2026-12-24T20:44:09Z'
 ---
 ## 8. Phases
 
-Live status is in [`backlog/`](backlog/), one file per task. This section is the shape. The backlog is the state. Work is taken one task at a time via `.claude/skills/next-task/`.
+Live status is in [`backlog/`](../), one file per task. This section is the shape. The backlog is the state. Work is taken one task at a time via `.claude/skills/next-task/`.
 
 **Phase 1 — core engine.** `vigia-core` plus a `main` that prints frame timings. Prove `gix` gives working-tree-vs-index diffs at the fidelity and speed needed. It is the least-precedented dependency in the stack and everything sits on it. Land **I1, I2a, I4, I7, I9**, each gated. No TUI.
 

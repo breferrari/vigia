@@ -277,7 +277,7 @@ impl Drop for Pane {
     }
 }
 
-/// The spec I9: a frame at the 99th percentile.
+/// The spec's I9: a frame at the 99th percentile.
 const FRAME: Duration = Duration::from_millis(16);
 
 /// The rate Ghostty read at under herdr, measured on the reader's machine.

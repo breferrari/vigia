@@ -3366,7 +3366,7 @@ fn a_file_that_just_changed_is_marked_and_the_rest_dim() {
         );
     }
     // Three rungs have to be three *different* intensities, or the gradient
-    // Spec §5.1 asks for is being claimed rather than drawn.
+    // spec §5.1 asks for is being claimed rather than drawn.
     assert!(
         drawn(1) != drawn(2) && drawn(2) != drawn(3) && drawn(1) != drawn(3),
         "two rungs of the recency ladder are drawn identically: {:?}",

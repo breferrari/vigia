@@ -1231,7 +1231,7 @@ fn bound_keys() -> Vec<(KeyEvent, String)> {
 /// and neither it nor the config file's own gate could see this: that one filters to
 /// the gestures a setting reaches, and a key deliberately kept out of the file
 /// reaches the page by hand alone. `O` was bound, drawn on the sheet and ruled into
-/// The spec while absent from the document a reader meets first.
+/// the spec while absent from the document a reader meets first.
 #[test]
 fn every_letter_the_map_binds_is_taught_by_the_readme() {
     let taught: Vec<String> = documented_gestures()

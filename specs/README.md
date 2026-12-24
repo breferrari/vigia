@@ -4,7 +4,7 @@ Status: **v0, 2026-07-30.** Source of truth. Code is written against this docume
 
 ## Where each section is
 
-The contract was one file, the spec, until 2026-12-24. Each section was moved whole and kept its number, so `§11.1` names the same text it always did.
+The contract was one file, `SPEC.md`, until 2026-12-24. Where a section says "this document" or "this file", it means the whole spec. Each section was moved whole and kept its number, so `§11.1` names the same text it always did.
 
 | § | Section | File |
 |---|---|---|

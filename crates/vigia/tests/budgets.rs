@@ -2472,7 +2472,7 @@ fn a_frame_full_of_notes_holds_the_frame_budget() {
 
 /// I9 with fifty notes departing at once: every note's rows drawn, and both
 /// halves of a resolve's departure run over them in turn, which is the most
-/// Spec §11.2 B21 lets a frame do with the notes. Interleaved with the same
+/// spec §11.2 B21 lets a frame do with the notes. Interleaved with the same
 /// fifty standing still, so a loaded machine moves both arms.
 #[test]
 fn a_frame_with_fifty_notes_departing_holds_the_frame_budget() {

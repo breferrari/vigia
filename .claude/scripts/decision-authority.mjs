@@ -11,7 +11,7 @@
 //
 // What it catches. On 2026-08-29 a pass took #177 — a feature request carrying
 // no labels — wrote the roadmap row classifying it as a decision, wrote the
-// The spec ruling declining it, and closed the issue, in one commit. Every other
+// spec ruling declining it, and closed the issue, in one commit. Every other
 // guard here is evadable that way: a session that can decide what KIND of issue
 // it is holding can always satisfy the rules about how that kind is handled.
 //

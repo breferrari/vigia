@@ -2882,7 +2882,11 @@ fn contract_uncapped() {
     let capped: Vec<&str> = WRITTEN_LAYER_BUDGET
         .into_iter()
         .map(|(name, _)| name)
-        .filter(|name| SPEC_FILES.contains(name) || name.starts_with("backlog/decisions/"))
+        .filter(|name| {
+            SPEC_FILES.contains(name)
+                || SPEC_SECTIONS.iter().any(|(_, file)| file == name)
+                || name.starts_with("backlog/decisions/")
+        })
         .collect();
     assert!(
         capped.is_empty(),
