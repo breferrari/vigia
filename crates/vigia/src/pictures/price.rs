@@ -88,7 +88,8 @@ impl Price {
         }
     }
 
-    /// What it takes at any long side from `shortest` pixels up.
+    /// What it takes at any long side from `shortest` pixels up. A smaller
+    /// render takes no more in all, though it can take more for each pixel.
     fn at(tree: &Tree, shortest: f32) -> Self {
         let mut walk = Walk {
             page: tree.size(),
@@ -168,7 +169,7 @@ struct Space {
 /// priced as one on it.
 struct Walk {
     page: Size,
-    /// The fewest pixels the page's long side is drawn at.
+    /// The fewest pixels on the page's long side the price holds for.
     shortest: f32,
     price: Price,
 }
@@ -411,8 +412,8 @@ impl Walk {
         self.long() / self.shortest
     }
 
-    /// The most `side` takes once it is rounded up to whole pixels, at any size
-    /// of render. A whole number of long sides is whole pixels already.
+    /// The most `side` takes once it is rounded up to whole pixels, at any long
+    /// side from [`Walk::shortest`] up. A whole number of long sides is whole pixels already.
     fn whole(&self, side: f32) -> f32 {
         let long = self.long();
         (side + self.pixel()).min((side / long).ceil() * long)
