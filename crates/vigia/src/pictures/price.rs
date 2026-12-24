@@ -8,6 +8,9 @@ use resvg::usvg::{Size, Stop, Transform, Tree};
 /// What one SVG's layers and filters may cost, in kernel cells times pixels.
 /// Sixty-four blurs at 362 pixels a side, about 185ms.
 pub(super) const BUDGET: f64 = 2.0 * 1024.0 * 256.0 * 256.0;
+/// What one render may cost in all, its plain shapes included. Measured, the
+/// slowest one within it took about two seconds, and most about one.
+const RENDER_BUDGET: f64 = 7.0 * BUDGET;
 /// What a filter primitive costs, the layer it is drawn on included, in kernel
 /// cells.
 const PRIMITIVE_CELLS: f64 = 16.0;
@@ -37,15 +40,17 @@ const MOST_NODES: u64 = 4_000_000;
 const EARLY_BUDGET: f64 = BUDGET / 2.0;
 /// The most nodes the two sides of one may have.
 const EARLY_NODES: u64 = 10_000;
-/// What a pixel of a fill or a stroke costs in one colour, and in a
-/// gradient. Like the ones below it is in the cells a layer costs, not a filter,
+/// What a pixel of a fill or a stroke costs in one colour, in one that is
+/// blended with what is under it, and in a gradient. Like the ones below it is in the cells a layer costs, not a filter,
 /// which is cheaper than its price.
 const FLAT_CELLS: f64 = 0.25;
+const BLENDED_CELLS: f64 = 1.5;
 const SHADED_CELLS: f64 = 4.0;
 /// What each stop of a gradient adds.
 const STOP_CELLS: f64 = 0.03;
-/// What a pixel an embedded image or a pattern is drawn over costs.
+/// What a pixel an embedded image is drawn over costs, and one a pattern is.
 const STAMP_CELLS: f64 = 26.0;
+const PATTERN_CELLS: f64 = 40.0;
 /// What an edge costs for each pixel along it, and what a segment or a dash
 /// costs however short, once a drawing.
 const EDGE_CELLS: f64 = 24.0;
@@ -113,6 +118,21 @@ impl Price {
             walk.price.cells = f64::INFINITY;
         }
         walk.price
+    }
+
+    /// The longest side, up to the longest drawn, at which one render costs no
+    /// more than it may, or `None` when even the shortest costs more.
+    pub(super) fn long_side(&self) -> Option<f32> {
+        let long = super::long_side(self.cells)?;
+        let (square, line) = (self.cells + self.paint, self.edges * EDGE_CELLS);
+        let left = RENDER_BUDGET - self.segments * SEGMENT_CELLS;
+        if left <= 0.0 {
+            return None;
+        }
+        // Where `square * side² + line * side` is what is left.
+        let side = 2.0 * left / (line + (line * line + 4.0 * square * left).sqrt());
+        let long = long.min(side.floor() as f32);
+        (long >= super::SHORTEST_SIDE).then_some(long)
     }
 
     /// What this and `other` cost together.
@@ -322,7 +342,7 @@ impl Walk {
                     self.clipped(child, inside);
                 }
                 Node::Text(text) => self.clipped(text.flattened(), space),
-                Node::Path(path) => self.painted(path, space),
+                Node::Path(path) => self.painted(path, space, true),
                 Node::Image(_) => {}
             }
         }
@@ -332,7 +352,7 @@ impl Walk {
         if !path.is_visible() {
             return;
         }
-        self.painted(path, space);
+        self.painted(path, space, false);
         let fill = path.fill().map(|fill| fill.paint());
         let stroke = path.stroke().map(|stroke| stroke.paint());
         for paint in fill.into_iter().chain(stroke) {
@@ -342,9 +362,9 @@ impl Walk {
         }
     }
 
-    /// Adds what a path costs beside its pattern's tile. Only [`Price::early`]
-    /// counts it.
-    fn painted(&mut self, path: &Path, space: Space) {
+    /// Adds what a path costs beside its pattern's tile. One that `clips` is
+    /// blended with the layer it cuts.
+    fn painted(&mut self, path: &Path, space: Space, clips: bool) {
         let (across, down) = space.to.get_scale();
         let (data, stroke) = (path.data(), path.stroke());
         let wide = stroke.map_or(0.0, |stroke| stroke.width().get());
@@ -355,15 +375,17 @@ impl Walk {
                 (bounds.height() + wide) * down,
             )
             .min(space.pages);
-        let fill = path.fill().map(|fill| fill.paint());
+        let fill = path.fill().map(|fill| (fill.paint(), fill.opacity()));
+        let line = stroke.map(|stroke| (stroke.paint(), stroke.opacity()));
         let shaded = |stops: &[Stop]| SHADED_CELLS + STOP_CELLS * stops.len() as f64;
-        for paint in fill.into_iter().chain(stroke.map(|stroke| stroke.paint())) {
+        for (paint, opacity) in fill.into_iter().chain(line) {
             self.price.paint += pages
                 * match paint {
+                    Paint::Color(_) if clips || opacity.get() < 1.0 => BLENDED_CELLS,
                     Paint::Color(_) => FLAT_CELLS,
                     Paint::LinearGradient(shade) => shaded(shade.stops()),
                     Paint::RadialGradient(shade) => shaded(shade.stops()),
-                    Paint::Pattern(_) => STAMP_CELLS,
+                    Paint::Pattern(_) => PATTERN_CELLS,
                 };
         }
         let (mut length, mut drawn) = (0.0, 0.0);
@@ -787,6 +809,59 @@ mod tests {
             (54_990.0..56_000.0).contains(&turned),
             "a turned filter cost {turned}"
         );
+    }
+
+    #[test]
+    fn shapes_priced() {
+        let long = |shape: &str, uses: usize| {
+            let uses = r##"<use xlink:href="#s"/>"##.repeat(uses);
+            price(&format!(r#"<defs><g id="s">{shape}</g></defs>{uses}"#)).long_side()
+        };
+        let page = |more: &str| format!(r#"<rect width="24" height="24" {more}/>"#);
+        let blended = page(r#"fill-opacity=".5""#);
+        assert_eq!(long(&blended, 100), Some(1024.0));
+        // Drawn at 1024 these take two seconds, and ten times as many twenty.
+        assert!(long(&blended, 1_000).is_some_and(|side| (600.0..900.0).contains(&side)));
+        assert!(long(&blended, 10_000).is_some_and(|side| (150.0..300.0).contains(&side)));
+        assert_eq!(long(&blended, 200_000), None, "a render of minutes");
+        assert_eq!(
+            long(&page(""), 1_000),
+            Some(1024.0),
+            "opaque ones are cheap"
+        );
+        let shades = |shade: &str| {
+            format!(
+                r##"<{shade} id="g"><stop/><stop offset="1" stop-color="red"/></{shade}>{}"##,
+                page(r##"fill="url(#g)""##)
+            )
+        };
+        for shade in ["linearGradient", "radialGradient"] {
+            assert!(
+                long(&shades(shade), 1_000).is_some_and(|side| side < 600.0),
+                "{shade}"
+            );
+        }
+        let tiled = format!(
+            r##"<pattern id="p" patternUnits="userSpaceOnUse" width="1" height="1"><rect width="9" height="9"/></pattern>{}"##,
+            page(r##"fill="url(#p)""##)
+        );
+        assert!(
+            long(&tiled, 500).is_some_and(|side| side < 300.0),
+            "a pattern"
+        );
+        let zigzag = format!(r#"<path d="M0 0{}"/>"#, "L24 24L0 0".repeat(500));
+        assert!(long(&zigzag, 100).is_some_and(|side| side < 500.0), "edges");
+        let clip = format!(
+            r##"<clipPath id="c">{}</clipPath><rect width="24" height="24" clip-path="url(#c)"/>"##,
+            page("").repeat(1_000)
+        );
+        assert!(
+            long(&clip, 10).is_some_and(|side| side < 300.0),
+            "a clip's shapes"
+        );
+        // As a chart or a map holds them.
+        let dot = r#"<circle cx="3" cy="3" r=".1" fill-opacity=".4"/>"#;
+        assert_eq!(long(dot, 20_000), Some(1024.0), "small shapes");
     }
 
     #[test]
