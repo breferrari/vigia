@@ -648,7 +648,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         effects_ran: false,
         visit: 0,
         home: vigia_core::worktree_key(worktree.workdir()),
-        home_said: false,
+        home_failed: None,
         carried: Vec::new(),
         watch_stop: None,
         kept: std::collections::HashMap::new(),
@@ -796,7 +796,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
             .app
             .set_previous(worktrees::previous_after(previous, here, &to, removed));
         here = to;
-        shell.home_said = false;
+        shell.home_failed = None;
         shell.draw(&mut frame, &worktree, Instant::now())?;
         leave = visit(&mut shell, &worktree, &mut frame, &tx, &rx, &mut batch)?;
         shell.opening(&leave, &mut frame, &worktree)?;
@@ -1886,9 +1886,8 @@ struct Shell {
     visit: u64,
     /// The worktree the pane was launched in, where it goes back to.
     home: PathBuf,
-    /// Whether the pane said that `home` could not be opened, since the pane's
-    /// worktree went.
-    home_said: bool,
+    /// Why `home` could not be opened, since the pane's worktree went.
+    home_failed: Option<String>,
     /// The wakes of a batch still untaken when the pane opened another worktree.
     carried: Vec<Wake>,
     /// Ends the tree watch's thread when the pane leaves the worktree.
@@ -3585,23 +3584,24 @@ impl Shell {
 
     /// Home, opened, when the worktree the pane opened is gone. Asked after a
     /// walk fails, the watch ends, or a tick reaches a pane at a commit. Home
-    /// that cannot be opened is said once, and the pane stays.
+    /// that cannot be opened is tried once, and the pane stays, saying why in
+    /// place of whatever error brought it here.
     fn gone(&mut self, worktree: &Worktree) -> Option<Worktree> {
-        if self.home_said
-            || worktree.workdir().exists()
-            || vigia_core::worktree_key(worktree.workdir()) == self.home
+        if worktree.workdir().exists() || vigia_core::worktree_key(worktree.workdir()) == self.home
         {
             return None;
         }
-        match open_tree(&self.home) {
-            Ok(home) => Some(home),
-            Err(e) => {
-                self.home_said = true;
-                let home = self.home.clone();
-                self.cannot_open(&home, &e);
-                None
-            }
-        }
+        let failed = match self.home_failed.take() {
+            Some(failed) => failed,
+            None => match open_tree(&self.home) {
+                Ok(home) => return Some(home),
+                Err(e) => e,
+            },
+        };
+        let home = self.home.clone();
+        self.cannot_open(&home, &failed);
+        self.home_failed = Some(failed);
+        None
     }
 
     /// Say that the worktree at `to` could not be opened, and why.
