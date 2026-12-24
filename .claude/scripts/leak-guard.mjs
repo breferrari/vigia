@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // PreToolUse guard: block a `gh pr|issue|release create|edit|comment` or a
 // `git commit` whose text carries an agent-session artifact, before it reaches
-// a PUBLIC repo. The rule this enforces already lived in CLAUDE.md; this is the
+// a PUBLIC repo. The rule this enforces already lived in AGENTS.md; this is the
 // part that does not depend on a session remembering it. A commit is covered
 // because a squash merged to a public `main` stays reachable by SHA forever.
 // Exit 2 blocks the call; anything the guard cannot parse or read fails OPEN
@@ -59,7 +59,7 @@ const block = (what, hits) => {
 	console.error(
 		`BLOCKED: ${what} is not safe to publish from this PUBLIC repo.\n` +
 			hits.map((h) => `  - ${h}`).join("\n") +
-			`\nFix the content, then re-run. (House rule #1 in CLAUDE.md; this hook is its enforcement.)`,
+			`\nFix the content, then re-run. (House rule #1 in AGENTS.md; this hook is its enforcement.)`,
 	);
 	process.exit(2);
 };

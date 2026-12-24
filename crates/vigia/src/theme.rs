@@ -1077,7 +1077,7 @@ pub fn load(path: &Path) -> Result<Theme, ThemeError> {
 /// Hand-rolled rather than TOML, and that is a dependency decision. `toml` is
 /// not in the lock file; taking it means `toml`, `toml_edit`, `winnow` and
 /// `serde_spanned`, none of which the spec names, for a grammar that is one line
-/// shape. CLAUDE.md's rule is that a dependency reaches the spec before it reaches
+/// shape. AGENTS.md's rule is that a dependency reaches the spec before it reaches
 /// a manifest, and this surface does not earn the argument.
 ///
 /// A key, colour, modifier or base this version does not know is skipped: a theme

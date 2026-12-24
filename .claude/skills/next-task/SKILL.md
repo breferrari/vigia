@@ -155,7 +155,7 @@ The full sequence, in order. Apply what each step finds:
 
 Run each tool once, not until clean. Docs-only diffs run `/simplify` and `/two-axis-review`, at any size. A small code diff runs `/simplify` and the mutation check. Small means under ~200 lines in 3 files or fewer, outside the core areas. Run `/harden` only when the reader asks. A PR opened beside the pass, such as a rule change asked for mid-run, runs this step for its class too. One exception to running once: a code change committed after `/code-review` gets one `/code-review` of that change.
 
-Give each agent a brief with every measurement it needs. The brief also says: *Read the code. Do not run builds, benchmarks or tests. If a measurement is missing, name it and I will run it. Judge comments by the comment rule in `CLAUDE.md`.* Review agents run on Sonnet.
+Give each agent a brief with every measurement it needs. The brief also says: *Read the code. Do not run builds, benchmarks or tests. If a measurement is missing, name it and I will run it. Judge comments by the comment rule in `AGENTS.md`.* Review agents run on Sonnet.
 
 Then prove the result:
 
@@ -207,4 +207,4 @@ Then write briefly: the task that you took, what shipped with numbers, and the n
 
 ## Writing
 
-The PR body, the task's text, the commits and the report follow the house rules in `CLAUDE.md`: plain words, the fact first, one paragraph per line. Write the PR body the way that `/pr` does, on the sections of `.github/PULL_REQUEST_TEMPLATE.md`, and set it without a wait for approval. The body says what is true now and names the task that holds the plan. It does not repeat the review. It has one line for each tool, then one line for each skipped finding with its reason.
+The PR body, the task's text, the commits and the report follow the house rules in `AGENTS.md`: plain words, the fact first, one paragraph per line. Write the PR body the way that `/pr` does, on the sections of `.github/PULL_REQUEST_TEMPLATE.md`, and set it without a wait for approval. The body says what is true now and names the task that holds the plan. It does not repeat the review. It has one line for each tool, then one line for each skipped finding with its reason.

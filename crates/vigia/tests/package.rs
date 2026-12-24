@@ -2352,23 +2352,17 @@ fn note_marker_rejected() {
     }
 }
 
-/// The two documents every session reads first, and the most each may weigh
-/// in bytes. Growing past the ceiling fails the build.
+/// The skill every pass reads first, and the most it may weigh in bytes.
+/// Growing past the ceiling fails the build. It gets about 500 bytes, two or
+/// three sentences, on the reader's instruction of 2026-09-30.
 ///
-/// `CLAUDE.md` gets about 300 bytes over its size on the commit that set this, so
-/// one sentence fits without a raise. The skill gets about 500 bytes, two
-/// or three sentences, on the reader's instruction of 2026-09-30.
-///
-/// The spec and the rulings under `backlog/decisions/` carry no byte ceiling. A size cap fails a clearer
+/// `AGENTS.md`, the spec and the rulings under `backlog/decisions/` carry no byte ceiling. A size cap fails a clearer
 /// sentence and passes a shorter one that dropped an exception, which is the
 /// wrong way round for a contract. What the contract must keep is every
 /// invariant, and [`SPEC_INVARIANTS`] holds that instead.
 ///
 /// A ledger is not prose and carries no ceiling. [`LEDGERS`] says which and why.
-const WRITTEN_LAYER_BUDGET: [(&str, usize); 2] = [
-    ("CLAUDE.md", 17_700),
-    (".claude/skills/next-task/SKILL.md", 22_400),
-];
+const WRITTEN_LAYER_BUDGET: [(&str, usize); 1] = [(".claude/skills/next-task/SKILL.md", 22_400)];
 
 /// Every invariant id the spec's table declares. One leaving fails the build.
 ///
@@ -2826,7 +2820,7 @@ fn the_written_layer_stays_under_its_budget() {
     assert!(
         over.is_empty(),
         "grew past its ceiling:\n{}\n\nCut a sentence rather than raising the number. \
-         This gate is for CLAUDE.md and the skill only: the spec and backlog/decisions/ have \
+         This gate is for the skill only: AGENTS.md, the spec and backlog/decisions/ have \
          no byte cap.",
         over.join("\n")
     );

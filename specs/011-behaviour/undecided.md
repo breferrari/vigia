@@ -1,7 +1,7 @@
 ### 11.2 Undecided
 
 
-A question lands here with a recommendation marked **(proposed)**. It is not settled until ruled on. A recommendation must not contradict §3. If one does, §3 wins and the recommendation is wrong.
+A question is a task labelled `decision` in the backlog, and its recommendation is marked **(proposed)**. It is not settled until ruled on. A recommendation must not contradict §3. If one does, §3 wins and the recommendation is wrong. *Where a question lives: ruled 2026-12-24, reader. User-facing: none.*
 
 
 **A ruled item keeps its number here and moves its behaviour to §11.1.** Code in `crates/**` cites these numbers, so retiring one would silently repoint those citations. A question ruled **no** has no behaviour to describe. For it, §11.1 carries a pointer and the reasoning stays here. B10 needs both halves at once, because it was ruled out and then in. A reversal owes the reader the reasoning it overturned, not only the answer it reached.
@@ -28,7 +28,7 @@ A question lands here with a recommendation marked **(proposed)**. It is not set
 **Not a repository: ruled 2026-07-31, session, and it had already shipped. See §11.1.** [#40](https://github.com/breferrari/vigia/issues/40) found it while B3 was being ruled. This is the drift that §11's warning box describes. `next-task`'s pre-flight cannot see it, because it compares invariant tokens, not behaviour.
 
 
-**Submodules: still open.** *(proposed)* Out of v1. A submodule is shown as an opaque directory, and the pane says so. Recursing into submodules would cost the incremental guarantees of I2a.
+**Submodules: still open.** *(proposed)* Out of v1. A submodule is shown as an opaque directory, and the pane says so. Recursing into submodules would cost the incremental guarantees of I2a. The question is VIGIA-78.
 
 
 **B6 — CLI surface and configuration.** *Ruled 2026-07-31, session, together with theming, which it had said it was waiting for; amended seven times since, most recently 2026-12-12 by B22. See §11.1.* The CLI stays at one positional path. It gains no flags **that configure it**. Configuration is **two files and one environment variable**: a palette, a set of view defaults, and `VIGIA_THEME`.

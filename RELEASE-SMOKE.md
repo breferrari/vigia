@@ -1,7 +1,7 @@
 # Release smoke — run against the built artifact, before the release is dispatched
 
 > [!IMPORTANT]
-> **This is not how a release is performed.** The release is one command, and it lives in `CLAUDE.md`: dispatch the `bump and release` workflow. This file is the **human pre-flight** that goes with it. Most of its boxes need a person at a terminal on three platforms, who kills the process from another pane and watches what the terminal does next. An agent cannot tick anything here.
+> **This is not how a release is performed.** The release is one command, and it lives in `AGENTS.md`: dispatch the `bump and release` workflow. This file is the **human pre-flight** that goes with it. Most of its boxes need a person at a terminal on three platforms, who kills the process from another pane and watches what the terminal does next. An agent cannot tick anything here.
 >
 > Read it before a release that changes packaging, installation or the terminal takeover. It is not a gate to clear before every dispatch. Treating it as the procedure has cost a session: it is the only release-shaped document in the repository root, so a reader finds it first.
 

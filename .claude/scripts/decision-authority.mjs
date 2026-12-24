@@ -4,7 +4,7 @@
 // OPEN (exit 0) — a guard must never block work by breaking.
 //
 // The rule this enforces already lives in `.claude/skills/next-task/SKILL.md`
-// ("the label is the reader's"), and in CLAUDE.md's refusal section. This is the
+// ("the label is the reader's"), and in AGENTS.md's refusal section. This is the
 // part that does not depend on a session remembering it. That distinction is
 // the whole reason this file exists: the prose was correct, was in context, and
 // was quoted back while being breached.
