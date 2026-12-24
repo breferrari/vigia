@@ -2333,9 +2333,9 @@ fn click_holds_its_line() {
     scratch.write(PATH, "new\ntwin\none\ntwin\ntwo\nthree\n");
     frame.advance().expect("advance after the write");
     let after = rig.paint(&mut frame, TALL, Pointing::default());
-    let line = rig.app.line_now(&held, &mut frame).expect("read");
-    assert_eq!(line, Some(4), "the other line with that text");
-    let held = held.at_line(4);
+    let held = rig.app.held_now(&held, &mut frame).expect("read");
+    let held = held.expect("the line is gone");
+    assert_eq!(held.press().line, 4, "the other line with that text");
     assert!(held.is_click() && held.is_drawn(&after.view));
     let top = after.laid.diff.top;
     let row = usize::from(after.row_of("one") + 1 - top);
@@ -2356,14 +2356,52 @@ fn click_holds_its_line() {
     for left in ["twin\none\ntwo\nthree\n", "one\ntwo\nthree\nfour\n"] {
         scratch.write(PATH, left);
         frame.advance().expect("advance");
-        let line = rig.app.line_now(&pressed, &mut frame).expect("read");
-        assert_eq!(line, None, "found in {left:?}");
+        let now = rig.app.held_now(&pressed, &mut frame).expect("read");
+        assert_eq!(now, None, "found in {left:?}");
     }
     // One more line has the text, and the lines around it tell them apart.
     scratch.write(PATH, "twin\nnew\ntwin\none\ntwin\ntwo\nthree\n");
     frame.advance().expect("advance");
-    let line = rig.app.line_now(&pressed, &mut frame).expect("read");
-    assert_eq!(line, Some(5));
+    let now = rig.app.held_now(&pressed, &mut frame).expect("read");
+    assert_eq!(now.expect("gone").press().line, 5);
+
+    // A line with nothing around it is still the one at its number when another
+    // with its text comes, and one that moved is not told apart.
+    let alone = |rows: &[(u32, &str)]| {
+        let (held, _) = drag_after(&before.view, before.laid, &press(left + 1, second), None);
+        let held = held.expect("no drag").counted_in(&[(3, "twin")]);
+        held.line_in(rows)
+    };
+    assert_eq!(alone(&[(3, "twin"), (40, "twin")]), Some(3));
+    assert_eq!(alone(&[(9, "twin")]), Some(9));
+    assert_eq!(alone(&[(9, "twin"), (40, "twin")]), None);
+}
+
+#[test]
+fn click_holds_through_rename() {
+    let scratch = Scratch::new("notes-click-renamed");
+    scratch.write(PATH, numbered_lines(30));
+    scratch.commit_all("baseline");
+    scratch.edit_line(PATH, 4, EDITED);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let mut rig = Rig::open(&scratch);
+    let before = rig.paint(&mut frame, TALL, Pointing::default());
+    let (left, _, _) = before.gutter();
+    let row = before.row_of(EDITED);
+    let (held, _) = drag_after(&before.view, before.laid, &press(left + 1, row), None);
+    let held = rig.app.counted(held.expect("no drag"), &mut frame);
+
+    let to = "src/renamed.rs";
+    std::fs::rename(scratch.path_of(PATH), scratch.path_of(to)).expect("rename");
+    frame.advance().expect("advance after the rename");
+    let after = rig.paint(&mut frame, TALL, Pointing::default());
+    assert_eq!(frame.files().len(), 1, "not paired: {:?}", frame.files());
+    let held = rig.app.held_now(&held, &mut frame).expect("read");
+    let held = held.expect("the line is gone");
+    assert_eq!((held.press().path.as_str(), held.press().line), (to, 5));
+    assert!(held.is_drawn(&after.view));
 }
 
 #[test]

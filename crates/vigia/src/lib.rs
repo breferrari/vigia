@@ -2700,18 +2700,16 @@ impl Shell {
         Ok(())
     }
 
-    /// `held` at the number its line has now, or `None` once the diff no longer
-    /// has it.
+    /// [`App::held_now`], with a failed read said on the footer.
     fn held_now(
         &mut self,
         held: &notes::NoteDrag,
         frame: &mut vigia_core::Frame<'_>,
     ) -> Option<notes::NoteDrag> {
-        let line = self.app.line_now(held, frame).unwrap_or_else(|e| {
+        self.app.held_now(held, frame).unwrap_or_else(|e| {
             self.app.warn(e.to_string());
             None
-        });
-        line.map(|line| held.clone().at_line(line))
+        })
     }
 
     /// Open the box under the line a press landed on, with the text of the open

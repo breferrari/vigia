@@ -193,8 +193,8 @@ fn press_outlives_count() {
     let after = pane.counted(&mut frame, &wakes);
     assert_ne!(was, after.laid, "the count changed nothing");
     let held = pane.app.counted(held, &mut frame);
-    let line = pane.app.line_now(&held, &mut frame).expect("read");
-    assert_eq!(line, Some(held.press().line));
+    let now = pane.app.held_now(&held, &mut frame).expect("read");
+    assert_eq!(now.as_ref(), Some(&held));
     assert!(held.is_drawn(&after.view));
     assert_eq!(
         held.rows(&after.view, after.laid.diff.top),

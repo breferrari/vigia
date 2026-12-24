@@ -96,31 +96,45 @@ impl NoteDrag {
     }
 
     /// The number the pressed line has among `rows`, each a number and a text on
-    /// its side. Of several with its text, the one with the most of the lines
-    /// it was pressed among still around it, then the nearest. Where a line with
-    /// its text came or went, that one needs two of them, or it could be
-    /// another line.
+    /// its side, in order. Of several with its text it is the one with at least
+    /// two of the lines around it that it was pressed among, and the most of
+    /// them, then the nearest. Without one, it is the line still at its number,
+    /// and another only where no line with its text came or went.
     #[must_use]
     pub fn line_in(&self, rows: &[(u32, &str)]) -> Option<u32> {
-        let texts: HashMap<u32, &str> = rows.iter().copied().collect();
-        let kept = |at: u32| {
-            let same = |by: &i64| {
-                let there = |number: u32| u32::try_from(i64::from(number) + by).ok();
-                let was = there(self.press.line).and_then(|number| self.around.get(&number));
-                let now = there(at).and_then(|number| texts.get(&number));
-                was.is_some() && was.map(String::as_str) == now.copied()
+        let number = self.press.line;
+        let kept = |index: usize| {
+            let at = rows[index].0;
+            let same = |by: &isize| {
+                let (was, now) = (
+                    number.checked_add_signed(*by as i32),
+                    index.checked_add_signed(*by),
+                );
+                let was = was.and_then(|was| self.around.get(&was));
+                let now = now.and_then(|now| rows.get(now));
+                now.zip(was).is_some_and(|((line, now), was)| {
+                    at.checked_add_signed(*by as i32) == Some(*line) && now == was
+                })
             };
-            let below = (1..).take_while(same).count();
-            below + (1..).map(|by: i64| -by).take_while(same).count()
+            let below = (1..=BESIDE).take_while(same).count();
+            below + (1..=BESIDE).map(|by| -by).take_while(same).count()
         };
-        let same: Vec<u32> = twins_in(rows, &self.press.text).collect();
-        let alone = same.len() == 1 && self.twins.is_none_or(|twins| twins == 1);
-        let unmoved = self.twins == Some(same.len());
-        same.into_iter()
-            .map(|at| (kept(at), Reverse(at.abs_diff(self.press.line)), at))
-            .max()
-            .filter(|(kept, ..)| alone || unmoved || *kept >= SURE)
-            .map(|(.., at)| at)
+        let same = twins_in(rows, &self.press.text);
+        let (mut twins, mut best, mut own) = (0, None, false);
+        for index in same {
+            let at = rows[index].0;
+            twins += 1;
+            own |= at == number;
+            best = best.max(Some((kept(index), Reverse(at.abs_diff(number)), at)));
+        }
+        let (kept, _, at) = best?;
+        if kept >= SURE {
+            Some(at)
+        } else if own {
+            Some(number)
+        } else {
+            (self.twins.unwrap_or(1) == twins).then_some(at)
+        }
     }
 
     /// The drag with how many of `rows` have its line's text.
@@ -136,9 +150,10 @@ impl NoteDrag {
         self.twins.is_some()
     }
 
-    /// The same drag from `line`, where the pressed line stands now.
+    /// The same drag from `line` of `path`, where the pressed line stands now.
     #[must_use]
-    pub fn at_line(mut self, line: u32) -> Self {
+    pub fn standing_at(mut self, path: &str, line: u32) -> Self {
+        path.clone_into(&mut self.press.path);
         self.press.line = line;
         self
     }
@@ -185,11 +200,13 @@ impl NoteDrag {
 /// its text for the two to be the same line.
 const SURE: usize = 2;
 
-/// The numbers of the lines among `rows` with `text`.
-fn twins_in<'r>(rows: &'r [(u32, &str)], text: &'r str) -> impl Iterator<Item = u32> + 'r {
-    rows.iter()
-        .filter(move |(_, it)| *it == text)
-        .map(|(number, _)| *number)
+/// How many lines on each side of a line are compared for that.
+const BESIDE: isize = 8;
+
+/// The places in `rows` of the lines with `text`.
+fn twins_in<'r>(rows: &'r [(u32, &str)], text: &'r str) -> impl Iterator<Item = usize> + 'r {
+    let same = move |(at, (_, it)): (usize, &(u32, &str))| (*it == text).then_some(at);
+    rows.iter().enumerate().filter_map(same)
 }
 
 /// The lines of `view` in `press`'s file and run and on its side, by number.

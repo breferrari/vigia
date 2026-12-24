@@ -1673,18 +1673,21 @@ impl App {
         }
     }
 
-    /// The number the line `held` was pressed on has in the diff now. `None` once
-    /// the diff no longer has it.
+    /// `held` from where its line stands in the diff now. `None` once the diff no
+    /// longer has it.
     ///
     /// # Errors
     ///
     /// The file could not be read.
-    pub fn line_now(&self, held: &NoteDrag, frame: &mut Frame) -> Result<Option<u32>> {
+    pub fn held_now(&self, held: &NoteDrag, frame: &mut Frame) -> Result<Option<NoteDrag>> {
         let Some(file) = file_of(held.press(), frame) else {
             return Ok(None);
         };
+        // A rename gives the rows another path.
+        let path = frame.files()[file].path.clone();
         let (_, diff) = frame.diff(file)?;
-        Ok(held.line_in(&diff.rows_on(held.press().side)))
+        let line = held.line_in(&diff.rows_on(held.press().side));
+        Ok(line.map(|line| held.clone().standing_at(&path, line)))
     }
 
     /// Put `anchor`'s line in the diff under `lead` rows, still following if the
