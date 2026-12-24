@@ -1603,8 +1603,8 @@ fn a_repaint_that_moves_the_bars_retires_the_hover_mark() {
 
     // Nothing is not something: a paint with no mark to carry stays empty
     // whatever the layout did.
-    assert_eq!(repainted::<Hovered>(None, before, grown), None);
-    assert_eq!(repainted::<Hovered>(None, before, before), None);
+    assert_eq!(repainted::<Hovered, _>(None, before, grown), None);
+    assert_eq!(repainted::<Hovered, _>(None, before, before), None);
 }
 
 #[test]

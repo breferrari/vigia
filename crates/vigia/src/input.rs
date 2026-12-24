@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
+use ratatui::layout::Rect;
 
 /// Rows a wheel notch moves.
 pub const WHEEL_ROWS: isize = 3;
@@ -50,6 +51,11 @@ impl Region {
             gutter: (0, 0),
             text: 0,
         }
+    }
+
+    /// The cells it covers, whatever bar and gutter are drawn in them.
+    pub fn place(self) -> Rect {
+        Rect::new(self.left, self.top, self.width, self.rows)
     }
 
     /// Whether `column`, `row` is a cell of this region's gutter.
@@ -694,7 +700,7 @@ pub fn hover_after(event: &Event, regions: Regions, was: Option<Hovered>) -> Opt
 }
 
 /// A screen-anchored mark after a paint: it survives only where nothing moved.
-pub fn repainted<T>(was: Option<T>, before: Regions, after: Regions) -> Option<T> {
+pub fn repainted<T, G: PartialEq>(was: Option<T>, before: G, after: G) -> Option<T> {
     (before == after).then_some(was).flatten()
 }
 

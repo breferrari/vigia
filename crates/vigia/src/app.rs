@@ -8,7 +8,7 @@ use vigia_core::{Counted, Frame, Highlighter, History, Note, Reading, Result, Sa
 use crate::input::{Action, Pointing};
 use crate::memory;
 use crate::menu::{Caret, Claude, Menu, PROTOCOLS, Row, Settings, TABS};
-use crate::notes::NoteBox;
+use crate::notes::{NoteBox, NoteDrag};
 use crate::notes_list::Lead;
 use crate::positions::{self, Places, Positions};
 use crate::post::Advice;
@@ -19,7 +19,7 @@ use crate::view::{Anchor, Position, View, Viewport, rows_in};
 const FRAME_SAMPLES: usize = 128;
 
 /// Rows kept over a note's line when the notes list goes to it.
-const NOTE_LEAD: usize = 3;
+pub(crate) const NOTE_LEAD: usize = 3;
 
 /// What the footer says where the reading has no commit to flip. *Places* rather
 /// than commits, because this fires under `since`, where `B`'s top rows are the live
@@ -101,6 +101,14 @@ impl Kept {
     pub const fn position(&self) -> Position {
         self.position
     }
+}
+
+/// Which of `frame`'s files `anchor`'s line is in, of the run it was drawn in.
+fn file_of(anchor: &Anchor, frame: &Frame) -> Option<usize> {
+    frame
+        .files()
+        .iter()
+        .position(|file| file.origin == anchor.origin && file.paths().any(|it| it == anchor.path))
 }
 
 /// A track fraction resolved against a count, saturating at the last index.
@@ -1631,18 +1639,71 @@ impl App {
         };
         let (_, diff) = frame.diff(file)?;
         let row = crate::view::note_row(diff, note);
-        self.following = false;
-        self.landing = false;
-        self.list_follows = true;
-        self.jump_to(file);
         let owed = diff.freshness != vigia_core::Freshness::Current;
-        self.position.row = row.saturating_sub(NOTE_LEAD);
+        self.following = false;
+        self.stand_at(file, row.saturating_sub(NOTE_LEAD));
         self.sought = owed.then(|| Sought {
             path: diff.path.clone(),
             at: self.position,
             goal: Goal::Note(Box::new(note.clone())),
         });
         Ok(true)
+    }
+
+    /// Put row `row` of `file` at the top of the diff.
+    fn stand_at(&mut self, file: usize, row: usize) {
+        self.landing = false;
+        self.list_follows = true;
+        self.jump_to(file);
+        self.position.row = row;
+    }
+
+    /// `held` with how often its line's text stands in the diff, counted once.
+    pub fn counted(&self, held: NoteDrag, frame: &mut Frame) -> NoteDrag {
+        if held.is_counted() {
+            return held;
+        }
+        // A file that cannot be read says so when it is drawn.
+        match file_of(held.press(), frame).and_then(|file| frame.diff(file).ok()) {
+            Some((_, diff)) => {
+                let rows = diff.rows_on(held.press().side);
+                held.counted_in(&rows)
+            }
+            None => held,
+        }
+    }
+
+    /// `held` from where its line stands in the diff now. `None` once the diff no
+    /// longer has it.
+    ///
+    /// # Errors
+    ///
+    /// The file could not be read.
+    pub fn held_now(&self, held: &NoteDrag, frame: &mut Frame) -> Result<Option<NoteDrag>> {
+        let Some(file) = file_of(held.press(), frame) else {
+            return Ok(None);
+        };
+        // A rename gives the rows another path.
+        let path = frame.files()[file].path.clone();
+        let (_, diff) = frame.diff(file)?;
+        let line = held.line_in(&diff.rows_on(held.press().side));
+        Ok(line.map(|line| held.clone().standing_at(&path, line)))
+    }
+
+    /// Put `anchor`'s line in the diff under `lead` rows, still following if the
+    /// pane was.
+    ///
+    /// # Errors
+    ///
+    /// The file could not be read.
+    pub fn show_line(&mut self, anchor: &Anchor, lead: usize, frame: &mut Frame) -> Result<()> {
+        let Some(file) = file_of(anchor, frame) else {
+            return Ok(());
+        };
+        let (_, diff) = frame.diff(file)?;
+        let row = crate::view::note_row(diff, &crate::notes::pinned(anchor));
+        self.stand_at(file, row.saturating_sub(lead));
+        Ok(())
     }
 
     /// Put the pane where it was sent, once the worker has read that file,
@@ -1950,8 +2011,18 @@ impl App {
 
     /// Record what changed most recently, and move to it if following (I5).
     pub fn follow(&mut self, path: &str, frame: &Frame) -> bool {
+        self.changed(path);
+        self.catch_up(frame)
+    }
+
+    /// Record what changed most recently, and stay where the pane is.
+    pub fn changed(&mut self, path: &str) {
         // Stored even while disengaged, so `f` has somewhere to jump to.
         self.newest = Some(path.to_owned());
+    }
+
+    /// Move to what changed most recently, if following.
+    pub fn catch_up(&mut self, frame: &Frame) -> bool {
         // Not while the reader's hand is in the box: a jump would carry the box
         // off the screen with the keys still its, and the next tick jumps anyway.
         self.following && !self.box_open() && self.jump_to_newest(frame)

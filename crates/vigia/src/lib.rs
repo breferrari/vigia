@@ -630,6 +630,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         hovered: None,
         selected: None,
         noting: None,
+        follow_owed: false,
         scrolling: None,
         scrolling_until: None,
         waiting: Waiting::default(),
@@ -1089,9 +1090,9 @@ fn visit<'w>(
                     // Before the wash: a drag from a gutter is a note, never a selection.
                     let (noting, ended) =
                         notes::drag_after(&shell.screen, regions, &event, shell.noting.take());
-                    shell.noting = noting;
+                    shell.noting = noting.map(|held| shell.app.counted(held, frame));
                     if let Some(span) = ended {
-                        shell.open_box(&span, Instant::now());
+                        shell.end_press(&span, frame, worktree)?;
                         continue;
                     }
                     // A drag's own pointer events stop here; a key still reaches Esc,
@@ -1246,7 +1247,13 @@ fn visit<'w>(
                         // walk that list is the previous frame's.
                         Ok(()) => {
                             if let Some(path) = paths.last() {
-                                shell.app.follow(path, frame);
+                                // A jump would take the pressed line off the screen.
+                                if shell.noting.is_some() {
+                                    shell.app.changed(path);
+                                    shell.follow_owed = true;
+                                } else {
+                                    shell.app.follow(path, frame);
+                                }
                             }
                         }
                         Err(e) => shell.walk_failed(frame, &e),
@@ -1350,6 +1357,10 @@ fn visit<'w>(
                     shell.say(said, Voice::Said, began);
                 }
             }
+        }
+
+        if shell.noting.is_none() && std::mem::take(&mut shell.follow_owed) {
+            touched |= shell.app.catch_up(frame);
         }
 
         // Nothing to show, unless a deadline is due: under steady motion the
@@ -1900,6 +1911,8 @@ struct Shell {
     selected: Option<Selection>,
     /// A drag from a gutter under way, which ends by opening the box.
     noting: Option<notes::NoteDrag>,
+    /// Whether a write came while [`Self::noting`] held the viewport still.
+    follow_owed: bool,
     /// Which way the viewport is currently being moved, and until when.
     scrolling: Option<(Grabbed, isize)>,
     /// When the mark above stops being true.
@@ -2650,6 +2663,53 @@ impl Shell {
         if let Some(lines) = self.screen.lines_in(span.offsets(self.regions.diff.top)) {
             self.app.send(&lines);
         }
+    }
+
+    /// The button came up from a gutter: open the box on the pressed line where
+    /// it stands now. One the diff no longer has opens nothing.
+    fn end_press(
+        &mut self,
+        held: &notes::NoteDrag,
+        frame: &mut vigia_core::Frame<'_>,
+        worktree: &Worktree,
+    ) -> Result<(), Failure> {
+        // First the screen as it is, which a write in this batch is not on yet, then
+        // the line with a few above it, then alone where those wrap past the screen.
+        for lead in [None, Some(app::NOTE_LEAD), Some(0)] {
+            let Some(span) = self.held_now(held, frame) else {
+                return Ok(());
+            };
+            if span.is_drawn(&self.screen) {
+                break;
+            }
+            if let Some(lead) = lead {
+                if !span.is_click() {
+                    return Ok(());
+                }
+                if let Err(e) = self.app.show_line(span.press(), lead, frame) {
+                    self.app.warn(e.to_string());
+                }
+            }
+            self.draw(frame, worktree, Instant::now())?;
+        }
+        if let Some(span) = self.held_now(held, frame)
+            && span.is_drawn(&self.screen)
+        {
+            self.open_box(&span, Instant::now());
+        }
+        Ok(())
+    }
+
+    /// [`App::held_now`], with a failed read said on the footer.
+    fn held_now(
+        &mut self,
+        held: &notes::NoteDrag,
+        frame: &mut vigia_core::Frame<'_>,
+    ) -> Option<notes::NoteDrag> {
+        self.app.held_now(held, frame).unwrap_or_else(|e| {
+            self.app.warn(e.to_string());
+            None
+        })
     }
 
     /// Open the box under the line a press landed on, with the text of the open
@@ -3869,6 +3929,7 @@ impl Shell {
         self.grabbed = None;
         self.selected = None;
         self.noting = None;
+        self.follow_owed = false;
         self.warming = None;
         self.written = false;
         self.app.leave_worktree();
@@ -4236,10 +4297,14 @@ impl Shell {
         // layout the input made even while the terminal is behind.
         let painted = render::regions(area, &chrome, screen);
         // A screen-anchored mark does not outlive a relayout, and both have to be
-        // retired here, between the layout and the paint that uses them.
+        // retired here, between the layout and the paint that uses them. The copy
+        // wash is over the diff alone, so the header moving does not end it.
         chrome.hovered = repainted(chrome.hovered, was, painted);
-        chrome.selected = repainted(chrome.selected, was, painted);
-        chrome.noting = repainted(chrome.noting, was, painted);
+        chrome.selected = repainted(chrome.selected, was.diff.place(), painted.diff.place());
+        chrome.noting = self
+            .noting
+            .as_ref()
+            .and_then(|drag| drag.rows(screen, painted.diff.top));
         // A list that opened short would grow a moment later, and a pane back at
         // its branch point would show the current diff first, so either waits a little.
         if self.pager.as_mut().is_some_and(|pager| pager.holds(now)) {
@@ -4312,9 +4377,6 @@ impl Shell {
     /// over `regions`.
     fn settle_marks(&mut self, chrome: &render::Chrome, regions: Regions) {
         self.hovered = chrome.hovered;
-        if chrome.noting.is_none() {
-            self.noting = None;
-        }
         if chrome.selected.is_none() {
             self.deselect();
         }
@@ -5167,9 +5229,8 @@ mod tests {
             "if action == Action::Escape && (self.selected.is_some() || self.noting.is_some()) {",
             "if !matches!(action, Action::Redraw | Action::Refresh) {",
             "if chrome.selected.is_none() {",
-            // A note drag ends the same way when the layout moves under it.
-            "chrome.noting = repainted(chrome.noting, was, painted);",
-            "if chrome.noting.is_none() {",
+            // A note drag holds its line, so the layout does not end it.
+            ".and_then(|drag| drag.rows(screen, painted.diff.top));",
             "self.screen.lines_in(span.offsets(self.regions.diff.top))",
         ] {
             assert!(
@@ -5673,10 +5734,10 @@ mod tests {
         let paint = code
             .find("render(f.buffer_mut()")
             .expect("`draw` no longer paints");
-        // Both marks: either one outside the window is drawn against stale geometry.
-        for mark in ["chrome.hovered", "chrome.selected"] {
+        // Either outside the window is drawn against stale geometry.
+        for mark in ["chrome.hovered", "chrome.selected", "chrome.noting"] {
             let retire = code
-                .find(&format!("repainted({mark}"))
+                .find(&format!("{mark} = "))
                 .unwrap_or_else(|| panic!("`draw` no longer retires {mark}"));
             assert!(
                 layout < retire && retire < paint,

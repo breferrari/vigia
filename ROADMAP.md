@@ -560,6 +560,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ⬜ | Hold the last diff when both worktrees are gone. **Found by review on #1119** | [#1120](https://github.com/breferrari/vigia/issues/1120) |
 | ✅ | Watch a worktree again when its folder is remade. **Found while fixing #1115** | [#1121](https://github.com/breferrari/vigia/issues/1121) |
 | ✅ | Make `failed_reads_bounded` hold on a slow runner. **Found in CI on #1118** | [#1122](https://github.com/breferrari/vigia/issues/1122) |
+| ✅ | Keep a click when the layout moves under it. **Found in CI on #1130** | [#1139](https://github.com/breferrari/vigia/issues/1139) |
 | ✅ | Make `caught_panic_keeps_screen` hold on a slow runner. **Found in CI on #1116** | [#1124](https://github.com/breferrari/vigia/issues/1124) |
 | ✅ | Make `held_note_wakes_no_agent` hold on a slow runner. **Found in CI on `main` at 1db66b62** | [#1135](https://github.com/breferrari/vigia/issues/1135) |
 | ✅ | Order the second ref read in its test. **Found in CI on #1137** | [#1140](https://github.com/breferrari/vigia/issues/1140) |
