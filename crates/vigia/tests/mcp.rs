@@ -1239,6 +1239,38 @@ fn a_change_to_the_store_reaches_the_client_as_list_changed() {
 }
 
 #[test]
+fn remade_store_announced() {
+    // The store's folder goes, and the client reads again when it is told.
+    let rig = Rig::new("mcp-remade");
+    rig.store.put(&note("n1", 5, EDITED, "one")).expect("put");
+    let mut client = Client::spawn(Some(rig.scratch.root()), rig.root.path(), None);
+    client.request(1, "initialize", init_params("2025-06-18"));
+    assert_eq!(client.request(2, "ping", json!({}))["result"], json!({}));
+    fs::remove_dir_all(rig.store.dir()).expect("remove");
+    assert_eq!(
+        client.notification()["method"],
+        "notifications/resources/list_changed"
+    );
+    support::wait_for("the folder was never made again", || {
+        fs::create_dir(rig.store.dir()).is_ok()
+    });
+    // What the platform still owes for the removal.
+    while client.lines.recv_timeout(Duration::from_secs(1)).is_ok() {}
+    let read = client.request(3, "resources/read", json!({ "uri": RESOURCE_URI }));
+    assert!(read["result"].is_object(), "{read}");
+    assert_eq!(client.request(4, "ping", json!({}))["result"], json!({}));
+    while client.lines.recv_timeout(Duration::from_secs(1)).is_ok() {}
+    rig.store.put(&note("n2", 5, EDITED, "two")).expect("put");
+    assert_eq!(
+        client.notification()["method"],
+        "notifications/resources/list_changed",
+        "a note in the remade store was not announced"
+    );
+    let (status, stderr, _) = client.finish();
+    assert!(status.success(), "{status}: {stderr}");
+}
+
+#[test]
 fn a_config_file_that_does_not_parse_leaves_the_server_on_the_unstaged_diff() {
     let rig = Rig::new("mcp-config");
     let config = rig.root.path().join(".config").join("vigia");

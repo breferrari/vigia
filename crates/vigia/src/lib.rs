@@ -2742,7 +2742,7 @@ impl Shell {
         self.app.take_box();
         self.box_effect = None;
         // The first write made the directory, so there is something to watch.
-        if arrived.is_some() && self.store_watch.is_none() {
+        if arrived.is_some() && self.store_watch.as_ref().is_none_or(StoreWatch::stale) {
             self.watch_store(tx, now);
         }
         self.reload_notes(now);
@@ -3291,17 +3291,32 @@ impl Shell {
 
     /// Arm the watch over the store, so a write by the agent or another pane is
     /// a wake. With nothing on disk to arm on yet it stays unarmed until this
-    /// pane's first write makes the directory; a watch that cannot be made is one
-    /// footer alert, and the store still reads back on this pane's own writes.
+    /// pane's first write makes the directory; a watch that cannot be made, or one
+    /// that ended with nothing left to wait on, is one footer alert, and the store
+    /// still reads back on this pane's own writes.
     fn watch_store(&mut self, tx: &Sender<Wake>, now: Instant) {
         let Some(store) = &self.store else {
             return;
         };
         let wakes = TreeWakes::new(tx, self.visit);
-        match store.watch(move || {
-            wakes.send(Wake::Notes);
-        }) {
-            Ok(watch) => self.store_watch = watch,
+        let woken = wakes.clone();
+        let watch = store.watch(move || {
+            woken.send(Wake::Notes);
+        });
+        let had = self.store_watch.take().is_some();
+        match watch {
+            Ok(Some(watch)) => {
+                // What changed as it armed can have sent nothing.
+                if watch.stale() {
+                    wakes.send(Wake::Notes);
+                }
+                self.store_watch = Some(watch);
+            }
+            Ok(None) if had => {
+                let said = "not watching the notes: the folder is gone".to_owned();
+                self.say(said, Voice::Alert, now);
+            }
+            Ok(None) => {}
             Err(e) => self.say(format!("not watching the notes: {e}"), Voice::Alert, now),
         }
     }
@@ -3459,10 +3474,16 @@ impl Shell {
     /// it and not on a timeout.
     fn settle_notes(&mut self, now: Instant) {
         if std::mem::take(&mut self.notes_stale) {
+            // Before the read, so nothing falls between the two.
+            if self.store_watch.as_ref().is_some_and(StoreWatch::stale) {
+                self.watch_store(&self.wakes.clone(), now);
+            }
             self.reload_notes(now);
         }
         let settled = self.ledger.settle(now);
-        if settled.changed {
+        if settled.reread {
+            self.reload_notes(now);
+        } else if settled.changed {
             self.publish_notes();
         }
         self.app.outbox_mut().forget(&settled.prune);

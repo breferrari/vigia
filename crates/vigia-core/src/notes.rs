@@ -12,18 +12,18 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use notify::RecursiveMode;
 
 use crate::error::{Error, Result};
-use crate::filewatch::arm;
+use crate::filewatch::{FileWatch, watch_in};
 use crate::frame::Frame;
 use crate::hunk::LineKind;
 use crate::session::{Lineage, SentFrom};
-use crate::watch::roots_of;
+use crate::watch::{ENDS_WITH_FOLDER, roots_of};
 
 /// The first line of every note file. A file whose first line differs was
 /// written by a `vigia` this one does not know, and is skipped rather than
@@ -420,7 +420,42 @@ pub struct Store {
 
 /// An armed watch over a store's files, alive for as long as it is held.
 pub struct StoreWatch {
-    _backend: notify::RecommendedWatcher,
+    watch: FileWatch,
+    /// The folder it listens in, and the store's.
+    on: PathBuf,
+    dir: PathBuf,
+}
+
+impl StoreWatch {
+    /// Whether it no longer hears the store: a folder it needs went, or one
+    /// nearer the store was made. The caller arms again, and then reads the store.
+    #[must_use]
+    pub fn stale(&self) -> bool {
+        self.watch.lost() || nearest(&self.dir).as_ref() != Some(&self.on)
+    }
+}
+
+/// The folder to hear a store at `dir` from: its own, the state root above it, or
+/// the one above that. No higher, since on macOS a watch on a home folder is a
+/// stream over all of it.
+fn nearest(dir: &Path) -> Option<PathBuf> {
+    let found = dir.ancestors().take(3).find(|folder| folder.is_dir());
+    found.map(Path::to_path_buf)
+}
+
+/// Every way an event can name `path`, which need not exist if its parent does:
+/// on macOS an event carries the resolved path.
+fn spellings(path: &Path) -> Vec<PathBuf> {
+    let mut all = roots_of(path);
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(resolved) = parent.canonicalize()
+    {
+        let spelled = resolved.join(name);
+        if !all.contains(&spelled) {
+            all.push(spelled);
+        }
+    }
+    all
 }
 
 /// Whether an event at `path` is about the store at `dir`: the directory
@@ -1109,12 +1144,12 @@ impl Store {
 
     /// Call `changed` from the platform's watch thread whenever a note file
     /// under this store is written, moved in or removed, or the store's own
-    /// directory appears. The watch arms on the directory when it exists, on
-    /// the state root above it when only that does, and on nothing when neither
-    /// is there yet, which is `Ok(None)`: the caller asks again once something
-    /// has written. A directory that does not exist cannot be watched, and
-    /// creating one for the watch would give a reader who never writes a note a
-    /// directory per project.
+    /// directory appears or goes. The watch arms on the directory when it exists,
+    /// else on the state root above it, else on the folder above that. With none
+    /// of them there it is `Ok(None)`: the caller asks again once something has
+    /// written. A directory that does not exist cannot be watched, and creating
+    /// one for the watch would give a reader who never writes a note a directory
+    /// per project. Once [`StoreWatch::stale`], the caller arms another.
     ///
     /// # Errors
     ///
@@ -1137,32 +1172,62 @@ impl Store {
         exts: &'static [&'static str],
         changed: impl Fn() + Send + 'static,
     ) -> Result<Option<StoreWatch>> {
-        let (target, mode) = if self.dir.is_dir() {
-            (self.dir.clone(), RecursiveMode::NonRecursive)
-        } else if let Some(root) = self.dir.parent().filter(|root| root.is_dir()) {
-            (root.to_path_buf(), RecursiveMode::Recursive)
-        } else {
-            return Ok(None);
-        };
-        let mut dirs = roots_of(&self.dir);
-        // The directory may not exist yet, so its resolved spelling has to come
-        // from the root above it, which does: on macOS the temporary root is a
-        // symlink and every event carries the resolved path.
-        if let (Some(parent), Some(name)) = (self.dir.parent(), self.dir.file_name())
-            && let Ok(resolved) = parent.canonicalize()
-        {
-            let spelled = resolved.join(name);
-            if !dirs.contains(&spelled) {
-                dirs.push(spelled);
+        let changed = Arc::new(Mutex::new(changed));
+        loop {
+            let Some(on) = nearest(&self.dir) else {
+                return Ok(None);
+            };
+            let woken = Arc::clone(&changed);
+            match self.arm_on(&on, exts, move || {
+                (woken.lock().unwrap_or_else(PoisonError::into_inner))();
+            }) {
+                Ok(watch) => {
+                    let dir = self.dir.clone();
+                    return Ok(Some(StoreWatch { watch, on, dir }));
+                }
+                // It went as it was armed on.
+                Err(_) if nearest(&self.dir).as_ref() != Some(&on) => {}
+                Err(e) => return Err(e),
             }
         }
-        let backend = arm(
-            &[target],
-            mode,
-            move |path, _| dirs.iter().any(|dir| concerns(dir, path, exts)),
-            changed,
-        )?;
-        Ok(Some(StoreWatch { _backend: backend }))
+    }
+
+    /// Watch for this store from `on`, one of the folders [`nearest`] finds.
+    fn arm_on(
+        &self,
+        on: &Path,
+        exts: &'static [&'static str],
+        changed: impl Fn() + Send + 'static,
+    ) -> Result<FileWatch> {
+        let (own, root) = (on == self.dir, self.dir.parent());
+        let known = if own || root == Some(on) {
+            spellings(&self.dir)
+        } else {
+            root.map(spellings).unwrap_or_default()
+        };
+        // From above, Windows tells each write in the folder as a change to it.
+        let ours = move |path: &Path| {
+            known
+                .iter()
+                .any(|it| concerns(it, path, exts) && !(own && path == it))
+        };
+        let inside = if root == Some(on) {
+            RecursiveMode::Recursive
+        } else {
+            RecursiveMode::NonRecursive
+        };
+        let mut folders = vec![(on.to_path_buf(), inside)];
+        if ENDS_WITH_FOLDER {
+            // The folder above hears one go that a process still works in, or
+            // that was renamed. First, so nothing goes unheard while this arms.
+            let above = self.dir.ancestors().take(3).skip_while(|it| *it != on);
+            let above = above.skip(1).filter(|it| it.is_dir());
+            for folder in above {
+                folders.insert(0, (folder.to_path_buf(), RecursiveMode::NonRecursive));
+            }
+        }
+        let watched = folders.iter().flat_map(|(it, _)| spellings(it)).collect();
+        watch_in(&folders, watched, ours, changed)
     }
 
     /// The file of `id`, or the error a caller can show when `id` could name

@@ -853,6 +853,36 @@ fn wanted_agents_read() {
     );
 }
 
+/// With only the sessions wanted, no timed read covers a registry folder that
+/// was removed and made again at once.
+#[test]
+fn remade_registry_read() {
+    let scratch = three_trees("others-agents-remade");
+    let state = scratch.path_of("state");
+    register(&state, scratch.root(), SESSION);
+    let (others, _woken) = started_with(&scratch, Some(state.clone()));
+    let reads = others.agent_reads();
+    others.want_sessions(true);
+    until(&others, "the wanted sessions were never read", || {
+        others.agent_reads() > reads
+    });
+    let registry = vigia_core::Registry::open(&state, scratch.root()).expect("registry");
+    let dir = registry.dir().to_path_buf();
+    let (fresh, old) = (state.join("fresh"), state.join("old"));
+    fs::create_dir(&fresh).expect("fresh");
+    fs::rename(&dir, &old).expect("move away");
+    fs::rename(&fresh, &dir).expect("a new folder");
+    std::thread::sleep(IDLE * 3);
+    let second = "00000002-0000-4000-8000-000000000002";
+    register(&state, scratch.root(), second);
+    let key = others.own_key().to_path_buf();
+    until(
+        &others,
+        "a session in the remade folder was never read",
+        || others.agents(&key).iter().any(|agent| agent.id == second),
+    );
+}
+
 /// A session whose process changed directory shows on that worktree's row with
 /// its title, and its process is asked about only while the rows are shown.
 #[test]

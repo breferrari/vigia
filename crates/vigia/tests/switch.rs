@@ -569,6 +569,88 @@ fn notes_stay_home() {
     assert!(status.success(), "the pane quit with {status}");
 }
 
+/// A pane on `scratch` that draws `body_1` and `body_2`, two notes of the store,
+/// the second written once the pane was up, so the store's watch is armed.
+fn with_notes(
+    scratch: &Scratch,
+    home: &TempDir,
+) -> (pty::Reaped, File, Arc<Mutex<Vec<u8>>>, Store) {
+    let store = Store::open(&home.path().join("state/vigia"), scratch.root()).expect("store");
+    store.put(&noted("n1", "body_1")).expect("put");
+    let (child, keys, seen) = launched(scratch, home);
+    shown_after(&seen, 0, "body_1");
+    // Past the arming, which follows the first paint.
+    std::thread::sleep(Duration::from_millis(1000));
+    store.put(&noted("n2", "body_2")).expect("put");
+    shown_after(&seen, 0, "body_2");
+    (child, keys, seen, store)
+}
+
+fn noted(id: &str, body: &str) -> vigia_core::Note {
+    let mut note = support::note(id, 1, "alpha_edit", body);
+    note.path = "a.txt".to_owned();
+    note
+}
+
+/// An agent's answer to `n1`, whose file is there.
+fn answered(store: &Store) {
+    let changed = store
+        .change_as("n1", "agent", |note| {
+            note.reply = Some("answer_1".to_owned())
+        })
+        .expect("answer");
+    assert!(matches!(changed, vigia_core::Changed::Done(_)));
+}
+
+#[test]
+fn remade_store_answers() {
+    // The store's folder goes and another process makes it again.
+    let scratch = fixture("switch-remade-store");
+    let home = TempDir::new("switch-remade-store-home");
+    let (mut child, mut keys, seen, store) = with_notes(&scratch, &home);
+    let from = written(&seen);
+    std::fs::remove_dir_all(store.dir()).expect("remove");
+    store.put(&noted("n1", "body_3")).expect("make again");
+    shown_after(&seen, from, "body_3");
+    std::thread::sleep(Duration::from_millis(500));
+    answered(&store);
+    shown_after(&seen, from, "answer_1");
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn remade_state_answers() {
+    // The whole state folder goes, with every store in it.
+    let scratch = fixture("switch-remade-state");
+    let home = TempDir::new("switch-remade-state-home");
+    let (mut child, mut keys, seen, store) = with_notes(&scratch, &home);
+    std::fs::remove_dir_all(store.dir().parent().expect("state")).expect("remove");
+    std::thread::sleep(Duration::from_millis(500));
+    let from = written(&seen);
+    store.put(&noted("n1", "body_3")).expect("make again");
+    shown_after(&seen, from, "body_3");
+    std::thread::sleep(Duration::from_millis(500));
+    answered(&store);
+    shown_after(&seen, from, "answer_1");
+    assert!(
+        !drew(&seen, 0, "not watching"),
+        "the pane still hears of its notes and says otherwise"
+    );
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn unwatched_store_said() {
+    // Nothing left to wait on: the folder above the state folder went too.
+    let scratch = fixture("switch-unwatched-store");
+    let home = TempDir::new("switch-unwatched-store-home");
+    let (mut child, mut keys, seen, _store) = with_notes(&scratch, &home);
+    let from = written(&seen);
+    std::fs::rename(home.path().join("state"), home.path().join("moved")).expect("move away");
+    shown_after(&seen, from, "not watching the notes");
+    quit(&mut child, &mut keys);
+}
+
 #[test]
 fn keys_after_open() {
     // A key typed with the one that opens a worktree is not lost.

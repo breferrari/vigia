@@ -904,6 +904,8 @@ struct Departing {
     holds: Option<Instant>,
     /// When its rows are dropped and the diff below closes up.
     ends: Instant,
+    /// Whether the last listing holds it again, after one that did not.
+    back: bool,
 }
 
 /// What one settle came to: whether the rows the next collect places moved, the
@@ -917,6 +919,8 @@ pub struct Settled {
     pub sweeping: Vec<String>,
     /// Resolved ids whose files are to be removed, in the order they ended.
     pub prune: Vec<String>,
+    /// One that left is in the store again, so the store is to be read.
+    pub reread: bool,
 }
 
 /// What the pane holds of the store: the notes as last listed, the ones leaving,
@@ -933,7 +937,8 @@ impl Ledger {
     /// Take a fresh listing and answer what moved since the last one, starting a
     /// departure for every note that is leaving. A note already leaving is not
     /// brought back by a listing that still holds it: whichever of a withdrawal
-    /// and a resolve landed first is the one drawn.
+    /// and a resolve landed first is the one drawn. One whose file came back is
+    /// read again once it has left.
     pub fn reload(&mut self, notes: Vec<Note>, now: Instant) -> Vec<Change> {
         let mut changes = Vec::new();
         let previous = std::mem::take(&mut self.listed);
@@ -942,6 +947,10 @@ impl Ledger {
         self.departed
             .retain(|id| notes.iter().any(|note| note.id == *id));
         let mut listed = Vec::with_capacity(notes.len());
+        for gone in &mut self.departing {
+            gone.back = gone.note.status != Status::Resolved
+                && notes.iter().any(|note| note.id == gone.note.id);
+        }
         for note in notes {
             if self.is_departing(&note.id) || self.departed.contains(&note.id) {
                 continue;
@@ -954,6 +963,7 @@ impl Ledger {
                     note,
                     holds: Some(now + RESOLVED_DEPARTURE - LEAVING),
                     ends: now + RESOLVED_DEPARTURE,
+                    back: false,
                 });
                 continue;
             }
@@ -978,6 +988,7 @@ impl Ledger {
                 note: gone,
                 holds: None,
                 ends: now + LEAVING,
+                back: false,
             });
         }
         self.listed = listed;
@@ -996,10 +1007,12 @@ impl Ledger {
         let before = self.departing.len();
         let departed = &mut self.departed;
         let mut prune = Vec::new();
+        let mut reread = false;
         self.departing.retain(|gone| {
             if now < gone.ends {
                 return true;
             }
+            reread |= gone.back;
             if gone.note.status == Status::Resolved {
                 departed.insert(gone.note.id.clone());
                 prune.push(gone.note.id.clone());
@@ -1022,6 +1035,7 @@ impl Ledger {
             changed: self.departing.len() != before,
             sweeping,
             prune,
+            reread,
         }
     }
 
