@@ -252,6 +252,19 @@ fn svg_external_href_not_read() {
 }
 
 #[test]
+fn svg_deep_undecoded() {
+    // The XML parser alone would run out of stack on it.
+    let deep = svg(&format!(
+        "{}{}",
+        "<g>".repeat(50_000),
+        "</g>".repeat(50_000)
+    ));
+    let drawn = drawn("svg-deep", Some(&svg("<g/>")), &deep);
+    assert_eq!(drawn.verdict, Some(Verdict::Undecoded));
+    assert_eq!(drawn.panels, 0);
+}
+
+#[test]
 fn svg_use_bomb_bounded() {
     let mut bomb = String::from(r#"<defs><rect id="l0" width="1" height="1"/>"#);
     for level in 1..=6 {

@@ -509,6 +509,7 @@ impl Pool {
             let shared = Arc::clone(&self.shared);
             let started = std::thread::Builder::new()
                 .name(WORKER.to_owned())
+                .stack_size(super::nesting::STACK)
                 .spawn(move || serve(&shared));
             if started.is_err() {
                 break;
