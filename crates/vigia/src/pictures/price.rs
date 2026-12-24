@@ -80,20 +80,30 @@ pub(super) struct Price {
 
 impl Price {
     pub(super) fn of(tree: &Tree) -> Self {
+        let price = Self::at(tree, super::SHORTEST_SIDE);
+        match super::long_side(price.cells) {
+            // A pixel is less of a larger render, so less is lost to rounding.
+            Some(side) if side < super::LONG_SIDE => Self::at(tree, side),
+            _ => price,
+        }
+    }
+
+    /// What it takes at any long side from `shortest` pixels up.
+    fn at(tree: &Tree, shortest: f32) -> Self {
         let mut walk = Walk {
             page: tree.size(),
+            shortest,
             price: Price::default(),
         };
         let (width, height) = (walk.page.width(), walk.page.height());
+        let (across, down) = (walk.whole(width), walk.whole(height));
         // resvg lets a filtered layer reach two pages past each edge.
-        let most = NonZeroRect::from_xywh(-2.0 * width, -2.0 * height, 5.0 * width, 5.0 * height);
-        // A render is at least a pixel each way, however thin the page is.
-        let pixel = width.max(height) / super::SHORTEST_SIDE;
+        let most = NonZeroRect::from_xywh(-2.0 * across, -2.0 * down, 5.0 * across, 5.0 * down);
         if let Some(most) = most {
             let space = Space {
                 to: Transform::identity(),
                 most,
-                pages: walk.pages(width.max(pixel), height.max(pixel)),
+                pages: walk.pages(across, down),
                 open: 0.0,
             };
             walk.children(tree.root(), space);
@@ -158,6 +168,8 @@ struct Space {
 /// priced as one on it.
 struct Walk {
     page: Size,
+    /// The fewest pixels the page's long side is drawn at.
+    shortest: f32,
     price: Price,
 }
 
@@ -182,8 +194,12 @@ impl Walk {
                     let size = image.size();
                     self.price.decoded += (size.width() * size.height()) as u64;
                     let (across, down) = space.to.get_scale();
-                    let pages = self.pages(size.width() * across, size.height() * down);
+                    let (width, height) = (size.width() * across, size.height() * down);
+                    let pages = self.pages(width, height);
                     self.price.paint += pages.min(space.pages) * STAMP_CELLS;
+                    // However thin, it is drawn over whole pixels.
+                    let long = self.long();
+                    self.price.edges += f64::from((width.min(long) + height.min(long)) / long);
                 }
                 Node::Image(_) => {}
             }
@@ -197,7 +213,7 @@ impl Walk {
         }
         let filtered = !group.filters().is_empty();
         let Some((to, most)) = (if filtered {
-            upright(to, space.most)
+            upright(to, space.most, self.pixel())
         } else {
             Some((to, space.most))
         }) else {
@@ -211,12 +227,19 @@ impl Walk {
         };
         let pages = if filtered {
             self.pages(
-                layer.width().min(most.width()).max(self.least()),
-                layer.height().min(most.height()).max(self.least()),
+                self.whole(layer.width())
+                    .min(most.width())
+                    .max(self.least()),
+                self.whole(layer.height())
+                    .min(most.height())
+                    .max(self.least()),
             )
         } else {
-            self.pages(layer.width() + self.least(), layer.height() + self.least())
-                .min(space.pages)
+            self.pages(
+                self.whole(layer.width()) + self.least(),
+                self.whole(layer.height()) + self.least(),
+            )
+            .min(space.pages)
         };
         let cells = match group.blend_mode() {
             BlendMode::Hue | BlendMode::Saturation | BlendMode::Color | BlendMode::Luminosity => {
@@ -356,7 +379,7 @@ impl Walk {
         });
         // A stroke has an edge on each side.
         let edges = f64::from(u8::from(fill.is_some()) + 2 * u8::from(stroke.is_some()));
-        self.price.edges += edges * drawn / f64::from(self.page.width().max(self.page.height()));
+        self.price.edges += edges * drawn / f64::from(self.long());
         self.price.segments += data.len() as f64 + dashes * DASH_SEGMENTS;
     }
 
@@ -366,7 +389,7 @@ impl Walk {
     fn pattern(&mut self, pattern: &Pattern, space: Space) {
         let (across, down) = space.to.pre_concat(pattern.transform()).get_scale();
         let tile = pattern.rect();
-        let half = self.page.width().max(self.page.height()) * 0.5 / super::SHORTEST_SIDE;
+        let half = 0.5 * self.pixel();
         let across = (across + half / tile.width()).min(2.0 * across);
         let down = (down + half / tile.height()).min(2.0 * down);
         let pages = self.pages(tile.width() * across, tile.height() * down);
@@ -375,22 +398,39 @@ impl Walk {
         self.children(pattern.root(), inside);
     }
 
+    fn long(&self) -> f32 {
+        self.page.width().max(self.page.height())
+    }
+
     fn least(&self) -> f32 {
-        LEAST * self.page.width().max(self.page.height())
+        LEAST * self.long()
+    }
+
+    /// The largest a pixel of a render is, in the page's units.
+    fn pixel(&self) -> f32 {
+        self.long() / self.shortest
+    }
+
+    /// The most `side` takes once it is rounded up to whole pixels, at any size
+    /// of render. A whole number of long sides is whole pixels already.
+    fn whole(&self, side: f32) -> f32 {
+        let long = self.long();
+        (side + self.pixel()).min((side / long).ceil() * long)
     }
 
     /// The part of a square on the page's long side, which is what a render's
     /// long side squared counts.
     fn pages(&self, width: f32, height: f32) -> f64 {
-        let long = f64::from(self.page.width().max(self.page.height()));
+        let long = f64::from(self.long());
         f64::from(width) / long * (f64::from(height) / long)
     }
 }
 
 /// `to` and `most` in the axes of a filtered group's layer. resvg draws that
 /// layer without the group's rotation and skew, and a skew stretches `most` to
-/// hundreds of pages.
-fn upright(to: Transform, most: NonZeroRect) -> Option<(Transform, NonZeroRect)> {
+/// hundreds of pages. A turned `most` is rounded out to whole pixels on each
+/// side.
+fn upright(to: Transform, most: NonZeroRect, pixel: f32) -> Option<(Transform, NonZeroRect)> {
     let (across, down) = (to.sx.hypot(to.ky), to.kx.hypot(to.sy));
     let turn = Transform::from_row(
         to.sx / across,
@@ -401,7 +441,16 @@ fn upright(to: Transform, most: NonZeroRect) -> Option<(Transform, NonZeroRect)>
         0.0,
     );
     let back = turn.invert()?;
-    Some((back.pre_concat(to), most.transform(back)?))
+    let mut most = most.transform(back)?;
+    if turn.has_skew() {
+        most = NonZeroRect::from_ltrb(
+            most.left() - pixel,
+            most.top() - pixel,
+            most.right() + pixel,
+            most.bottom() + pixel,
+        )?;
+    }
+    Some((back.pre_concat(to), most))
 }
 
 /// What one filter primitive over `inputs` costs per pixel, in kernel cells.
@@ -434,10 +483,14 @@ mod tests {
     }
 
     fn paged(width: u32, height: u32, body: &str) -> Price {
+        Price::of(&tree(width, height, body))
+    }
+
+    fn tree(width: u32, height: u32, body: &str) -> Tree {
         let svg = format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}">{body}</svg>"##
         );
-        Price::of(&super::super::svg_tree(svg.as_bytes()).expect("a tree").0)
+        super::super::svg_tree(svg.as_bytes()).expect("a tree").0
     }
 
     fn cells(body: &str) -> f64 {
@@ -543,7 +596,7 @@ mod tests {
         let plain = r#"<rect width="1" height="1"/>"#;
         assert_eq!(
             filled(r#"width="240" height="240""#, plain, shape),
-            (LAYER_CELLS * (10.0_f64 + 1.0 / 128.0).powi(2)).round(),
+            LAYER_CELLS * 100.0,
             "a tile past the page was not priced whole"
         );
         let scaled = filled(
@@ -627,7 +680,12 @@ mod tests {
             r#"{BLUR}{}"#,
             r#"<rect width="2.4" height="2.4" filter="url(#f)"/>"#.repeat(100)
         );
-        assert_eq!(cells(&small), 16.0, "a small filter cost a page");
+        // Each is 7 pixels by 7 at 64, where a page is 64 by 64.
+        let small = cells(&small);
+        assert!(
+            (19.0..22.0).contains(&small),
+            "a hundred small filters cost {small}"
+        );
         let thin = format!(
             r#"{BLUR}{}"#,
             r#"<rect width="24" height=".0001" filter="url(#f)"/>"#.repeat(1000)
@@ -653,7 +711,106 @@ mod tests {
     fn thin_page_priced() {
         // One pixel of the 64 a square has, for the group's layer and the mask's.
         let faded = r#"<mask id="m"><rect width="100000" height="1"/></mask><g mask="url(#m)"><rect width="100000" height="1"/></g>"#;
-        assert_eq!(paged(100_000, 1, faded).cells, 2.0 * LAYER_CELLS / 64.0);
+        let thin = paged(100_000, 1, faded).cells;
+        let least = 2.0 * LAYER_CELLS / 64.0;
+        assert!(
+            (least..least * 1.01).contains(&thin),
+            "a page of 64 by 1 cost {thin}"
+        );
+    }
+
+    /// The pixels the layers of a `width` by `height` page holding `body` are
+    /// priced at, its long side at `long`.
+    fn layered(width: u32, height: u32, body: &str, long: f64) -> f64 {
+        let price = Price::at(&tree(width, height, body), super::super::SHORTEST_SIDE);
+        price.open * long * long
+    }
+
+    #[test]
+    fn page_sides_rounded() {
+        let faded =
+            r#"<g opacity=".5"><rect width="9999" height="100"/><rect width="1" height="1"/></g>"#;
+        // 1.016 pixels high at 64, which resvg draws as two.
+        let thin = layered(6300, 100, faded, 64.0);
+        assert!(
+            (128.0..130.0).contains(&thin),
+            "a page of 64 by 2 cost {thin}"
+        );
+        // One pixel high at 64, and 1.016 at 65.
+        let thin = layered(6400, 100, faded, 65.0);
+        assert!(
+            (130.0..134.0).contains(&thin),
+            "a page of 65 by 2 cost {thin}"
+        );
+        let whole = layered(6400, 6400, &faded.replace("100", "6400"), 64.0);
+        assert_eq!(whole, 4096.0, "a page of whole pixels was rounded up");
+    }
+
+    #[test]
+    fn filtered_layers_rounded() {
+        let blurred = |size: u32| {
+            let body = format!(
+                r#"{BLUR}<rect x="300" y="300" width="{size}" height="{size}" filter="url(#f)"/>"#
+            );
+            layered(640, 640, &body, 64.0)
+        };
+        let small = blurred(41);
+        assert!(
+            (25.0..27.0).contains(&small),
+            "a layer of 5 by 5 cost {small}"
+        );
+        // 5 by 5 pages of 64 by 2, where the filter reaches past them.
+        let wide = |turn: &str| {
+            let body =
+                format!(r#"{WIDE}<g {turn}><rect width="100" height="100" filter="url(#w)"/></g>"#)
+                    .replace("999", "99999");
+            layered(6300, 100, &body, 64.0)
+        };
+        let reach = wide("");
+        assert!(
+            (3200.0..3300.0).contains(&reach),
+            "a filter of 320 by 10 cost {reach}"
+        );
+        // resvg draws it 235 by 234.
+        let turned = wide(r#"transform="rotate(45)""#);
+        assert!(
+            (54_990.0..56_000.0).contains(&turned),
+            "a turned filter cost {turned}"
+        );
+    }
+
+    #[test]
+    fn drawn_size_kept() {
+        // 126.7 cells of the 128 that draw at 1024, on a layer of 1.2 pages.
+        let filter = r#"<filter id="t"><feTurbulence numOctaves="24"/></filter><rect width="24" height="24" filter="url(#t)"/>"#;
+        let side = super::super::long_side(price(filter).cells);
+        assert_eq!(side, Some(1024.0), "rounding made a full render smaller");
+    }
+
+    #[test]
+    fn small_layers_rounded() {
+        let faded = |size: u32| {
+            let shape = format!(r#"<rect x="300" y="300" width="{size}" height="{size}"/>"#);
+            let body = format!(r#"<g opacity=".5">{shape}{shape}</g>"#);
+            layered(640, 640, &body, 64.0)
+        };
+        let dot = faded(1);
+        assert!((25.0..27.0).contains(&dot), "a layer of 5 by 5 cost {dot}");
+        let shape = faded(101);
+        assert!(
+            (225.0..230.0).contains(&shape),
+            "a layer of 15 by 15 cost {shape}"
+        );
+    }
+
+    #[test]
+    fn thin_images_priced() {
+        let image = r#"<image preserveAspectRatio="none" width="24" height=".0001" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="/>"#;
+        assert!(price(image).early([1024.0; 2]));
+        assert!(
+            !price(&image.repeat(2000)).early([1024.0; 2]),
+            "images under a pixel high were free"
+        );
     }
 
     #[test]
