@@ -5068,10 +5068,10 @@ fn unsure_stop_leaves_note() {
         ),
         ("out of tokens", transcript(&[cut]), "my report"),
         ("not ended", transcript(&[unfinished]), "my report"),
-        ("resumed, no report yet", resumed.clone(), "my report"),
+        ("resumed, no report yet", resumed, "my report"),
         (
-            "resumed, half a report",
-            resumed + &report[..report.len() - 5],
+            "half a report",
+            whole.clone() + &report[..report.len() - 5],
             "my report",
         ),
         (
