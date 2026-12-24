@@ -1,16 +1,22 @@
 //! What an SVG costs to draw, worked out from the parsed tree before it is
 //! drawn: it is untrusted, and a render cannot be stopped once it starts.
 
+use resvg::tiny_skia::{self, PathSegment, Point};
 use resvg::usvg::filtra_types::Primitive;
-use resvg::usvg::{BlendMode, ClipPath, Group, Mask, Node, NonZeroRect, Paint, Path, Pattern};
+use resvg::usvg::{
+    BlendMode, ClipPath, Group, LineCap, LineJoin, Mask, Node, NonZeroRect, Paint, Path, Pattern,
+};
 use resvg::usvg::{Size, Stop, Transform, Tree};
+use std::f64::consts::PI;
 
 /// What one SVG's layers and filters may cost, in kernel cells times pixels.
 /// Sixty-four blurs at 362 pixels a side, about 185ms.
 pub(super) const BUDGET: f64 = 2.0 * 1024.0 * 256.0 * 256.0;
-/// What one render may cost in all, its plain shapes included. Measured, the
-/// slowest one within it took about two seconds, and most about one.
+/// What one render is made smaller to cost in all, its plain shapes included:
+/// about a second.
 const RENDER_BUDGET: f64 = 7.0 * BUDGET;
+/// What the shortest render may cost before it is refused: about four seconds.
+const REFUSED_BUDGET: f64 = 22.0 * BUDGET;
 /// What a filter primitive costs, the layer it is drawn on included, in kernel
 /// cells.
 const PRIMITIVE_CELLS: f64 = 16.0;
@@ -41,8 +47,8 @@ const EARLY_BUDGET: f64 = BUDGET / 2.0;
 /// The most nodes the two sides of one may have.
 const EARLY_NODES: u64 = 10_000;
 /// What a pixel of a fill or a stroke costs in one colour, in one that is
-/// blended with what is under it, and in a gradient. Like the ones below it is in the cells a layer costs, not a filter,
-/// which is cheaper than its price.
+/// blended with what is under it, and in a gradient. Like the ones below it is
+/// in the cells a layer costs, not a filter, which is cheaper than its price.
 const FLAT_CELLS: f64 = 0.25;
 const BLENDED_CELLS: f64 = 1.5;
 const SHADED_CELLS: f64 = 4.0;
@@ -51,10 +57,19 @@ const STOP_CELLS: f64 = 0.03;
 /// What a pixel an embedded image is drawn over costs, and one a pattern is.
 const STAMP_CELLS: f64 = 26.0;
 const PATTERN_CELLS: f64 = 40.0;
-/// What an edge costs for each pixel along it, and what a segment or a dash
-/// costs however short, once a drawing.
+/// What an edge costs for each pixel along it.
 const EDGE_CELLS: f64 = 24.0;
-const SEGMENT_CELLS: f64 = 450.0;
+/// What a line and a curve cost however short, once a drawing, filled and
+/// stroked.
+const LINE_CELLS: [f64; 2] = [50.0, 90.0];
+const CURVE_CELLS: [f64; 2] = [250.0, 900.0];
+/// What two edges of one path that cross cost, once a drawing: its edges are
+/// kept in order across each row. Counted by their boxes.
+const CROSSED_CELLS: f64 = 1.8;
+/// The lines of a path held against all its others to count those, and the
+/// least a path has for it to matter.
+const SAMPLED: usize = 32;
+const CROWDED: usize = 1000;
 /// The segments one dash is made of.
 const DASH_SEGMENTS: f64 = 4.0;
 /// What an embedded image's pixel costs to decode, once a drawing.
@@ -77,7 +92,7 @@ pub(super) struct Price {
     paint: f64,
     /// The length of its edges, in long sides of the page.
     edges: f64,
-    /// Its paths' segments, those of their dashes included.
+    /// What its paths' segments and dashes cost at any size, in kernel cells.
     segments: f64,
     /// The most layers open at once, in [`Walk::pages`].
     open: f64,
@@ -120,19 +135,25 @@ impl Price {
         walk.price
     }
 
-    /// The longest side, up to the longest drawn, at which one render costs no
-    /// more than it may, or `None` when even the shortest costs more.
+    /// The side to draw at: the longest at which one render keeps within its
+    /// budget, or the shortest. `None` when even that one takes far too long.
     pub(super) fn long_side(&self) -> Option<f32> {
         let long = super::long_side(self.cells)?;
         let (square, line) = (self.cells + self.paint, self.edges * EDGE_CELLS);
-        let left = RENDER_BUDGET - self.segments * SEGMENT_CELLS;
-        if left <= 0.0 {
+        if self.too_long() {
             return None;
         }
+        let left = (RENDER_BUDGET - self.segments).max(0.0);
         // Where `square * side² + line * side` is what is left.
         let side = 2.0 * left / (line + (line * line + 4.0 * square * left).sqrt());
-        let long = long.min(side.floor() as f32);
-        (long >= super::SHORTEST_SIDE).then_some(long)
+        Some(long.min(side.floor() as f32).max(super::SHORTEST_SIDE))
+    }
+
+    /// Whether even the shortest render is refused.
+    fn too_long(&self) -> bool {
+        let side = f64::from(super::SHORTEST_SIDE);
+        let square = (self.cells + self.paint) * side * side;
+        square + self.edges * EDGE_CELLS * side + self.segments > REFUSED_BUDGET
     }
 
     /// What this and `other` cost together.
@@ -155,7 +176,7 @@ impl Price {
         let squares: f64 = sides.iter().map(|side| side * side).sum();
         let cost = (self.cells + self.paint) * squares
             + self.edges * EDGE_CELLS * sides.iter().sum::<f64>()
-            + self.segments * SEGMENT_CELLS * sides.len() as f64
+            + self.segments * sides.len() as f64
             + self.decoded as f64 * DECODE_CELLS * sides.len() as f64;
         self.nodes <= EARLY_NODES && cost <= EARLY_BUDGET
     }
@@ -198,7 +219,8 @@ impl Walk {
     /// Whether the document is already past what may be drawn, so that the
     /// walk can stop.
     fn over(&self) -> bool {
-        self.price.cells > MOST_CELLS || self.price.nodes > MOST_NODES
+        let price = &self.price;
+        price.cells > MOST_CELLS || price.nodes > MOST_NODES || price.too_long()
     }
 
     fn children(&mut self, group: &Group, space: Space) {
@@ -388,9 +410,11 @@ impl Walk {
                     Paint::Pattern(_) => PATTERN_CELLS,
                 };
         }
+        let long = f64::from(self.long());
         let (mut length, mut drawn) = (0.0, 0.0);
-        for ends in data.points().windows(2) {
-            let (x, y) = (ends[1].x - ends[0].x, ends[1].y - ends[0].y);
+        let lines = lines(data);
+        for [from, end] in &lines {
+            let (x, y) = (end.x - from.x, end.y - from.y);
             length += f64::from(x.abs() + y.abs());
             let to = space.to;
             drawn += f64::from((to.sx * x + to.kx * y).abs() + (to.ky * x + to.sy * y).abs());
@@ -400,10 +424,31 @@ impl Walk {
             let round: f32 = dashes.iter().sum();
             length / f64::from(round) * dashes.len() as f64 / 2.0
         });
-        // A stroke has an edge on each side.
-        let edges = f64::from(u8::from(fill.is_some()) + 2 * u8::from(stroke.is_some()));
-        self.price.edges += edges * drawn / f64::from(self.long());
-        self.price.segments += data.len() as f64 + dashes * DASH_SEGMENTS;
+        let curved =
+            |verb: &PathSegment| matches!(verb, PathSegment::QuadTo(..) | PathSegment::CubicTo(..));
+        let curves = data.segments().filter(curved).count() as f64;
+        let straight = data.len() as f64 - curves;
+        let price = &mut self.price;
+        if fill.is_some() {
+            price.edges += drawn / long;
+            price.segments += straight * LINE_CELLS[0] + curves * CURVE_CELLS[0];
+            price.segments += crossed(&lines) * CROSSED_CELLS;
+        }
+        if let Some(stroke) = stroke {
+            // An edge on each side, and some across it at each join and dash,
+            // with half a circle on both when it is round. A curve is stroked
+            // as many short ones.
+            let turn = |round: bool| if round { PI } else { 0.0 };
+            let joins = straight * (4.0 + turn(stroke.linejoin() == LineJoin::Round))
+                + curves * 24.0
+                + dashes * (2.0 + turn(stroke.linecap() == LineCap::Round));
+            let across = f64::from(wide * across.max(down));
+            price.edges += (2.0 * drawn + joins * across) / long;
+            let straight = straight + dashes * DASH_SEGMENTS;
+            price.segments += straight * LINE_CELLS[1] + curves * CURVE_CELLS[1];
+            // Each has two edges, so a pair crosses four times.
+            price.segments += 4.0 * crossed(&lines) * CROSSED_CELLS;
+        }
     }
 
     /// resvg draws a pattern's whole tile, however little of it shows, and
@@ -447,6 +492,47 @@ impl Walk {
         let long = f64::from(self.long());
         f64::from(width) / long * (f64::from(height) / long)
     }
+}
+
+/// The lines of `path`, a curve as those between its points.
+fn lines(path: &tiny_skia::Path) -> Vec<[Point; 2]> {
+    let mut lines = Vec::with_capacity(path.points().len());
+    let (mut start, mut last) = (Point::zero(), Point::zero());
+    for segment in path.segments() {
+        let ends = match segment {
+            PathSegment::MoveTo(end) => {
+                (start, last) = (end, end);
+                continue;
+            }
+            PathSegment::LineTo(end) => [Some(end), None, None],
+            PathSegment::QuadTo(bend, end) => [Some(bend), Some(end), None],
+            PathSegment::CubicTo(bend, back, end) => [Some(bend), Some(back), Some(end)],
+            PathSegment::Close => [Some(start), None, None],
+        };
+        for end in ends.into_iter().flatten() {
+            lines.push([last, end]);
+            last = end;
+        }
+    }
+    lines
+}
+
+/// About how many pairs of `lines` have boxes that meet.
+fn crossed(lines: &[[Point; 2]]) -> f64 {
+    if lines.len() < CROWDED {
+        return 0.0;
+    }
+    let apart = |a: [f32; 2], b: [f32; 2]| {
+        a[0].max(a[1]) < b[0].min(b[1]) || b[0].max(b[1]) < a[0].min(a[1])
+    };
+    let sample = lines.iter().step_by(lines.len() / SAMPLED).take(SAMPLED);
+    let met = sample.map(|[a, b]| {
+        let meets =
+            |[c, d]: &&[Point; 2]| !apart([a.x, b.x], [c.x, d.x]) && !apart([a.y, b.y], [c.y, d.y]);
+        // Those next to it always meet.
+        lines.iter().filter(meets).count().saturating_sub(3)
+    });
+    met.sum::<usize>() as f64 / SAMPLED as f64 * lines.len() as f64 / 2.0
 }
 
 /// `to` and `most` in the axes of a filtered group's layer. resvg draws that
@@ -823,7 +909,13 @@ mod tests {
         // Drawn at 1024 these take two seconds, and ten times as many twenty.
         assert!(long(&blended, 1_000).is_some_and(|side| (600.0..900.0).contains(&side)));
         assert!(long(&blended, 10_000).is_some_and(|side| (150.0..300.0).contains(&side)));
-        assert_eq!(long(&blended, 200_000), None, "a render of minutes");
+        let least = Some(super::super::SHORTEST_SIDE);
+        assert_eq!(long(&blended, 100_000), least, "within four seconds");
+        assert_eq!(
+            long(&blended.repeat(4), 100_000),
+            None,
+            "a render of minutes"
+        );
         assert_eq!(
             long(&page(""), 1_000),
             Some(1024.0),
@@ -862,6 +954,71 @@ mod tests {
         // As a chart or a map holds them.
         let dot = r#"<circle cx="3" cy="3" r=".1" fill-opacity=".4"/>"#;
         assert_eq!(long(dot, 20_000), Some(1024.0), "small shapes");
+        let stroke = |body: &str| format!(r#"<g fill="none" stroke="red">{body}</g>"#);
+        let short = "l.3 .2l-.3-.1".repeat(500);
+        let wide = format!(r#"<path d="M12 12{short}" stroke-width="6"/>"#);
+        assert!(
+            long(&stroke(&wide), 100).is_some_and(|side| side < 500.0),
+            "joins"
+        );
+        let round = stroke(&wide.replace("/>", r#" stroke-linejoin="round"/>"#));
+        assert!(long(&round, 100) < long(&stroke(&wide), 100), "round joins");
+        let bends = "c.1 .2 .2-.1 .3 0s-.1 .2-.3 0".repeat(500);
+        let bends = format!(r#"<path d="M12 12{bends}" stroke-width="6"/>"#);
+        assert!(
+            long(&stroke(&bends), 10).is_some_and(|side| side < 700.0),
+            "curves"
+        );
+        let dashed = r#"<path d="M0 0L24 24" stroke-width="9" stroke-dasharray=".05"/>"#;
+        assert!(
+            long(&stroke(dashed), 1_000).is_some_and(|side| side < 200.0),
+            "dashes"
+        );
+    }
+
+    /// `count` countries of 50 points each, outlined.
+    fn map(count: usize) -> Price {
+        let mut around = String::new();
+        for point in 0..50 {
+            let (y, x) = (f64::from(point) / 50.0 * 2.0 * PI).sin_cos();
+            let far = if point % 2 == 0 { 5.0 } else { 4.5 };
+            around += &format!("{:.2} {:.2} ", x * far, y * far);
+        }
+        let place = |at: usize| {
+            let (x, y) = (at * 7919 % 1000, at * 104_729 % 800);
+            format!(r##"<use xlink:href="#c" x="{x}" y="{y}"/>"##)
+        };
+        let places: String = (0..count).map(place).collect();
+        let country = format!(
+            r##"<path id="c" d="M{around}z" fill="#8a4" stroke="#333" stroke-width=".3"/>"##
+        );
+        paged(1000, 800, &format!("<defs>{country}</defs>{places}"))
+    }
+
+    #[test]
+    fn large_maps_drawn() {
+        for (count, points) in [(20_000, "one"), (60_000, "three")] {
+            let side = map(count).long_side();
+            assert_eq!(side, Some(1024.0), "a map of {points} million points");
+        }
+    }
+
+    #[test]
+    fn crossings_priced() {
+        // Multiples of a number with no factor in common with the count.
+        let point = |at: usize| (at * 7919 % 2399) as f64 / 100.0;
+        let drawn = |line: &dyn Fn(usize) -> String, count: usize| {
+            let lines: String = (0..count).map(line).collect();
+            price(&format!(r#"<path d="M0 0{lines}"/>"#)).long_side()
+        };
+        let across = |at: usize| format!("L{:.2} {:.2}", point(at), point(at * at % 2399));
+        assert_eq!(drawn(&across, 900), Some(1024.0));
+        assert!(drawn(&across, 40_000).is_some_and(|side| side < 500.0));
+        // As one path these take four seconds at 64 pixels, and four times as
+        // many a minute.
+        assert_eq!(drawn(&across, 100_000), None, "lines that all cross");
+        let dots = |at: usize| format!("M{:.2} {:.2}h.1v.1z", point(at), point(at * at % 2399));
+        assert_eq!(drawn(&dots, 100_000), Some(1024.0), "dots that do not");
     }
 
     #[test]
