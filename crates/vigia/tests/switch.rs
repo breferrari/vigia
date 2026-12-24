@@ -1224,6 +1224,34 @@ fn only_chosen_ends() {
 }
 
 #[test]
+fn chosen_ends_behind_menu() {
+    // It ends with the worktrees open, and the agents are read once more after
+    // that: the choice is still looked for when the list opens.
+    let scratch = fixture("next-behind");
+    let home = TempDir::new("next-behind-home");
+    let state = home.path().join("state/vigia");
+    let registry = Registry::open(&state, scratch.root()).expect("registry");
+    let ids = ["xa", "xb"];
+    let _agents = ids.map(|id| Agent::new(&state, scratch.root(), id));
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "alpha_edit");
+    let other = next_chosen(ids, &mut keys, &seen);
+    menu(&mut keys, &seen);
+    on_screen(&seen, &format!("session {}", ids[other]));
+    registry.remove(ids[other]).expect("end");
+    off_screen(&seen, &format!("session {}", ids[other]));
+    let _late = Agent::new(&state, scratch.root(), "xc");
+    on_screen(&seen, "session xc");
+    keys.write_all(b"W").expect("close");
+    off_screen(&seen, "you are here");
+    keys.write_all(b"N").expect("N");
+    let ended = format!("session {} ended; back to Auto", ids[other]);
+    on_screen(&seen, &ended);
+    on_screen(&seen, "auto: session");
+    quit(&mut child, &mut keys);
+}
+
+#[test]
 fn chosen_ended_in_list() {
     // It ends with nothing open, and the list says so as it opens.
     let scratch = fixture("next-list");
