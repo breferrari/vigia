@@ -912,7 +912,7 @@ fn empty_frame() {
     insta::assert_snapshot!([closed, agents, narrow].join("\n\n"));
 }
 
-/// The header's entry takes only columns nothing else would use.
+/// The entry takes the place of the changed count, and of nothing else.
 #[test]
 fn entry_widths() {
     let scratch = fixture("notes-list-entry");
@@ -938,25 +938,27 @@ fn entry_widths() {
         let (said, rest): (Vec<_>, Vec<_>) = cells.partition(|(x, _)| entry.contains(x));
         let text = |cells: Vec<(usize, char)>| cells.into_iter().map(|it| it.1).collect::<String>();
         assert_eq!(text(said), "notes ▾", "at {width}");
-        let words = |row: &str| {
-            row.split_whitespace()
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            words(&text(rest)),
-            words(&without),
-            "it cost a word at {width}"
-        );
+        let rest = text(rest);
+        for part in ["main", "current ▾", "+", "-"] {
+            assert!(
+                rest.contains(part) || !without.contains(part),
+                "it cost {part} at {width}: {with}"
+            );
+        }
         assert!(
-            with.contains("current ▾") && with.contains("3 changed"),
-            "something went before it at {width}"
+            rest.contains("fixture"),
+            "it cut the name at {width}: {with}"
         );
-        drawn.push(width);
+        drawn.push((width, rest.contains("changed"), without.contains("changed")));
     }
-    let all: Vec<u16> = (drawn[0]..=120).collect();
-    assert_eq!(drawn, all, "a wider header lost it");
-    assert!(drawn.contains(&80), "{drawn:?}");
+    let widths: Vec<u16> = drawn.iter().map(|it| it.0).collect();
+    let all: Vec<u16> = (widths[0]..=120).collect();
+    assert_eq!(widths, all, "a wider header lost it");
+    assert!(widths[0] <= 40, "not at 40, first at {}", widths[0]);
+    assert!(
+        drawn.contains(&(40, false, true)) && drawn.contains(&(80, true, true)),
+        "the changed count did not give way at 40 alone: {drawn:?}"
+    );
 }
 
 #[test]

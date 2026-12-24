@@ -264,13 +264,17 @@ fn marks_ladder() {
             let row = header(width, &chrome);
             let entry = header(width, &offered);
             if entry.contains("notes ▾") {
-                let mut parts = held(&entry, branch, "current");
-                parts[5] |= parts[0];
-                let whole = parts.iter().all(|part| *part);
-                assert!(
-                    whole,
-                    "at {width} the notes entry outlived a part: {entry:?}"
+                let (had, kept) = (
+                    held(&row, branch, "current"),
+                    held(&entry, branch, "current"),
                 );
+                // The pulse and the counts give way to it, and nothing else.
+                for part in [1, 3, 4, 6] {
+                    assert!(
+                        kept[part] || !had[part],
+                        "at {width}: {row:?} became {entry:?}"
+                    );
+                }
             } else {
                 assert_eq!(entry, row, "at {width}");
             }

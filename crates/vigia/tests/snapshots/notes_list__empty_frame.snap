@@ -36,8 +36,8 @@ expression: "[closed, agents, narrow].join(\"\\n\\n\")"
 ────────────────────────────────────────────────────────────────────────────────
   q quit · f follow · m config · ? keys                          follow ▶  1/3
 
-fixture · main · 3 changed   +90   -90
-┌──────────────────────────────────────┐
+fixture · main    ┌notes ▴┐  +90   -90
+┌─────────────────┘       └────────────┐
 │                                      │
 │ ▸ No notes yet      auto: agent-1 ▾  │
 │   Click a line number to write one   │
