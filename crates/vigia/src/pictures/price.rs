@@ -1276,6 +1276,13 @@ mod tests {
         assert!(fill < 2.0 * bare, "a fill as wide as its joins");
         let beside = dotted(&format!("M40 3{}", "l.1 .1-.1 0".repeat(100)));
         assert!(beside.edges < 1e-6, "joins beside the page");
+        let moved = r##"<filter id="f"><feOffset dx="9"/></filter><g filter="url(#f)"><path d="M40 3l1 1" stroke="red"/></g>"##;
+        assert!(price(moved).edges > 0.1, "a filter can bring them back");
+        let ends =
+            |more: &str| price(&format!(r#"<path d="M1 1h9" stroke="red" {more}/>"#)).segments;
+        let (flat, dashed) = (ends(""), ends(r#"stroke-dasharray=".1""#));
+        assert!(dashed > flat + 30_000.0 / 2.0, "90 dashes cost {dashed}");
+        assert_eq!(ends(r#"stroke-linecap="round""#), flat + 300.0);
     }
 
     #[test]
@@ -1301,6 +1308,11 @@ mod tests {
         }
         let near = r#"<path d="M9 0C9 0 9 9 9 9" fill="none" stroke="red"/>"#;
         assert_eq!(price(&near.repeat(10_000)).long_side(), Some(1024.0));
+        let near = price(near).segments;
+        assert!(
+            (900.0..1_100.0).contains(&near),
+            "a curve on the page: {near}"
+        );
     }
 
     #[test]
@@ -1332,6 +1344,20 @@ mod tests {
             ..Price::default()
         };
         assert_eq!(price.long_side(), Some(super::super::SHORTEST_SIDE));
+        let lost = Price {
+            edges: f64::NAN,
+            ..Price::default()
+        };
+        assert_eq!(lost.long_side(), None, "a price that is not a number");
+        let shape = r#"<path d="M0 0h24v24H0z" fill-opacity=".5"/>"#.repeat(4);
+        let shapes = format!(
+            r##"<g id="s">{shape}</g>{}"##,
+            r##"<use xlink:href="#s"/>"##.repeat(200_000)
+        );
+        assert!(
+            self::price(&shapes).cells.is_infinite(),
+            "walked to its end"
+        );
     }
 
     #[test]
@@ -1454,6 +1480,22 @@ mod tests {
             let most = met * 1.3 + next * next / 16.0;
             assert!(counted <= most, "{counted} for {met}, {reach} long");
         }
+    }
+
+    #[test]
+    fn apart_all_counted() {
+        // Pairs that cross, each far from the others, and no two joined.
+        let place = |at: u16| f32::from(at / 2 % 16) * 10.0;
+        let line = |at: u16| {
+            let (x, y) = (place(at), f32::from(at / 32) * 10.0);
+            let lean = if at.is_multiple_of(2) { 0.0 } else { 1.0 };
+            [
+                Point::from_xy(x + lean, y),
+                Point::from_xy(x + 1.0 - lean, y + 1.0),
+            ]
+        };
+        let lines: Vec<_> = (0..512).map(line).collect();
+        assert_eq!(boxes_met(&lines, 0.0), 256.0);
     }
 
     #[test]
