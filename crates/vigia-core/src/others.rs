@@ -1812,6 +1812,16 @@ fn arm(
         }
     }
     let mut left = budget().saturating_sub(holders.len() as u64);
+    // Before any worktree is watched, or one made again in between would go
+    // unheard.
+    let told = Arc::clone(&lock(shared).beside);
+    *lock(&told) = beside;
+    let holders = holders
+        .into_iter()
+        .filter(|holder| holder.is_dir())
+        .collect();
+    let old = std::mem::take(&mut listing.held);
+    listing.held = listing.rewatch(old, holders);
     // Every worktree of one repository shares its object format.
     let hash = git::object_hash_at(workdir);
     let mut rows = std::mem::take(&mut lock(shared).rows);
@@ -1855,15 +1865,8 @@ fn arm(
         });
     }
     others.sort_by(|a, b| a.key.cmp(&b.key));
-    let holders = holders
-        .into_iter()
-        .filter(|holder| holder.is_dir())
-        .collect();
-    let old = std::mem::take(&mut listing.held);
-    listing.held = listing.rewatch(old, holders);
     {
         let mut shared = lock(shared);
-        *lock(&shared.beside) = beside;
         shared.rows = kept;
         shared.watches = watches;
         shared.others = others;

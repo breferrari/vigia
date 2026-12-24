@@ -444,10 +444,11 @@ impl<'repo> Watcher<'repo> {
         let mut backend = event_backend(tx.clone(), Arc::clone(&delivered))
             .map_err(|e| Error::Watch(Box::new(e)))?;
 
+        // First, or a folder made again before both stood would go unheard.
+        let above = watch_above(workdir, &roots, tx.clone());
         backend
             .watch(workdir, RecursiveMode::Recursive)
             .map_err(|e| Error::Watch(Box::new(e)))?;
-        let above = watch_above(workdir, &roots, tx.clone());
         // Not recursive: `objects/` churns on every write.
         let inside = |dir: &Path| roots.iter().any(|root| dir.starts_with(root));
         for dir in [git_dir.first(), common_dir.first()].into_iter().flatten() {
@@ -1160,7 +1161,7 @@ pub(crate) fn leaves(kind: &EventKind) -> bool {
 }
 
 /// A watch on the folder above `workdir`, telling only of `workdir` going.
-/// Linux tells the folder's own watch once no process has it as its working
+/// Linux tells the folder's own watch only once no process has it as its working
 /// folder, and Windows never tells it of a rename. Apart from the tree's watch,
 /// so nothing beside the worktree reaches the [`Watcher`]. A folder that cannot
 /// be watched is left out.

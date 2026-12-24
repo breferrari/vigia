@@ -1218,11 +1218,10 @@ fn visit<'w>(
                     // Before the walk, which can pass on a deleted folder and find
                     // every file gone. One deleted during it sends another tick.
                     if shell.gone(worktree) {
-                        if let Some(home) = shell.open_home() {
+                        if let Some(home) = shell.follow_folder(worktree, tx, began) {
                             shell.carried.extend(wakes);
                             break 'awake Leave::Removed(Box::new(home));
                         }
-                        shell.watch_folders(worktree, tx);
                         continue;
                     }
                     restore_cwd(worktree.workdir());
@@ -1271,9 +1270,10 @@ fn visit<'w>(
                     // What failed the arm can be over before the watches above
                     // stood. Once, or a lasting failure would arm without end.
                     if !std::mem::replace(&mut shell.rearmed, true)
-                        && open_tree(worktree.workdir()).is_ok()
+                        && let Some(home) = shell.follow_folder(worktree, tx, began)
                     {
-                        let _ = shell.follow_folder(worktree, tx, began);
+                        shell.carried.extend(wakes);
+                        break 'awake Leave::Removed(Box::new(home));
                     }
                 }
                 Wake::FolderLost => {
@@ -3672,7 +3672,15 @@ impl Shell {
         }
         if open_tree(worktree.workdir()).is_err() {
             self.watch_folders(worktree, tx);
-        } else if std::mem::take(&mut self.watch_over) {
+            // Either can be back before its watch stood.
+            if self.gone(worktree)
+                && let Ok(home) = open_tree(&self.home)
+            {
+                return Some(home);
+            }
+        }
+        if self.watch_over && open_tree(worktree.workdir()).is_ok() {
+            self.watch_over = false;
             self.arm_watches(worktree, tx, now, true);
         }
         None
@@ -3695,7 +3703,10 @@ impl Shell {
         let found = || -> Vec<(bool, bool)> {
             let each = folders.iter().map(|folder| {
                 let here = there(folder);
-                (here, here && open_tree(folder).is_err())
+                (
+                    here,
+                    here && *folder != git_dir && open_tree(folder).is_err(),
+                )
             });
             each.collect()
         };
@@ -3703,7 +3714,7 @@ impl Shell {
         let mut wanted = Vec::new();
         for (folder, &(_, unready)) in folders.iter().zip(&before) {
             wanted.push((folder.clone(), false));
-            if unready && *folder != git_dir {
+            if unready {
                 wanted.push((folder.clone(), true));
             }
         }
