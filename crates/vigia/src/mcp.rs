@@ -1826,7 +1826,8 @@ pub fn agent_registers(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> O
         event @ "SubagentStop" => {
             let agents = Subagents::open(&root);
             let agent = agents.get(id).filter(Subagent::runs)?;
-            let said = handed(&root, &agent, event);
+            let said = ended_with_text(hook).then(|| handed(&root, &agent, event));
+            let said = said.flatten();
             if said.is_none() {
                 finish_agent(&root, id);
             }
@@ -1834,6 +1835,36 @@ pub fn agent_registers(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> O
         }
         _ => None,
     }
+}
+
+/// Whether the agent that stops ended with text, after which it reads what the
+/// hook answers. After the call that gives its report it reads nothing. The hook
+/// says nothing of which it was, and the transcript can be written late, so what
+/// it does not show counts as no.
+fn ended_with_text(hook: &Value) -> bool {
+    let text = |name: &str| hook.get(name).and_then(Value::as_str);
+    let (Some(path), Some(said)) = (
+        text("agent_transcript_path"),
+        text("last_assistant_message"),
+    ) else {
+        return false;
+    };
+    let Ok(transcript) = fs::read(path) else {
+        return false;
+    };
+    let mut records = transcript
+        .rsplit(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok());
+    let last = records.find(|record| record["type"] == "assistant");
+    let Some(message) = last.as_ref().and_then(|record| record.get("message")) else {
+        return false;
+    };
+    let blocks = message["content"].as_array();
+    let shown = blocks.and_then(|blocks| blocks.last()?.get("text")?.as_str());
+    let said = said.trim();
+    message["stop_reason"] == "end_turn"
+        && !said.is_empty()
+        && shown.is_some_and(|shown| shown.trim() == said)
 }
 
 /// What `pending` does after a tool call, and what it answers. Every tool call of

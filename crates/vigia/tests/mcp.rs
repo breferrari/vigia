@@ -4708,9 +4708,29 @@ impl Moves {
         })
     }
 
-    /// Run the hook of an agent's `event`, and return what the agent is given.
+    /// Run the hook of an agent's `event`, and return what the agent is given. At
+    /// its stop it ended with text.
     fn agent(&self, event: &str, agent: &str, cwd: &Path) -> Option<String> {
+        if event == "SubagentStop" {
+            return self.stops(agent, cwd, &transcript(&[ended("all done")]), "all done");
+        }
         self.agent_hook(&Self::agent_payload(event, agent, "s1", cwd))
+    }
+
+    /// The payload of an agent's stop, with `transcript` as its own and `said` as
+    /// its last message.
+    fn stop_payload(&self, agent: &str, cwd: &Path, transcript: &str, said: &str) -> Value {
+        let path = self.root.path().join(format!("agent-{agent}.jsonl"));
+        fs::write(&path, transcript).expect("write");
+        let mut payload = Self::agent_payload("SubagentStop", agent, "s1", cwd);
+        payload["agent_transcript_path"] = json!(path);
+        payload["last_assistant_message"] = json!(said);
+        payload
+    }
+
+    /// Run the hook of that stop.
+    fn stops(&self, agent: &str, cwd: &Path, transcript: &str, said: &str) -> Option<String> {
+        self.agent_hook(&self.stop_payload(agent, cwd, transcript, said))
     }
 
     fn agent_hook(&self, payload: &Value) -> Option<String> {
@@ -4755,6 +4775,30 @@ impl Moves {
     fn holder(&self, workdir: &Path, id: &str) -> String {
         with(&self.store(workdir), id)
     }
+}
+
+/// The record of an agent's last message, `text`.
+fn ended(text: &str) -> Value {
+    json!({ "type": "assistant", "message": {
+        "stop_reason": "end_turn",
+        "content": [{ "type": "text", "text": text }],
+    }})
+}
+
+/// The record of the call that gives an agent's report.
+fn reported(report: &str) -> Value {
+    let input = json!({ "message": report });
+    json!({ "type": "assistant", "message": {
+        "stop_reason": "tool_use",
+        "content": [{ "type": "tool_use", "name": "SubagentHandback", "input": input }],
+    }})
+}
+
+/// An agent's transcript that ends with `last`.
+fn transcript(last: &[Value]) -> String {
+    let task = json!({ "type": "user", "message": { "content": "the task" } });
+    let lines = std::iter::once(&task).chain(last);
+    lines.map(|line| format!("{line}\n")).collect()
 }
 
 /// A session with the agents `a1` and `a2`, each in its own worktree.
@@ -4943,20 +4987,96 @@ fn reported_agent_resumes() {
     assert!(said.is_some_and(|said| said.contains("for the next run")));
 }
 
-/// A note it has not read waits for its stop, which gives it and lets it go on.
+/// It reads nothing after its report, so the note is its session's, unread.
 #[test]
 fn report_leaves_note() {
     let (moves, _) = two_agents("agents-report-note");
     moves.send(&moves.linked, "n1", "a1", "one more thing");
+    let closing = json!({ "type": "assistant", "message": {
+        "stop_reason": "tool_use",
+        "content": [{ "type": "text", "text": "closing words" }],
+    }});
+    let ends = transcript(&[closing, reported("my report")]);
+    assert_eq!(moves.stops("a1", &moves.linked, &ends, "my report"), None);
     assert_eq!(moves.reports("a1", &moves.linked), None);
-    assert_eq!(moves.status(&moves.linked, "n1"), Status::Open);
-    let said = moves.agent("SubagentStop", "a1", &moves.linked);
-    assert!(said.is_some_and(|said| said.contains("one more thing")));
-    assert!(moves.agents().get("a1").expect("there").runs());
-
-    assert_eq!(moves.reports("a1", &moves.linked), None);
-    assert_eq!(moves.agent("SubagentStop", "a1", &moves.linked), None);
     assert!(!moves.agents().get("a1").expect("there").runs());
+    assert_eq!(moves.status(&moves.linked, "n1"), Status::Open);
+    assert_eq!(moves.holder(&moves.linked, "n1"), "s1");
+    let line = moves.prompt("s1", moves.main.root());
+    assert!(
+        line.as_ref()
+            .is_some_and(|line| line.contains("1 open note")),
+        "{line:?}"
+    );
+
+    // Resumed before anybody read it, it is given the note.
+    moves.agent("SubagentStart", "a1", &moves.linked);
+    let said = moves.agent("PostToolUse", "a1", &moves.linked);
+    assert!(said.is_some_and(|said| said.contains("one more thing")));
+}
+
+/// A stop that does not show the agent ending with text leaves the note unread.
+#[test]
+fn unsure_stop_leaves_note() {
+    let (moves, _) = two_agents("agents-unsure");
+    let mut cut = ended("my report");
+    cut["message"]["stop_reason"] = json!("max_tokens");
+    let mut unfinished = ended("my report");
+    unfinished["message"]["stop_reason"] = Value::Null;
+    let whole = transcript(&[ended("my report")]);
+    let cases = [
+        (
+            "an earlier turn",
+            transcript(&[ended("an answer")]),
+            "my report",
+        ),
+        ("nothing said", transcript(&[ended("")]), ""),
+        ("no answer yet", transcript(&[]), "my report"),
+        ("empty", String::new(), "my report"),
+        ("not JSON", "my report\n".to_owned(), "my report"),
+        (
+            "half a record",
+            whole[..whole.len() - 5].to_owned(),
+            "my report",
+        ),
+        ("out of tokens", transcript(&[cut]), "my report"),
+        ("not ended", transcript(&[unfinished]), "my report"),
+    ];
+    let unread = |case: &str, given: Option<String>| {
+        assert_eq!(given, None, "{case}");
+        assert_eq!(moves.status(&moves.linked, "n1"), Status::Open, "{case}");
+        assert!(!moves.agents().get("a1").expect("there").runs(), "{case}");
+        assert_eq!(moves.holder(&moves.linked, "n1"), "s1", "{case}");
+        moves.agent("SubagentStart", "a1", &moves.linked);
+    };
+    moves.send(&moves.linked, "n1", "a1", "one more thing");
+    for (case, transcript, said) in &cases {
+        unread(case, moves.stops("a1", &moves.linked, transcript, said));
+    }
+    let mut payload = Moves::agent_payload("SubagentStop", "a1", "s1", &moves.linked);
+    payload["last_assistant_message"] = json!("my report");
+    unread("no path", moves.agent_hook(&payload));
+    payload["agent_transcript_path"] = json!(moves.root.path().join("gone.jsonl"));
+    unread("no file", moves.agent_hook(&payload));
+}
+
+/// Records of other kinds follow the last answer, and lines can end in CRLF.
+#[test]
+fn text_stop_hands_note() {
+    let (moves, _) = two_agents("agents-text-stop");
+    let after = json!({ "type": "attachment", "attachment": { "type": "prompt_snapshot" } });
+    let enforced = json!({ "type": "user", "message": { "content": "not delivered" } });
+    let ends = transcript(&[reported("earlier"), ended("all done\n"), after, enforced]);
+    for (id, ends) in [("n1", ends.clone()), ("n2", ends.replace('\n', "\r\n"))] {
+        moves.send(&moves.linked, id, "a1", "before you go");
+        let said = moves.stops("a1", &moves.linked, &ends, "all done");
+        assert!(
+            said.is_some_and(|said| said.contains("before you go")),
+            "{id}"
+        );
+        assert_eq!(moves.status(&moves.linked, id), Status::Seen);
+        assert!(moves.agents().get("a1").expect("there").runs());
+    }
 }
 
 /// Another hook can refuse a stop, and the agent goes on with no start reported.
@@ -5188,9 +5308,12 @@ fn new_session_leaves_agent_notes() {
 fn agent_hook_binary() {
     let (moves, _) = two_agents("agents-binary");
     let root = moves.root.path();
+    let ends = transcript(&[ended("all done")]);
     for (word, event) in [("pending", "PostToolUse"), ("register", "SubagentStop")] {
         moves.send(&moves.linked, word, "a1", "over\r\nstdout");
-        let payload = Moves::agent_payload(event, "a1", "s1", &moves.linked).to_string();
+        let mut payload = moves.stop_payload("a1", &moves.linked, &ends, "all done");
+        payload["hook_event_name"] = json!(event);
+        let payload = payload.to_string();
         let (code, said, wrong) = hook_run(word, &moves.linked, root, &payload, &[]);
         assert_eq!((code, wrong.as_str()), (Some(0), ""));
         let said: Value = serde_json::from_str(&said).expect("JSON");
