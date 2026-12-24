@@ -551,7 +551,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ✅ | Hold a `W` pressed before the worktrees are listed | [#960](https://github.com/breferrari/vigia/issues/960) |
 | ⬜ | Send fewer commands for small pictures | [#1095](https://github.com/breferrari/vigia/issues/1095) |
 | ⬜ | Keep the text still when line numbers gain a digit | [#1097](https://github.com/breferrari/vigia/issues/1097) |
-| ⬜ | Check that a reported agent reads its last note | [#1108](https://github.com/breferrari/vigia/issues/1108) |
+| ✅ | Check that a reported agent reads its last note | [#1108](https://github.com/breferrari/vigia/issues/1108) |
 | ✅ | Round layer sizes up in the SVG price | [#1110](https://github.com/breferrari/vigia/issues/1110) |
 | ✅ | Go home when an opened worktree's folder is deleted, and find why `home_unreachable` failed once. **Found in CI on `main` at 4670ff66** | [#1115](https://github.com/breferrari/vigia/issues/1115) |
 | ✅ | Go home from a removed worktree whose watch never armed. **Found while fixing #1115** | [#1117](https://github.com/breferrari/vigia/issues/1117) |
