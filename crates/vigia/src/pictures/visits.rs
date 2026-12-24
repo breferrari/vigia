@@ -2,7 +2,7 @@
 //! A mask used twice by the next one is met twice, and that doubles at each
 //! step, inside a conversion that cannot be stopped.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use resvg::usvg::roxmltree::{Document, Node, NodeId};
 
@@ -28,11 +28,12 @@ pub(super) fn multiplied(document: &Document<'_>) -> bool {
     }
     let mut rules = Rules::new();
     for sheet in &sheets {
-        if names.leads(sheet) {
+        // Most sheets name nothing that is followed.
+        if names.value((None, sheet)).is_some() {
             for (key, body) in read(sheet).unwrap_or_else(|| vec![(Key::Any, sheet)]) {
-                let held = declarations(body).into_iter();
-                let held = held.filter(|(_, value)| names.leads(value));
-                rules.entry(key).or_default().extend(held);
+                let values = declarations(body).into_iter();
+                let values = values.filter_map(|held| names.value(held));
+                rules.entry(key).or_default().extend(values);
             }
         }
     }
@@ -102,8 +103,11 @@ impl<'a> Names<'a> {
         for node in document.descendants().filter(Node::is_element) {
             let tag = node.tag_name().name();
             let kind = Some(tag).filter(|tag| KINDS.contains(tag));
-            for id in ids(node) {
+            // As `usvg` looks one up.
+            if let Some(id) = node.attribute("id") {
                 names.first.entry(id).or_insert(node.id());
+            }
+            for id in ids(node) {
                 for kind in kind.into_iter().chain(images.then_some("")) {
                     let list = *names.all.entry((id, kind)).or_insert_with(|| {
                         names.lists.push(Vec::new());
@@ -116,12 +120,37 @@ impl<'a> Names<'a> {
         names
     }
 
-    /// Whether `value` can lead from an element to another.
-    fn leads(&self, value: &str) -> bool {
-        value.contains("context-")
-            || value.contains("inherit")
-            || urls(value).any(|id| KINDS.iter().any(|kind| self.all.contains_key(&(id, kind))))
+    /// What `value` leads to, or `None` when that is nothing.
+    fn value<'v>(&self, (name, value): Declaration<'v>) -> Option<Value<'v>> {
+        let mut lists = BTreeSet::new();
+        for id in urls(value) {
+            for kind in KINDS {
+                lists.extend(self.all.get(&(id, kind)).map(|&list| (kind, list)));
+            }
+        }
+        let context = value.contains("context-");
+        let inherit = value.contains("inherit");
+        let leads = context || inherit || !lists.is_empty();
+        leads.then(|| Value {
+            name,
+            lists,
+            context,
+            inherit,
+            // Not one a fallback follows or a sheet can replace.
+            sure: name.is_some() && value.starts_with("url("),
+        })
     }
+}
+
+/// What a declaration leads to.
+struct Value<'a> {
+    /// `None` for a text that is not read, which can be any property.
+    name: Option<&'a str>,
+    /// In [`Names::lists`], with the kind of each.
+    lists: BTreeSet<(&'static str, usize)>,
+    context: bool,
+    inherit: bool,
+    sure: bool,
 }
 
 /// What an element gives to all that is inside it, and the kind each leads to.
@@ -145,7 +174,7 @@ const OWN: [(&str, &str); 3] = [
 /// What one property names.
 #[derive(Default)]
 struct Named {
-    /// In [`Walk::lists`].
+    /// In [`Walk::lists`], at most one once the element is read.
     lists: Vec<usize>,
     /// Whether it may be the paint of the shape a marker or a `<use>` is for.
     context: bool,
@@ -269,48 +298,50 @@ impl Walk {
         };
         let mut inherited = <[Named; 5]>::default();
         let mut own = Named::default();
-        let mut add = |name: Option<&str>, value: &str, sure: bool| {
-            if !names.leads(value) {
-                return;
-            }
+        let mut add = |held: &Value<'_>, sure: bool| {
             let give = |named: &mut Named, kind: &str| {
-                for &list in urls(value).filter_map(|id| names.all.get(&(id, kind))) {
-                    named.lists.push(list);
-                    named.set |= sure && value.starts_with("url(");
-                }
-                named.context |= value.contains("context-");
-                named.inherit |= value.contains("inherit");
+                let lists = held.lists.iter().filter(|(of, _)| *of == kind);
+                let had = named.lists.len();
+                named.lists.extend(lists.map(|&(_, list)| list));
+                named.set |= sure && held.sure && named.lists.len() > had;
+                named.context |= held.context;
+                named.inherit |= held.inherit;
             };
             for (named, (property, kind)) in inherited.iter_mut().zip(INHERITED) {
-                let all = name == Some("marker") && kind == "marker";
-                if all || name.is_none_or(|name| name == property) {
+                let all = held.name == Some("marker") && kind == "marker";
+                if all || held.name.is_none_or(|name| name == property) {
                     give(named, kind);
                 }
             }
             for (property, kind) in OWN {
-                if name.is_none_or(|name| name == property) {
+                if held.name.is_none_or(|name| name == property) {
                     give(&mut own, kind);
                 }
             }
         };
         let classes = node.attribute("class").unwrap_or_default();
-        let classes = classes.split_whitespace().map(Key::Class);
+        let classes: HashSet<_> = classes.split_whitespace().map(Key::Class).collect();
         for key in classes
+            .into_iter()
             .chain(ids(node).map(Key::Id))
             .chain([Key::Tag(tag), Key::Any])
         {
-            for &(name, value) in rules.get(&key).into_iter().flatten() {
-                self.work += 1;
-                add(name, value, false);
+            for held in rules.get(&key).into_iter().flatten() {
+                self.work += held.lists.len().max(1);
+                if self.passed() {
+                    return;
+                }
+                add(held, false);
             }
         }
         for held in node.attributes() {
             if held.name() == "style" {
-                for (name, value) in declarations(held.value()) {
-                    add(name, value, name.is_some());
+                for held in declarations(held.value()) {
+                    names.value(held).iter().for_each(|held| add(held, true));
                 }
             } else {
-                add(Some(held.name()), held.value(), true);
+                let held = names.value((Some(held.name()), held.value()));
+                held.iter().for_each(|held| add(held, true));
             }
         }
         let hrefs = node.attributes().filter(|held| held.name() == "href");
@@ -327,10 +358,10 @@ impl Walk {
         }
         let first = hrefs.iter().filter_map(|id| names.first.get(id).copied());
         let first: Vec<_> = first.collect();
-        // One rule can name many for each of many elements.
-        let all = inherited.iter().chain([&own]);
-        let all: usize = all.map(|named| named.lists.len()).sum();
-        self.work += all.saturating_sub(inherited.len());
+        for named in inherited.iter_mut().chain([&mut own]) {
+            let list = self.join(&named.lists);
+            named.lists = Some(list).filter(|&list| list > 0).into_iter().collect();
+        }
         let mut drawn = letters.get(node.id().get_usize()).copied().unwrap_or(0);
         if tag == "tref" {
             for first in &first {
@@ -556,21 +587,18 @@ impl Walk {
 
     /// One list of all in `lists`.
     fn join(&mut self, lists: &[usize]) -> usize {
-        let mut lists = lists.iter().copied().filter(|&list| list > 0);
-        let Some(first) = lists.next() else {
+        let lists: BTreeSet<_> = lists.iter().copied().filter(|&list| list > 0).collect();
+        if lists.len() < 2 {
+            return lists.first().copied().unwrap_or(0);
+        }
+        let all: usize = lists.iter().map(|&list| self.lists[list].len()).sum();
+        self.work += all;
+        if self.passed() {
             return 0;
-        };
-        let rest: Vec<_> = lists.filter(|&list| list != first).collect();
-        if rest.is_empty() {
-            return first;
         }
-        let mut joined = self.lists[first].clone();
-        for list in rest {
-            joined.extend(&self.lists[list]);
-        }
-        joined.sort_unstable_by_key(|node| node.get_usize());
-        joined.dedup();
-        self.work = self.work.saturating_add(joined.len());
+        let joined = lists.iter().flat_map(|&list| &self.lists[list]);
+        let joined: BTreeSet<_> = joined.map(|node| node.get_usize()).collect();
+        let joined = joined.into_iter().map(NodeId::from).collect();
         self.lists.push(joined);
         self.lists.len() - 1
     }
@@ -578,10 +606,14 @@ impl Walk {
 
 /// The points the line of a shape goes through, or a number above it.
 fn points(shape: Node<'_, '_>) -> usize {
-    let lines = shape.attributes();
-    let lines = lines.filter(|held| matches!(held.name(), "d" | "points"));
-    // Without one, a rectangle with round corners has the most.
-    lines.map(|line| ends(line.value())).max().unwrap_or(16)
+    let line = match shape.tag_name().name() {
+        "path" => "d",
+        "polyline" | "polygon" => "points",
+        // A rectangle with round corners has the most.
+        _ => return 16,
+    };
+    let lines = shape.attributes().filter(|held| held.name() == line);
+    lines.map(|line| ends(line.value())).max().unwrap_or(0)
 }
 
 /// The points `line` goes through, or a number above it.
@@ -623,7 +655,7 @@ enum Key<'a> {
 
 /// A property and its value, or all of a text that is not read, for any property.
 type Declaration<'a> = (Option<&'a str>, &'a str);
-type Rules<'a> = HashMap<Key<'a>, Vec<Declaration<'a>>>;
+type Rules<'a> = HashMap<Key<'a>, Vec<Value<'a>>>;
 
 /// The rules of `sheet`, or `None` when it is written in a way not known here.
 fn read(sheet: &str) -> Option<Vec<(Key<'_>, &str)>> {
@@ -742,7 +774,7 @@ mod tests {
 
     /// Ways to meet the next element twice: what each step adds, `#` its number
     /// and `~` the next one's, and what draws the first.
-    const DOUBLED: [(&str, &str, &str); 17] = [
+    const DOUBLED: [(&str, &str, &str); 18] = [
         (
             "patterns",
             r##"<pattern id="p#" patternUnits="userSpaceOnUse" BOX><rect BOX fill="url(#p~)"/><rect BOX stroke="url(#p~)"/></pattern>"##,
@@ -796,7 +828,7 @@ mod tests {
         (
             // `usvg` does not know the last of each id.
             "ids of others",
-            r##"<pattern xmlns:x="x" x:id="x" id="p#" patternUnits="userSpaceOnUse" BOX><rect BOX fill="url(#p~)"/><rect BOX fill="url(#p~)"/></pattern><other id="p#"/>"##,
+            r##"<g id="x" xmlns:x="x" x:id="p#"/><pattern xmlns:x="x" x:id="x" id="p#" patternUnits="userSpaceOnUse" BOX><rect BOX fill="url(#p~)"/><rect BOX fill="url(#p~)"/></pattern><other id="p#"/>"##,
             r##"<rect BOX fill="url(#p0)"/>"##,
         ),
         (
@@ -822,8 +854,14 @@ mod tests {
             r##"<rect BOX fill="url(#p0)"/>"##,
         ),
         (
+            // The first element that has the id is not the one with `x:id`.
+            "decoy uses",
+            r##"<defs><g id="x" xmlns:x="x" x:id="p#"/><g id="p#"><use href="#p~"/><use href="#p~"/></g></defs>"##,
+            r##"<use href="#p0"/>"##,
+        ),
+        (
             "marked rectangles",
-            r##"<marker id="p#" markerWidth="9" markerHeight="9"><rect BOX marker-mid="url(#p~)"/></marker>"##,
+            r##"<marker id="p#" markerWidth="9" markerHeight="9"><rect BOX d="" marker-mid="url(#p~)"/></marker>"##,
             r##"<rect BOX marker-mid="url(#p0)"/>"##,
         ),
         (
@@ -968,6 +1006,33 @@ mod tests {
                     nested.0,
                     (0..20_000).map(own).collect::<String>(),
                     nested.1
+                ),
+            ),
+            (
+                "one class many times",
+                format!(
+                    r#"<style>{}</style>{pattern}<rect class="{}"/></pattern>"#,
+                    ".a{fill:url(#p)}".repeat(20_000),
+                    "a ".repeat(100_000)
+                ),
+            ),
+            (
+                "one id many times",
+                format!(
+                    r#"{}<mask id="b"/><rect mask="url(#a){}"/>"#,
+                    r#"<mask id="a"/>"#.repeat(20_000),
+                    " url(#b)".repeat(20_000)
+                ),
+            ),
+            (
+                "a long sheet not read",
+                format!("<style>\\ {filled}</style>{pattern}</pattern>{masked}"),
+            ),
+            (
+                "one paint for many texts",
+                format!(
+                    r#"{pattern}</pattern><g fill="{filled}">{}</g>"#,
+                    "<text/>".repeat(100_000)
                 ),
             ),
             (
