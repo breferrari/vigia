@@ -5115,11 +5115,12 @@ fn unsure_stop_leaves_note() {
     unread("no file", moves.agent_hook(&payload));
 
     // Kept from stopping before, it can have reported since: the transcript is late.
-    let blocked = json!({ "type": "attachment", "attachment": { "type": "hook_blocking_error" } });
+    let left = |kind: &str| json!({ "type": "attachment", "attachment": { "type": kind } });
     for (case, refusal) in [
         ("told to report before", unreported()),
         ("refused before", refused()),
-        ("refused before, by JSON", blocked),
+        ("refused before, by JSON", left("hook_blocking_error")),
+        ("given a note before", left("hook_additional_context")),
     ] {
         let ends = transcript(&[ended("my report"), refusal]);
         let mut payload = moves.stop_payload("a1", &moves.linked, &ends, "my report");

@@ -1821,9 +1821,8 @@ const REFUSALS: [&str; 2] = ["[handback-send-enforce]", "Stop hook feedback:\n"]
 /// The attachments that can follow an agent's last answer while it still reads: a
 /// copy of its prompt, and what other hooks of the same stop left (observed on
 /// 2.1.358, macOS, 2026-12-24). After `hook_stopped_continuation` it reads nothing.
-const BESIDE_ANSWER: [&str; 5] = [
+const BESIDE_ANSWER: [&str; 4] = [
     "hook_success",
-    "hook_additional_context",
     "hook_system_message",
     "hook_non_blocking_error",
     "prompt_snapshot",
@@ -1907,9 +1906,9 @@ fn answer_is(mut transcript: impl Read + Seek, said: &str, first: bool) -> io::R
 
 /// Whether a transcript whose newest line is `line` ends with the text `said`.
 /// `None` where an older line decides. A line that does not parse is half written,
-/// and a message or a request after the answer began another turn. A refusal keeps
-/// the agent reading only at the `first` stop of a run: at a later one it can be
-/// that earlier stop's, with the report still missing.
+/// and a message or a request after the answer began another turn. What made
+/// the agent go on passes only at the `first` stop of a run: at a later one it can
+/// be from the earlier, with the report still missing.
 fn line_verdict(line: &[u8], said: &str, first: bool) -> Option<bool> {
     if line.trim_ascii().is_empty() {
         return None;
@@ -1926,7 +1925,7 @@ fn line_verdict(line: &[u8], said: &str, first: bool) -> Option<bool> {
             return Some(whole && shown.is_some_and(|shown| shown.trim() == said));
         }
         Some("attachment") => match record["attachment"]["type"].as_str() {
-            Some("hook_blocking_error") => first,
+            Some("hook_additional_context" | "hook_blocking_error") => first,
             // Without it the user cancelled the agent.
             Some("hook_cancelled") => record["attachment"]["timedOut"] == true,
             kind => kind.is_some_and(|kind| BESIDE_ANSWER.contains(&kind)),
