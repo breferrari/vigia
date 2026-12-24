@@ -84,7 +84,7 @@ fn escaping_tests() -> Vec<String> {
         escaping.len()
     );
     // This file must be among them, which is the check with the sharpest teeth:
-    // `package.rs` reads `SPEC.md` and three workflows, so if the scanner stops seeing
+    // `package.rs` reads the spec and three workflows, so if the scanner stops seeing
     // it, the scanner is broken rather than the repository clean.
     assert!(
         escaping.iter().any(|name| name == "package.rs"),
@@ -398,6 +398,22 @@ fn covers(pattern: &str, name: &str) -> bool {
     }
 }
 
+/// The files that hold the spec, in section order.
+const SPEC_FILES: [&str; 7] = [
+    ".specify/memory/constitution.md",
+    "specs/005-glanceability/spec.md",
+    "specs/006-architecture/spec.md",
+    "specs/007-testing/spec.md",
+    "specs/009-distribution/spec.md",
+    "specs/011-behaviour/spec.md",
+    "specs/011-behaviour/undecided.md",
+];
+
+/// The spec as one text.
+fn spec() -> String {
+    SPEC_FILES.into_iter().map(repo_file).collect()
+}
+
 /// Read a workspace-level file by repository-relative path.
 fn repo_file(relative: &str) -> String {
     read(&repo_root().join(relative))
@@ -497,20 +513,20 @@ fn every_test_that_reads_outside_the_package_is_excluded_from_it() {
     }
 }
 
-/// `SPEC.md` §9 names every test file that escapes, and the naming is checked
+/// Spec §9 names every test file that escapes, and the naming is checked
 /// rather than trusted.
 #[test]
 fn the_spec_names_every_test_that_escapes_the_package() {
-    let spec = repo_file("SPEC.md");
+    let spec = spec();
     let bullet = spec
         .lines()
         .find(|line| line.contains("A published `.crate` does not carry"))
-        .expect("SPEC.md §9 carries the escape bullet");
+        .expect("spec §9 carries the escape bullet");
 
     for name in escaping_tests() {
         assert!(
             bullet.contains(&format!("`{name}`")),
-            "tests/{name} escapes the package and SPEC.md §9's escape bullet \
+            "tests/{name} escapes the package and spec §9's escape bullet \
              does not name it. That bullet was wrong by a factor of four for \
              two phases for exactly this reason"
         );
@@ -519,7 +535,7 @@ fn the_spec_names_every_test_that_escapes_the_package() {
     // And every document that states the count states the right one.
     for (path, text, phrase) in [
         (
-            "SPEC.md",
+            "specs/009-distribution/spec.md",
             spec.as_str(),
             format!("{ESCAPING_FILES_SPELLED} of `vigia`'s test files"),
         ),
@@ -927,7 +943,7 @@ fn the_release_pipeline_publishes_to_the_registry() {
         .expect(
             "release.yml no longer creates the GitHub release where this gate \
              expects it, so the ordering documented in publish-crates-io.yml \
-             and SPEC.md §9 needs re-reading against the new generated file",
+             and spec §9 needs re-reading against the new generated file",
         );
     assert!(
         !gh_release_line.contains("--draft"),
@@ -942,7 +958,7 @@ fn the_release_pipeline_publishes_to_the_registry() {
     assert!(
         !release.to_uppercase().contains("DRAFT"),
         "release.yml mentions a draft somewhere, and the ordering documented \
-         in publish-crates-io.yml and SPEC.md §9 assumes the GitHub release is \
+         in publish-crates-io.yml and spec §9 assumes the GitHub release is \
          public the moment `host` finishes"
     );
 
@@ -2343,7 +2359,7 @@ fn note_marker_rejected() {
 /// one sentence fits without a raise. The skill gets about 500 bytes, two
 /// or three sentences, on the reader's instruction of 2026-09-30.
 ///
-/// `SPEC.md` and the rulings under `backlog/decisions/` carry no byte ceiling. A size cap fails a clearer
+/// The spec and the rulings under `backlog/decisions/` carry no byte ceiling. A size cap fails a clearer
 /// sentence and passes a shorter one that dropped an exception, which is the
 /// wrong way round for a contract. What the contract must keep is every
 /// invariant, and [`SPEC_INVARIANTS`] holds that instead.
@@ -2456,7 +2472,7 @@ fn no_ledger_carries_a_byte_ceiling() {
 /// here fails against the document, and the wrong word there fails against this.
 const CONFIG_KEYS_SPELLED: &str = "Ten toggles";
 
-/// `SPEC.md` names every key the config file accepts, and counts them right.
+/// The spec names every key the config file accepts, and counts them right.
 ///
 /// The count is checked as well as the list because the count is what went wrong:
 /// the document said five for as long as it took two more keys to land, with every
@@ -2468,11 +2484,11 @@ const CONFIG_KEYS_SPELLED: &str = "Ten toggles";
 /// need a stop-list, and a stop-list goes stale the way the count did.
 #[test]
 fn the_spec_names_every_key_the_config_file_accepts() {
-    let spec = repo_file("SPEC.md");
+    let spec = spec();
     let paragraph = |anchor: &str| {
         spec.lines()
             .find(|line| line.contains(anchor))
-            .unwrap_or_else(|| panic!("SPEC.md carries the paragraph beginning {anchor:?}"))
+            .unwrap_or_else(|| panic!("the spec carries the paragraph beginning {anchor:?}"))
     };
     // Two paragraphs carry the count and only one carries the names: §11.1
     // describes the file and §11.2 B6 rules on it.
@@ -2486,7 +2502,7 @@ fn the_spec_names_every_key_the_config_file_accepts() {
         .collect();
     assert!(
         missing.is_empty(),
-        "the config file accepts {missing:?} and SPEC.md never names them, so the \
+        "the config file accepts {missing:?} and the spec never names them, so the \
          document describes a surface the binary no longer has"
     );
     let missing: Vec<&str> = vigia::config::KEYS
@@ -2504,7 +2520,7 @@ fn the_spec_names_every_key_the_config_file_accepts() {
         assert!(
             stated.contains(CONFIG_KEYS_SPELLED),
             "the config file accepts {} keys, which this file spells \
-             {CONFIG_KEYS_SPELLED:?}, and SPEC.md counts them otherwise:\n{stated}",
+             {CONFIG_KEYS_SPELLED:?}, and the spec counts them otherwise:\n{stated}",
             vigia::config::KEYS.len()
         );
     }
@@ -2646,7 +2662,7 @@ fn key_table_complete() {
     );
 }
 
-/// The length `SPEC.md` gives the box's arrival is the length the pane runs it over.
+/// The length the spec gives the box's arrival is the length the pane runs it over.
 ///
 /// The number is the whole of the ruling. The box answers a gutter the reader
 /// pressed a moment earlier, so it takes a receipt's length rather than the
@@ -2656,11 +2672,11 @@ fn key_table_complete() {
 /// green with the box back at the diff's 250ms.
 #[test]
 fn the_box_arrives_over_the_length_the_spec_gives_it() {
-    let spec = repo_file("SPEC.md");
+    let spec = spec();
     let ruled = spec
         .lines()
         .find(|line| line.contains("The box arrives over the "))
-        .expect("SPEC.md rules how long the box takes to arrive");
+        .expect("the spec rules how long the box takes to arrive");
     let stated: u128 = ruled
         .split_once("The box arrives over the ")
         .and_then(|(_, rest)| rest.split_once("ms "))
@@ -2670,7 +2686,7 @@ fn the_box_arrives_over_the_length_the_spec_gives_it() {
     assert_eq!(
         stated,
         vigia::BOX_ARRIVING.as_millis(),
-        "SPEC.md gives the box {stated}ms to arrive and it is drawn over {}ms",
+        "the spec gives the box {stated}ms to arrive and it is drawn over {}ms",
         vigia::BOX_ARRIVING.as_millis()
     );
     // Against the voice table rather than against `SAID_ARRIVING`: the constant
@@ -2682,14 +2698,14 @@ fn the_box_arrives_over_the_length_the_spec_gives_it() {
         .and_then(|row| row.rsplit('|').nth(1))
         .and_then(|cell| cell.trim().strip_suffix("ms"))
         .and_then(|figure| figure.parse().ok())
-        .expect("SPEC.md's voice table gives Said a length in whole milliseconds");
+        .expect("the spec's voice table gives Said a length in whole milliseconds");
     assert_eq!(
         stated, voiced,
         "the box is given {stated}ms and a receipt takes {voiced}ms. It answers a gesture and finds the reader looking, so the two are one number"
     );
 }
 
-/// A resolve holds the agent's line for as long as `SPEC.md` gives it.
+/// A resolve holds the agent's line for as long as the spec gives it.
 ///
 /// The same shape as the box's gate above and for the same reason: the number is
 /// the whole of the ruling, and nothing drawn changes with it, so no assertion
@@ -2706,7 +2722,7 @@ fn the_box_arrives_over_the_length_the_spec_gives_it() {
 /// the pane had stopped meaning it.
 #[test]
 fn a_resolve_holds_the_line_for_the_length_the_spec_gives_it() {
-    let spec = repo_file("SPEC.md");
+    let spec = spec();
     let phrase = |line: Option<&str>, after: &str, upto: &str| {
         line.and_then(|line| line.split_once(after))
             .and_then(|(_, rest)| rest.split_once(upto))
@@ -2722,14 +2738,14 @@ fn a_resolve_holds_the_line_for_the_length_the_spec_gives_it() {
         "A resolve is a departure ",
         " long",
     )
-    .expect("SPEC.md rules how long a resolve's departure is");
+    .expect("the spec rules how long a resolve's departure is");
     let stays = phrase(
         spec.lines()
             .find(|line| line.contains("**An announcement stays ")),
         "**An announcement stays ",
         "**",
     )
-    .expect("SPEC.md rules how long an announcement stays");
+    .expect("the spec rules how long an announcement stays");
     assert_eq!(
         held, stays,
         "a resolve is given {held:?} and an announcement stays {stays:?}. The \
@@ -2747,7 +2763,7 @@ fn a_resolve_holds_the_line_for_the_length_the_spec_gives_it() {
     .expect("docs/NOTES.md tells a reader how long the answer holds");
     assert_eq!(
         told, held,
-        "docs/NOTES.md tells a reader the answer holds {told:?} and SPEC.md gives it \
+        "docs/NOTES.md tells a reader the answer holds {told:?} and the spec gives it \
          {held:?}"
     );
 
@@ -2756,7 +2772,7 @@ fn a_resolve_holds_the_line_for_the_length_the_spec_gives_it() {
     assert_eq!(
         vigia::RESOLVED_DEPARTURE,
         minute,
-        "SPEC.md gives a resolve {held} and the pane departs after {:?}",
+        "the spec gives a resolve {held} and the pane departs after {:?}",
         vigia::RESOLVED_DEPARTURE
     );
 }
@@ -2810,7 +2826,7 @@ fn the_written_layer_stays_under_its_budget() {
     assert!(
         over.is_empty(),
         "grew past its ceiling:\n{}\n\nCut a sentence rather than raising the number. \
-         This gate is for CLAUDE.md and the skill only: SPEC.md and backlog/decisions/ have \
+         This gate is for CLAUDE.md and the skill only: the spec and backlog/decisions/ have \
          no byte cap.",
         over.join("\n")
     );
@@ -2836,10 +2852,10 @@ fn ceiling_overflow_fails() {
 /// The spec's table declares every invariant.
 #[test]
 fn spec_invariant_ids() {
-    let missing = missing_invariants(&repo_file("SPEC.md"));
+    let missing = missing_invariants(&spec());
     assert!(
         missing.is_empty(),
-        "SPEC.md's invariant table no longer has a row for {}. An invariant is \
+        "the spec's invariant table no longer has a row for {}. An invariant is \
          deleted by a ruling in backlog/decisions/ and a change to this list, never by an edit \
          that lost the row",
         missing.join(", ")
@@ -2850,7 +2866,7 @@ fn spec_invariant_ids() {
 #[test]
 fn spec_grows_freely() {
     let paragraph = "The pane redraws when the worktree changes and at no other time. ";
-    let mut longer = repo_file("SPEC.md");
+    let mut longer = spec();
     while longer.len() < 404_954 + 2_048 {
         longer.push_str(paragraph);
     }
@@ -2866,7 +2882,7 @@ fn contract_uncapped() {
     let capped: Vec<&str> = WRITTEN_LAYER_BUDGET
         .into_iter()
         .map(|(name, _)| name)
-        .filter(|name| *name == "SPEC.md" || name.starts_with("backlog/decisions/"))
+        .filter(|name| SPEC_FILES.contains(name) || name.starts_with("backlog/decisions/"))
         .collect();
     assert!(
         capped.is_empty(),
@@ -2876,10 +2892,91 @@ fn contract_uncapped() {
     );
 }
 
+/// Where each numbered section of the spec is.
+const SPEC_SECTIONS: [(&str, &str); 12] = [
+    ("## 0. ", ".specify/memory/constitution.md"),
+    ("## 1. ", ".specify/memory/constitution.md"),
+    ("## 2. ", ".specify/memory/constitution.md"),
+    ("## 3. ", ".specify/memory/constitution.md"),
+    ("## 4. ", ".specify/memory/constitution.md"),
+    ("## 5. ", "specs/005-glanceability/spec.md"),
+    ("## 6. ", "specs/006-architecture/spec.md"),
+    ("## 7. ", "specs/007-testing/spec.md"),
+    ("## 8. ", "backlog/docs/Phases.md"),
+    ("## 9. ", "specs/009-distribution/spec.md"),
+    ("## 10. ", "backlog/docs/Open-questions.md"),
+    ("## 11. ", "specs/011-behaviour/spec.md"),
+];
+
+/// The ruling ids of §11.2. There was never a B9.
+const SPEC_RULINGS: [u8; 23] = [
+    1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+];
+
+/// The headings and ruling ids from [`SPEC_SECTIONS`] and [`SPEC_RULINGS`]
+/// that `read` does not find exactly once in their file.
+fn lost_sections(read: impl Fn(&str) -> String) -> Vec<String> {
+    let once = |file: &str, lead: &str| {
+        read(file)
+            .lines()
+            .filter(|line| line.starts_with(lead))
+            .count()
+            == 1
+    };
+    let sections = SPEC_SECTIONS
+        .into_iter()
+        .filter(|(heading, file)| !once(file, heading))
+        .map(|(heading, file)| format!("{} in {file}", heading.trim()));
+    let rulings = SPEC_RULINGS
+        .into_iter()
+        .filter(|id| !once("specs/011-behaviour/undecided.md", &format!("**B{id} — ")))
+        .map(|id| format!("B{id} in specs/011-behaviour/undecided.md"));
+    let parts = [
+        ("### 11.1 ", "specs/011-behaviour/spec.md"),
+        ("### 11.2 ", "specs/011-behaviour/undecided.md"),
+    ]
+    .into_iter()
+    .filter(|(heading, file)| !once(file, heading))
+    .map(|(heading, file)| format!("{} in {file}", heading.trim()));
+    sections.chain(parts).chain(rulings).collect()
+}
+
+/// Every numbered section and ruling id is in its file, once.
+#[test]
+fn spec_sections_present() {
+    let lost = lost_sections(repo_file);
+    assert!(
+        lost.is_empty(),
+        "not found exactly once: {}. Code and tests cite the spec by these \
+         numbers, so a section or a ruling keeps its number and its file",
+        lost.join(", ")
+    );
+}
+
+/// A spec that lost a section heading or a ruling id fails.
+#[test]
+fn lost_section_fails() {
+    let lost = lost_sections(|file| {
+        repo_file(file)
+            .lines()
+            .filter(|line| !line.starts_with("## 6. ") && !line.starts_with("**B14 — "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    assert_eq!(
+        lost,
+        [
+            "## 6. in specs/006-architecture/spec.md",
+            "B14 in specs/011-behaviour/undecided.md"
+        ],
+        "deleting §6's heading and B14 must be the two things this gate reports"
+    );
+}
+
 /// A spec that lost an invariant's row fails.
 #[test]
 fn lost_invariant_fails() {
-    let spec = repo_file("SPEC.md");
+    let spec = spec();
     let without: String = spec
         .lines()
         .filter(|line| !line.starts_with("| **I7**"))
@@ -2942,21 +3039,21 @@ fn the_readme_names_what_the_pane_is_before_installation() {
     }
 }
 
-/// `SPEC.md` quotes what the sheet says the pane is, in the words it says it.
+/// The spec quotes what the sheet says the pane is, in the words it says it.
 ///
 /// The document's copy is the one a session reads before changing the drawer, so
 /// a spelling that moved in the code and not here leaves the contract describing
 /// a sheet the binary no longer draws.
 #[test]
 fn the_spec_quotes_the_sheets_purpose_lines() {
-    let spec = repo_file("SPEC.md");
+    let spec = spec();
     let missing: Vec<&str> = vigia::SHEET_PURPOSE
         .into_iter()
         .filter(|line| !spec.contains(line))
         .collect();
     assert!(
         missing.is_empty(),
-        "the sheet opens on {missing:?} and SPEC.md quotes neither, so the \
+        "the sheet opens on {missing:?} and the spec quotes neither, so the \
          document describes a surface the binary no longer has"
     );
 }
@@ -3034,10 +3131,10 @@ fn section<'a>(document: &'a str, heading: &str) -> &'a str {
     &document[start..end]
 }
 
-/// `SPEC.md` §6 names every direct dependency, dev and build ones included.
+/// Spec §6 names every direct dependency, dev and build ones included.
 #[test]
 fn dependencies_in_spec() {
-    let spec = repo_file("SPEC.md");
+    let spec = spec();
     let architecture = section(&spec, "\n## 6. ");
     let missing: BTreeSet<&str> = direct_dependencies()
         .iter()
@@ -3046,7 +3143,7 @@ fn dependencies_in_spec() {
         .collect();
     assert!(
         missing.is_empty(),
-        "the manifests declare {missing:?} and SPEC.md §6 never names them. §6 \
+        "the manifests declare {missing:?} and spec §6 never names them. §6 \
          names every direct dependency with what it buys and what it adds to the graph"
     );
 }
@@ -3135,7 +3232,7 @@ fn named_versions<'a>(spec: &'a str, crate_name: &str) -> Vec<&'a str> {
 fn font_copies_named() {
     // `hayro` and `usvg` share a `skrifa`. A copy SPEC does not name means the
     // two have parted.
-    let (lock, spec) = (repo_file("Cargo.lock"), repo_file("SPEC.md"));
+    let (lock, spec) = (repo_file("Cargo.lock"), spec());
     for crate_name in ["skrifa", "read-fonts", "fearless_simd"] {
         let named = named_versions(&spec, crate_name);
         assert!(!named.is_empty(), "SPEC §6 names no copy of {crate_name}");

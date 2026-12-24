@@ -626,7 +626,7 @@ fn a_press_outside_closes_it_and_the_control_closes_it() {
 
 #[test]
 fn no_toggle_the_menu_draws_moves_the_box_it_is_drawn_in() {
-    // `SPEC.md` §11.2 B22's "nothing moves the box", as a gate rather than a
+    // Spec §11.2 B22's "nothing moves the box", as a gate rather than a
     // sentence. `render::menu_plan` takes the pane and the footer's height, and
     // never the body's split, so a toggle that reshapes the body underneath
     // cannot reach it. The two most likely to be pressed from a menu, `r` and
@@ -762,7 +762,7 @@ fn forty_columns() {
 /// Every pane the box could be asked to draw in, including the ones below its
 /// floor.
 ///
-/// The bounds are the drawer's, not the product's: `SPEC.md` I6 names forty
+/// The bounds are the drawer's, not the product's: the spec's I6 names forty
 /// columns, and `menu_plan` is asked for a box at every size a terminal can be,
 /// so the region below forty is exactly where an underflow or a rect past the
 /// buffer would hide from every other gate here. Zero is in both ranges because a
@@ -1138,7 +1138,7 @@ fn every_label_is_one_column_per_byte() {
 /// flipped cell.
 #[test]
 fn the_reset_spells_no_state_and_no_receipt_runs_over_it() {
-    // `SPEC.md` §11.1 draws the reset "as the act it is and with no state cell", and
+    // Spec §11.1 draws the reset "as the act it is and with no state cell", and
     // the receipt is planned from the row the caret is on. Asked for on this row it
     // answers with three blank cells at the right margin, which is a flash over
     // nothing on the one press that changes every other row.

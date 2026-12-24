@@ -1,4 +1,4 @@
-//! `SPEC.md` §11.2 B20: what a drag over the diff washes, and what the button
+//! Spec §11.2 B20: what a drag over the diff washes, and what the button
 //! coming up sends.
 //!
 //! The ruling turns on one distinction: a cell holds what was *drawn*, and the

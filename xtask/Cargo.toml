@@ -2,7 +2,7 @@
 # from a checkout, and `publish = false` because it is a tool of this repo, not
 # a product of it: nothing in the shipped graph depends on it, which is what
 # keeps `two-face` and the `yaml-load`/`dump-create` halves of `syntect` out of
-# the published crates entirely (SPEC.md section 6).
+# the published crates entirely (spec section 6).
 [package]
 name = "xtask"
 version = "0.0.0"
@@ -16,7 +16,7 @@ default-run = "xtask"
 # bat's curated grammar set, packaged for syntect, in the fancy-regex-vetted
 # variant. The feature choice is the whole point: every definition it ships
 # compiles under the engine vigia actually runs, where the onig variant would
-# hand us grammars that abort the monitor on first use (SPEC.md section 6).
+# hand us grammars that abort the monitor on first use (spec section 6).
 two-face = { version = "0.5.2", default-features = false, features = [
     "syntect-fancy",
 ] }

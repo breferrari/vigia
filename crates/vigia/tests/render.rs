@@ -419,7 +419,7 @@ fn a_screenful_of_diff() {
 #[test]
 fn the_same_screenful_at_forty_columns() {
     // The width I6 exists for: half a laptop screen beside an agent. Two content
-    // lines run past the edge and say so with `›`, which is what `SPEC.md` §11.1
+    // lines run past the edge and say so with `›`, which is what spec §11.1
     // rules is not a truncated label.
     let view = one_file();
     insta::assert_snapshot!(screen(40, 14, &view, &chrome()));
@@ -436,7 +436,7 @@ fn the_same_screenful_at_a_hundred_and_twenty_columns() {
 
 #[test]
 fn a_content_row_stands_its_sigil_off_the_line() {
-    // `SPEC.md` §5.1's fifth departure, closed.
+    // Spec §5.1's fifth departure, closed.
     let view = one_file();
     // Read off the fixture rather than restated beside it, which is the move the
     // counters' gate on this same branch already makes.
@@ -1099,7 +1099,7 @@ fn guard_sigil_free_paths(view: &View) {
 
 #[test]
 fn the_counters_take_the_pictures_green_and_red() {
-    // `SPEC.md` §5.1's third departure, colour half.
+    // Spec §5.1's third departure, colour half.
     let view = ragged_counts();
     let theme = Theme::default();
     guard_sigil_free_paths(&view);
@@ -1650,7 +1650,7 @@ fn a_pulse_does_not_move_the_columns() {
 
 #[test]
 fn the_headers_two_tree_facts_are_drawn_in_one_weight() {
-    // `SPEC.md` §11.1's other half of the header split.
+    // Spec §11.1's other half of the header split.
     let view = {
         let mut view = one_file();
         view.files = 3;
@@ -2172,7 +2172,7 @@ fn a_notice_keeps_the_follow_marker_because_state_is_not_a_hint() {
 
 #[test]
 fn the_status_bar_carries_what_a_frame_cost() {
-    // `SPEC.md` §5.1's two readouts, in the picture that shows where they sit
+    // Spec §5.1's two readouts, in the picture that shows where they sit
     // relative to everything else on the row. The legibility sweep can prove the
     // layout is legal at every width; only this shows it is good at one.
     let view = one_file();
@@ -2742,7 +2742,7 @@ const CONTENT_ROW: u16 = 3;
 
 #[test]
 fn a_syntax_class_reaches_the_cells_while_the_sigil_keeps_the_diff() {
-    // `SPEC.md` §11.1's ruling, as cells, and it is two claims at once.
+    // Spec §11.1's ruling, as cells, and it is two claims at once.
     let theme = Theme::default();
     // l0 e1 t2 ' '3 v4 a5 l6 u7 e8 ' '9 =10 ' '11 1(12) ;13
     let text = "let value = 1;";
@@ -2803,7 +2803,7 @@ fn a_syntax_class_reaches_the_cells_while_the_sigil_keeps_the_diff() {
 
 #[test]
 fn a_line_with_no_spans_draws_exactly_as_it_did_before_highlighting() {
-    // A file type nothing recognises, which `SPEC.md` §11.1 rules is ordinary
+    // A file type nothing recognises, which spec §11.1 rules is ordinary
     // rather than an error. The renderer has to draw the whole line from the
     // uncovered-tail path, so this is the fallback's only gate.
     let theme = Theme::default();
@@ -3327,7 +3327,7 @@ fn a_file_that_just_changed_is_marked_and_the_rest_dim() {
     // Two claims, and the second is invisible to every snapshot in this file
     // because `TestBackend`'s `Display` drops styles: the pulse belongs to
     // exactly one row, and the three rungs have to be three *different*
-    // intensities or the gradient `SPEC.md` §5.1 asks for is not being drawn.
+    // intensities or the gradient spec §5.1 asks for is not being drawn.
     let theme = Theme::default();
     let backend = screen(80, 6, &glancing(), &chrome());
 
@@ -3366,7 +3366,7 @@ fn a_file_that_just_changed_is_marked_and_the_rest_dim() {
         );
     }
     // Three rungs have to be three *different* intensities, or the gradient
-    // `SPEC.md` §5.1 asks for is being claimed rather than drawn.
+    // Spec §5.1 asks for is being claimed rather than drawn.
     assert!(
         drawn(1) != drawn(2) && drawn(2) != drawn(3) && drawn(1) != drawn(3),
         "two rungs of the recency ladder are drawn identically: {:?}",
@@ -3506,7 +3506,7 @@ fn the_four_heat_kinds_reach_the_cells_and_are_distinct() {
 // `the_glance_elements_at_*` above: the shared fixture carries heat, so those two
 // pictures *are* the heat-strip pictures.
 
-/// The two-region screen `SPEC.md` §11.1 rules: a pinned list over a diff.
+/// The two-region screen spec §11.1 rules: a pinned list over a diff.
 fn two_regions_at(current: usize, row: usize) -> View {
     {
         let mut view = View::default();
@@ -4287,7 +4287,7 @@ fn a_scroll_lights_one_arrow_on_one_bar() {
 
 #[test]
 fn a_hovered_step_button_is_brighter_than_the_track_and_dimmer_than_a_press() {
-    // `SPEC.md` §11.2 B10's mark, and the ordering is the load-bearing half.
+    // Spec §11.2 B10's mark, and the ordering is the load-bearing half.
     let width = 64u16;
     let height = 24u16;
     let view = a_stepped_screen();
@@ -5905,7 +5905,7 @@ fn the_wash_bleeds_under_the_inset() {
     }
 
     // Eighty and a hundred and twenty, which are two rungs of the ladder and two
-    // of the three widths `SPEC.md` §3 names.
+    // of the three widths spec §3 names.
     for width in [80u16, 120] {
         let inset = inset_at(width);
         assert!(
@@ -5988,7 +5988,7 @@ fn the_wash_bleeds_under_the_inset() {
 #[test]
 fn a_row_pays_its_margin_once_and_the_bars_reserve_once() {
     // The premise `planning_width` charges the inset on one side only rests on,
-    // measured off a drawn row rather than derived: `SPEC.md` §11.1 rules that a glance
+    // measured off a drawn row rather than derived: spec §11.1 rules that a glance
     // row's two trailing columns are the scrollbar's reserve and not a margin, and the
     // ladder adds the matching leading columns rather than a second set of trailing
     // ones.
@@ -6290,7 +6290,7 @@ fn a_populated_worktree_names_its_branch_in_the_header() {
 }
 
 // ---------------------------------------------------------------------------
-// The staged run: `SPEC.md` §11.2 B17.
+// The staged run: spec §11.2 B17.
 // ---------------------------------------------------------------------------
 
 /// A view holding both runs, which is what `a` produces.
@@ -6694,7 +6694,7 @@ fn emphasised_view() -> View {
     }
 }
 
-/// `SPEC.md` §11.2 B18: the bytes the pair diff marked take the hotter wash, and
+/// Spec §11.2 B18: the bytes the pair diff marked take the hotter wash, and
 /// the bytes around
 /// them keep the row's own.
 #[test]

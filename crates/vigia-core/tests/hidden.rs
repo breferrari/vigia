@@ -1,4 +1,4 @@
-//! The `hide` pattern at the walk: `SPEC.md` §11.1 and §11.2 B6.
+//! The `hide` pattern at the walk: spec §11.1 and §11.2 B6.
 
 mod support;
 

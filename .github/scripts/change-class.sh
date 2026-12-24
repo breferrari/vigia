@@ -42,6 +42,8 @@ set +e
 code=$(printf '%s\n' "$paths" | grep -Ev \
     -e '^[^/]+\.md$' \
     -e '^docs/[^/]+\.md$' \
+    -e '^specs/.*\.md$' \
+    -e '^\.specify/memory/constitution\.md$' \
     -e '^docs/research/.*\.md$' \
     -e "^docs/research/.*\\.$img\$" \
     -e '^\.github/PULL_REQUEST_TEMPLATE\.md$' \

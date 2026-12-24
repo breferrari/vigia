@@ -64,7 +64,7 @@ fn every_way_out_is_a_way_out() {
     );
 }
 
-/// `SPEC.md` §11.2 B21: the box is the pane's first mode, and its bounds are
+/// Spec §11.2 B21: the box is the pane's first mode, and its bounds are
 /// the ruling. Every key the map names goes to the box while it is open and
 /// means itself again once it closes; the pointer's buttons close it from
 /// anywhere else; the wheel and a resize pass through.
@@ -173,7 +173,7 @@ fn every_key_on_the_map_goes_to_the_open_box_and_means_itself_again_after() {
 
 #[test]
 fn c_toggles_the_note_rows() {
-    // `SPEC.md` §11.2 B21: the rows hide and show on a key, and the key changes
+    // Spec §11.2 B21: the rows hide and show on a key, and the key changes
     // what the body is made of rather than where the reader is in it.
     assert_eq!(
         action_for(&press(KeyCode::Char('c')), Regions::default()),
@@ -350,7 +350,7 @@ fn the_digits_cover_the_settled_cap_and_stop_there() {
 
 #[test]
 fn only_the_actions_that_move_the_viewport_disengage_follow() {
-    // `SPEC.md` §11.1 hangs follow mode on this split, and both sides are a way for I5
+    // Spec §11.1 hangs follow mode on this split, and both sides are a way for I5
     // to be quietly wrong rather than loudly broken.
     for action in [
         Action::Scroll(1),
@@ -472,7 +472,7 @@ fn no_key_reaches_the_clipboard() {
     }
 }
 
-/// `SPEC.md` §11.2 B10's tripwire, and the reason the inert list above is not
+/// Spec §11.2 B10's tripwire, and the reason the inert list above is not
 /// it.
 #[test]
 fn pointer_motion_over_a_laid_out_screen_is_still_no_action() {
@@ -481,7 +481,7 @@ fn pointer_motion_over_a_laid_out_screen_is_still_no_action() {
         assert_eq!(
             action_for(&event, two_regions()),
             None,
-            "motion over {place} became an action. `SPEC.md` §11.2 B10 adopts a \
+            "motion over {place} became an action. Spec §11.2 B10 adopts a \
              hover mark, so this is not a stale refusal: §11.1 rules the mark to \
              be view state resolved in the loop, never a keymap entry, and a \
              hover arm inside `action_for` gives B4's `nothing is remembered` a \
@@ -581,7 +581,7 @@ fn a_shifted_arrow_does_not_fall_through_to_the_diff() {
 
 #[test]
 fn scrolling_the_list_is_not_a_manual_scroll() {
-    // `SPEC.md` §11.1's ruling, held where the code reads it. Follow is a claim
+    // Spec §11.1's ruling, held where the code reads it. Follow is a claim
     // about the diff viewport; moving a window over the map of it expresses no
     // intent about what the diff should show, exactly as a resize does not.
     assert!(!Action::ScrollList(1).is_manual_scroll());
@@ -686,7 +686,7 @@ fn at(kind: MouseEventKind, column: u16, row: u16) -> Event {
 #[test]
 fn the_wheel_scrolls_whichever_region_it_is_over() {
     // The one place this shell reads a pointer's position rather than only its
-    // kind. `SPEC.md` §2 makes `btop` the reference and this is what `btop` does:
+    // kind. Spec §2 makes `btop` the reference and this is what `btop` does:
     // a reader hovering the map and turning the wheel means the map.
     let regions = two_regions();
 
@@ -2221,7 +2221,7 @@ fn a_mark_names_its_region_when_both_share_a_first_row() {
 #[test]
 fn shift_r_and_ctrl_r_are_unbound() {
     // The pattern this file already applies to `F`, `D`, `U`, `N` and `P`, and `r`
-    // arrived with `SPEC.md` §11.2 B14 without it.
+    // arrived with spec §11.2 B14 without it.
     assert_eq!(
         action_for(&press(KeyCode::Char('R')), Regions::default()),
         None,
@@ -2241,7 +2241,7 @@ fn shift_r_and_ctrl_r_are_unbound() {
 
 #[test]
 fn the_arrows_move_between_files() {
-    // `SPEC.md` §11.2 B15: vertical keys move inside the diff, horizontal keys
+    // Spec §11.2 B15: vertical keys move inside the diff, horizontal keys
     // move between files, so `↑` `↓` `←` `→` are one complete pair rather than half
     // of one. `←` is `p` and `→` is `n`.
     assert_eq!(

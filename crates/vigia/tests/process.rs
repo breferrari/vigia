@@ -1,4 +1,4 @@
-//! `SPEC.md` §11.2 B21: a session is placed by the directory of its process,
+//! Spec §11.2 B21: a session is placed by the directory of its process,
 //! read through the socket it registered.
 //!
 //! The process is this test binary run again, since what is read is another

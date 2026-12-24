@@ -1,4 +1,4 @@
-//! `SPEC.md` §11.2 B6 as amended: the pane a reader starts with.
+//! Spec §11.2 B6 as amended: the pane a reader starts with.
 
 use ratatui::layout::Rect;
 use std::assert_matches;
@@ -784,7 +784,7 @@ fn every_view_toggle_has_a_key_or_a_reason() {
     assert_matches!(
         place_of(&Action::ToggleStanding),
         Place::Excluded(_),
-        "`b` left the exclusion list, and `SPEC.md` §11.2 B6 is what has to change \
+        "`b` left the exclusion list, and spec §11.2 B6 is what has to change \
          before this does"
     );
     assert_matches!(
@@ -796,7 +796,7 @@ fn every_view_toggle_has_a_key_or_a_reason() {
 
 #[test]
 fn every_key_the_file_accepts_is_a_gesture_or_is_config_only() {
-    // The two `SPEC.md` §11.2 B6 names as reaching no key at all, which is why
+    // The two spec §11.2 B6 names as reaching no key at all, which is why
     // they cannot come out of the sweep.
     const CONFIG_ONLY: [&str; 3] = ["auto-send", "icons", "links"];
 

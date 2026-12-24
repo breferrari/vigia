@@ -1,5 +1,5 @@
 //! A rename the frame could not afford to score, scored on the worker and
-//! paired on a later frame. `SPEC.md` §11.1.
+//! paired on a later frame. Spec §11.1.
 
 #[path = "../../vigia-core/tests/support/mod.rs"]
 mod support;

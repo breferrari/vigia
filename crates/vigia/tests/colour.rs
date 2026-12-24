@@ -317,7 +317,7 @@ fn every_rung_resolves_to_what_that_rung_can_draw() {
 
 #[test]
 fn a_background_needs_24_bit_where_a_foreground_does_not() {
-    // `SPEC.md` §5.1: a quantised background is a solid block rather than a tint,
+    // Spec §5.1: a quantised background is a solid block rather than a tint,
     // and a slab behind syntax-highlighted text is worse than no tint at all. So the
     // row tint needs the top rung while the text goes all the way down to sixteen.
     let style = Style::new()

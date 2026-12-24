@@ -137,7 +137,7 @@ fn a_change_moves_the_view_to_the_changed_file_with_no_input_at_all() {
 
 #[test]
 fn a_scripted_edit_sequence_draws_the_file_that_changed_last() {
-    // I5's proof exactly as `SPEC.md` §3 words it: a scripted edit sequence, snapshot
+    // I5's proof exactly as spec §3 words it: a scripted edit sequence, snapshot
     // the frame, no input given.
     let scratch = Scratch::new("shell-follow-scripted");
     scratch.write("README.md", "docs\n");
@@ -590,7 +590,7 @@ fn following_a_tall_file_lands_on_its_busiest_change() {
 
 #[test]
 fn a_landing_resolves_once_and_the_next_frame_does_not_move_it() {
-    // The defect class `SPEC.md` §11.1 keeps ruling against is a row moving under a
+    // The defect class spec §11.1 keeps ruling against is a row moving under a
     // reader.
     let scratch = tall("shell-follow-once");
     let worktree = scratch.worktree();

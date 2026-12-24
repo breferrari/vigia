@@ -1,4 +1,4 @@
-//! `SPEC.md` §5.3's motions, and §6's `tachyonfx` row.
+//! Spec §5.3's motions, and §6's `tachyonfx` row.
 //!
 //! The gate this file exists for is the one the hand-rolled attempt did not have:
 //! that the cells actually change. That version passed every assertion written
@@ -99,7 +99,7 @@ fn cleared(buf: &Buffer) -> (usize, usize) {
     (left, right)
 }
 
-/// `SPEC.md` §11.2 B21: the box arrives through `tachyonfx` under §5.3's
+/// Spec §11.2 B21: the box arrives through `tachyonfx` under §5.3's
 /// licence, armed by the click and done when done, over what a receipt takes;
 /// Esc sweeps it away over the same length.
 ///
@@ -357,7 +357,7 @@ fn an_effect_armed_after_a_quiet_spell_starts_at_its_beginning() {
 
 #[test]
 fn a_departure_ends_inside_its_own_length() {
-    // `SPEC.md` §11.2 B21: every effect a departure runs is armed by a wake and
+    // Spec §11.2 B21: every effect a departure runs is armed by a wake and
     // ends inside its own duration, which is the licence I1 grants every effect.
     // The beat between the two carries no effect at all, so the pane asks for no
     // frame while the agent's line is simply being read; `tests/notes.rs` holds

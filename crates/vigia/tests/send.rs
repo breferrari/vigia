@@ -1,4 +1,4 @@
-//! `SPEC.md` §11.1: what the button coming up puts on the clipboard, and what the
+//! Spec §11.1: what the button coming up puts on the clipboard, and what the
 //! footer says about it.
 //!
 //! An OSC 52 write draws nothing, so the whole rendering suite stays green

@@ -1,4 +1,4 @@
-//! `criterion` benchmarks for the engine, named by `SPEC.md` §7.
+//! `criterion` benchmarks for the engine, named by spec §7.
 
 #[path = "../tests/support/mod.rs"]
 mod support;

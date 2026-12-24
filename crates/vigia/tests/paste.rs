@@ -1,5 +1,5 @@
 //! A paste into the real binary, through a terminal that marks it as one.
-//! `SPEC.md` §11.2 B21 and the takeover in §6.
+//! Spec §11.2 B21 and the takeover in §6.
 #![cfg(unix)]
 
 #[path = "pty/mod.rs"]

@@ -1,4 +1,4 @@
-//! `SPEC.md` §11.2 B24: what Claude Code has of the notes' setup, and adding
+//! Spec §11.2 B24: what Claude Code has of the notes' setup, and adding
 //! the rest. Every case runs in a scratch folder, never on a real setup.
 
 #[path = "../../vigia-core/tests/support/mod.rs"]

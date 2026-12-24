@@ -1,4 +1,4 @@
-//! `SPEC.md` §11.2 B21: where the notes store lives.
+//! Spec §11.2 B21: where the notes store lives.
 
 use std::path::{Path, PathBuf};
 

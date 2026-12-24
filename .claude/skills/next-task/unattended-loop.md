@@ -5,7 +5,7 @@ The reader invoked `/next-task unattended-loop`. That invocation is plan approva
 ## What changes in a pass
 
 - **Step 3 does not wait, and skips plan mode.** Write the plan as usual and put it in the task, headed "Plan (pre-approved by the reader for this run)". Then build. This replaces "Step 3 is a real stop".
-- **The four stops stop the item, not the loop.** A contradiction with `SPEC.md`, a task that is two tasks, a destructive action outside the branch, or a decline or narrowing of what the reader asked for: do not build past it. If a draft PR is open, leave it open with the question at the top of its body. Record the question for the final report and take the next item. A `SPEC.md` §6 dependency or stack change is the reader's, and goes to the report the same way. This replaces "ask the question in its own message, and wait".
+- **The four stops stop the item, not the loop.** A contradiction with the spec, a task that is two tasks, a destructive action outside the branch, or a decline or narrowing of what the reader asked for: do not build past it. If a draft PR is open, leave it open with the question at the top of its body. Record the question for the final report and take the next item. A spec §6 dependency or stack change is the reader's, and goes to the report the same way. This replaces "ask the question in its own message, and wait".
 - **A wait does not block.** After `gh pr ready`, start the next pass in a new worktree while CI runs. While review agents run, apply each report as it arrives, then build. Merging still waits for its green run.
 
 ## Merging

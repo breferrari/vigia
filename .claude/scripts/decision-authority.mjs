@@ -11,7 +11,7 @@
 //
 // What it catches. On 2026-08-29 a pass took #177 — a feature request carrying
 // no labels — wrote the roadmap row classifying it as a decision, wrote the
-// SPEC.md ruling declining it, and closed the issue, in one commit. Every other
+// The spec ruling declining it, and closed the issue, in one commit. Every other
 // guard here is evadable that way: a session that can decide what KIND of issue
 // it is holding can always satisfy the rules about how that kind is handled.
 //
@@ -76,7 +76,7 @@ const before = decisions(base);
 const filed = [...head].filter((id) => !before.has(id));
 if (filed.length === 0) process.exit(0);
 
-const spec = git("diff", `${base}...HEAD`, "--", ":/SPEC.md") ?? "";
+const spec = git("diff", `${base}...HEAD`, "--", ":/specs", ":/.specify/memory/constitution.md") ?? "";
 const ruled = spec
 	.split("\n")
 	.filter((line) => line.startsWith("+") && !line.startsWith("+++"))
@@ -87,7 +87,7 @@ const show = (lines) => lines.map((l) => `    ${l.slice(0, 160)}`).join("\n");
 process.stderr.write(
 	`BLOCKED: this branch both filed a decision and ruled on it.\n\n` +
 		`decision tasks this branch introduced:\n${show(filed)}\n\n` +
-		`rulings this branch added to SPEC.md:\n${show(ruled)}\n\n` +
+		`rulings this branch added to the spec:\n${show(ruled)}\n\n` +
 		`A decision the reader has not seen cannot be answered in the branch that\n` +
 		`invents it. The label is his. Create the task, let it be labelled, and rule in\n` +
 		`a second branch — or, if this started as a feature request, build the thing\n` +

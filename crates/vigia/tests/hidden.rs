@@ -1,4 +1,4 @@
-//! What a `hide` pattern keeps out beyond the walk: `SPEC.md` §11.1.
+//! What a `hide` pattern keeps out beyond the walk: spec §11.1.
 //!
 //! The walk's own filter is gated in `vigia-core/tests/hidden.rs`. These are the
 //! two places a hidden path can still arrive from somewhere else: the wake's

@@ -1,4 +1,4 @@
-//! `SPEC.md` §11.1: the note mark on a file row, and the heat slice that says
+//! Spec §11.1: the note mark on a file row, and the heat slice that says
 //! where in the file the note sits.
 //!
 //! Read off drawn cells rather than off the view, and matched on glyph **and**

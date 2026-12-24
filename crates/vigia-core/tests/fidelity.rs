@@ -850,7 +850,7 @@ fn swapping_a_symlink_and_a_regular_file_in_both_directions_agrees_with_git() {
 #[test]
 fn editing_a_symlinks_target_leaves_the_link_out_of_the_changed_set() {
     // Named for what it holds rather than for the direction it was written against,
-    // which is `SPEC.md` §7's rule about a gate asserting the defect it is named for.
+    // which is spec §7's rule about a gate asserting the defect it is named for.
     let scratch = Scratch::new("symlink-target-edit");
     scratch.write("target_a.txt", "AAAAAAAA\n");
     if !committed_link(&scratch, "target_a.txt", "link.txt") {

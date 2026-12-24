@@ -178,7 +178,7 @@ fn the_shells_first_paint_holds_the_startup_budget() {
 
     // And the product can still colour at all. Without this the whole gate is
     // satisfied by a build whose highlighter never runs, which is the exact
-    // failure `SPEC.md` §7 names one invariant over.
+    // failure spec §7 names one invariant over.
     assert!(
         run.parsed_second > 0,
         "the second frame parsed nothing either, so this gate is timing a shell \
@@ -462,7 +462,7 @@ fn the_opening_frames_never_compile_a_grammar_the_warmer_has_not_reached() {
 }
 
 /// I7 with a changed PNG first: the first frame draws its size line and the
-/// rows held for its pictures, and decodes nothing. `SPEC.md` §11.1.
+/// rows held for its pictures, and decodes nothing. Spec §11.1.
 #[test]
 fn png_first_paint() {
     picture_first_paint("a.png", support::screen_png(10), support::screen_png(200));
@@ -799,7 +799,7 @@ fn whole_opening() {
 }
 
 /// First paint at ten thousand changed files, with rename tracking and the
-/// staged run each on and off. `SPEC.md` §10 holds the numbers.
+/// staged run each on and off. Spec §10 holds the numbers.
 ///
 /// The walk also asks each edited file's attributes where git-lfs is configured, so
 /// run it with `GIT_CONFIG_GLOBAL` naming an empty file, then one that sets
@@ -848,7 +848,7 @@ fn ten_thousand_files() {
 }
 
 /// What an open pane pays when [`MANY`] files it has counted are written
-/// again, and when as many it never counted land. `SPEC.md` §10 holds the numbers.
+/// again, and when as many it never counted land. Spec §10 holds the numbers.
 #[test]
 #[ignore = "a measurement for the record, not a gate"]
 fn ten_thousand_landing() {

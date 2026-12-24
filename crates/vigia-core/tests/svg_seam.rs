@@ -1,5 +1,5 @@
 //! A changed SVG whose root scan panics keeps its text diff. One test, because
-//! the seam is process-wide. `SPEC.md` §11.1.
+//! the seam is process-wide. Spec §11.1.
 
 mod support;
 

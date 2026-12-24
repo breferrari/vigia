@@ -1,4 +1,4 @@
-//! `SPEC.md` §11.2 B16: the diff pinned to one file, on `s`.
+//! Spec §11.2 B16: the diff pinned to one file, on `s`.
 
 #[path = "../../vigia-core/tests/support/mod.rs"]
 mod support;
@@ -279,7 +279,7 @@ fn the_two_end_keys_reach_the_ends_of_this_file() {
         },
         "`G` under a pin did not reach the pinned file's last screenful"
     );
-    // The last row is content, which is `SPEC.md` §11.1's rule for the bottom
+    // The last row is content, which is spec §11.1's rule for the bottom
     // of the diff applied to the bottom of a pinned file: the blank closing the
     // block separates it from a file the pin does not draw, so it is not a row a
     // reader can reach.

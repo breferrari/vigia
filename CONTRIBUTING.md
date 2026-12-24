@@ -5,7 +5,7 @@ Issues and pull requests are welcome. This file has everything you need to know 
 ## The short version
 
 - **A plain bug report is welcome.** Two lines is enough: what you expected, what happened. Nothing here asks you to read the spec first.
-- **Before writing code, read `SPEC.md`.** It is long. That is the deal, and the reason is below.
+- **Before writing code, read the spec.** It is long. That is the deal, and the reason is below.
 - **Discussions are open** for anything that is not yet a bug or a proposal.
 
 ## Reporting something
@@ -20,7 +20,7 @@ Open an issue. What helps most:
 
 ## Before you write code
 
-**`SPEC.md` is read before code, by everyone.** It is the contract: what must hold now, and why. Most of what looks like a free choice in this codebase already has a ruling, with the measurement that decided it recorded beside the rule.
+**The spec is read before code, by everyone.** It is the contract: what must hold now, and why. Most of what looks like a free choice in this codebase already has a ruling, with the measurement that decided it recorded beside the rule.
 
 That is a real ask. A change that contradicts a ruling is sent back, and the spec is the only place the rulings live. Start with:
 
@@ -66,7 +66,7 @@ A release stops when a merged pull request carries no label, both labels, or a `
 Two kinds of document live here, and they are written differently.
 
 - **Public files** are `README.md`, `CHANGELOG.md`, this file, the issue template and the pull request template. Release notes are copied from `CHANGELOG.md`. Write them in ordinary English: the fact first, short sentences, common words. Name what a user sees change, not the rule behind it.
-- **Contract files** are `SPEC.md`, `CLAUDE.md` and everything under `backlog/`, which holds the rulings and the revocations. They keep their own style: present tense, and each ruling names who made it and when.
+- **Contract files** are the spec, `CLAUDE.md` and everything under `backlog/`, which holds the rulings and the revocations. They keep their own style: present tense, and each ruling names who made it and when.
 
 Phrases from the contract style are not allowed in public files. `.github/public-dialect.txt` lists them, and a test checks it. CI also checks your PR title and commit subjects against that list, and fails unless a commit body carries a `Release-note:` line. It also fails when a `Release-note:` line starts with `-`, `*` or `+` and a space, because the changelog would draw it as an empty list. CI does not rerun when you only edit the PR title, so push a commit after renaming.
 

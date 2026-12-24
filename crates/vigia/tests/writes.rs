@@ -1,4 +1,4 @@
-//! `SPEC.md` §11.1: the monitor writes nothing.
+//! Spec §11.1: the monitor writes nothing.
 
 #[path = "../../vigia-core/tests/support/mod.rs"]
 mod support;
@@ -307,7 +307,7 @@ fn the_monitor_writes_nothing_while_it_runs() {
     let watched_moved = difference(&watched_before, &snapshot(watched.path()));
     assert!(
         watched_moved.is_empty(),
-        "SPEC.md §11.1: the monitor writes nothing of its own, and the store's \
+        "spec §11.1: the monitor writes nothing of its own, and the store's \
          watch moved {} entries under the root it was armed on:\n{}",
         watched_moved.len(),
         watched_moved.join("\n")
@@ -342,7 +342,7 @@ fn the_monitor_writes_nothing_while_it_runs() {
     let moved = difference(&before, &snapshot(&root));
     assert!(
         moved.is_empty(),
-        "SPEC.md §11.1: the monitor writes nothing, and this run moved {} \
+        "spec §11.1: the monitor writes nothing, and this run moved {} \
          entries over {} frames, with {} events delivered to the watch:\n{}",
         moved.len(),
         driven.frames,
@@ -359,7 +359,7 @@ fn the_monitor_writes_nothing_while_it_runs() {
         };
         assert!(
             moved.is_empty(),
-            "SPEC.md §11.1: the monitor writes nothing of its own, and with no \
+            "spec §11.1: the monitor writes nothing of its own, and with no \
              gesture this run moved {} entries under the state directory:\n{}",
             moved.len(),
             moved.join("\n")

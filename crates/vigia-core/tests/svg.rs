@@ -1,5 +1,5 @@
 //! What a changed SVG reads as on the frame path: its size from the root tag,
-//! or its text diff. `SPEC.md` §11.1.
+//! or its text diff. Spec §11.1.
 
 mod support;
 

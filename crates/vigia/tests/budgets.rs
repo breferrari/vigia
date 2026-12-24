@@ -386,7 +386,7 @@ fn sizing_a_whole_burst_does_not_change_the_frame_it_sits_in() {
 #[test]
 fn the_memory_read_costs_a_fraction_of_the_frame_it_sits_in() {
     // The one *variable* cost the readouts add, and the reason the whole design turns
-    // on it: `SPEC.md` §5.1 ships this cell precisely because the read is a syscall on
+    // on it: spec §5.1 ships this cell precisely because the read is a syscall on
     // all three tier-1 targets rather than the process spawn `soak.rs` uses, which is
     // 42.8ms median on Windows against this 16ms budget.
     if !absolute_gates_apply("cargo test --release -p vigia --test budgets") {
@@ -398,7 +398,7 @@ fn the_memory_read_costs_a_fraction_of_the_frame_it_sits_in() {
     let budget = I9_FRAME / 100;
 
     // Warmed, because the first read faults in whatever the platform needs.
-    // `SPEC.md` §7's rule about steady state applies to a syscall as much as to
+    // Spec §7's rule about steady state applies to a syscall as much as to
     // a frame.
     for _ in 0..100 {
         vigia::memory::resident();
@@ -423,7 +423,7 @@ fn the_memory_read_costs_a_fraction_of_the_frame_it_sits_in() {
         each < budget,
         "one memory read costs {each:?}, over the {budget:?} this gate allows \
          against I9's {I9_FRAME:?}. A read at that cost is a subprocess or a \
-         walk rather than a syscall, and SPEC.md §5.1 ships the readout on the \
+         walk rather than a syscall, and spec §5.1 ships the readout on the \
          strength of it being a syscall"
     );
     eprintln!("note: one memory read is {each:?} against a {I9_FRAME:?} frame");
@@ -446,7 +446,7 @@ fn frame_budget_at_depth(name: &str, depth: usize) {
 /// Which overlay a timed frame carries, and what its box has to be drawn with.
 ///
 /// One parameter rather than two flags, because the pane never draws both:
-/// `SPEC.md` §11.2 B22 rules one overlay at a time, and a pair of bools could
+/// Spec §11.2 B22 rules one overlay at a time, and a pair of bools could
 /// ask for a frame that cannot exist.
 enum Overlay<'a> {
     /// Nothing over the pane.
@@ -455,7 +455,7 @@ enum Overlay<'a> {
     Sheet(&'a str),
     /// The config menu.
     Menu,
-    /// The position list, `SPEC.md` §11.1, over a history the box cannot all draw.
+    /// The position list, spec §11.1, over a history the box cannot all draw.
     Positions,
 }
 
@@ -484,7 +484,7 @@ fn frame_budget_on(
             .expect("toggle the rail");
     }
 
-    // The pin, asked for the same way, and it moves no rows: `SPEC.md` §11.2
+    // The pin, asked for the same way, and it moves no rows: spec §11.2
     // B16 narrows what the walk may *reach* rather than how tall the body is, so
     // unlike the rail above it needs no re-layout and the height taken below is
     // the same one either way.
@@ -547,7 +547,7 @@ fn frame_budget_on(
 
     if depth > 0 {
         // A manual scroll, which disengages follow exactly as a reader's would
-        // (`SPEC.md` §11.1). The view then stays where it was put while the
+        // (spec §11.1). The view then stays where it was put while the
         // edits keep landing, which is the whole point.
         app.apply(
             vigia::Action::Scroll(isize::try_from(depth).expect("a sane depth")),
@@ -1017,7 +1017,7 @@ fn what_a_bulk_rewrite_of_undrawn_files_costs() {
 
     // The whole distribution, because a single percentile cannot distinguish a
     // regression from a mis-specified measurement and this one demonstrably
-    // cannot. `SPEC.md` §10 carries the numbers this prints.
+    // cannot. Spec §10 carries the numbers this prints.
     eprintln!(
         "note: a bulk rewrite of {FILES} undrawn files, inside the margin: \
          p50 {:?} p99 {p99:?} max {:?} over {} in-margin frames of {timed} \
@@ -1281,7 +1281,7 @@ struct Scrolled {
     warm: Samples,
     /// The same frames, in thread CPU time rather than wall clock.
     warm_cpu: Samples,
-    /// Frames that entered a hunk nothing had parsed: `SPEC.md` §7's cold path.
+    /// Frames that entered a hunk nothing had parsed: spec §7's cold path.
     cold: Samples,
     collect: Samples,
     paint: Samples,
@@ -1396,7 +1396,7 @@ fn scrolling_a_hundred_files_from_the_first_frame_holds_the_frame_budget() {
 
 #[test]
 fn scrolling_up_wide_lines_holds_the_frame_budget() {
-    // The direction `SPEC.md` §10 names as the worst case and which nothing had ever
+    // The direction spec §10 names as the worst case and which nothing had ever
     // run.
     let Some(run) = scroll("wide-up", Scroll::wide(Motion::Up, WIDE_EXT)) else {
         return;
@@ -1591,7 +1591,7 @@ fn scroll(name: &str, setup: Scroll) -> Option<Scrolled> {
         run.collect.push(collect);
         run.paint.push(paint);
 
-        // The partition, and it is `SPEC.md` §7's carve-out rather than a convenience:
+        // The partition, and it is spec §7's carve-out rather than a convenience:
         // a frame that parses a hunk for the first time is on the cold path, which I9
         // excludes by definition.
         if parsed.parsed > 0 {
@@ -2022,7 +2022,7 @@ fn a_frame_under_the_sheet_holds_the_frame_budget() {
 /// one the gate can ask for.
 const POSITIONS_PAGE: usize = 64;
 
-/// I9 with the position list drawn over the frame. `SPEC.md` §11.1.
+/// I9 with the position list drawn over the frame. Spec §11.1.
 #[test]
 fn a_frame_under_the_position_list_holds_the_frame_budget() {
     frame_budget_on(
@@ -2035,7 +2035,7 @@ fn a_frame_under_the_position_list_holds_the_frame_budget() {
     );
 }
 
-/// I9 with the pane standing at one commit alone. `SPEC.md` §11.1.
+/// I9 with the pane standing at one commit alone. Spec §11.1.
 ///
 /// The frame path is a different shape here rather than a cheaper one by
 /// assertion: no status walk, no read of the working tree, no history and no
@@ -2179,7 +2179,7 @@ fn a_frame_under_the_roomy_sheet_holds_the_frame_budget() {
     );
 }
 
-/// I9 with the config menu drawn over the frame (`SPEC.md` §11.2 B22).
+/// I9 with the config menu drawn over the frame (spec §11.2 B22).
 ///
 /// The overlay's own cost is the box, which is bounded by the settings list rather
 /// than by the diff, so the dear case is a pane deep enough to be drawing a full
@@ -2189,7 +2189,7 @@ fn a_frame_under_the_config_menu_holds_the_frame_budget() {
     frame_budget_on("shell-i9-menu", 0, SHEET_PANE, Overlay::Menu, false, false);
 }
 
-/// I9 with the diff pinned to one file, which is `SPEC.md` §11.2 B16.
+/// I9 with the diff pinned to one file, which is spec §11.2 B16.
 #[test]
 fn a_pinned_frame_holds_the_frame_budget() {
     frame_budget_on("shell-i9-single", 0, area(), Overlay::Bare, false, true);
@@ -2206,7 +2206,7 @@ const OVERVIEW_PANE: Rect = Rect {
     height: 60,
 };
 
-/// I9 with the body as the file list alone (`SPEC.md` §11.1).
+/// I9 with the body as the file list alone (spec §11.1).
 ///
 /// Its own gate rather than a call into `frame_budget_on`, because all three of
 /// that driver's non-vacuity checks are about diff rows: lines highlighted, a
@@ -2321,7 +2321,7 @@ const NOTED_PANE: Rect = Rect {
     height: 160,
 };
 
-/// I9 with a screen full of notes (`SPEC.md` §11.2 B21), measured whole and on
+/// I9 with a screen full of notes (spec §11.2 B21), measured whole and on
 /// I9's own steady state: one line rewritten before every frame, the same frame
 /// with and without the notes, interleaved so a loaded machine moves both arms.
 #[test]
@@ -2472,7 +2472,7 @@ fn a_frame_full_of_notes_holds_the_frame_budget() {
 
 /// I9 with fifty notes departing at once: every note's rows drawn, and both
 /// halves of a resolve's departure run over them in turn, which is the most
-/// `SPEC.md` §11.2 B21 lets a frame do with the notes. Interleaved with the same
+/// Spec §11.2 B21 lets a frame do with the notes. Interleaved with the same
 /// fifty standing still, so a loaded machine moves both arms.
 #[test]
 fn a_frame_with_fifty_notes_departing_holds_the_frame_budget() {
@@ -2826,7 +2826,7 @@ fn what_the_staged_run_costs_the_frame_it_is_drawn_in() {
 
 /// I9 with the note box open on the fifty-notes screen and its entrance
 /// running: every note's rows, the box's rows under one line, and the effect
-/// over the box's cells on every frame, which is the frame `SPEC.md` §11.2 B21
+/// over the box's cells on every frame, which is the frame spec §11.2 B21
 /// names as the dearest the box adds. The entrance is re-armed the moment it
 /// ends, so no timed frame draws the box still.
 #[test]
@@ -3366,7 +3366,7 @@ fn arrival_holds_the_budget() {
 }
 
 /// I9 with a changed image's pictures on screen: a settled frame repaints the
-/// built panels and decodes nothing. `SPEC.md` §11.1.
+/// built panels and decodes nothing. Spec §11.1.
 #[test]
 fn pictures_frame_budget() {
     pictures_frame(ProtocolType::Halfblocks);

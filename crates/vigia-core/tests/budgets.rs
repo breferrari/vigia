@@ -1,4 +1,4 @@
-//! The budgets from `SPEC.md` §3, as gates rather than aspirations.
+//! The budgets from spec §3, as gates rather than aspirations.
 
 mod support;
 

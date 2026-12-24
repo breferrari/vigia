@@ -525,7 +525,7 @@ fn the_ansi_palette_draws_no_wash_at_any_depth() {
 
 #[test]
 fn sixteen_colours_draw_no_background_and_keep_the_sigil() {
-    // `SPEC.md` §11.1's recorded loss, now a property of the *depth* rather than of the
+    // Spec §11.1's recorded loss, now a property of the *depth* rather than of the
     // tool.
     let dark = Theme::dark();
     for depth in [Depth::Ansi256, Depth::Ansi16, Depth::None] {

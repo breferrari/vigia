@@ -1,4 +1,4 @@
-//! The pinned file list, which `SPEC.md` §11.1 makes the middle of three
+//! The pinned file list, which spec §11.1 makes the middle of three
 //! regions.
 
 #[path = "../../vigia-core/tests/support/mod.rs"]
@@ -26,7 +26,7 @@ const WIDE: u16 = 80;
 /// The top of every height sweep here.
 const TALLEST: u16 = 120;
 
-/// The pane `SPEC.md` §11.1 sized the list against, and the anchor of the ladder.
+/// The pane spec §11.1 sized the list against, and the anchor of the ladder.
 const REFERENCE: u16 = 24;
 
 /// More changed files than any cap the sweeps below can reach.
@@ -1250,7 +1250,7 @@ fn a_digit_past_the_drawn_window_is_a_no_op() {
 }
 
 // ---------------------------------------------------------------------------
-// The two runs, and what a drawn row addresses: `SPEC.md` §11.2 B17.
+// The two runs, and what a drawn row addresses: spec §11.2 B17.
 // ---------------------------------------------------------------------------
 
 /// A changed set with two runs in it, built by real `git`.
@@ -2167,7 +2167,7 @@ fn the_mark_reaches_the_drawn_pane_after_the_ink_has_drained() {
         "ten seconds after the only write, its own row carries no mark: {row:?}"
     );
     // Every marked row names the written file, which is the claim rather than "exactly
-    // one row": `SPEC.md` §11.1 draws a file through one `Painter::file_row` in both
+    // one row": spec §11.1 draws a file through one `Painter::file_row` in both
     // regions, so the file the diff is inside is marked in the map and on its own
     // heading.
     for marked in rows.iter().filter(|row| row.contains('●')) {

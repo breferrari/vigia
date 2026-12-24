@@ -1,5 +1,5 @@
 //! The background query against terminals that answer, do not, or stop
-//! halfway. `SPEC.md` §11.1.
+//! halfway. Spec §11.1.
 #![cfg(unix)]
 
 #[path = "pty/mod.rs"]

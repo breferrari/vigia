@@ -1,4 +1,4 @@
-//! `SPEC.md` §11.2 B21's send rung: where a running agent session records the
+//! Spec §11.2 B21's send rung: where a running agent session records the
 //! socket the pane posts a note into.
 
 mod support;

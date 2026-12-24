@@ -4,7 +4,7 @@ Status: **v0, 2026-07-30.** Source of truth. Code is written against this docume
 
 ## Where each section is
 
-The contract was one file, `SPEC.md`, until 2026-12-24. Each section was moved whole and kept its number, so `§11.1` names the same text it always did.
+The contract was one file, the spec, until 2026-12-24. Each section was moved whole and kept its number, so `§11.1` names the same text it always did.
 
 | § | Section | File |
 |---|---|---|
@@ -19,3 +19,5 @@ The contract was one file, `SPEC.md`, until 2026-12-24. Each section was moved w
 | 11.2 | Undecided, with B1 to B24 | [`011-behaviour/undecided.md`](011-behaviour/undecided.md) |
 
 A new feature gets its own folder, `specs/NNN-name/`, with the next free number.
+
+An open question for the reader is a task labelled `decision` in the backlog, which is the one place open work is tracked. §11.2 says what happens to it once it is ruled: it keeps a `B` number in `undecided.md` and its behaviour moves to §11.1.

@@ -1,6 +1,6 @@
 //! Gates over the register this repository's code is written in.
 //!
-//! `SPEC.md` §7's rules are about what a gate measures. These are about what a
+//! Spec §7's rules are about what a gate measures. These are about what a
 //! comment is for, and they exist because the answer had drifted: a comment
 //! explains what the code cannot, and the record of a change belongs in the
 //! commit message and the tracker, which already hold it.
@@ -91,7 +91,7 @@ const DOCBLOCK_LINES_CEILING: usize = 29;
 /// Not zero, and that is why it is a ratchet where the one above is a wall.
 /// A citation splits by the state of what it cites, which no offline gate can
 /// read: one of an open issue is a live forward pointer of exactly the kind
-/// `SPEC.md` §10's own bullets carry, and one of a closed issue is the commit's
+/// Spec §10's own bullets carry, and one of a closed issue is the commit's
 /// history restated in a file nobody reads it from. Every citation left in the
 /// tree is of the first kind, so this cannot fall further without the tracker
 /// moving first, and it must not rise.

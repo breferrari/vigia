@@ -1104,7 +1104,7 @@ fn the_counting_twins_agree_with_the_rows_drawn() {
     // The diff's rows, blanks included.
     let total = vigia::diff_rows(&mut frame).expect("total");
 
-    // In both modes since `SPEC.md` §11.2 B19, and the claim is the same claim in the
+    // In both modes since spec §11.2 B19, and the claim is the same claim in the
     // units that survive the split: what the twins count is the diff's logical rows,
     // and what the walk produces with wrapping on is display rows, of which the
     // continuations are the difference.

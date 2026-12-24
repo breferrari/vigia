@@ -1,4 +1,4 @@
-//! A changed SVG draws pictures in place of its text diff. `SPEC.md` §11.1.
+//! A changed SVG draws pictures in place of its text diff. Spec §11.1.
 
 #[path = "../../vigia-core/tests/support/mod.rs"]
 mod support;

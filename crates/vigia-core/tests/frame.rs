@@ -1193,7 +1193,7 @@ fn the_settle_deadline_is_the_last_moved_print_plus_the_margin() {
          the last print from the first"
     );
     // A wait is the print's modification time plus the margin, so the instant
-    // is exact rather than approximate; the margin is `SPEC.md` §6's two seconds.
+    // is exact rather than approximate; the margin is spec §6's two seconds.
     assert_eq!(
         asked + due,
         later + Duration::from_secs(2),
@@ -1402,7 +1402,7 @@ fn a_repointed_symlink_is_not_reused_from_the_targets_fingerprint() {
 
 #[test]
 fn editing_a_symlinks_target_does_not_invalidate_the_links_diff() {
-    // The other direction, and `SPEC.md` §7 asks for it by name: an invariant whose two
+    // The other direction, and spec §7 asks for it by name: an invariant whose two
     // failure modes are not symmetrical gets a gate for each.
     let Some(scratch) = ignored_target_link("frame-symlink-target-edit", "blob/a.txt") else {
         return;

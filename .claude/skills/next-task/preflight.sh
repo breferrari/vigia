@@ -36,7 +36,12 @@ if [ -z "${PREFLIGHT_SPEC_FILE:-}${PREFLIGHT_BACKLOG_DIR:-}" ]; then
   git fetch -q origin 2>/dev/null || true
 fi
 if [ -n "${PREFLIGHT_SPEC_FILE:-}" ]; then cp "$PREFLIGHT_SPEC_FILE" "$tmp/spec.md"
-else git show "$REF:SPEC.md" > "$tmp/spec.md" || exit 2; fi
+else
+  # Section order, so the slice of §10 below ends where §11 starts.
+  for part in .specify/memory/constitution.md backlog/docs/Open-questions.md specs/011-behaviour/spec.md; do
+    git show "$REF:$part" || exit 2
+  done > "$tmp/spec.md" || exit 2
+fi
 if [ -n "${PREFLIGHT_BACKLOG_DIR:-}" ]; then BACKLOG="$PREFLIGHT_BACKLOG_DIR"
 else
   git cat-file -e "$REF:backlog" || exit 2
@@ -104,14 +109,14 @@ fi
 say "1. untracked: spec invariants no task title names:"
 { cut -f4 "$tmp/tasks.tsv"; printf '%s\n' "${PREFLIGHT_BEFORE-I1 I2a I2b I3 I4 I5 I6 I7 I8 I9 I10}"; } > "$tmp/named.txt"
 while IFS= read -r inv; do
-  grep -qE "${B}${inv}${A}" "$tmp/named.txt" || printf '  DRIFT %s is declared by SPEC.md and no task title names it\n' "$inv"
+  grep -qE "${B}${inv}${A}" "$tmp/named.txt" || printf '  DRIFT %s is declared by the spec and no task title names it\n' "$inv"
 done < "$tmp/spec-invariants.txt" > "$tmp/untracked.out"
 report "$tmp/untracked.out" "every declared invariant is named"
 
 say "2. orphan: open task titles naming an invariant the spec no longer declares:"
 awk -F'\t' '$2 != "Done"' "$tmp/tasks.tsv" | cut -f4 | tr -c 'A-Za-z0-9\n' '\n' | grep -xE 'I[0-9]+[a-z]?' | sort -u > "$tmp/task-invariants.txt"
 while IFS= read -r inv; do
-  grep -qxF "$inv" "$tmp/spec-invariants.txt" || printf '  DRIFT an open task names %s and SPEC.md no longer declares it\n' "$inv"
+  grep -qxF "$inv" "$tmp/spec-invariants.txt" || printf '  DRIFT an open task names %s and the spec no longer declares it\n' "$inv"
 done < "$tmp/task-invariants.txt" > "$tmp/orphan.out"
 report "$tmp/orphan.out" "no open task names a retired invariant"
 
@@ -119,7 +124,7 @@ say "3. unfiled: open tasks with no milestone:"
 awk -F'\t' '$2 != "Done" && $3 == "NONE" { printf "  DRIFT %s has no milestone: %s\n", $1, $4 }' "$tmp/tasks.tsv" > "$tmp/unfiled.out"
 report "$tmp/unfiled.out" "every open task has a milestone"
 
-say "4. judgment: open SPEC.md §10 bullets (read these; ordering language means a blocker):"
+say "4. judgment: open spec §10 bullets (read these; ordering language means a blocker):"
 sed -n '/^## 10\./,/^## 11\./p' "$tmp/spec.md" | grep -E '^- \[ \]' | cut -c1-160 | sed 's/^/  /'
 
 # A session holds a task on its branch before main says so: the claim is a

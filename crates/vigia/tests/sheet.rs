@@ -44,7 +44,7 @@ const SHEET_CLOSE: char = '✕';
 const RULE: char = '─';
 
 /// Keyboard rows the height ladder may never drop, restated for [`TITLE`]'s
-/// reason. `SPEC.md` §11.1 names the three: `a`, `f` and `?`.
+/// reason. Spec §11.1 names the three: `a`, `f` and `?`.
 const KEEP: usize = 3;
 
 fn area() -> Rect {
@@ -1141,7 +1141,7 @@ fn reach_of(action: &Action) -> Reach {
         Action::CloseSheet => Reach::Mouse,
         // `m`, and the sheet's own row for it.
         Action::ToggleMenu => Reach::Keyboard,
-        // The rest of `SPEC.md` §11.2 B22's mode. `menu::menu_route` answers the
+        // The rest of spec §11.2 B22's mode. `menu::menu_route` answers the
         // arrows, `Space` and a press before `action_for` is reached, and the box
         // writes those keys along its own bottom edge, so the sheet teaching them
         // a second time would spend rows B13's ladder is already short of.
@@ -1231,7 +1231,7 @@ fn bound_keys() -> Vec<(KeyEvent, String)> {
 /// and neither it nor the config file's own gate could see this: that one filters to
 /// the gestures a setting reaches, and a key deliberately kept out of the file
 /// reaches the page by hand alone. `O` was bound, drawn on the sheet and ruled into
-/// `SPEC.md` while absent from the document a reader meets first.
+/// The spec while absent from the document a reader meets first.
 #[test]
 fn every_letter_the_map_binds_is_taught_by_the_readme() {
     let taught: Vec<String> = documented_gestures()
@@ -1350,7 +1350,7 @@ fn mouse_phrases() -> Vec<&'static str> {
         Hovered::NoteEdge(0),
     ] {
         phrases.push(match hovered {
-            // One mark, one phrase: `SPEC.md` §11.1 gives every marked surface the
+            // One mark, one phrase: spec §11.1 gives every marked surface the
             // same reading, so the variants share it rather than each naming a
             // row of its own.
             Hovered::Button(..)
@@ -2385,7 +2385,7 @@ fn the_display_order_is_the_readers_and_the_narrow_floor_keeps_the_unguessable()
 
 #[test]
 fn the_two_column_rung_is_the_size_the_ruling_states() {
-    // `SPEC.md` §11.1 states 104 wide and 71 tight and leaves the heights to the
+    // Spec §11.1 states 104 wide and 71 tight and leaves the heights to the
     // table, and without this gate no test can fail on any of it.
     let wide = Rect::new(0, 0, 120, 25);
     let tight = Rect::new(0, 0, 80, 25);
@@ -2403,7 +2403,7 @@ fn the_two_column_rung_is_the_size_the_ruling_states() {
             assert_eq!(
                 (sheet.width, sheet.height),
                 want,
-                "the {spelling} two-column rung is not the size SPEC.md §11.1 \
+                "the {spelling} two-column rung is not the size spec §11.1 \
                  states:\n{drawn}"
             );
         }
@@ -2424,7 +2424,7 @@ fn the_two_column_rung_arrives_at_the_width_the_ruling_states() {
     assert_eq!(
         arrival,
         Some(73),
-        "the two-column rung does not arrive where SPEC.md §11.1 says it does"
+        "the two-column rung does not arrive where spec §11.1 says it does"
     );
 }
 
@@ -2647,7 +2647,7 @@ fn the_height_ladder_pages_rather_than_dropping_and_fills_every_page_it_can() {
         (24, 19, 2),
         // The flat step, one row later for each keyboard row added: this is the height
         // at which the row the body buys is the mouse group's heading, which costs a
-        // row and names no gesture. `SPEC.md` §11.2 B22's row moved it from 24 to 25.
+        // row and names no gesture. Spec §11.2 B22's row moved it from 24 to 25.
         (25, 19, 2),
         (26, 20, 2),
         (27, 21, 2),

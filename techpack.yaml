@@ -94,6 +94,7 @@ ignore:
   - docs/
   - xtask/
   - backlog/
+  - specs/
   - tools/
   - vendor/
   - Cargo.*

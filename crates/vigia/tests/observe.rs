@@ -1304,7 +1304,7 @@ mod statistic {
     #[test]
     fn porcelain_keeps_the_status_drops_a_renames_preimage_and_keeps_untracked() {
         assert_eq!(
-            parse_porcelain("R  src/new.rs\u{0}src/old.rs\u{0}?? scratch.txt\u{0} M SPEC.md\u{0}"),
+            parse_porcelain("R  src/new.rs\u{0}src/old.rs\u{0}?? scratch.txt\u{0} M the spec\u{0}"),
             vec![
                 (" M".to_owned(), "SPEC.md".to_owned()),
                 ("??".to_owned(), "scratch.txt".to_owned()),

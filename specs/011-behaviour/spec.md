@@ -681,7 +681,7 @@ B7 was ruled 2026-08-05. It is stated here because two rulings depended on it be
 
 ### How colour degrades
 
-`SPEC.md` §5 makes shape and colour the whole differentiator. A palette that assumes 24-bit colour silently stops working on terminals that lack it. §10 named that problem and left it open. The answer here is **two axes, not a fallback chain**.
+Spec §5 makes shape and colour the whole differentiator. A palette that assumes 24-bit colour silently stops working on terminals that lack it. §10 named that problem and left it open. The answer here is **two axes, not a fallback chain**.
 
 **The palette decides what can be drawn. The depth decides how finely it can be expressed.** An element appears only when both allow it, and the two can disagree. `ansi` refuses a row wash at *every* depth, because a wash must assume a background and `ansi` assumes none. `dark` draws a wash wherever the depth can express it.
 
