@@ -1300,7 +1300,7 @@ fn the_header_count_sits_with_the_worktree_at_every_width() {
          {saw_it_dropped} times"
     );
 
-    // And a clean worktree draws no number at any width, which `SPEC.md` §11.1 rules
+    // And a clean worktree draws no number at any width, which spec §11.1 rules
     // ("the count is nothing at all when it is zero") and which only three empty-state
     // snapshots covered.
     let clean = empty();
@@ -1322,7 +1322,7 @@ fn the_header_facts_degrade_through_one_recorded_sequence() {
     // `the_scrollbars_degrade_once_and_never_flicker`, and it exists because the
     // header is not monotone and that was ruled deliberate rather than
     // fixed. The two sides have independent budgets, so widening a live pane
-    // from 7 to 8 columns *removes* the worktree name. `SPEC.md` §11.1 records
+    // from 7 to 8 columns *removes* the worktree name. Spec §11.1 records
     // the bands and `the_header_degrades_at_the_widths_the_spec_records` is what
     // holds those numbers to the renderer; this gate owns the shape.
     //
@@ -1425,7 +1425,7 @@ fn the_header_facts_degrade_through_one_recorded_sequence() {
                 assert!(
                     accepted.any(|want| want == state),
                     "{word}, name {:?}: the header enters {state:?}, which is \
-                     not the next state `SPEC.md` §11.1 records, so it gains or \
+                     not the next state spec §11.1 records, so it gains or \
                      loses a fact at a width nothing else would catch: {seen:?}",
                     name.chars().count()
                 );
@@ -1578,7 +1578,7 @@ fn the_body_tiles_the_pane_with_no_gap_and_no_overlap() {
 fn the_glance_columns_collapse_in_one_order() {
     // The glance ladder. The columns are decided once for a region, so the order
     // they give way in is a property of the region rather than of a row, and it is
-    // the one `SPEC.md` §11.1 records: counts, then the pulse, then heat, then
+    // the one spec §11.1 records: counts, then the pulse, then heat, then
     // sparkline, with the note mark between the pulse and the counts.
     //
     // Swept rather than sampled, because a ladder is only ever wrong at the widths
@@ -1671,7 +1671,7 @@ fn the_glance_columns_collapse_in_one_order() {
     // first with 165. Both were predicted from this table before the change was run
     // and both came out exactly; 139 is also the boundary
     // `the_widest_strip_waits_until_the_path_keeps_the_row` derives independently,
-    // and the width from which `SPEC.md` §11.2 B14 offers the rail.
+    // and the width from which spec §11.2 B14 offers the rail.
     const ACCEPTED_WALK: &[(u16, (bool, usize, usize))] = &[
         (1, (false, 0, 0)),
         (28, (true, 0, 0)),
@@ -1758,7 +1758,7 @@ fn the_glance_columns_collapse_in_one_order() {
 
 #[test]
 fn the_header_degrades_at_the_widths_the_spec_records() {
-    // `SPEC.md` §11.1 quotes measured column numbers for where the header's facts
+    // Spec §11.1 quotes measured column numbers for where the header's facts
     // appear and vanish, and prose carrying a measurement drifts from the thing it
     // measured.
     const BANDS: [(&str, u16, u16, u16, u16, u16, u16); 2] = [
@@ -2016,7 +2016,7 @@ fn the_mode_word_alone_fills_a_row_it_exactly_fits() {
 
 #[test]
 fn the_empty_state_line_marks_its_edge() {
-    // One token, and `SPEC.md` §11.1 lists it by name among them: it cannot drop
+    // One token, and spec §11.1 lists it by name among them: it cannot drop
     // an item the way the hint bar can, and it has no identifying half the way a
     // path does, so the honest thing is to fill the room and mark the cut.
     const LINE: &str = "no unstaged changes";
@@ -2248,7 +2248,7 @@ fn the_readouts_take_every_width_that_can_hold_them() {
 
 #[test]
 fn the_status_readouts_go_before_the_hints_and_the_state_do() {
-    // `SPEC.md` §11.1's drop order, and the direction it is asserted in matters.
+    // Spec §11.1's drop order, and the direction it is asserted in matters.
     let view = every_row_kind();
     let mut saw_readouts = false;
     let mut saw_them_dropped = false;
@@ -2578,7 +2578,7 @@ fn a_path_says_its_head_is_missing_rather_than_its_tail() {
 #[test]
 fn a_clipped_content_line_says_it_continues() {
     // Content cannot break the way the hint bar does and has no identifying half
-    // the way a path does, so the mark is all it can honestly offer. `SPEC.md`
+    // the way a path does, so the mark is all it can honestly offer. The spec
     // §11.1 rules this is not what I6 means by a truncated label.
     let text = "        for change in self.changes() { let x = compute(change); }";
     let view = {
@@ -2635,7 +2635,7 @@ fn a_clipped_content_line_says_it_continues() {
     );
 }
 
-/// `SPEC.md` §11.1's rule, applied to the newest thing on the row.
+/// Spec §11.1's rule, applied to the newest thing on the row.
 #[test]
 fn the_sparkline_draws_whole_rungs_and_never_a_count_between_two() {
     // Counted by colour as well as by glyph.
@@ -2869,7 +2869,7 @@ fn the_caret_column_draws_a_mark_and_never_a_rank() {
     }
 }
 
-/// `SPEC.md` §11.2 B8 and the clipboard write §11.1 carries, and the mechanism
+/// Spec §11.2 B8 and the clipboard write §11.1 carries, and the mechanism
 /// is what is gated rather than
 /// either affordance.
 #[test]
@@ -2923,7 +2923,7 @@ fn a_drawn_path_carries_no_escape_sequence_of_its_own() {
     }
 }
 
-/// The third case of `SPEC.md` §11.1's layout rule, and the one that is a
+/// The third case of spec §11.1's layout rule, and the one that is a
 /// correctness claim rather than a tidiness one.
 #[test]
 fn the_heat_strip_reprojects_rather_than_dropping_buckets() {
@@ -3165,7 +3165,7 @@ fn a_bonus_hint_rung_never_buys_itself_a_footer_row() {
 /// state that has both to draw.
 /// Where each readout arrives, in columns: the frame time first, then the pair.
 ///
-/// Moved from `[(56, 1), (64, 2)]` on 2026-09-11 when `SPEC.md` §11.2 B22 gave the
+/// Moved from `[(56, 1), (64, 2)]` on 2026-09-11 when spec §11.2 B22 gave the
 /// bar its fourth hint. Both boundaries slid by the eleven columns ` · m config`
 /// costs, which is this gate doing the job its own name describes rather than
 /// being in the way: the hint was asked for and the readouts are what pays.
@@ -3386,7 +3386,7 @@ fn the_pane_insets_its_text_at_every_rung() {
                         continue;
                     }
                     // The caret is the one *glyph* licensed to stand on the pane's own
-                    // edge, and `SPEC.md` §11.1 records it as such so it reads as a
+                    // edge, and spec §11.1 records it as such so it reads as a
                     // decision rather than as drift.
                     let (measured, taken) = past_caret(row);
                     let floor = inset.saturating_sub(taken);
@@ -3421,7 +3421,7 @@ fn the_pane_insets_its_text_at_every_rung() {
 #[test]
 fn the_inset_never_reaches_the_forty_column_pane() {
     // I6 is named for forty columns and every one of them is already contested:
-    // `SPEC.md` §11.1 records the sparkline being bought and sold twice over two
+    // Spec §11.1 records the sparkline being bought and sold twice over two
     // columns at exactly this width.
     let mut checked = 0usize;
     for (label, view, chrome) in cases() {
@@ -3739,7 +3739,7 @@ fn pinned_and_streamed() -> View {
     }
 }
 
-/// The same screen with both runs on it, which is `SPEC.md` §11.2 B17.
+/// The same screen with both runs on it, which is spec §11.2 B17.
 fn both_runs_pinned() -> View {
     let staged = |path: &str| {
         let mut entry = entry(path);
@@ -3830,7 +3830,7 @@ fn caret_is_lent(width: u16) -> bool {
     inset_at(width) >= CARET_WIDTH
 }
 
-/// `SPEC.md` §11.1, and the defect was visible in a committed snapshot for
+/// Spec §11.1, and the defect was visible in a committed snapshot for
 /// months before anyone read it as one.
 #[test]
 fn the_sigil_sits_in_one_column_in_both_regions() {
@@ -3999,7 +3999,7 @@ fn the_caret_threshold_is_the_row_floor_it_claims() {
     );
 }
 
-/// `SPEC.md` §11.1, and the one boundary on this pane that was drawn with
+/// Spec §11.1, and the one boundary on this pane that was drawn with
 /// nothing at all.
 #[test]
 fn the_body_opens_with_one_blank_row_under_the_header() {
@@ -4072,7 +4072,7 @@ fn three_kinds_of_line() -> View {
     }
 }
 
-/// `SPEC.md` §5.1's left bar, which the picture has drawn from the start and no
+/// Spec §5.1's left bar, which the picture has drawn from the start and no
 /// palette ever did.
 #[test]
 fn the_band_gets_a_left_bar_wherever_the_pane_lends_a_column() {

@@ -1,5 +1,5 @@
 //! A picture that panics draws as undecoded, and the panic hooks leave a panic
-//! to the catch waiting for it and abort on every other. `SPEC.md` §11.1, I8.
+//! to the catch waiting for it and abort on every other. Spec §11.1, I8.
 
 #[cfg(unix)]
 #[path = "pty/mod.rs"]

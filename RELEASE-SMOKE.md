@@ -9,7 +9,7 @@ CI green is necessary and not sufficient. A sibling project shipped two consecut
 
 **Dispatching `bump and release` is the irreversible event, and everything hangs off it.** You choose *patch*, *minor* or *major* from the Actions tab. The workflow raises the version, commits it, builds the four target artifacts, creates the GitHub release, publishes the Homebrew formula to the tap, and runs `cargo publish --workspace`. A crates.io publish is permanent: `cargo yank` hides a version, it does not delete it, and the name stays taken. So §0 to §4 below run **before** the dispatch, against `dist build` output and not against a published artifact, and §5 makes sure that what landed is correct after it.
 
-**`git tag && git push --tags` no longer releases anything.** `dispatch-releases` removed that trigger, for the reason `SPEC.md` §9 records: it is what lets the bump *start* the release without a second permanent token. Starting the release and committing the bump are different questions, and that section answers only the first. The bump's own commit to a protected `main` does need a token of its own, which is the third secret in §0.
+**`git tag && git push --tags` no longer releases anything.** `dispatch-releases` removed that trigger, for the reason spec §9 records: it is what lets the bump *start* the release without a second permanent token. Starting the release and committing the bump are different questions, and that section answers only the first. The bump's own commit to a protected `main` does need a token of its own, which is the third secret in §0.
 
 The gate moved twice, and both moves were the same correction. This file first said "before the first `publish`". That was true while a person typed the publish. The publish became a CI job on 2026-08-08, so the last human decision point moved to the tag. It moved again on 2026-08-09 when the tag became a button. **Rehearse the release and do not trust this paragraph**: the bump's `rehearse` option, or the dispatch of `release.yml` itself with the tag left at `dry-run`, runs the whole path and publishes nothing.
 
@@ -37,7 +37,7 @@ which is what makes a push by an admin legal at all. `bump.yml` does not check t
 
 - [ ] Every fork under `vendor/` at the version the release requires is on crates.io. `sh .github/scripts/forks.sh` prints `<fork> <version> is not published yet` for any that is not. Publish those by hand first, in the order their `PATCHES.md` gives, and push the tag their READMEs link (`vigia-hayro-<version>` for the hayro forks). The workspace excludes the forks, so the release publishes only `vigia-core` and `vigia`, and it fails at `cargo publish` when a fork they require is missing (inferred, not run).
 - [ ] `cargo package --list -p vigia`: no `.github/`, no `tests/`, and
-`README.md` present. SPEC.md §9 counts forty-nine test files that read outside the package, and `exclude = ["tests/**"]` keeps them out of the tarball. `crates/vigia/tests/package.rs::the_packaged_artifact_carries_no_tests` gates this. Check it here again, because that gate skips when the registry index is unreachable.
+`README.md` present. Spec §9 counts forty-nine test files that read outside the package, and `exclude = ["tests/**"]` keeps them out of the tarball. `crates/vigia/tests/package.rs::the_packaged_artifact_carries_no_tests` gates this. Check it here again, because that gate skips when the registry index is unreachable.
 - [ ] Unpack the built `.crate` into a clean directory. `cargo build --release`
 there succeeds with no path that leaks back into the checkout.
 - [ ] `dist plan` names all four targets (`x86_64-unknown-linux-musl`,
@@ -48,7 +48,7 @@ Linux URL names the **musl** archive. The `target_triple` helper of the formula 
 ## 2. Install the way a user does, on every platform the release builds for
 
 - [ ] `cargo install --path <unpacked crate>` (or the dist artifact) on Windows,
-macOS, Linux: the binary lands on PATH, and `vigia --version` prints the release version. That flag exists as of #12. SPEC.md §11 B6 records why a version query is not the kind of flag it forbids.
+macOS, Linux: the binary lands on PATH, and `vigia --version` prints the release version. That flag exists as of #12. Spec §11 B6 records why a version query is not the kind of flag it forbids.
 - [ ] Each target's binary is within 1% of the previous release's. Past that, name the change that explains it before releasing. From 1.2.1 to 1.2.3 no target moved by 0.2%. The 1.3.0 minor release grew by 8 to 11%, with the dependencies that draw pictures. The v1.3.0 archives, measured 2026-12-14, hold binaries of 28,763,040 bytes (`aarch64-apple-darwin`), 31,414,144 (`x86_64-apple-darwin`), 34,824,672 (`x86_64-unknown-linux-musl`) and 29,370,880 (`x86_64-pc-windows-msvc`). A surprise here is a packaging change, not drift. A binary from `cargo install vigia` is larger, about 32 MB on macOS, because it builds without the workspace's release profile (#918).
 - [ ] musl artifact: `ldd` reports no shared libraries. CI enforces the static claim,
 and you check it here again because this is the artifact, not the build.
@@ -81,7 +81,7 @@ release builds for, because the tool that carries the copy is different on every
 - [ ] **The same inside `tmux`, and again over `ssh`.** The routing exists for these
 two cases, and a local run cannot reach either. Inside tmux at the machine where you sit, the tool of that machine must carry the copy. tmux must never be asked. Over `ssh` the routing skips that tool on purpose, because when it runs there it sets a clipboard on the far end and succeeds at it. So the copy goes to tmux where there is a pane, and to the escape otherwise. That last path depends on the `set-clipboard` setting of the reader and on the outer terminal that speaks OSC 52, which is what the block in the README tells the reader to check. **A paste that returns what was copied before the drag is this failing**, and this is exactly how [#477](https://github.com/breferrari/vigia/issues/477) was reported.
 
-Three kills are deliberately **not** boxes here. `kill -9` and `taskkill /F` are outside I8 on both platforms, because neither runs any code that the process owns. The release notes say that and imply nothing more. A *second* kill is inside I8 as an exclusion by choice (SPEC.md section 11.1: it takes the default disposition and restores nothing). `a_second_external_signal_kills_a_shell_that_ignored_the_first` covers it, and no box covers it, because a working build can never tick such a box.
+Three kills are deliberately **not** boxes here. `kill -9` and `taskkill /F` are outside I8 on both platforms, because neither runs any code that the process owns. The release notes say that and imply nothing more. A *second* kill is inside I8 as an exclusion by choice (spec section 11.1: it takes the default disposition and restores nothing). `a_second_external_signal_kills_a_shell_that_ignored_the_first` covers it, and no box covers it, because a working build can never tick such a box.
 
 ### Pictures and notes
 
@@ -98,9 +98,9 @@ These run on the release build: `cargo build --release -p vigia`, then `target/r
 - [ ] "Flat resources over days" appears only if the 24-hour window has
 actually run ([#47](https://github.com/breferrari/vigia/issues/47)). Otherwise the README states the window that has run.
 - [ ] The mockup and the shell agree at the widths the README shows (the two
-deliberate departures that SPEC.md §5.1 records are the only differences).
+deliberate departures that spec §5.1 records are the only differences).
 - [ ] The Windows posture (supported or best-effort) is stated, per the open half of
-SPEC.md §10.
+Spec §10.
 - [ ] The install section names only channels that this release actually produces.
 **The README ships inside every artifact** (`dist plan` lists it under `[misc]` in each archive), so it describes the release that it is packaged with and not the state of the repository on the day someone edited it.
 

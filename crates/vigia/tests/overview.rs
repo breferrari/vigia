@@ -1,4 +1,4 @@
-//! `SPEC.md` §11.1: the body as the file list alone, on `o`.
+//! Spec §11.1: the body as the file list alone, on `o`.
 
 #[path = "../../vigia-core/tests/support/mod.rs"]
 mod support;
@@ -37,7 +37,7 @@ const WIDE: u16 = 80;
 /// apart: twelve rows of list against forty-eight of body.
 const DEEP: u16 = 50;
 
-/// The narrow rung `SPEC.md`'s I6 pins.
+/// The narrow rung the spec's I6 pins.
 const NARROW: u16 = 40;
 
 /// A pane wide enough that `r` would draw a rail if `o` let it.
@@ -270,7 +270,7 @@ fn the_overview_draws_the_list_and_no_diff_row() {
 
 #[test]
 fn the_overview_builds_one_diff_per_listed_row_and_no_diff_body() {
-    // `SPEC.md` §11.1's own bound over this region, and deliberately not the
+    // Spec §11.1's own bound over this region, and deliberately not the
     // stronger claim the issue asked for: a list row's counters and heat strip are
     // read off its `FileDiff`, so a state that built none would draw a list with
     // no numbers in it. What this asserts is that nothing beyond the drawn rows is
@@ -360,7 +360,7 @@ fn the_list_takes_the_rows_the_diff_gave_up() {
         "the shipped pane drew all {FILES} file(s) without being capped, so the \
          comparison below is against nothing"
     );
-    // The two numbers `SPEC.md` §11.1 works this rung out in, held here so the
+    // The two numbers spec §11.1 works this rung out in, held here so the
     // prose and the arithmetic cannot drift apart in silence.
     assert_eq!(
         (capped.list, view.list.len()),

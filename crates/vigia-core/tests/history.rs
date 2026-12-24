@@ -23,7 +23,7 @@ fn bulk_paths() -> Vec<String> {
         .collect()
 }
 
-/// The case `SPEC.md` §5.2 names, driven rather than approximated.
+/// The case spec §5.2 names, driven rather than approximated.
 #[test]
 fn ten_thousand_distinct_paths_leave_the_store_at_the_cap() {
     let now = base();
@@ -1075,7 +1075,7 @@ fn a_newer_burst_takes_the_pulse_from_an_older_one_inside_the_same_sample() {
     assert_eq!(history.recency("src/a.rs"), Recency::Live);
 }
 
-/// `SPEC.md` §11.1's `●`: the file written last, until another is written.
+/// Spec §11.1's `●`: the file written last, until another is written.
 #[test]
 fn the_newest_mark_stays_on_the_last_written_file_until_another_is_written() {
     let start = base();

@@ -1,4 +1,4 @@
-//! A changed image draws pictures under its size line. `SPEC.md` §11.1.
+//! A changed image draws pictures under its size line. Spec §11.1.
 
 #[path = "../../vigia-core/tests/support/mod.rs"]
 mod support;

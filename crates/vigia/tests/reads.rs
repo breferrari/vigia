@@ -786,7 +786,7 @@ fn bulk_rewrite_window(name: &str, files: usize) -> Margin {
 
 #[test]
 fn a_bulk_rewrite_recomputes_only_what_is_drawn() {
-    // I4 held through the settle margin, which is where `SPEC.md` §10 claimed the frame
+    // I4 held through the settle margin, which is where spec §10 claimed the frame
     // budget broke.
     let few = bulk_rewrite_window("shell-bulk-few", FEW_FILES);
     let many = bulk_rewrite_window("shell-bulk-many", FILES);
@@ -1191,7 +1191,7 @@ fn the_file_list_reads_only_the_rows_it_draws() {
     );
 
     // And once more beside a rail, which is the same argument on the other axis and the
-    // one `SPEC.md` §11.1 names this file for.
+    // one spec §11.1 names this file for.
     let beside = one_screen_on("shell-list-rail", 200, RAIL_WIDTH, DEEP);
     let rail = layout_on(RAIL_WIDTH, DEEP);
     assert!(
@@ -1376,7 +1376,7 @@ fn margin_screen(name: &str, files: usize) -> u64 {
 /// What totalling the diff's rows would cost, which is what a row-exact
 /// scrollbar needs.
 ///
-/// Ignored, diagnostic, not a gate. It measures the thing `SPEC.md` §11.1
+/// Ignored, diagnostic, not a gate. It measures the thing spec §11.1
 /// rules out so the ruling rests on a number rather than on an argument, and so
 /// the number can be re-taken when the question comes back. Run it with:
 ///

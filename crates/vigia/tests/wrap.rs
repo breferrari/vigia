@@ -1,4 +1,4 @@
-//! `SPEC.md` §11.2 B19: a long line continues on the row below, on `w`.
+//! Spec §11.2 B19: a long line continues on the row below, on `w`.
 
 #[path = "../../vigia-core/tests/support/mod.rs"]
 mod support;
@@ -1497,7 +1497,7 @@ fn filled(buf: &Buffer, column: u16, (top, rows): (u16, u16)) -> usize {
 
 #[test]
 fn the_bars_span_is_the_screenful_the_pane_holds_in_both_modes() {
-    // `SPEC.md` §11.1: a track maps onto travel, and the diff's travel is its total
+    // Spec §11.1: a track maps onto travel, and the diff's travel is its total
     // rows less *a screenful*. A screenful stopped being the region's height the day
     // `w` shipped, and the thumb went on being drawn for the region.
     for width in [80u16, 40] {

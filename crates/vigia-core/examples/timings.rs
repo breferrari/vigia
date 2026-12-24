@@ -4,15 +4,15 @@
 //! cargo run --release -p vigia-core --example timings -- <path>
 //! ```
 //!
-//! `SPEC.md` §8 asks Phase 1 for "`vigia-core` plus a `main` that prints frame
+//! Spec §8 asks Phase 1 for "`vigia-core` plus a `main` that prints frame
 //! timings", because the open question that gates everything else is whether
 //! `gix` gives working-tree-vs-index diffs at the fidelity and speed needed.
 //! This is how that question gets answered against a real repository instead of
 //! a fixture. It was the `vigia` binary until Phase 2 gave that binary a
 //! terminal to draw in; it moved here rather than being deleted, because three
-//! of the open questions in `SPEC.md` §10 are still measured with it.
+//! of the open questions in spec §10 are still measured with it.
 //!
-//! It reports, and does not gate. The budgets in `SPEC.md` are defined against
+//! It reports, and does not gate. The budgets in the spec are defined against
 //! named fixtures, so the CI gate belongs in the test and benchmark suites; a
 //! number measured against whatever repository you happen to point at is
 //! evidence, not a verdict.

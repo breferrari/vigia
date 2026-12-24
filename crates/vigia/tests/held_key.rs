@@ -1,5 +1,5 @@
 //! A key held over pictures, through a terminal slower than the pane.
-//! `SPEC.md` §6, the terminal writer, and §7.
+//! Spec §6, the terminal writer, and §7.
 #![cfg(unix)]
 
 #[path = "pty/mod.rs"]
@@ -277,13 +277,13 @@ impl Drop for Pane {
     }
 }
 
-/// `SPEC.md` I9: a frame at the 99th percentile.
+/// The spec's I9: a frame at the 99th percentile.
 const FRAME: Duration = Duration::from_millis(16);
 
 /// The rate Ghostty read at under herdr, measured on the reader's machine.
 const MEASURED_RATE: f64 = 16.2e6;
 
-/// The most one graphics command may cost. `SPEC.md` §7.
+/// The most one graphics command may cost. Spec §7.
 const COMMAND: Duration = Duration::from_micros(300);
 
 /// The most placements, deletes and uploads in ten seconds. Measured

@@ -1,5 +1,5 @@
 //! The worktree and history menus, opened by their keys in the real binary.
-//! `SPEC.md` §11.1.
+//! Spec §11.1.
 #![cfg(unix)]
 
 #[path = "pty/mod.rs"]

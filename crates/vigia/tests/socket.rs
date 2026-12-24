@@ -1,4 +1,4 @@
-//! `SPEC.md` §11.2 B21's send rung: Enter posts the note into the running
+//! Spec §11.2 B21's send rung: Enter posts the note into the running
 //! agent session's socket.
 //!
 //! The wire is two lines and the channel acknowledges neither, so nothing a

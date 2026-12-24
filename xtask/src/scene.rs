@@ -1,5 +1,5 @@
 //! The scene bed's repository and everything written into it, for the bed
-//! itself and for the tests that scroll over it. `SPEC.md` §7.
+//! itself and for the tests that scroll over it. Spec §7.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

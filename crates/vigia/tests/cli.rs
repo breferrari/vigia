@@ -237,7 +237,7 @@ fn the_refusal_names_every_spelling_the_classifier_accepts() {
     }
 }
 
-/// `SPEC.md` §11.2 B6 as amended by B21: the surface's second word, and only
+/// Spec §11.2 B6 as amended by B21: the surface's second word, and only
 /// the bare word.
 #[test]
 fn mcp_is_the_second_word_and_a_path_spelled_like_it_is_still_a_path() {
@@ -264,7 +264,7 @@ fn mcp_is_the_second_word_and_a_path_spelled_like_it_is_still_a_path() {
     );
 }
 
-/// `SPEC.md` §11.2 B6 as amended by B21: `mcp` has two words of its own, which
+/// Spec §11.2 B6 as amended by B21: `mcp` has two words of its own, which
 /// are the server's and not the pane's.
 #[test]
 fn mcp_takes_its_own_two_words() {

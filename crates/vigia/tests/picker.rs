@@ -1,4 +1,4 @@
-//! The picture query against a terminal that never answers. `SPEC.md` §11.1.
+//! The picture query against a terminal that never answers. Spec §11.1.
 #![cfg(unix)]
 
 #[path = "pty/mod.rs"]

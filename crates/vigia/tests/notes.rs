@@ -1,4 +1,4 @@
-//! `SPEC.md` §11.2 B21: what the pane draws for a note, the box a press opens
+//! Spec §11.2 B21: what the pane draws for a note, the box a press opens
 //! and what Enter and Esc do with it, and where each state of the world puts
 //! the rows.
 
@@ -3219,7 +3219,7 @@ fn c_hides_the_rows_and_keeps_the_mark() {
 #[test]
 fn a_configured_notes_off_starts_with_the_rows_hidden() {
     // The half `c` cannot prove: what the *first* frame draws, before anything has
-    // been pressed. `SPEC.md` §11.2 B6.
+    // been pressed. Spec §11.2 B6.
     let scratch = fixture("notes-configured");
     let worktree = scratch.worktree();
 
@@ -3488,7 +3488,7 @@ fn a_reply_draws_under_the_note_with_the_arrow() {
     assert!(under[0].starts_with("swapped for"), "{:?}", under[0]);
 }
 
-/// `SPEC.md` §11.1: the enclosure is the same whether or not there is an answer.
+/// Spec §11.1: the enclosure is the same whether or not there is an answer.
 ///
 /// The status word is held at `seen` across both frames, since a note is marked
 /// seen when the agent reads it and answered whenever it answers, so the word
@@ -3527,7 +3527,7 @@ fn the_enclosure_does_not_change_when_the_agent_answers() {
     );
 }
 
-/// `SPEC.md` §11.1: the answer follows one `↳` in the enclosure's own left rule.
+/// Spec §11.1: the answer follows one `↳` in the enclosure's own left rule.
 ///
 /// Three edges are asserted rather than one, because the rule is what the eye
 /// takes the arrow to hang from and the rule is drawn by three glyphs down the
@@ -7037,7 +7037,7 @@ fn answer_rows(painted: &Painted) -> Vec<vigia::CodeRow> {
         .collect()
 }
 
-/// `SPEC.md` §11.2 B21: a fenced block is drawn as its code, and the fences that
+/// Spec §11.2 B21: a fenced block is drawn as its code, and the fences that
 /// declared it are markup rather than anything the agent said.
 #[test]
 fn a_fenced_block_draws_its_code_and_not_its_fences() {
@@ -7310,7 +7310,7 @@ fn a_reply_with_no_fence_draws_exactly_as_it_did() {
     );
 }
 
-/// `SPEC.md` §11.2 B20: the copy is the agent's text, so it carries the fences
+/// Spec §11.2 B20: the copy is the agent's text, so it carries the fences
 /// the pane declined to draw.
 #[test]
 fn the_copy_of_an_answer_still_carries_its_fences() {

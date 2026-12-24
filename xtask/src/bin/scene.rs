@@ -1,5 +1,5 @@
 //! The scene bed: a throwaway repository holding every picture state beside
-//! ordinary code edits, for a reader to run `vigia` on. `SPEC.md` §7.
+//! ordinary code edits, for a reader to run `vigia` on. Spec §7.
 //!
 //! `cargo run -p xtask --bin scene -- static` writes every change at once.
 //! `cargo run -p xtask --bin scene -- replay` writes them in bursts, the way

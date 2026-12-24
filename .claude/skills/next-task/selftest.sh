@@ -58,18 +58,18 @@ is "a named invariant reads clean" "ok every declared invariant is named" "$(pre
 task a VIGIA-1 "To Do" m-0 "Names no invariant"
 is "an invariant from before the backlog needs no task" "ok every declared invariant is named" "$(BEFORE='I1 I2a' pre 1)"
 fresh
-is "an invariant nothing names is reported" "DRIFT I1 is declared by SPEC.md and no task title names it" "$(BEFORE= pre 1)"
+is "an invariant nothing names is reported" "DRIFT I1 is declared by the spec and no task title names it" "$(BEFORE= pre 1)"
 printf -- '---\nid: VIGIA-1\ntitle: >-\n  A long title that names\n  I2a on its second line\nstatus: To Do\nmilestone: m-0\n---\n' > "$FIX/backlog/tasks/a.md"
 is "a folded title is read whole" "ok every declared invariant is named" "$(pre 1)"
 task a VIGIA-1 "To Do" m-0 "I2: a prefix is not the id"
-is "a prefix of an id does not name it" "DRIFT I2a is declared by SPEC.md and no task title names it" "$(pre 1)"
+is "a prefix of an id does not name it" "DRIFT I2a is declared by the spec and no task title names it" "$(pre 1)"
 
 fresh
 is "no retired invariant reads clean" "ok no open task names a retired invariant" "$(pre 2)"
 task c VIGIA-3 "To Do" m-0 "I9: gone from the spec"
-is "an open task naming a retired invariant is reported" "DRIFT an open task names I9 and SPEC.md no longer declares it" "$(pre 2)"
+is "an open task naming a retired invariant is reported" "DRIFT an open task names I9 and the spec no longer declares it" "$(pre 2)"
 task c VIGIA-3 "To Do" m-0 "Two ids, I2a I9, side by side"
-is "the second of two ids is read" "DRIFT an open task names I9 and SPEC.md no longer declares it" "$(pre 2)"
+is "the second of two ids is read" "DRIFT an open task names I9 and the spec no longer declares it" "$(pre 2)"
 printf 'No front matter\n' > "$FIX/backlog/tasks/README.md"
 is "a file with no front matter is no task" "ok every open task has a milestone" "$(pre 3)"
 task c VIGIA-3 Done m-0 "I9: gone from the spec"

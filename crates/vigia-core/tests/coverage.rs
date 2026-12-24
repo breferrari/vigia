@@ -9,7 +9,7 @@ use syntect::parsing::{Regex, SyntaxSet};
 /// published `.crate`.
 fn in_repository() -> bool {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../SPEC.md")
+        .join("../../specs/README.md")
         .exists()
 }
 
@@ -1102,7 +1102,9 @@ fn the_repositorys_own_markdown_parses_identically_under_the_guard() {
     let mut failures = Vec::new();
     let mut total = 0;
     for name in [
-        "SPEC.md",
+        "specs/011-behaviour/spec.md",
+        "specs/006-architecture/spec.md",
+        ".specify/memory/constitution.md",
         "backlog/docs/Shipped-work.md",
         "backlog/decisions",
         "CLAUDE.md",

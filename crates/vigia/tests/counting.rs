@@ -1,4 +1,4 @@
-//! The pane while its changed files are still being counted. `SPEC.md` §11.1.
+//! The pane while its changed files are still being counted. Spec §11.1.
 
 #[path = "../../vigia-core/tests/support/mod.rs"]
 mod support;

@@ -1,5 +1,5 @@
 //! The left rail: the layout where the pinned list sits beside the diff
-//! rather than above it, `SPEC.md` §11.1's widest arrangement.
+//! rather than above it, spec §11.1's widest arrangement.
 
 mod support;
 
@@ -560,7 +560,7 @@ fn a_hover_in_the_rail_does_not_light_the_diff() {
     assert_eq!(
         diff, 0,
         "hovering the rail underlined {diff} cells of the diff heading drawn on \
-         the same row, which `SPEC.md` §5.3 B10 rules is a mark on a surface the \
+         the same row, which spec §5.3 B10 rules is a mark on a surface the \
          pointer cannot act on"
     );
 }
@@ -668,7 +668,7 @@ fn the_rail_is_monotone_in_pane_height() {
 /// Both regions grow with the pane, and the rail draws the pictured complement
 /// at every width it is drawn at.
 /// The pane at which the rail stops being its floor and becomes a share of the
-/// width, which `SPEC.md` §11.1 states as a number and nothing held.
+/// width, which spec §11.1 states as a number and nothing held.
 const THE_SHARE: u16 = 219;
 
 /// The floor itself, which that width is a function of.
@@ -984,7 +984,7 @@ fn a_pointer_at_the_rails_own_columns_reaches_the_region_it_is_over() {
 
 #[test]
 fn the_rail_is_off_until_the_reader_asks_for_it() {
-    // `SPEC.md` §11.2 B14's whole claim.
+    // Spec §11.2 B14's whole claim.
     let files = 3;
     for width in 1..=WIDEST {
         let at = Rect::new(0, 0, width, TALL);

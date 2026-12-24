@@ -4,7 +4,7 @@ Research dossier for [#318](https://github.com/breferrari/vigia/issues/318). Thi
 
 The mandate, from the reader: lightweight and fast stays, but the ambition ceiling comes off. It is 2026 and this is a CLI, cutting-edge and cool is possible. Spec rulings are dated evidence with checkable reasons, not walls. Survey broadly and be thorough.
 
-Status: **complete, 2026-08-25.** Section 5 carries the rulings. SPEC.md §11.2 B18 is the authority. As the builds land, their captures join `assets/`. `321-washes.png` is #321's delta-formula diff. `322-gradients.png` is #322's Oklab-ramped sparklines and band over it. `323-chrome.png` is #323's pills, spliced sheet and icons over both. All are captured headless from a tmux pane.
+Status: **complete, 2026-08-25.** Section 5 carries the rulings. Spec §11.2 B18 is the authority. As the builds land, their captures join `assets/`. `321-washes.png` is #321's delta-formula diff. `322-gradients.png` is #322's Oklab-ramped sparklines and band over it. `323-chrome.png` is #323's pills, spliced sheet and icons over both. All are captured headless from a tmux pane.
 
 ## 1. Survey of the world
 
@@ -216,4 +216,4 @@ All recorded 2026-08-25.
 - **Builds filed**: [#320](https://github.com/breferrari/vigia/issues/320) theme foundation, [#321](https://github.com/breferrari/vigia/issues/321) delta washes, [#322](https://github.com/breferrari/vigia/issues/322) gradients + band, [#323](https://github.com/breferrari/vigia/issues/323) chrome, [#324](https://github.com/breferrari/vigia/issues/324) glyph table rungs, [#325](https://github.com/breferrari/vigia/issues/325) adaptive theme, [#326](https://github.com/breferrari/vigia/issues/326) OSC 8. Sequence: #320 first, the rest in payoff order.
 - **Stale premises in the issue itself**, recorded so the next reader does not reprice them: "braille for sub-cell density against one glyph per sample" predated #159's braille rung, and "half and quarter blocks" are superseded by native octants.
 
-Status: **complete.** This file is the research record. The rulings live in SPEC.md and the work lives in the issues above.
+Status: **complete.** This file is the research record. The rulings live in the spec and the work lives in the issues above.

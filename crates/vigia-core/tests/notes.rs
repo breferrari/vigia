@@ -1,4 +1,4 @@
-//! `SPEC.md` §11.2 B21: a note anchors to a diff line and lives in a
+//! Spec §11.2 B21: a note anchors to a diff line and lives in a
 //! per-worktree store.
 
 mod support;

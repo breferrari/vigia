@@ -327,7 +327,7 @@ struct Report {
     fixture_files: usize,
     /// Frames whose walk, scroll or collect failed. A file that vanishes
     /// between status naming it and the diff reading it is ordinary here, for
-    /// the reason `SPEC.md` §2 gives: the workload deletes files on purpose.
+    /// the reason spec §2 gives: the workload deletes files on purpose.
     failed: u64,
     last_error: Option<String>,
     /// The frame that came closest to breaking the viewport bound, as
@@ -580,7 +580,7 @@ fn workload(
         }
 
         // The bulk event: every file changes at once, so for the whole settle
-        // margin nothing can be proved unchanged. `SPEC.md` §10 measured this
+        // margin nothing can be proved unchanged. Spec §10 measured this
         // as the shell's worst case.
         if at > 0 && at.is_multiple_of(BULK_EVERY) {
             scratch.rewrite_all(files, lines, at / BULK_EVERY);
@@ -1178,7 +1178,7 @@ impl Report {
             println!(
                 "note: the drift gate is not applied to a {:?} window, which is \
                  under the {GATED_WINDOW:?} it needs to have anything but warmup \
-                 in it (SPEC.md §7). Run with {SECS}={} to enforce it.",
+                 in it (spec §7). Run with {SECS}={} to enforce it.",
                 self.window,
                 GATED_WINDOW.as_secs()
             );
@@ -1281,7 +1281,7 @@ fn resources_are_flat_and_nothing_is_retained() {
         "soak: rss quarters ",
         " MiB/h over ",
         "soak: rss baseline ",
-        // The measured plateau, which `SPEC.md` §7 says is printed beside the
+        // The measured plateau, which spec §7 says is printed beside the
         // gate's own figure. A number nobody can see is the same wish the
         // quarters were before this loop existed.
         "soak: rss plateau: ",
@@ -1289,7 +1289,7 @@ fn resources_are_flat_and_nothing_is_retained() {
         assert!(
             report.contains(expected),
             "the soak's report carries no {expected:?}, so a number \
-             `SPEC.md` §7 says is printed is not being printed:\n{report}"
+             spec §7 says is printed is not being printed:\n{report}"
         );
     }
     // Only on the way out, so a passing run in `cargo test` says its numbers
@@ -2170,7 +2170,7 @@ mod statistic {
         assert!(
             drift.slope < 0.0,
             "the same shrinking series reported {:+.2} MiB/h, so the gradient is \
-             clamped too and `SPEC.md` §10's −0.70 could never have been stated",
+             clamped too and spec §10's −0.70 could never have been stated",
             drift.slope
         );
     }
@@ -2201,7 +2201,7 @@ mod statistic {
     }
 
     /// A statistic that cannot report "no trend" has not been tested, which is
-    /// the same rule `SPEC.md` §7 applies to the drift gate itself.
+    /// the same rule spec §7 applies to the drift gate itself.
     #[test]
     fn a_flat_series_reports_a_slope_of_about_zero() {
         let drift = verdict(&flat(288));

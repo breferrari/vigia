@@ -1,4 +1,4 @@
-//! A removal and an addition `gix` left unpaired, paired as a rename by git's rule. `SPEC.md` §11.1.
+//! A removal and an addition `gix` left unpaired, paired as a rename by git's rule. Spec §11.1.
 
 mod support;
 
@@ -1003,7 +1003,7 @@ fn draw(state: &mut u64, below: usize) -> usize {
     (*state % below as u64) as usize
 }
 
-/// The renames of `removed` and `added` by `SPEC.md` §11.1's rule, every pair
+/// The renames of `removed` and `added` by spec §11.1's rule, every pair
 /// scored and nothing kept, as (from, to), sorted.
 fn ruled(removed: &Files, added: &Files) -> Vec<(String, String)> {
     let name = |path: &str| path.rsplit('/').next().expect("a name").to_owned();

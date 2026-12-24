@@ -1,4 +1,4 @@
-//! Where the pane is standing, from the key to the header: `SPEC.md` §11.1.
+//! Where the pane is standing, from the key to the header: spec §11.1.
 //!
 //! The walk itself is gated in `vigia-core/tests/standing.rs`. These are the
 //! three places the reading can come apart from the run it names: the key that

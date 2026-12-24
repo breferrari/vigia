@@ -1,4 +1,4 @@
-//! A mixed diff walked one step at a time, down and up. `SPEC.md` §11.1.
+//! A mixed diff walked one step at a time, down and up. Spec §11.1.
 
 #[path = "../../vigia-core/tests/support/mod.rs"]
 mod support;

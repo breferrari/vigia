@@ -1,4 +1,4 @@
-//! `SPEC.md` §11.1's movements, written in `tachyonfx`'s DSL.
+//! Spec §11.1's movements, written in `tachyonfx`'s DSL.
 //!
 //! The sources are text, so a typo in one is a runtime failure rather than a
 //! build one, and the pane's answer to a source that will not compile is to

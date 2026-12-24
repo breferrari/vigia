@@ -1,4 +1,4 @@
-//! Where the pane stands: `SPEC.md` §11.1.
+//! Where the pane stands: spec §11.1.
 
 mod support;
 
@@ -929,7 +929,7 @@ fn a_rename_inside_the_commit_is_one_row() {
 /// Both ends are trees, so a write to the working tree cannot reach the run.
 ///
 /// This is what makes the reading a still picture, and it is the property every
-/// inert rule in `SPEC.md` §11.1 rests on.
+/// inert rule in spec §11.1 rests on.
 #[test]
 fn the_only_run_does_not_read_the_working_tree() {
     let scratch = commits("only-still");

@@ -1,6 +1,6 @@
 //! Gates over the register this repository's code is written in.
 //!
-//! `SPEC.md` §7's rules are about what a gate measures. These are about what a
+//! Spec §7's rules are about what a gate measures. These are about what a
 //! comment is for, and they exist because the answer had drifted: a comment
 //! explains what the code cannot, and the record of a change belongs in the
 //! commit message and the tracker, which already hold it.
@@ -91,7 +91,7 @@ const DOCBLOCK_LINES_CEILING: usize = 29;
 /// Not zero, and that is why it is a ratchet where the one above is a wall.
 /// A citation splits by the state of what it cites, which no offline gate can
 /// read: one of an open issue is a live forward pointer of exactly the kind
-/// `SPEC.md` §10's own bullets carry, and one of a closed issue is the commit's
+/// spec §10's own bullets carry, and one of a closed issue is the commit's
 /// history restated in a file nobody reads it from. Every citation left in the
 /// tree is of the first kind, so this cannot fall further without the tracker
 /// moving first, and it must not rise.
@@ -555,6 +555,58 @@ fn every_in_page_link_lands_on_an_anchor() {
         seen > 0,
         "no tracked document carries an in-page link, so this gate is passing \
          over anything"
+    );
+}
+
+/// The relative link targets in `body` that name no file beside `name`.
+fn broken_links(root: &Path, name: &str, body: &str) -> Vec<String> {
+    let folder = root.join(name).parent().map(Path::to_path_buf);
+    body.match_indices("](")
+        .filter_map(|(at, _)| {
+            let rest = &body[at + 2..];
+            let target = &rest[..rest.find(')')?];
+            let path = target.split(['#', ' ']).next()?;
+            let relative = !path.is_empty()
+                && !path.contains(':')
+                && !path.starts_with('/')
+                && !path.starts_with('<');
+            (relative && !folder.as_ref()?.join(path.replace("%20", " ")).exists())
+                .then(|| format!("{name}: {target}"))
+        })
+        .collect()
+}
+
+/// Every relative link in a tracked document names a file that is there.
+///
+/// A link is written relative to its own file, so moving the file breaks it
+/// without changing a character of it.
+#[test]
+fn relative_links_resolve() {
+    let root = crates_root().join("..");
+    let files = markdown();
+    let seen = files.iter().filter(|(_, body)| body.contains("](")).count();
+    let broken: Vec<String> = files
+        .iter()
+        .flat_map(|(name, body)| broken_links(&root, name, body))
+        .collect();
+    assert!(
+        broken.is_empty(),
+        "these links name no file:\n{}",
+        broken.join("\n")
+    );
+    assert!(
+        seen > 0,
+        "no document carries a link, so nothing was checked"
+    );
+}
+
+/// A link to a file that is not there is reported.
+#[test]
+fn broken_link_fails() {
+    let root = crates_root().join("..");
+    assert_eq!(
+        broken_links(&root, "specs/README.md", "[a](../README.md) [b](gone.md#x)"),
+        ["specs/README.md: gone.md#x"]
     );
 }
 

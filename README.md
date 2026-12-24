@@ -261,7 +261,7 @@ Inside tmux the picture passes through to the terminal outside it.
 
 ## 🗺️ Status
 
-Released, and built in the open, spec first. [`backlog/`](https://github.com/breferrari/vigia/tree/main/backlog) is the live plan, [`SPEC.md`](https://github.com/breferrari/vigia/blob/main/SPEC.md) the contract it is built against, and [`CHANGELOG.md`](https://github.com/breferrari/vigia/blob/main/CHANGELOG.md) every released version.
+Released, and built in the open, spec first. [`backlog/`](https://github.com/breferrari/vigia/tree/main/backlog) is the live plan, [`specs/`](https://github.com/breferrari/vigia/tree/main/specs) the contract it is built against, and [`CHANGELOG.md`](https://github.com/breferrari/vigia/blob/main/CHANGELOG.md) every released version.
 
 ## 🏷️ The name
 
@@ -273,12 +273,12 @@ It is also the verb, third person. So `vigia .` reads as a sentence.
 
 ## 🤝 Contributing
 
-Issues and pull requests are welcome, and a plain bug report needs two lines: what you expected, what happened. [`CONTRIBUTING.md`](https://github.com/breferrari/vigia/blob/main/CONTRIBUTING.md) has the rest, including the one real ask: `SPEC.md` is read before code. Some things this project will not do, such as staging, committing and rebasing, AI features of its own, git remote operations, or a GUI. [The constitution](https://github.com/breferrari/vigia/blob/main/.specify/memory/constitution.md#non-goals-permanent) lists them.
+Issues and pull requests are welcome, and a plain bug report needs two lines: what you expected, what happened. [`CONTRIBUTING.md`](https://github.com/breferrari/vigia/blob/main/CONTRIBUTING.md) has the rest, including the one real ask: the spec is read before code. Some things this project will not do, such as staging, committing and rebasing, AI features of its own, git remote operations, or a GUI. [The constitution](https://github.com/breferrari/vigia/blob/main/.specify/memory/constitution.md#non-goals-permanent) lists them.
 
 ---
 
 <div align="center">
 
-**MIT** · Built in the open · [SPEC](https://github.com/breferrari/vigia/blob/main/SPEC.md) · [BACKLOG](https://github.com/breferrari/vigia/tree/main/backlog) · [CHANGELOG](https://github.com/breferrari/vigia/blob/main/CHANGELOG.md) · [Issues](https://github.com/breferrari/vigia/issues)
+**MIT** · Built in the open · [SPEC](https://github.com/breferrari/vigia/tree/main/specs) · [BACKLOG](https://github.com/breferrari/vigia/tree/main/backlog) · [CHANGELOG](https://github.com/breferrari/vigia/blob/main/CHANGELOG.md) · [Issues](https://github.com/breferrari/vigia/issues)
 
 </div>

@@ -1,4 +1,4 @@
-//! The staged run: `SPEC.md` §11.2 B17.
+//! The staged run: spec §11.2 B17.
 
 mod support;
 
@@ -609,7 +609,7 @@ fn a_staged_gitlink_reports_a_state_rather_than_panicking() {
             .files()
             .iter()
             .any(|change| change.origin == Origin::Staged && change.path == "sub"),
-        "the staged run reports a submodule, which `SPEC.md` §11.2 B5 keeps out \
+        "the staged run reports a submodule, which spec §11.2 B5 keeps out \
          of v1 and which has no content to diff"
     );
 }

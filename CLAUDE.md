@@ -12,7 +12,7 @@ You run an AI coding agent in one pane and `vigia` in the pane beside it. It sho
 
 `vigia` is **monitor-class**: already open, rarely touched, correct with zero input, cheap for days, glanceable. It is not a **reviewer**: something you launch per changeset to step through, annotate and decide on.
 
-That distinction is not stylistic. It generates every budget in `SPEC.md`, and those budgets are the product.
+That distinction is not stylistic. It generates every budget in the spec, and those budgets are the product.
 
 **If a change makes `vigia` a better reviewer at the cost of an invariant, the change is wrong.** Reject it and say why.
 
@@ -37,17 +37,17 @@ cargo metadata --format-version 1 | jq -r '.packages[] | select(.name=="ratatui-
 
 **Never run `find /` on Windows.** Under Git Bash `/` is the MSYS root, which mounts the Windows registry as directories under `/proc`, so the walk never terminates, and `~/.cargo` is not under it anyway. `.claude/scripts/scan-guard.mjs` refuses the call. Bound any exploratory scan with `timeout`, and prefer Glob or Grep pointed at an explicit path.
 
-`gix` was the least-precedented dependency here, so Phase 1 proved it before anything was built on top. **Proven 2026-07-30:** hunk boundaries match `git diff -U3` exactly and every Phase 1 budget holds with room. Evidence and the one constraint it came with are in `SPEC.md` §10.
+`gix` was the least-precedented dependency here, so Phase 1 proved it before anything was built on top. **Proven 2026-07-30:** hunk boundaries match `git diff -U3` exactly and every Phase 1 budget holds with room. Evidence and the one constraint it came with are in spec §10.
 
 ## Method: spec-driven, drift-enforced
 
-`SPEC.md` is the source of truth. Code is written against it.
+The spec (`specs/README.md` maps its sections) is the source of truth. Code is written against it.
 
-1. If the code and `SPEC.md` disagree, **stop.** One of them is wrong. Decide which, and change that one deliberately, in its own commit.
-2. Every invariant in `SPEC.md` has a test that fails when it is violated. An invariant without a failing test is a wish. `SPEC.md` and `backlog/decisions/` have no size cap: `package.rs` fails only when an invariant id leaves the table. This file keeps a hard byte ceiling there.
+1. If the code and the spec disagree, **stop.** One of them is wrong. Decide which, and change that one deliberately, in its own commit.
+2. Every invariant in the spec has a test that fails when it is violated. An invariant without a failing test is a wish. The spec and `backlog/decisions/` have no size cap: `package.rs` fails only when an invariant id leaves the table. This file keeps a hard byte ceiling there.
 3. Performance budgets are tests, not aspirations. The thesis is a measurable claim, so a regression past budget **fails the build**.
 
-Do not add a dependency, a flag, or a subcommand that `SPEC.md` does not name. Propose it, get it into the spec, then build it.
+Do not add a dependency, a flag, or a subcommand that the spec does not name. Propose it, get it into the spec, then build it.
 
 ## Where design decisions live
 
@@ -101,7 +101,7 @@ Before finishing work that changed or clarified a decision here, write it down.
 
 ## Bias to building
 
-**The default is build, and a refusal needs a reason that survives being checked.** `SPEC.md` §0 carries the rules for citing the record, and every reader passes it: a ruling is its reason plus a date, a reason naming an absence expires fastest, an invariant's own words have to reach the case, a budget arrives with its current headroom, and a reason that collapses reopens the question. The frame path runs at **2.4ms p50** against a 16ms budget. A cost cited without that headroom is not a measurement.
+**The default is build, and a refusal needs a reason that survives being checked.** Spec §0 carries the rules for citing the record, and every reader passes it: a ruling is its reason plus a date, a reason naming an absence expires fastest, an invariant's own words have to reach the case, a budget arrives with its current headroom, and a reason that collapses reopens the question. The frame path runs at **2.4ms p50** against a 16ms budget. A cost cited without that headroom is not a measurement.
 
 Three rules that are this file's rather than the spec's:
 
@@ -113,7 +113,7 @@ Size the rigor to the surface: look and feel is `/simplify` plus a screenshot. T
 
 ## Rulings say who made them
 
-Every ruling and every constant in `SPEC.md` names its author:
+Every ruling and every constant in the spec names its author:
 
 ```
 Ruled 2026-08-26, reader.
@@ -134,13 +134,13 @@ A rule that survives being overruled re-fires on the next session, and he argues
 
 ## The spec is present tense
 
-`SPEC.md` says what holds now. When a ruling is replaced, the old text goes: git has it, and `backlog/decisions/` takes the trail when the trail is still needed to apply the rule.
+The spec says what holds now. When a ruling is replaced, the old text goes: git has it, and `backlog/decisions/` takes the trail when the trail is still needed to apply the rule.
 
 **Annotating in place is not an option.** Kept paragraphs pile up until the contract is unreadable.
 
 ## Public language
 
-Contract files (`SPEC.md`, `backlog/`, this file, `.claude/`) keep the house style. Public files (README, CHANGELOG, CONTRIBUTING, the issue and PR templates, release notes, PR titles) use ordinary English and name what the user sees. `.github/public-dialect.txt` lists the banned phrases; `register.rs` and CI enforce it.
+Contract files (the spec, `backlog/`, this file, `.claude/`) keep the house style. Public files (README, CHANGELOG, CONTRIBUTING, the issue and PR templates, release notes, PR titles) use ordinary English and name what the user sees. `.github/public-dialect.txt` lists the banned phrases; `register.rs` and CI enforce it.
 
 When a subject would be a poor release note, put `Release-note: <one sentence>` in the commit body; squash drops the PR body. Every PR carries one label, `release` or `internal`, and only `release` reaches the CHANGELOG. `Release-note: none` goes with `internal`. An `internal` title starts with its kind (`ci:`, `docs:`, `spec:`, `backlog:`, `skill:`, `test:`, `chore:`); a `release` title starts with `fix:` or `feat:`.
 

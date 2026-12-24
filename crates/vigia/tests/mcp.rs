@@ -1,4 +1,4 @@
-//! `SPEC.md` §11.2 B21, the agent's side: `vigia mcp` serves the store over
+//! Spec §11.2 B21, the agent's side: `vigia mcp` serves the store over
 //! stdio, one JSON-RPC message per line.
 
 #[path = "../../vigia-core/tests/support/mod.rs"]
@@ -1473,7 +1473,7 @@ fn a_tie_between_the_two_runs_is_one_placement() {
     assert_eq!(note["current_path"], PATH);
 }
 
-/// `SPEC.md` §11.2 B21's send rung: what a `SessionStart` or `SessionEnd` hook's
+/// Spec §11.2 B21's send rung: what a `SessionStart` or `SessionEnd` hook's
 /// payload asks the registry for, decided before any file is touched.
 #[test]
 fn a_session_start_payload_registers_and_a_session_end_clears() {

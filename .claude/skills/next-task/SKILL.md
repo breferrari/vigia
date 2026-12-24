@@ -21,7 +21,7 @@ Take **one** task from the backlog and carry it to merged. Do not take part of a
 >
 > Four things stop the pass, and all four are about *what*:
 >
-> 1. A finding contradicts `SPEC.md` (step 4).
+> 1. A finding contradicts the spec (step 4).
 > 2. The task is two tasks (step 3).
 > 3. An action is destructive outside this branch.
 > 4. You conclude that something the reader asked for must be declined or narrowed. Plan approval does not cover this. Approval of the plan is not approval of the decline. Ask the question in its own message, and wait.
@@ -47,13 +47,13 @@ After you edit `preflight.sh` or these rules, run `sh .claude/skills/next-task/s
 
 ### Pre-flight
 
-`preflight.sh` reads `SPEC.md` and `backlog/` from `origin/main`, not from the working tree. It exits non-zero on any hit in checks 1 to 3 and 5. Fix each of those hits in this pass. Checks 0 and 4 are advisory: read them and act as they say.
+`preflight.sh` reads the spec and `backlog/` from `origin/main`, not from the working tree. It exits non-zero on any hit in checks 1 to 3 and 5. Fix each of those hits in this pass. Checks 0 and 4 are advisory: read them and act as they say.
 
 0. No soak test runs on this machine (advisory).
 1. A task title names each invariant in the spec that landed after the backlog began.
 2. No open task names an invariant that the spec removed.
 3. Each open task has a milestone.
-4. The open bullets in `SPEC.md` §10 are printed for you to read. A bullet with ordering words (*before*, *first*, *until*, *blocked*) and no task is a blocker. Create a task for it. Then decide whether it is in scope or goes first. Do this before you plan.
+4. The open bullets in spec §10 are printed for you to read. A bullet with ordering words (*before*, *first*, *until*, *blocked*) and no task is a blocker. Create a task for it. Then decide whether it is in scope or goes first. Do this before you plan.
 5. Given a task number, no worktree or branch names it, and it is To Do on every branch.
 
 A false positive means that the check is wrong: fix it, never skip it. A command in this file that stops doing what it says is fixed in the pass that finds it, as a correction, not under step 4's filing rule.
@@ -65,22 +65,22 @@ Take the **first ready task**. If a later task blocks it, say so, add the depend
 - Reach a decline early.
 - A decline has a higher bar than a build: its reason must survive a check. "It costs a wake", "it needs a timer" and "no API reports that" are claims with answers.
 - If the reader asked for the thing, build it. "Possible, affordable, but I prefer another design" is a preference, not a reason.
-- Put the reason in `SPEC.md` in the fewest words that evidence can prove false. Put the evidence in `backlog/decisions/`.
+- Put the reason in the spec in the fewest words that evidence can prove false. Put the evidence in `backlog/decisions/`.
 
 ### A `decision` task is ruled first and built second
 
-The `decision` label belongs to the reader. Do not apply it or infer it. A task without the label is a build. If a build task contains a question, answer the question in the report, not in `SPEC.md`. `.claude/scripts/decision-authority.mjs` refuses a branch that both files a decision and rules on it.
+The `decision` label belongs to the reader. Do not apply it or infer it. A task without the label is a build. If a build task contains a question, answer the question in the report, not in the spec. `.claude/scripts/decision-authority.mjs` refuses a branch that both files a decision and rules on it.
 
 For a task with the `decision` label:
 
-- Put the ruling in the `SPEC.md` section that the task names, with its `Ruled <date>, reader|session` line. Close its §10 bullet. A ruling that is only in the task is not filed.
+- Put the ruling in the spec section that the task names, with its `Ruled <date>, reader|session` line. Close its §10 bullet. A ruling that is only in the task is not filed.
 - Put the rejected option in `backlog/decisions/`.
 - A *yes* is half the pass. Create the build as its own task. Take it next, in its own PR. This is not stop 2, because the build is a separate task, not a split. Size is the only reason to stop after the ruling. If the build is too big for this pass, start the report with "nothing yet" and the build task (step 9).
 - If you cannot make a ruling, put what can settle it in the task with `tools/backlog task ask`. Leave the task open.
 
 ## 2. Load the context
 
-Read the task first, and the issue it links if it has one. For a research or look-and-feel task, next find how other tools solve the problem. Then read the `SPEC.md` sections that the task touches and the commits that changed those sections.
+Read the task first, and the issue it links if it has one. For a research or look-and-feel task, next find how other tools solve the problem. Then read the spec sections that the task touches and the commits that changed those sections.
 
 Then query `vigil` for the three things that the repo does not hold:
 
@@ -98,7 +98,7 @@ Enter plan mode. Do not write code before a person approves the plan. Step 6 com
 
 The plan contains these parts:
 
-- **What it rests on.** List the decisions by title, from `SPEC.md` and `vigil`. List each fact that argues against the approach, and why you continue. If the record is empty, write "nothing recorded". That empty result is a finding.
+- **What it rests on.** List the decisions by title, from the spec and `vigil`. List each fact that argues against the approach, and why you continue. If the record is empty, write "nothing recorded". That empty result is a finding.
 - **Prior art.** Before the plan, write the questions it rests on: how others solved this, what breaks it, and what the tools it touches do at the version in use. Answer each one:
   - **From a primary source:** the project's own docs at the version in use and at its latest, its source at a tag or commit, its issues and PRs, its maintainers' writing. Quote the fact, link it, pin its version. A blog, a forum answer, a search summary or an AI-written page is a lead: trace it to the original. Never memory or an older page; a difference between the version in use and the latest is itself a finding.
   - **With the case against:** for each design choice, search for its known failures (issues describing the symptom, reverts, "doesn't work with"). A design question isn't answered until a source that could have contradicted it was looked for.
@@ -106,9 +106,9 @@ The plan contains these parts:
   - **Or open, visibly:** an unanswered question is marked *unverified*, with the queries run and the sources checked, and nothing built depends on it until it is answered.
 
   A section that names sources without answering written questions fails. Searching is cheaper than defending a wrong design later.
-- **Premises.** For each premise, write what must be true, how it can be false, and the answer with its source. The source is one of: *measured*, *read in the dependency's source*, *checked against the world*, *recorded in `SPEC.md`*, or *assumed*. A premise that the plan depends on must not stay *assumed*. Settle it before you present the plan. Read the source in `~/.cargo/registry`, write a probe, measure, or search the web. For facts about other libraries and terminals, use the world as the source, not memory. Settle premises in dependency order. Finding facts is your job, not the reader's job. Only product decisions go to the reader, in the plan. A decline is the exception, because it is stop 4.
+- **Premises.** For each premise, write what must be true, how it can be false, and the answer with its source. The source is one of: *measured*, *read in the dependency's source*, *checked against the world*, *recorded in the spec*, or *assumed*. A premise that the plan depends on must not stay *assumed*. Settle it before you present the plan. Read the source in `~/.cargo/registry`, write a probe, measure, or search the web. For facts about other libraries and terminals, use the world as the source, not memory. Settle premises in dependency order. Finding facts is your job, not the reader's job. Only product decisions go to the reader, in the plan. A decline is the exception, because it is stop 4.
 - **Checks on the record.** Quote the words of each invariant that you cite. Make sure that they apply to this case: I1's budget is *0 wakeups while idle*, and a reader who uses the pane is not idle. Quote each refusal that you cite, with its date, and mark it checked or not checked. Make sure that its reason is still true. A reason about something missing ("no API for this") becomes false fastest. If the reason is false, the question is open again. Do not find a new reason for the same conclusion. Give each budget with its current headroom ("2.4ms of 16ms"), not alone.
-- **Promises you can diff.** List the files, signatures and error codes. List the tests by name, with what each test asserts. List each deviation from `SPEC.md` with its reason, and list what is out of scope. Size the list to the diff.
+- **Promises you can diff.** List the files, signatures and error codes. List the tests by name, with what each test asserts. List each deviation from the spec with its reason, and list what is out of scope. Size the list to the diff.
 
 Measure to learn the answer. Do not run a measurement that can only support a no.
 
@@ -128,7 +128,7 @@ Before you write code, put the approved plan in the task: `tools/backlog task ed
 - **Open a draft PR early** with `gh pr create --draft`.
 - **Write the failing test first** for each invariant. Watch it fail, then make it pass.
 - **A change to the frame path runs the budget gate.**
-- **Add no dependency that `SPEC.md` does not name.** First, propose it in the spec, in its own commit.
+- **Add no dependency that the spec does not name.** First, propose it in the spec, in its own commit.
 - **If reality contradicts the spec, stop (stop 1).** Say which one you think is wrong, and wait. After the reader answers, change that one in its own commit. If reality contradicts the plan, decide which is wrong. If the plan is wrong, write the deviation and its reason in the task at that time. Then correct the plan there. Step 6 then compares against the plan as it is now.
 - **Each finding becomes a task, never an issue.** An issue he approved becomes a task with `--ref <issue URL>`. Fix in-scope findings in this PR. Do not move an in-scope finding to a new task to close the PR. An out-of-scope finding goes to the phase it belongs in: `git fetch` first, then `tools/backlog task create "..." -d "why, and its dated reason" -m "<phase title>" --ordinal <n>`, on this branch, so it merges with the PR. When no phase fits, add a milestone after the last. A defect in a gate, a check, a skill or a workflow goes the same way. There is no shelf. If that work blocks a product pass, do it, and make it as small as the blockage.
 
@@ -163,7 +163,7 @@ Then prove the result:
 
 ## 7. Mark ready and merge
 
-Before `gh pr ready`, put exactly one of the labels `release` or `internal` on the PR with `gh pr edit <n> --add-label <label>`. The label follows the changed paths, not what a user can see. Any path under `crates/*/src/` or `crates/*/assets/`, a dependency the binary builds with in `Cargo.toml` or `Cargo.lock`, or install (the `dist` metadata in `Cargo.toml`, `release.yml`) makes the PR `release`, a comment or a refactor included, because the binary changed. Everything else, which is process, CI, skills, `SPEC.md`, `backlog/`, tests and gates, is `internal`. Ruled 2026-09-30, reader. User-facing: none. A `release` PR carries `Release-note: <one line the user can read>` in a commit body. An `internal` PR carries `Release-note: none`. Start an `internal` title with its kind: `ci:`, `docs:`, `spec:`, `backlog:`, `skill:`, `test:` or `chore:`. Start a `release` title with `fix:` for a defect or `feat:` for a new feature.
+Before `gh pr ready`, put exactly one of the labels `release` or `internal` on the PR with `gh pr edit <n> --add-label <label>`. The label follows the changed paths, not what a user can see. Any path under `crates/*/src/` or `crates/*/assets/`, a dependency the binary builds with in `Cargo.toml` or `Cargo.lock`, or install (the `dist` metadata in `Cargo.toml`, `release.yml`) makes the PR `release`, a comment or a refactor included, because the binary changed. Everything else, which is process, CI, skills, the spec, `backlog/`, tests and gates, is `internal`. Ruled 2026-09-30, reader. User-facing: none. A `release` PR carries `Release-note: <one line the user can read>` in a commit body. An `internal` PR carries `Release-note: none`. Start an `internal` title with its kind: `ci:`, `docs:`, `spec:`, `backlog:`, `skill:`, `test:` or `chore:`. Start a `release` title with `fix:` for a defect or `feat:` for a new feature.
 
 Before `gh pr ready`, name the commit each step 6 review read; a later code commit is reviewed first. `gh pr ready` starts the matrix, so mark the PR ready once, after the local suite is green and the plan diff is clean.
 
@@ -187,7 +187,7 @@ Do items 1 to 3 on the branch before step 7, so that they merge with the PR. Do 
 
 1. **Task.** Check each criterion with its evidence (`--check-ac`), write the commit, the test count and the numbers with `--final-summary`, and set it to Done. Backlog.md refuses Done while a criterion is unchecked: do not force it. If the task links a user's issue, the PR body says `Closes #<n>`.
 2. **Backlog.** If this pass took a task into an earlier phase than planned, add a line to the Pull-forward log in `backlog/docs/`.
-3. **`SPEC.md`.** If the contract changed, change it in its own commit on the branch.
+3. **The spec.** If the contract changed, change it in its own commit on the branch.
 4. **Vault.** Use `record_work` for what happened, naming the task id. Use `remember` for a lesson that helps another project.
 
 If `record_work` fails after one smaller retry, write the note by hand under `projects/vigia/notes/`. Say so in the report. Then comment the date and the dropped fields on breferrari/obsidian-mind#244. Read each write back. If a merged pass has no note that names its task, a Stop hook blocks the session end once.

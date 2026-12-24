@@ -1,6 +1,6 @@
 //! Builds the grammar dump `vigia-core` embeds, and the attribution beside it.
 //!
-//! `SPEC.md` §6 rules the mechanism: `two-face`'s `fancy`-vetted packaging of
+//! Spec §6 rules the mechanism: `two-face`'s `fancy`-vetted packaging of
 //! `bat`'s curated grammar set is the base, the `.sublime-syntax` files under
 //! `assets/syntaxes/` are the locally vendored extras, and the two merge into
 //! one dump at `crates/vigia-core/assets/syntaxes.bin`, which is committed so
@@ -174,7 +174,7 @@ const TABLE_ANCHORS: [(&str, &str); 2] = [
 
 /// Insert a pipe-presence guard into Markdown's table-detection lookahead.
 ///
-/// `SPEC.md` §6 rules that the dump is `two-face`'s set plus local extras. This
+/// Spec §6 rules that the dump is `two-face`'s set plus local extras. This
 /// is the one place that ruling is *not* a pure merge, so it is named there
 /// too: a reader diffing our dump against `two-face`'s finds one pattern that
 /// differs, and this is the explanation.
@@ -248,7 +248,7 @@ fn guard_markdown_tables(
                             regex,
                             "the table rewrite changed the pattern by more than \
                              inserting the guard, so it is not the performance-only \
-                             edit SPEC.md section 6 rules it to be"
+                             edit spec section 6 rules it to be"
                         );
                         m.regex = Regex::new(guarded);
                         rewritten += 1;
@@ -431,8 +431,8 @@ fn write_notice(dir: &Path, sources: &Path, extra_names: &[String], base: &str) 
 
         // **What we changed, which both licences ask to be stated.** Two
         // grammars are modified, and this list is the shipped statement of it:
-        // `NOTICE.md` travels in every release archive (SPEC.md section 6),
-        // where `SPEC.md` itself does not, so a modification recorded only in
+        // `NOTICE.md` travels in every release archive (spec section 6),
+        // where the spec itself does not, so a modification recorded only in
         // the spec is a modification the recipient never sees.
         //
         // **The Markdown row is a modification of a `two-face`/`bat` grammar

@@ -1,5 +1,5 @@
 //! The terminal writer, against the real binary in a terminal that reads slowly
-//! or not at all. `SPEC.md` §6, the terminal writer, and I8.
+//! or not at all. Spec §6, the terminal writer, and I8.
 #![cfg(unix)]
 
 #[path = "pty/mod.rs"]

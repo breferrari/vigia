@@ -182,7 +182,7 @@ pub fn place_of(action: &Action) -> Place {
             "the pane opens on what the agent in the other pane just wrote, and a \
              file able to open it somewhere else would make the thesis a setting. \
              `b` is how a session says otherwise, which is a session's choice \
-             about a session. `SPEC.md` §11.2 B6",
+             about a session. Spec §11.2 B6",
         ),
         // Every gesture of the position list and the key that reads a place the
         // other way, for `b`'s reason one step out: where the pane stands is a
@@ -195,9 +195,9 @@ pub fn place_of(action: &Action) -> Place {
         | Action::PositionsPick
         | Action::PositionsRow(_)
         | Action::PositionsReading(_) => Place::Excluded(
-            "the list moves where the pane stands, which `SPEC.md` §11.2 B6 keeps              out of the file for the same reason `b` is out of it",
+            "the list moves where the pane stands, which spec §11.2 B6 keeps              out of the file for the same reason `b` is out of it",
         ),
-        // A key of the file since `SPEC.md` §11.2 B22, whose exclusion
+        // A key of the file since spec §11.2 B22, whose exclusion
         // `backlog/docs/Revocations.md` holds: remembering what this reader pressed is not a
         // file configuring I5 away for one who never asked.
         Action::ToggleFollow => Place::Key {
@@ -230,7 +230,7 @@ pub fn place_of(action: &Action) -> Place {
         | Action::MenuTab(_)
         | Action::MenuTabTo(_)
         | Action::MenuChange(_) => Place::Neither(
-            "the config menu is the sheet's shape one overlay over: drawn over the              pane and put away again, and where its caret sits is no state a launch              could start in. `SPEC.md` §11.2 B22",
+            "the config menu is the sheet's shape one overlay over: drawn over the              pane and put away again, and where its caret sits is no state a launch              could start in. Spec §11.2 B22",
         ),
         // The gesture is `m` for both, because the menu is one gesture for every
         // row rather than a key each. Neither comes out of the keymap sweep, so
