@@ -4390,6 +4390,99 @@ fn large_rewrite_budget() {
     );
 }
 
+/// The sizes [`same_length_budget`] rewrites a file at, in lines, and the
+/// rewrites at each.
+const SAME_LENGTH: [(usize, usize); 2] = [(100_000, 12), (1_000_000, 8)];
+
+/// A file rewritten at the length the index holds, before every other frame:
+/// whether it changed takes reading it whole, and no frame waits for that.
+#[test]
+fn same_length_budget() {
+    if !absolute_gates_apply("cargo test --release -p vigia --test budgets") {
+        return;
+    }
+    let _timed = exclusively_timed();
+    for (lines, rewrites) in SAME_LENGTH {
+        let scratch = Scratch::new(&format!("shell-i9-same-{lines}"));
+        let mut body: Vec<u8> = (0..lines)
+            .flat_map(|n| format!("    let value_{n:07} = compute({n:07});\n").into_bytes())
+            .collect();
+        scratch.write("huge.rs", &body);
+        scratch.commit_all("base");
+        scratch.wait_settled();
+        let worktree = scratch.worktree();
+        let mut frame = worktree.frame();
+        let (tx, wakes) = std::sync::mpsc::channel();
+        frame.hand_to(vigia::rediff_in(scratch.root().to_path_buf(), move || {
+            let _ = tx.send(());
+        }));
+        let mut app = App::past_first_paint();
+        let mut highlighter = Highlighter::eager();
+        let history = History::new();
+        let screen = layout(&app, 1);
+        let theme = Theme::default();
+        let mut buf = Buffer::empty(area());
+        // Capitals, so no rewrite is the committed body.
+        let mut mark = b'A';
+        let mut rounds = |rewrites: usize| {
+            let (mut wall, mut cpu) = (Samples::new(4096), Samples::new(4096));
+            for _ in 0..rewrites {
+                mark = if mark == b'Z' { b'A' } else { mark + 1 };
+                body[8] = mark;
+                scratch.write("huge.rs", &body);
+                let written = Instant::now();
+                loop {
+                    assert!(
+                        written.elapsed() < Duration::from_secs(60),
+                        "{lines} lines: the diff never landed"
+                    );
+                    let (took, spent) = time_cpu(|| {
+                        shell_frame(
+                            &mut frame,
+                            &mut app,
+                            &mut highlighter,
+                            &history,
+                            &mut buf,
+                            &theme,
+                            screen,
+                        );
+                    });
+                    wall.push(took);
+                    cpu.push(spent);
+                    assert_eq!(frame.files().len(), 1, "{lines} lines: the edit was missed");
+                    let drawn = frame.diff(0).expect("diff").1.freshness;
+                    // Long enough for the read that says whether it changed.
+                    let quiet = wakes.recv_timeout(Duration::from_millis(300)).is_err();
+                    if quiet && drawn == vigia_core::Freshness::Current {
+                        break;
+                    }
+                }
+            }
+            (wall, cpu)
+        };
+        // The grammar and the first diff, which are not a steady frame's.
+        drop(rounds(2));
+        let (first, _) = rounds(rewrites);
+        holds_p99_rounds(
+            &format!("I9: a {lines}-line file rewritten at one length"),
+            budget(I9_FRAME),
+            &first,
+            || format!("({} samples)", first.len()),
+            || {
+                let (wall, cpu) = rounds(rewrites);
+                (wall, Some(cpu))
+            },
+        );
+        // A walk that reads the file spends no time on this thread, so the clock
+        // above can take it for a busy machine.
+        let read = frame.stats().compared;
+        assert!(
+            read >= rewrites as u64,
+            "{lines} lines: the worker read {read} of {rewrites} versions, so the walk read them"
+        );
+    }
+}
+
 /// Changed images [`image_count_budget`] opens on, and their bytes past the
 /// header.
 const MANY_IMAGES: [(usize, usize); 2] = [(1000, 100_000), (100, 2_000_000)];

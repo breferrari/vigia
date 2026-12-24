@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
+use std::time::SystemTime;
 
 use gix::bstr::{BString, ByteSlice};
 use gix::status::plumbing::index_as_worktree::traits::{CompareBlobs, FastEq, ReadData};
@@ -19,8 +20,9 @@ use gix::status::plumbing::index_as_worktree::{Change, EntryStatus};
 use gix::status::plumbing::index_as_worktree_with_renames::{Entry, VisitEntry};
 
 use crate::change::{ChangeKind, FileChange};
+use crate::compared::{Comparing, READ_BY_WALK, Verdict, Version};
 use crate::error::{Error, Result};
-use crate::frame::WalkStat;
+use crate::frame::{WalkStat, fingerprint};
 use crate::others::Head;
 
 pub(crate) mod filter;
@@ -160,6 +162,7 @@ pub(crate) fn status_walk<'a>(
     walk: Walk,
     untracked: bool,
     folders: impl IntoIterator<Item = &'a BString>,
+    comparing: Arc<Comparing>,
 ) -> Result<Walking> {
     use gix::status::plumbing::index_as_worktree_with_renames::Sorting;
     let status_err = |e: gix::Error| Error::Status(Box::new(e));
@@ -204,6 +207,7 @@ pub(crate) fn status_walk<'a>(
         repo: repo.clone(),
         index: index.clone(),
         filter: None,
+        comparing,
     };
     Walking::spawn(move |send, stop| {
         crate::armed(crate::Stage::Walk);
@@ -404,14 +408,16 @@ fn found(mut entry: Entry<'_, (), gix::submodule::Status>) -> Option<Found> {
 
 /// `gix`'s own comparison, except for a file whose `working-tree-encoding`
 /// label `gix` cannot resolve: that file is converted by [`Filter`], which
-/// knows v1.2.3's aliases, and listed as changed when it cannot be.
+/// knows v1.2.3's aliases, and listed as changed when it cannot be. A large file
+/// goes through [`Comparing`], which reads each version of it once.
 struct Aliased {
     repo: gix::ThreadSafeRepository,
     workdir: PathBuf,
     index: gix::worktree::Index,
-    /// Built on the first unresolved label, once per worker, and `None`
+    /// Built on the first file that needs it, once per worker, and `None`
     /// inside when it could not be.
     filter: Option<Option<Filter>>,
+    comparing: Arc<Comparing>,
 }
 
 impl Clone for Aliased {
@@ -421,6 +427,7 @@ impl Clone for Aliased {
             workdir: self.workdir.clone(),
             index: self.index.clone(),
             filter: None,
+            comparing: Arc::clone(&self.comparing),
         }
     }
 }
@@ -452,6 +459,64 @@ impl Aliased {
         data: impl ReadData<'a>,
         buf: &mut Vec<u8>,
     ) -> gix::Result<Option<()>> {
+        let Some((path, version)) = self.large(entry, worktree_blob_size) else {
+            return self.read(entry, worktree_blob_size, data, buf);
+        };
+        let held = u64::from(entry.stat.size);
+        if held != 0 && held != version.print.len() {
+            return Ok(Some(()));
+        }
+        let clean = holds_stat(entry, &path);
+        let key = entry.path(&self.index);
+        if let Some(changed) = self.comparing.answer(key, version, clean) {
+            return Ok(changed.then_some(()));
+        }
+        let started = SystemTime::now();
+        let changed = self.read(entry, worktree_blob_size, data, buf)?;
+        // One that would not open counts as changed, and says nothing of its bytes.
+        let opened = changed.is_none() || std::fs::File::open(&path).is_ok();
+        if opened && fingerprint(&path) == Some(version.print) {
+            let verdict = Verdict::new(version, changed.is_some(), started);
+            self.comparing.learn(entry.path(&self.index), verdict);
+        }
+        Ok(changed)
+    }
+
+    /// The version of a file past [`READ_BY_WALK`] that `gix` would hash whole,
+    /// which it needs for no other length than the index holds.
+    fn large(&mut self, entry: &gix::index::Entry, len: u64) -> Option<(PathBuf, Version)> {
+        use gix::index::entry::Mode;
+        let held = u64::from(entry.stat.size);
+        // Git writes no length for an entry it could not tell from its `stat`.
+        let same = held == len || held == 0 && !entry.id.is_empty_blob();
+        if len <= READ_BY_WALK || !same || !matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE)
+        {
+            return None;
+        }
+        let rela = path_of(entry.path(&self.index))?;
+        let path = self.workdir.join(rela);
+        let print = fingerprint(&path)?;
+        let repo = &self.repo;
+        let filter = self
+            .filter
+            .get_or_insert_with(|| Filter::new(&repo.to_thread_local()).ok());
+        let version = Version {
+            print,
+            id: entry.id,
+            stored: filter.as_mut()?.storing(rela).ok()?,
+            config: self.comparing.config,
+        };
+        Some((path, version))
+    }
+
+    /// [`Self::changed`], from the file's bytes.
+    fn read<'a>(
+        &mut self,
+        entry: &gix::index::Entry,
+        worktree_blob_size: u64,
+        data: impl ReadData<'a>,
+        buf: &mut Vec<u8>,
+    ) -> gix::Result<Option<()>> {
         let failed = match FastEq.compare_blobs(entry, worktree_blob_size, data, buf) {
             Err(failed) => failed,
             compared => return compared,
@@ -461,6 +526,7 @@ impl Aliased {
             workdir,
             index,
             filter,
+            ..
         } = self;
         let rela = entry.path(index);
         if failed.downcast_any_ref::<std::io::Error>().is_some() {
@@ -484,6 +550,22 @@ impl Aliased {
             == Some(entry.id);
         Ok((!same).then_some(()))
     }
+}
+
+/// Whether the file at `path` still has the `stat` `entry` was made with, to the
+/// nanosecond where the index has them.
+///
+/// Depends on: `Stat::matches` comparing whole seconds by default.
+fn holds_stat(entry: &gix::index::Entry, path: &Path) -> bool {
+    let Ok(meta) = gix::index::fs::Metadata::from_path_no_follow(path) else {
+        return false;
+    };
+    let Ok(now) = gix::index::entry::Stat::from_fs(&meta) else {
+        return false;
+    };
+    let held = &entry.stat;
+    held.matches(&now, gix::index::entry::stat::Options::default())
+        && (held.mtime.nsecs == 0 || held.mtime.nsecs == now.mtime.nsecs)
 }
 
 /// A file that cannot be opened lists as changed, as git lists it, and its

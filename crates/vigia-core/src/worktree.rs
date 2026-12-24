@@ -2,12 +2,15 @@ use std::cell::{Cell, Ref, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
 
 use gix::bstr::{BString, ByteSlice};
 use gix::status::index_worktree::{Item, iter::Summary};
 
 use crate::breadth::Gauge;
 use crate::change::{ChangeKind, FileChange, Origin, PathKey, Side};
+use crate::compared::{Compared, Comparing, Unread, Verdict, Verdicts, Version};
 use crate::error::{Error, Result};
 use crate::frame::{Fingerprint, Frame, config_moved, fingerprint, followed_print, settled};
 use crate::git::{self, Walk, filter::Filter};
@@ -81,6 +84,12 @@ pub struct Worktree {
     /// Each untracked file's id as the last walk with a deletion found it, kept
     /// only once the file's fingerprint has settled.
     hashes: RefCell<HashMap<PathKey, Hashed>>,
+    /// Whether the next walk leaves the large files it cannot answer for unread.
+    compare_aside: Cell<bool>,
+    /// What the last walk compared, until it is taken.
+    comparing: RefCell<Option<Arc<Comparing>>>,
+    /// What the walks before found of the large files they had to compare.
+    verdicts: RefCell<Arc<Verdicts>>,
     /// Untracked files read for their id.
     files_hashed: Cell<u64>,
     /// Why the last walk lists no untracked file, when it had to leave them out.
@@ -300,6 +309,9 @@ impl Worktree {
             reloads: Cell::new(0),
             status_walks: Cell::new(0),
             hashes: RefCell::default(),
+            compare_aside: Cell::new(false),
+            comparing: RefCell::default(),
+            verdicts: RefCell::default(),
             files_hashed: Cell::new(0),
             untracked_lost: RefCell::new(None),
             untracked_retry: Cell::new(false),
@@ -1164,7 +1176,14 @@ impl Worktree {
         folders: impl IntoIterator<Item = &'a BString>,
     ) -> Result<git::Walking> {
         self.status_walks.update(|n| n + 1);
-        git::status_walk(&self.status.borrow(), walk, untracked, folders)
+        let known = Arc::clone(&self.verdicts.borrow());
+        let comparing = Arc::new(Comparing::new(
+            self.compare_aside.get(),
+            self.reloads.get(),
+            known,
+        ));
+        self.comparing.replace(Some(Arc::clone(&comparing)));
+        git::status_walk(&self.status.borrow(), walk, untracked, folders, comparing)
     }
 
     /// How many changes one comparison holds, without keeping any of them.
@@ -1934,6 +1953,51 @@ impl Worktree {
 
     pub(crate) fn take_rest(&self) -> Option<rename::Rest> {
         self.walked.rest.take()
+    }
+
+    /// Whether a walk leaves the large files it cannot answer for to the worker,
+    /// for whoever takes [`Self::take_met`].
+    pub(crate) fn compare_aside(&self, on: bool) {
+        self.compare_aside.set(on);
+    }
+
+    /// What the last walk of the working tree left unread, and when the files read
+    /// too early settle. Once per walk.
+    pub(crate) fn take_met(&self) -> (Vec<Unread>, Option<SystemTime>) {
+        let Some(comparing) = self.comparing.take() else {
+            return (Vec::new(), None);
+        };
+        let met = comparing.take();
+        self.verdicts.replace(Arc::new(met.verdicts));
+        (met.unread, met.settles)
+    }
+
+    /// File what the worker read, for the next walk.
+    pub(crate) fn learn_compared(&self, found: Vec<Compared>) {
+        let mut verdicts = self.verdicts.borrow_mut();
+        for Compared { unread, verdict } in found {
+            if let Some(verdict) = verdict {
+                Arc::make_mut(&mut verdicts).insert(unread.key, verdict);
+            }
+        }
+    }
+
+    /// Read the version `unread` names and compare it as git would store it, or
+    /// `None` when the file is no longer that version or cannot be read.
+    pub(crate) fn compare(&self, unread: &Unread) -> Option<Verdict> {
+        let version = unread.version;
+        let rela = git::path_of(&unread.key)?;
+        let path = self.workdir.join(rela);
+        let stands = || fingerprint(&path) == Some(version.print);
+        let started = SystemTime::now();
+        let mut filter = Filter::new(&self.status.borrow()).ok()?;
+        let stored = filter.storing(rela).ok()?;
+        // Opened first: one that opens and does not convert has changed, as git
+        // lists it, and one that does not open says nothing.
+        std::fs::File::open(&path).ok()?;
+        let id = filter.object_id(rela, &path);
+        let read = Version { stored, ..version };
+        stands().then(|| Verdict::new(read, id != Some(version.id), started))
     }
 
     pub(crate) fn hand_sides(&self, on: bool) {

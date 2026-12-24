@@ -53,6 +53,7 @@ fn dead_worker_falls_back() {
     }
     dead_worker_sizes_nothing();
     dead_worker_counts_nothing();
+    dead_worker_compares_nothing();
 }
 
 /// The files a dead worker had yet to count are counted by the paint it woke.
@@ -127,4 +128,45 @@ fn dead_worker_sizes_nothing() {
         .expect("the pane is woken, or the sizes stay unread");
     drop(std::panic::take_hook());
     assert_eq!(sized(), 3, "the paint it woke did not size them");
+}
+
+/// A large file a dead worker had yet to compare is compared by the next walk.
+/// Called as the ones above.
+fn dead_worker_compares_nothing() {
+    let scratch = Scratch::new("rediff-dead-compared");
+    let body = "a line of text\n".repeat(100_000);
+    scratch.write("large.txt", &body);
+    scratch.commit_all("base");
+    scratch.wait_settled();
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let (tx, wakes) = channel();
+    frame.hand_to(Rediff::start(
+        worktree.workdir().to_path_buf(),
+        |_| Box::new(()),
+        move || {
+            let _ = tx.send(());
+        },
+    ));
+    // The first walk may be in doubt about the file, and the read below is the
+    // one that ends the worker.
+    let hold = |frame: &vigia_core::Frame, held| frame.worker().expect("a worker").hold(held);
+    hold(&frame, true);
+    frame.advance().expect("advance");
+    scratch.write("large.txt", &body);
+    frame.advance().expect("advance");
+    assert_eq!(frame.files().len(), 1);
+    std::panic::set_hook(Box::new(|_| {}));
+    panic_next(Stage::Rediff);
+    hold(&frame, false);
+    wakes
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the pane is woken, or the file stays listed");
+    drop(std::panic::take_hook());
+    frame.open_window().expect("open");
+    frame.close_window();
+    let now = std::time::SystemTime::now();
+    assert_eq!(frame.settles_in(now), Some(Duration::ZERO));
+    frame.advance_if_settled(now).expect("advance");
+    assert_eq!(frame.files().len(), 0);
 }
