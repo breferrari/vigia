@@ -385,6 +385,33 @@ fn unwatched_goes_home() {
     quit(&mut child, &mut keys);
 }
 
+/// The opened worktree's watch cannot arm at all: its git dir holds a folder
+/// that inotify may not watch. The pane still hears the worktree go.
+#[cfg(target_os = "linux")]
+#[test]
+fn unarmed_goes_home() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = fixture("switch-unarmed");
+    let home = TempDir::new("switch-unarmed-home");
+    let closed = scratch.root().join(".git/worktrees/b/info");
+    std::fs::create_dir(&closed).expect("info");
+    let mode = |bits| std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(bits));
+    mode(0o000).expect("close");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    shown_after(&seen, 0, "alpha_edit");
+    let from = written(&seen);
+    open_other(&mut keys, &seen);
+    shown_after(&seen, from, "beta_edit");
+    shown_after(&seen, from, "not watching");
+
+    // Past the one retry.
+    std::thread::sleep(Duration::from_millis(500));
+    std::fs::remove_dir_all(scratch.root().join("b")).expect("remove b");
+    shown_after(&seen, from, "b was removed; back in");
+    mode(0o755).expect("open");
+    quit(&mut child, &mut keys);
+}
+
 #[test]
 fn launch_folder_returns() {
     // The worktree the pane was launched in goes and comes back later. There is
