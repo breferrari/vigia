@@ -11,7 +11,7 @@ use crate::error::Result;
 use crate::hidden::Hidden;
 use crate::hunk::{FileDiff, FileSpan, Freshness, Outline};
 use crate::rediff::{
-    Answer, Ask, Asked, DRAWN_SHARE, Found, HANDED_BYTES, HANDED_WAIT, Images, Rediff, Want,
+    Answer, Ask, Asked, Counts, DRAWN_SHARE, Found, HANDED_BYTES, HANDED_WAIT, Images, Rediff, Want,
 };
 use crate::standing::Standing;
 use crate::watch::Named;
@@ -286,6 +286,55 @@ impl Taken {
     }
 }
 
+/// How long after its walk began a frame with nothing counted may count files
+/// itself. The rest of a first paint has to fit beside it.
+const OPENING_COUNT: Duration = Duration::from_millis(30);
+
+/// The least such a frame counts for, however long its walk took.
+const OPENING_LEAST: Duration = Duration::from_millis(4);
+
+/// How long a later paint counts files never counted before.
+const COUNT_SHARE: Duration = Duration::from_millis(8);
+
+/// How long a count may go on before the pane has to say so. A word shown for
+/// less would only blink.
+const SHORT_COUNT: Duration = Duration::from_millis(200);
+
+/// The size past which one file may take the worker longer than [`SHORT_COUNT`].
+const SHORT_BYTES: u64 = 4 * 1024 * 1024;
+
+/// How the first counts go. Told once, when the first of them is put off, and
+/// kept over every walk until all are in, or the header would change its mind.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Going {
+    No,
+    /// They should end by then.
+    Short(Instant),
+    Long,
+}
+
+/// Whether `left` more first counts end within [`SHORT_COUNT`], when `made` of
+/// them took `spent`.
+fn ends_soon(left: usize, made: u32, spent: Duration) -> bool {
+    let left = u32::try_from(left).unwrap_or(u32::MAX);
+    left == 0 || made > 0 && (spent / made).saturating_mul(left) <= SHORT_COUNT
+}
+
+/// The walk's own `stat` of `change`, where that can prove `held`. Not where the
+/// watcher named the file since, on a platform that lists files late.
+fn walk_print(
+    dated: bool,
+    change: &FileChange,
+    named: bool,
+    held: Option<Fingerprint>,
+) -> Option<Fingerprint> {
+    let walked = change.walked?;
+    if dated {
+        return Some(walked.print());
+    }
+    walked.confirms(held.filter(|_| !named)?)
+}
+
 /// How many sizes the worker found the frame keeps, at most.
 const SIZES_KEPT: usize = 4096;
 
@@ -404,6 +453,15 @@ struct Cached {
     answered: bool,
 }
 
+impl Cache<Measured> {
+    /// What is held for `change`, which is a file not counted yet where nothing is.
+    fn get_or_put(&mut self, change: &FileChange) -> &mut Measured {
+        self.runs[Self::of(change.origin)]
+            .entry(Box::from(change.key()))
+            .or_insert_with(Measured::uncounted)
+    }
+}
+
 /// One path's height, with everything needed to know it is still true.
 struct Measured {
     /// What this span was taken under, or `None` when the read that would have
@@ -423,6 +481,27 @@ struct Measured {
     /// Whether this tick has asked about this span: proved it, or deliberately
     /// kept it while its file is inside the settle margin.
     answered: bool,
+    /// Whether the worker has its first count.
+    put_off: bool,
+}
+
+impl Measured {
+    /// A file not counted yet.
+    fn uncounted() -> Self {
+        Self {
+            taken: None,
+            span: FileSpan {
+                pending: true,
+                ..FileSpan::default()
+            },
+            breadths: None,
+            picture: None,
+            picture_due: None,
+            named: false,
+            answered: false,
+            put_off: false,
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -678,6 +757,20 @@ pub struct Frame<'w> {
     wait_left: Duration,
     /// How long the paint under way may still read files again itself.
     share_left: Duration,
+    /// When the last walk began.
+    walk_began: Instant,
+    /// When this paint stops counting files never counted before, from the first
+    /// of them on.
+    count_until: Option<Instant>,
+    /// What [`Self::count_until`] is worked out from, in a test.
+    count_share: Option<Duration>,
+    /// How long a short count is, in a test, where every one is short.
+    short_count: Option<Duration>,
+    going: Going,
+    /// Whether nothing was counted under this comparison yet.
+    opening: bool,
+    /// Whether the whole diff was counted once under this comparison.
+    known: bool,
     /// Whether this paint asked for a count it has not waited for.
     spans_asked: bool,
     /// Whether an image has a picture to be read, and whether the worker is
@@ -732,6 +825,13 @@ impl<'w> Frame<'w> {
             open: false,
             wait_left: Duration::ZERO,
             share_left: Duration::ZERO,
+            walk_began: Instant::now(),
+            count_until: None,
+            count_share: None,
+            short_count: None,
+            going: Going::No,
+            opening: true,
+            known: false,
             spans_asked: false,
             pictures_due: false,
             sizing: false,
@@ -784,6 +884,7 @@ impl<'w> Frame<'w> {
             self.window += 1;
             self.wait_left = HANDED_WAIT;
             self.share_left = DRAWN_SHARE;
+            self.count_until = None;
         }
         let (answers, sized) = (worker.take(), worker.take_sized());
         if let Some(sized) = sized {
@@ -796,6 +897,10 @@ impl<'w> Frame<'w> {
                 self.open = false;
                 return Err(e);
             }
+        }
+        if let Some(counts) = self.rediff.as_ref().and_then(Rediff::take_counted) {
+            self.land_counts(counts)
+                .inspect_err(|_| self.open = false)?;
         }
         if (self.sizing || self.pictures_due) && !self.sizes_aside() {
             self.recount_unsized();
@@ -896,6 +1001,10 @@ impl<'w> Frame<'w> {
         self.stats.evicted += self.cached.len() as u64;
         let old = std::mem::take(&mut self.cached);
         self.spans.clear();
+        self.opening = true;
+        self.known = false;
+        self.going = Going::No;
+        self.stop_counts();
         self.free(old);
     }
 
@@ -905,6 +1014,7 @@ impl<'w> Frame<'w> {
         if self.rediff.is_none() {
             return self.forget();
         }
+        self.stop_counts();
         self.epoch += 1;
         let had = self.cached.len();
         let spans = &mut self.spans;
@@ -916,6 +1026,7 @@ impl<'w> Frame<'w> {
             spans.retain(|key, held| {
                 held.taken = None;
                 held.answered = false;
+                held.put_off = false;
                 cached.contains_key(key)
             });
         }
@@ -946,6 +1057,30 @@ impl<'w> Frame<'w> {
         self.spans
             .get(change)
             .is_some_and(|held| !held.span.pending)
+    }
+
+    /// Whether the file at `index` alone may outlast a short count, where one is
+    /// about to be told.
+    fn counts_slowly(&mut self, index: usize) -> bool {
+        if self.going != Going::No {
+            return false;
+        }
+        self.stats.probes += 1;
+        self.worktree.reads_past(&self.files[index], SHORT_BYTES)
+    }
+
+    /// Whether the worker already has the file at `index`, whose count is then
+    /// answered for.
+    fn asked(&mut self, index: usize) -> bool {
+        let change = &self.files[index];
+        let asked = self
+            .rediff
+            .as_ref()
+            .is_some_and(|worker| worker.keep_queued(change, Want::Span, self.window));
+        if asked {
+            self.spans.get_or_put(change).answered = true;
+        }
+        asked
     }
 
     /// Ask the worker for the file at `index`, or `None` where it is read here.
@@ -1003,12 +1138,7 @@ impl<'w> Frame<'w> {
             .iter()
             .position(|now| now.same_file(&change) && now.same_sides(&change))
             .filter(|_| epoch == self.epoch && before == after)
-            .filter(|_| {
-                !change.reads_worktree() || {
-                    self.stats.probes += 1;
-                    fingerprint(&change.disk_path(self.worktree.workdir())) == after
-                }
-            });
+            .filter(|_| !change.reads_worktree() || self.still(&change, after));
         let Some(index) = at else {
             self.stats.dropped += 1;
             // Whoever waited for this asks again.
@@ -1020,45 +1150,13 @@ impl<'w> Frame<'w> {
             }
             return Ok(false);
         };
-        let worktree = after.map(|print| Observed {
-            print,
-            settled: settled(print.settles_from(), read_started),
-        });
         if !self.dated {
             self.rounds.saw(&self.files[index], after);
         }
-        let taken = Taken::of(&change, worktree, awaiting);
-        // Read again once it settles, as the frame's own reads are. A stamp
-        // ahead of the clock never does.
-        if let Some(print) = worktree.filter(|seen| !seen.settled).map(|seen| seen.print) {
-            if print.ahead_of(SystemTime::now()) {
-                self.ahead += 1;
-            } else if let Some(until) = print.settles_from().checked_add(SETTLE_MARGIN) {
-                no_earlier(&mut self.settles_at, until);
-            }
-        }
+        let taken = self.taken_by(&change, after, read_started, awaiting);
         let (diff, derived, breadths) = match found {
-            Ok(Found::Span(mut outline)) => {
-                if let Some(picture) = outline.picture.as_mut() {
-                    apply_sizes(&self.sizes, picture);
-                }
-                self.stats.measured += 1;
-                self.stats.measured_bytes += outline.span.bytes;
-                self.pictures_due |= outline.unsized_image;
-                let held = self.picture_held(&change).filter(|_| outline.unsized_image);
-                let picture = outline.picture.or(held);
-                self.spans.put(
-                    &change,
-                    Measured {
-                        taken: Some(taken),
-                        span: outline.span,
-                        breadths: outline.breadths,
-                        picture,
-                        picture_due: outline.unsized_image.then_some(self.stats.walks),
-                        named: false,
-                        answered: true,
-                    },
-                );
+            Ok(Found::Span(outline)) => {
+                self.put_count(index, Some(taken), outline);
                 return Ok(true);
             }
             Ok(Found::Diff(diff, derived, breadths)) => {
@@ -1078,6 +1176,128 @@ impl<'w> Frame<'w> {
         };
         self.keep(index, taken, diff, derived, breadths, true);
         Ok(true)
+    }
+
+    /// Hold what a read counted of the file at `index`, with what proves it.
+    fn put_count(&mut self, index: usize, taken: Option<Taken>, mut outline: Outline) {
+        if taken.is_some() {
+            self.stats.measured += 1;
+            self.stats.measured_bytes += outline.span.bytes;
+        }
+        let change = &self.files[index];
+        if let Some(picture) = outline.picture.as_mut() {
+            apply_sizes(&self.sizes, picture);
+        }
+        self.pictures_due |= outline.unsized_image;
+        let held = self.picture_held(change).filter(|_| outline.unsized_image);
+        self.spans.put(
+            change,
+            Measured {
+                taken,
+                span: outline.span,
+                breadths: outline.breadths,
+                picture: outline.picture.or(held),
+                picture_due: outline.unsized_image.then_some(self.stats.walks),
+                named: false,
+                answered: true,
+                put_off: false,
+            },
+        );
+    }
+
+    /// Take the first counts back from the worker, those made and those not.
+    fn stop_counts(&self) -> Option<Counts> {
+        self.rediff.as_ref().and_then(Rediff::stop_counts)
+    }
+
+    /// Hold the first counts the worker made. One the paint has made since
+    /// stands, and one whose file moved since is made again.
+    ///
+    /// # Errors
+    ///
+    /// The worker met a failure that is not one file's, as [`Frame::diff`].
+    fn land_counts(&mut self, counts: Counts) -> Result<()> {
+        let mut failed = None;
+        let mut found: Vec<Option<Answer>> = counts.found.into_iter().map(Some).collect();
+        let mut places = Cache::default();
+        for (place, answer) in found.iter().flatten().enumerate() {
+            places.put(&answer.change, place);
+        }
+        for index in 0..self.files.len() {
+            let now = &self.files[index];
+            let Some(answer) = places.get(now).and_then(|place| found[*place].take()) else {
+                continue;
+            };
+            let Some(held) = self.spans.get_mut(now).filter(|held| held.span.pending) else {
+                continue;
+            };
+            held.put_off = false;
+            let [before, after] = answer.prints;
+            let walked = walk_print(self.dated, now, held.named, after);
+            let stands = now.same_sides(&answer.change)
+                && before == after
+                && (!now.reads_worktree()
+                    || walked.is_some_and(|print| Some(print) == after)
+                    || self.still(&answer.change, after));
+            if !stands {
+                self.stats.dropped += 1;
+                continue;
+            }
+            if !self.dated {
+                self.rounds.saw(&self.files[index], after);
+            }
+            let (taken, outline) = match answer.found {
+                Ok(Found::Span(outline)) => {
+                    let started = answer.read_started;
+                    let taken = self.taken_by(&answer.change, after, started, Vec::new());
+                    (Some(taken), outline)
+                }
+                Ok(Found::Diff(..)) => continue,
+                // Told once the rest are held, or they would wait for good.
+                Err(e) if e.of_one_file().is_none() => {
+                    failed = Some(e);
+                    continue;
+                }
+                Err(_) => (None, Outline::unreadable()),
+            };
+            self.put_count(index, taken, outline);
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// Whether the file on disk still reads as `print`.
+    fn still(&mut self, change: &FileChange, print: Option<Fingerprint>) -> bool {
+        self.stats.probes += 1;
+        fingerprint(&change.disk_path(self.worktree.workdir())) == print
+    }
+
+    /// What proves a read the worker made, and the wake to make it again where
+    /// its file has not settled.
+    fn taken_by(
+        &mut self,
+        change: &FileChange,
+        after: Option<Fingerprint>,
+        read_started: SystemTime,
+        awaiting: Vec<PathBuf>,
+    ) -> Taken {
+        let seen = after.map(|print| Observed {
+            print,
+            settled: settled(print.settles_from(), read_started),
+        });
+        self.settle_later(seen);
+        Taken::of(change, seen, awaiting)
+    }
+
+    /// Have a file read before it settled read again once it has, as the frame's
+    /// own reads are. A stamp ahead of the clock never does.
+    fn settle_later(&mut self, seen: Option<Observed>) {
+        if let Some(print) = seen.filter(|seen| !seen.settled).map(|seen| seen.print) {
+            if print.ahead_of(SystemTime::now()) {
+                self.ahead += 1;
+            } else if let Some(until) = print.settles_from().checked_add(SETTLE_MARGIN) {
+                no_earlier(&mut self.settles_at, until);
+            }
+        }
     }
 
     /// Hold `diff` and the height taken from it, in place of what was held for
@@ -1115,6 +1335,7 @@ impl<'w> Frame<'w> {
                 picture_due: aside.then_some(self.stats.walks),
                 named: false,
                 answered: true,
+                put_off: false,
             },
         );
         let old = self.cached.remove(change);
@@ -1161,21 +1382,8 @@ impl<'w> Frame<'w> {
         let Some(held) = self.cached.get_mut(change) else {
             let mut pending = FileDiff::without_hunks(change.path.clone(), None);
             pending.freshness = Freshness::Pending;
-            if self.spans.get(change).is_none() {
-                self.spans.put(
-                    change,
-                    Measured {
-                        taken: None,
-                        span: FileSpan::from(&pending),
-                        breadths: None,
-                        picture: None,
-                        picture_due: None,
-                        named: false,
-                        // Its count is still to be asked for.
-                        answered: false,
-                    },
-                );
-            }
+            // Its count is still to be asked for.
+            self.spans.get_or_put(change);
             return Ok((change, self.failure.insert(pending)));
         };
         held.diff.freshness = if current {
@@ -1216,6 +1424,7 @@ impl<'w> Frame<'w> {
         // as it kept failing. A clock that cannot do its work stops, and the next
         // event brings the walk back.
         self.settles_at = None;
+        self.walk_began = Instant::now();
 
         // Before the walks, which read the config too. No settle check here: a new
         // repository's config is young for seconds. Missed: a same-length rewrite
@@ -1319,6 +1528,7 @@ impl<'w> Frame<'w> {
                 // Carried, and not yet asked. What it described was true of the
                 // previous tick, and `fill_span` is where it is asked again.
                 measured.answered = false;
+                measured.put_off = false;
                 measured.named |= !dated && named.holds(&change.path);
             });
         }
@@ -1335,10 +1545,17 @@ impl<'w> Frame<'w> {
         if let Some(worker) = &self.rediff {
             worker.drop_counts();
         }
+        let counted = self.stop_counts();
 
         self.staged_at = staged_at;
         self.files = files;
         self.hidden = hidden;
+        self.count_until = None;
+        // Kept, or a tree written faster than it is counted has no total ever.
+        if let Some(counted) = counted {
+            // The next paint counts a file that failed again, and says so.
+            let _ = self.land_counts(counted);
+        }
         Ok(())
     }
 
@@ -1512,6 +1729,7 @@ impl<'w> Frame<'w> {
         if self.gauge.replace(gauge).is_some() {
             return;
         }
+        self.stop_counts();
         for (spans, cached) in self.spans.runs.iter_mut().zip(&self.cached.runs) {
             for (key, held) in spans {
                 if let Some(cached) = cached.get(key) {
@@ -1519,6 +1737,7 @@ impl<'w> Frame<'w> {
                 } else {
                     held.taken = None;
                     held.answered = false;
+                    held.put_off = false;
                 }
             }
         }
@@ -1609,7 +1828,54 @@ impl<'w> Frame<'w> {
         Ok(())
     }
 
-    /// How many rows the whole diff is, counting every changed file.
+    /// Whether the count under way should end before a reader could read that it
+    /// runs. One that goes on for longer wakes the pane.
+    #[must_use]
+    pub fn count_short(&self) -> bool {
+        matches!(self.going, Going::Short(until) if Instant::now() < until)
+    }
+
+    /// Whether the whole diff was counted before, under this comparison.
+    #[must_use]
+    pub fn count_known(&self) -> bool {
+        self.known
+    }
+
+    /// Have every count be a short one for `time`. A test seam.
+    #[doc(hidden)]
+    pub fn count_briefly(&mut self, time: Duration) {
+        self.short_count = Some(time);
+    }
+
+    /// Whether the file at `index` is counted.
+    #[must_use]
+    pub fn count_held(&self, index: usize) -> bool {
+        self.counted(&self.files[index])
+    }
+
+    /// Have each paint count files never counted before for `share`, whatever
+    /// its walk took. A test seam.
+    #[doc(hidden)]
+    pub fn count_for(&mut self, share: Duration) {
+        self.count_share = Some(share);
+    }
+
+    /// Whether the time this paint has for first counts is spent.
+    fn counts_spent(&mut self) -> bool {
+        let now = Instant::now();
+        let until =
+            *self
+                .count_until
+                .get_or_insert_with(|| match (self.count_share, self.opening) {
+                    (Some(share), _) => now + share,
+                    (None, true) => (self.walk_began + OPENING_COUNT).max(now + OPENING_LEAST),
+                    (None, false) => now + COUNT_SHARE,
+                });
+        now >= until
+    }
+
+    /// How many rows the whole diff is, counting every changed file, or those
+    /// counted so far while [`Self::churn`] has no total.
     ///
     /// # Errors
     ///
@@ -1667,6 +1933,8 @@ impl<'w> Frame<'w> {
             total.removed = total.removed.saturating_add(measured.span.removed);
             total.binary += usize::from(measured.span.binary);
         }
+        self.known = true;
+        self.going = Going::No;
         Ok(Some(total))
     }
 
@@ -1699,16 +1967,85 @@ impl<'w> Frame<'w> {
     ///
     /// As [`Self::fill_span`].
     fn fill_spans(&mut self, now: SystemTime) -> Result<()> {
+        // Its worker may have ended with counts in hand.
+        let aside = self.sizes_aside();
+        let mut left = Vec::new();
+        let (mut first, mut made, mut pending, mut slow) = (None, 0, false, false);
         for index in 0..self.files.len() {
+            let held = self.spans.get(&self.files[index]);
+            if held.is_some_and(|held| held.answered) {
+                continue;
+            }
+            if aside && held.is_none_or(|held| held.span.pending) {
+                if held.is_some_and(|held| held.put_off) {
+                    pending = true;
+                    continue;
+                }
+                // The worker may have a drawn file already, for its diff.
+                if held.is_some() && self.asked(index) {
+                    pending = true;
+                    slow |= self.counts_slowly(index);
+                    continue;
+                }
+                if self.counts_spent() {
+                    left.push(self.files[index].clone());
+                    continue;
+                }
+                first.get_or_insert_with(Instant::now);
+                made += 1;
+            }
             self.fill_span(index, now)?;
+            // One too large to read here, which the worker has as well.
+            if !self.counted(&self.files[index]) {
+                pending = true;
+                slow |= self.counts_slowly(index);
+            }
         }
+        if self.going == Going::No && (pending || !left.is_empty()) {
+            let spent = first.map_or(Duration::ZERO, |first| first.elapsed());
+            let soon = !slow && ends_soon(left.len(), made, spent);
+            let short = soon.then_some(SHORT_COUNT);
+            let short = self.short_count.or(short);
+            self.going = short.map_or(Going::Long, |time| Going::Short(Instant::now() + time));
+        }
+        if !left.is_empty() {
+            self.put_off(left);
+        }
+        self.opening = false;
         if self.await_spans()? {
             for index in 0..self.files.len() {
-                self.fill_span(index, now)?;
+                let held = self.spans.get(&self.files[index]);
+                if !held.is_some_and(|held| held.put_off) {
+                    self.fill_span(index, now)?;
+                }
             }
         }
         self.ask_pictures();
         Ok(())
+    }
+
+    /// Give the first counts of `left` to the worker.
+    fn put_off(&mut self, mut left: Vec<FileChange>) {
+        for change in &left {
+            self.spans.get_or_put(change).put_off = true;
+        }
+        self.stats.handed += left.len() as u64;
+        // Read from the last, and the first are nearest the top of the pane.
+        left.reverse();
+        let Some(worker) = &self.rediff else { return };
+        worker.count(Counts {
+            total: left.len(),
+            found: Vec::with_capacity(left.len()),
+            left,
+            svg: self.svg,
+            gauge: self.gauge,
+            walk: self.stats.walks,
+            epoch: self.epoch,
+            tell_at: match self.going {
+                Going::Short(until) => Some(until),
+                Going::No | Going::Long => None,
+            },
+        });
     }
 
     /// Answer for the height of the file at `index` this tick: kept, kept while its
@@ -1748,13 +2085,8 @@ impl<'w> Frame<'w> {
         {
             // An arriving object fills only an image side, whose span is `binary`
             // either way; `diff` reads the picture again.
-            let walked = change.walked.and_then(|walked| {
-                if self.dated {
-                    return Some(walked.print());
-                }
-                let held = taken.worktree.filter(|_| !measured.named)?;
-                walked.confirms(held.print)
-            });
+            let held = taken.worktree.map(|seen| seen.print);
+            let walked = walk_print(self.dated, change, measured.named, held);
             let what = match walked.map(|print| verdict(taken, change, now, || Some(print))) {
                 Some(what) if what != Verdict::Remeasure => what,
                 // Asked again before a read, since the walk's length and times are
@@ -1798,25 +2130,7 @@ impl<'w> Frame<'w> {
         // the settle margin does.
         if let Some(asked) = self.hand(index, Want::Span) {
             self.spans_asked |= asked == Asked::New;
-            let change = &self.files[index];
-            match self.spans.get_mut(change) {
-                Some(held) => held.answered = true,
-                None => self.spans.put(
-                    change,
-                    Measured {
-                        taken: None,
-                        span: FileSpan {
-                            pending: true,
-                            ..FileSpan::default()
-                        },
-                        breadths: None,
-                        picture: None,
-                        picture_due: None,
-                        named: false,
-                        answered: true,
-                    },
-                ),
-            }
+            self.spans.get_or_put(&self.files[index]).answered = true;
             return Ok(());
         }
         let change = &self.files[index];
@@ -1837,12 +2151,7 @@ impl<'w> Frame<'w> {
             self.share_left = self.share_left.saturating_sub(began.elapsed());
         }
         let (outline, taken) = match measured {
-            Ok(mut outline) => {
-                if let Some(picture) = outline.picture.as_mut() {
-                    apply_sizes(&self.sizes, picture);
-                }
-                self.stats.measured += 1;
-                self.stats.measured_bytes += outline.span.bytes;
+            Ok(outline) => {
                 let worktree = if change.reads_worktree() {
                     observe(&mut self.stats, &mut self.ahead, &path, read_started)
                 } else {
@@ -1863,29 +2172,9 @@ impl<'w> Frame<'w> {
             // so swallowing a whole-comparison failure here would put rows in the
             // total that nothing can draw when the reader scrolls to them.
             Err(e) if e.of_one_file().is_none() => return Err(e),
-            Err(_) => (
-                Outline {
-                    span: FileSpan {
-                        unreadable: true,
-                        ..FileSpan::default()
-                    },
-                    ..Outline::default()
-                },
-                None,
-            ),
+            Err(_) => (Outline::unreadable(), None),
         };
-        self.pictures_due |= outline.unsized_image;
-        let held = self.picture_held(change).filter(|_| outline.unsized_image);
-        let measured = Measured {
-            taken,
-            span: outline.span,
-            breadths: outline.breadths,
-            picture: outline.picture.or(held),
-            picture_due: outline.unsized_image.then_some(self.stats.walks),
-            named: false,
-            answered: true,
-        };
-        self.spans.put(change, measured);
+        self.put_count(index, taken, outline);
         Ok(())
     }
 
@@ -1990,11 +2279,11 @@ impl<'w> Frame<'w> {
             // nothing is left to vouch for the rest of the comparison.
             Err(e) => {
                 let reason = e.of_one_file().ok_or(e)?;
-                // Both caches drop this path. What they hold described a read that
-                // is no longer the answer, and a height nothing can vouch for is a
-                // height the screen does not draw.
+                // What both caches hold described a read that is no longer the
+                // answer. The height is the note's from here on.
                 self.cached.remove(change);
-                self.spans.remove(change);
+                self.put_count(index, None, Outline::unreadable());
+                let change = &self.files[index];
                 let failure = self
                     .failure
                     .insert(FileDiff::without_hunks(change.path.clone(), Some(reason)));

@@ -1434,6 +1434,9 @@ pub struct Viewport {
     /// How the last frame cut the line [`Self::position`] is inside, or the one
     /// [`Self::rise`] left.
     pub cut: Option<Cut>,
+    /// The largest line number to make the line-number column for, in place of the
+    /// diff's own, where the text on screen is not to move.
+    pub numbered: Option<u32>,
 }
 
 impl Default for Viewport {
@@ -1456,6 +1459,7 @@ impl Default for Viewport {
             rise: None,
             fall: 0,
             cut: None,
+            numbered: None,
         }
     }
 }
@@ -1482,11 +1486,22 @@ pub struct View {
     /// Rows the block the diff is inside contributes: heading, content, and the
     /// blank that closes it where one does.
     pub current_span: usize,
-    /// Rows the whole diff is, every changed file counted.
+    /// Rows the whole diff is, every changed file counted, or zero while
+    /// [`Self::counting`].
     pub total_rows: usize,
     /// What the whole run changed, or `None` while a changed file is unmeasured.
     /// On the view, since the chrome is built before this collect.
     pub churn: Option<Churn>,
+    /// Whether changed files are still being counted, so there is no total.
+    pub counting: bool,
+    /// Whether a short count is under way, which the header does not name.
+    pub(crate) brief: bool,
+    /// What the last whole count gave, while a short one is under way. Drawn, and
+    /// never given out as the total.
+    pub(crate) held: Option<Whole>,
+    /// The largest line number the line-number column was made for, where wrapped
+    /// text depends on it.
+    pub(crate) numbered: Option<u32>,
     /// Rows of the whole diff above this screen's top row.
     pub rows_above: usize,
     /// Rows of the screen the diff takes past [`Self::total_rows`]: its pictures'
@@ -1866,6 +1881,16 @@ pub(crate) fn extent(frame: &mut Frame, single: Option<usize>, measure: Measure)
             .sum::<usize>())
 }
 
+/// What a whole count gave the header and the diff's bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Whole {
+    pub(crate) churn: Churn,
+    /// Rows of the screen above the top row, and in all: zero where the bar
+    /// measured one file.
+    pub(crate) above: usize,
+    pub(crate) rows: usize,
+}
+
 /// What a row of the diff takes on the screen, as the last frame laid it out.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Measure {
@@ -2121,7 +2146,6 @@ impl View {
                 let mut view =
                     Self::collect_rows(frame, pass, history, viewport, placing, note_box)?;
                 view.read += read;
-                view.churn = frame.churn()?;
                 Ok(view)
             },
         );
@@ -2184,6 +2208,7 @@ impl View {
             rise,
             fall,
             cut,
+            numbered,
         } = viewport;
         let Placing {
             notes,
@@ -2201,7 +2226,8 @@ impl View {
         // the highlight cache bounded by the viewport. The guard rather than a pair of
         // calls is `vigia_core::Highlighter::pass`'s business and its doc says why.
         let mut original = highlighter;
-        let measured_bar = measured && original.is_some();
+        let drawn = original.is_some();
+        let measured_bar = measured && drawn;
         let mut highlighter = original.as_deref_mut().map(Highlighter::pass);
         let files = frame.files().len();
         // Resolved from the changed set rather than from the toggle, so a reader who
@@ -2235,6 +2261,10 @@ impl View {
             current_span: 0,
             total_rows: 0,
             churn: None,
+            counting: false,
+            brief: false,
+            held: None,
+            numbered: None,
             rows_above: 0,
             added_total: 0,
             added_above: 0,
@@ -2303,6 +2333,7 @@ impl View {
             // Nothing to point at, so nothing to preserve either.
             view.top.row = 0;
             view.list_top = 0;
+            view.churn = frame.churn()?;
             return Ok(view);
         }
         // A file staged and then edited further is a diff in each run and the note
@@ -2351,6 +2382,7 @@ impl View {
         if height == 0 {
             // The list still resolves, and the tie above it already has.
             view.take_list(frame, history, list_rows, list_follows, &[], &pinned)?;
+            view.sum(frame)?;
             return Ok(view);
         }
 
@@ -2514,8 +2546,12 @@ impl View {
             let ends = index >= stop && consumed;
             let hangs = !walked.pins.is_empty() || walked.boxed.is_some();
             let whole = (measured && (wrap || hangs))
-                .then(|| largest_in_diff(frame, single.then_some(first)))
+                .then(|| match numbered {
+                    Some(held) => Ok(held),
+                    None => largest_in_diff(frame, single.then_some(first)),
+                })
                 .transpose()?;
+            view.numbered = whole;
             view.gutter = view.gutter_for(width, whole.filter(|_| wrap));
             let columns = [view.gutter, view.gutter_for(width, whole)].map(|gutter| {
                 gutter.map_or(0, |gutter| crate::render::content_width(gutter, width))
@@ -2616,7 +2652,12 @@ impl View {
             &walked.drawn,
             &pinned,
         )?;
-        // The walk that settles steps draws nothing, so it has no bar.
+        // The walk that settles steps draws nothing, so it has no total and no bar.
+        // After the diffs, whose files it then need not ask, and before the bar, so
+        // the total and the bar come in one frame.
+        if drawn {
+            view.sum(frame)?;
+        }
         view.count(frame, measured_bar, single, opens)?;
         // Not on the first frame, whose reads are all the reader waits for.
         if measured_bar && highlight {
@@ -2742,7 +2783,7 @@ impl View {
 
     /// The changed images within a screen below this one, which opens on `opens`,
     /// and half a screen above it, nearest first. Measured as the scrollbar
-    /// measures, from what it has already counted.
+    /// measures, from what is already counted: a file that is not takes no rows.
     fn nearby(
         &self,
         frame: &mut Frame,
@@ -2770,6 +2811,9 @@ impl View {
         let top = -((opens.row + added_above(frame, opens, self.measure)?) as i64);
         let mut at = top;
         for file in opens.file..files.end {
+            if !frame.count_held(file) {
+                continue;
+            }
             // The size line, under the heading.
             let line = at + 1;
             if line >= 2 * height {
@@ -2782,6 +2826,9 @@ impl View {
         }
         at = top;
         for file in (files.start..opens.file).rev() {
+            if !frame.count_held(file) {
+                continue;
+            }
             // The last row of its pictures is above the blank row between files.
             let above = 1 - at;
             if above >= height / 2 {
@@ -2811,6 +2858,9 @@ impl View {
             self.total_rows = self.current_span;
             self.rows_above = opens.row.min(self.total_rows);
             self.added_total = added(frame, opens.file, self.measure);
+            return Ok(());
+        }
+        if self.counting {
             return Ok(());
         }
         self.total_rows = diff_rows(frame)?;
@@ -3382,11 +3432,29 @@ impl View {
         opens
     }
 
+    /// The run's total to draw: its own, or the one held through a short count.
+    pub(crate) fn drawn_churn(&self) -> Option<Churn> {
+        self.churn.or(self.held.map(|held| held.churn))
+    }
+
+    /// Take the run's total, or that it is still being counted.
+    fn sum(&mut self, frame: &mut Frame) -> Result<()> {
+        self.churn = frame.churn()?;
+        self.counting = self.churn.is_none();
+        self.brief = self.counting && frame.count_short();
+        Ok(())
+    }
+
     /// The rows of the screen the whole diff takes, which the scrollbar measures:
     /// its own, those its wrapped lines add and its pictures'. The rows of a note
     /// are not counted, so where only they push the diff past the screen, the
     /// total is the region plus one.
+    ///
+    /// Zero, which draws no bar, while there is no total and none held.
     pub fn bar_total(&self) -> usize {
+        if self.counting && self.total_rows == 0 {
+            return self.held.map_or(0, |held| held.rows);
+        }
         let rows = self.total_rows + self.added_total;
         if self.fits {
             rows.min(self.region)
@@ -3398,6 +3466,9 @@ impl View {
     /// [`Self::bar_total`]'s rows above the screen. The bar reaches its end only
     /// where the diff does.
     pub fn bar_above(&self) -> usize {
+        if let Some(held) = self.held.filter(|_| self.total_rows == 0) {
+            return held.above;
+        }
         let travel = self.bar_total().saturating_sub(self.region);
         if self.ended {
             return travel;

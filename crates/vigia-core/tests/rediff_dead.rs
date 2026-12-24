@@ -52,6 +52,42 @@ fn dead_worker_falls_back() {
         frame.close_window();
     }
     dead_worker_sizes_nothing();
+    dead_worker_counts_nothing();
+}
+
+/// The files a dead worker had yet to count are counted by the paint it woke.
+/// Called as the one below.
+fn dead_worker_counts_nothing() {
+    let scratch = Scratch::new("rediff-dead-counts");
+    for n in 0..9 {
+        scratch.write(&format!("{n}.txt"), "one\n");
+    }
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let (tx, wakes) = channel();
+    frame.hand_to(Rediff::start(
+        worktree.workdir().to_path_buf(),
+        |_| Box::new(()),
+        move || {
+            let _ = tx.send(());
+        },
+    ));
+    frame.count_for(Duration::ZERO);
+    frame.advance().expect("advance");
+    std::panic::set_hook(Box::new(|_| {}));
+    panic_next(Stage::Rediff);
+    let mut total = || {
+        frame.open_window().expect("open");
+        let total = frame.churn().expect("churn");
+        frame.close_window();
+        total.map(|total| total.added)
+    };
+    assert_eq!(total(), None, "counted on the paint");
+    wakes
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the pane is woken, or it counts for good");
+    drop(std::panic::take_hook());
+    assert_eq!(total(), Some(9));
 }
 
 /// The images a dead worker left unsized are sized with their count. Called by

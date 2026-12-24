@@ -39,6 +39,10 @@ const FOLLOWING: &str = "follow ▶";
 /// it stays dim.
 const FOLLOW_MARK: char = '▶';
 
+/// What stands where the run's total goes until every file is counted. As wide as
+/// `watching`, so neither moves the left side.
+const COUNTING: &str = "counting";
+
 /// Columns between the notes' count and what follows it.
 const TRAY_GAP: usize = 3;
 
@@ -187,6 +191,10 @@ pub(super) fn diagnostic_rungs(frame: Option<Duration>, memory: Option<u64>) -> 
 enum Right {
     /// The mode word.
     Word,
+    /// That the total is still being counted.
+    Counting,
+    /// The place kept for a total that comes at once.
+    Nothing,
     /// The run's total, which only fits where it fits.
     Total {
         /// Lines the run adds.
@@ -202,8 +210,15 @@ impl Right {
         if chrome.mode == Mode::Lost {
             return Self::Word;
         }
-        let Some(Churn { added, removed, .. }) =
-            view.churn.filter(|run| run.added > 0 || run.removed > 0)
+        if view.counting && !view.brief {
+            return Self::Counting;
+        }
+        if view.counting && view.held.is_none() {
+            return Self::Nothing;
+        }
+        let Some(Churn { added, removed, .. }) = view
+            .drawn_churn()
+            .filter(|run| run.added > 0 || run.removed > 0)
         else {
             return Self::Word;
         };
@@ -218,6 +233,7 @@ impl Right {
     fn width(self, chrome: &Chrome, edge: usize) -> usize {
         match self {
             Self::Word => width_of(chrome.mode.word()),
+            Self::Counting | Self::Nothing => width_of(COUNTING),
             Self::Total { added, removed } => {
                 width_of(&total_cells(added, removed).concat()) + edge
             }
@@ -235,6 +251,8 @@ impl Right {
                 };
                 vec![(chrome.mode.word().to_owned(), ink)]
             }
+            Self::Nothing => vec![(" ".repeat(width_of(COUNTING)), theme.chrome_dim)],
+            Self::Counting => vec![(COUNTING.to_owned(), theme.chrome_dim)],
             // Each half on the anchor the rows' counts cell gives its half: two
             // numbers are read against each other by their sigils, not by their last
             // digit. One wider than a cell grows left and pushes the other, the total
@@ -344,7 +362,7 @@ pub(super) fn header_left(
         chrome.position.as_str(),
     );
     let (files, staged) = (view.files, chrome.staged);
-    let binary = view.churn.map_or(0, |run| run.binary);
+    let binary = view.drawn_churn().map_or(0, |run| run.binary);
     let hidden = hidden_of(view, chrome);
     let facts = facts_of(files, binary, hidden, staged);
     let mut rungs = Vec::with_capacity(facts.len() + 2);
@@ -597,7 +615,7 @@ fn tray_of(area: Rect, chrome: &Chrome, view: &View, margins: (u16, u16)) -> Opt
     // anyway the count costs it nothing.
     let facts = facts_of(
         view.files,
-        view.churn.map_or(0, |run| run.binary),
+        view.drawn_churn().map_or(0, |run| run.binary),
         hidden_of(view, chrome),
         chrome.staged,
     );

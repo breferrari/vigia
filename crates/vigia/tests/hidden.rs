@@ -120,6 +120,7 @@ fn the_collected_view_carries_what_the_walk_hid() {
         rise: None,
         fall: 0,
         cut: None,
+        numbered: None,
         highlight: false,
     };
 

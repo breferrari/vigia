@@ -321,6 +321,11 @@ pub struct App {
     owed: Option<Owed>,
     /// The top of the last frame, and how it cut the line there.
     cut: Option<(Position, crate::view::Cut)>,
+    /// The place on screen since files were being counted, and the largest line
+    /// number its line-number column was made for.
+    numbered: Option<(Position, u32)>,
+    /// What the last whole count gave.
+    last_whole: Option<crate::view::Whole>,
     /// Where the last scroll step put the top, which later frames keep rather
     /// than trim back to the end of the diff, until one draws that end.
     kept: Option<Position>,
@@ -449,6 +454,8 @@ impl Default for App {
             steps: Vec::new(),
             owed: None,
             cut: None,
+            numbered: None,
+            last_whole: None,
             kept: None,
             icons: false,
             // OSC 8 degrades silently, so it costs nothing where unsupported.
@@ -548,6 +555,8 @@ impl App {
             steps: Vec::new(),
             owed: None,
             cut: None,
+            numbered: None,
+            last_whole: None,
             kept: None,
             staged: config.staged,
             following: config.follow,
@@ -1344,6 +1353,7 @@ impl App {
         self.worktree_files = None;
         self.unstep();
         self.cut = None;
+        self.last_whole = None;
     }
 
     /// Put back where the reader stood and read in the worktree the pane is
@@ -2433,6 +2443,7 @@ impl App {
     fn unstep(&mut self) {
         self.owed = None;
         self.kept = None;
+        self.numbered = None;
     }
 
     /// Step down through the last frame's steps, from wherever among them the
@@ -2498,11 +2509,15 @@ impl App {
     /// Resolve a drag on the diff's bar into a position: the row of the screen
     /// whose thumb is under the pointer.
     fn diff_to(&mut self, at: u32, height: usize, frame: &mut Frame) -> Result<()> {
+        let single = self.pinned_file(frame);
+        let total = crate::view::extent(frame, single, self.measure)?;
+        // A bar held since before the count, with no total to place the pointer in.
+        if single.is_none() && frame.churn()?.is_none() {
+            return Ok(());
+        }
         self.unstep();
         // As a scroll is, so a drag to the end rests on the last screenful.
         self.anchored = true;
-        let single = self.pinned_file(frame);
-        let total = crate::view::extent(frame, single, self.measure)?;
         let target = if at >= crate::input::TRACK_SCALE {
             // Past the end, which the collect clamps.
             total
@@ -2583,6 +2598,11 @@ impl App {
             }
         }
         let steps = self.take_owed();
+        let numbered = self
+            .numbered
+            .take()
+            .filter(|(at, _)| *at == self.position && steps.is_none())
+            .map(|(_, largest)| largest);
         let fall = steps.map_or(0, |owed| owed.rows.max(0).unsigned_abs());
         let rise = steps
             .filter(|owed| owed.rows < 0)
@@ -2597,7 +2617,7 @@ impl App {
             .filter(|entry| !crate::outbox::is_resolved(&entry.note))
             .map(|entry| (entry.note.id.clone(), entry.word(auto)))
             .collect();
-        let view = View::collect_noted(
+        let mut view = View::collect_noted(
             frame,
             highlighter,
             history,
@@ -2636,6 +2656,7 @@ impl App {
                 rise,
                 fall,
                 cut,
+                numbered,
             },
             crate::view::Placing {
                 notes: &self.notes,
@@ -2662,6 +2683,23 @@ impl App {
             Paint::Plain | Paint::Coloured => Paint::Coloured,
         };
         self.position = view.top;
+        // A short count changes nothing on the screen until it ends.
+        if let Some(churn) = view.churn {
+            let single = self.pinned_file(frame).is_some();
+            self.last_whole = Some(crate::view::Whole {
+                churn,
+                above: view.bar_above(),
+                rows: if single { 0 } else { view.bar_total() },
+            });
+        } else if view.brief && frame.count_known() {
+            view.held = self.last_whole;
+        }
+        // The count ends with nothing pressed, so text already on the screen does
+        // not move for it. The next move takes the column the whole diff needs.
+        self.numbered = view
+            .numbered
+            .filter(|_| view.counting || numbered.is_some())
+            .map(|largest| (view.top, largest));
         self.end = view.ended.then_some(view.top);
         // A span the walk had no rows for is not a selection, whatever the pointer did.
         self.resolved = self.selecting.is_some_and(|span| view.resolves(span));

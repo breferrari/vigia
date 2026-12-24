@@ -435,7 +435,8 @@ Milestone: [Phase 11](https://github.com/breferrari/vigia/milestone/12). Ships i
 | ⬜ | Measure an @ guard on Markdown's email auto-link pattern | [#265](https://github.com/breferrari/vigia/issues/265) |
 | ✅ | Keep an edit above a long fence off the paint | [#729](https://github.com/breferrari/vigia/issues/729) |
 | ✅ | Rename candidate matrix per walk | [#736](https://github.com/breferrari/vigia/issues/736) |
-| ⬜ | Paint before counting every changed file **Found by [#48](https://github.com/breferrari/vigia/issues/48)** | [#1059](https://github.com/breferrari/vigia/issues/1059) |
+| ✅ | Paint before counting every changed file **Found by [#48](https://github.com/breferrari/vigia/issues/48)** | [#1059](https://github.com/breferrari/vigia/issues/1059) |
+| ⬜ | Bound the paint while ten thousand rewritten files are read again **Found by [#1059](https://github.com/breferrari/vigia/issues/1059)** | [#1114](https://github.com/breferrari/vigia/issues/1114) |
 | ⬜ | Bound the first diff of a screenful of new files **Found by [#73](https://github.com/breferrari/vigia/issues/73)** | [#1079](https://github.com/breferrari/vigia/issues/1079) |
 | ✅ | Hash rename candidates once, not on every walk **Found by [#48](https://github.com/breferrari/vigia/issues/48)** | [#1063](https://github.com/breferrari/vigia/issues/1063) |
 | ✅ | Ask the LFS attribute before reading the blob **Found by [#48](https://github.com/breferrari/vigia/issues/48)** | [#1060](https://github.com/breferrari/vigia/issues/1060) |
@@ -612,6 +613,7 @@ Milestone: [Phase 14](https://github.com/breferrari/vigia/milestone/15). Interna
 | ✅ | Write fewer files in `focus_during_count`. **Found on #1040** | [#1090](https://github.com/breferrari/vigia/issues/1090) |
 | ✅ | Allow fewer scored pairs in `pair_sides_read_once`. **Found on #1040** | [#1093](https://github.com/breferrari/vigia/issues/1093) |
 | ✅ | Wait for the idle thread in `idle_sides_dropped`. **Found on #1093** | [#1106](https://github.com/breferrari/vigia/issues/1106) |
+| ⬜ | Make `caught_panic_keeps_screen` hold on a slow runner. **Found on #1059** | [#1124](https://github.com/breferrari/vigia/issues/1124) |
 | ✅ | Clear the tech pack's validation warnings | [#778](https://github.com/breferrari/vigia/issues/778) |
 | ✅ | Pass the required check on main again | [#787](https://github.com/breferrari/vigia/issues/787) |
 | ✅ | Build `listing_ends`'s fixture without `git add` | [#801](https://github.com/breferrari/vigia/issues/801) |

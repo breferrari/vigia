@@ -49,6 +49,8 @@ fn handing<'w>(worktree: &'w Worktree) -> (Frame<'w>, Receiver<()>) {
             let _ = tx.send(());
         },
     ));
+    // Its own counts, on however slow a machine.
+    frame.count_for(std::time::Duration::from_secs(60));
     frame.advance().expect("advance");
     (frame, wakes)
 }

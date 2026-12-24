@@ -643,9 +643,11 @@ fn many_files(name: &str, files: usize, moved: usize) -> Scratch {
 /// What one start over [`many_files`] cost, each clock from the start.
 struct ManyStart {
     walked: Duration,
-    /// Every changed file's height counted too, which the paint asks for.
-    counted: Duration,
     painted: Duration,
+    /// The paint with the total and the scrollbar.
+    counted: Duration,
+    /// That paint on its own.
+    landing: Duration,
     /// The frame after it with nothing changed, on its own.
     next: Duration,
     rows: usize,
@@ -653,22 +655,8 @@ struct ManyStart {
     lines: u32,
 }
 
-/// One cold start over `scratch`, staged as [`cold_start`] stages it.
-fn many_start(scratch: &Scratch, renames: bool, staged: bool) -> ManyStart {
-    let began = Instant::now();
-    let worktree = Worktree::discover(scratch.root()).expect("discover");
-    let mut frame = worktree.frame();
-    frame.track_renames(renames);
-    frame.show_staged(staged);
-    frame.advance().expect("advance");
-    let walked = began.elapsed();
-    let churn = frame.churn().expect("churn").expect("every file counted");
-    let counted = began.elapsed();
-
-    let mut highlighter = Highlighter::eager();
-    let mut app = App::new();
-    let history = History::new();
-    let chrome = app.chrome(
+fn chrome_of(app: &App) -> vigia::Chrome {
+    app.chrome(
         "fixture",
         None,
         vigia::Stood {
@@ -678,7 +666,28 @@ fn many_start(scratch: &Scratch, renames: bool, staged: bool) -> ManyStart {
         Pointing::default(),
         Default::default(),
         "",
-    );
+    )
+}
+
+/// One cold start over `scratch`, staged as [`cold_start`] stages it.
+fn many_start(scratch: &Scratch, renames: bool, staged: bool) -> ManyStart {
+    let began = Instant::now();
+    let worktree = Worktree::discover(scratch.root()).expect("discover");
+    let mut frame = worktree.frame();
+    vigia::arm_frame(&mut frame, &vigia::Config::default());
+    frame.track_renames(renames);
+    frame.show_staged(staged);
+    frame.advance().expect("advance");
+    let walked = began.elapsed();
+    let (tx, wakes) = std::sync::mpsc::channel();
+    frame.hand_to(vigia::rediff_in(scratch.root().to_path_buf(), move || {
+        let _ = tx.send(());
+    }));
+
+    let mut highlighter = Highlighter::eager();
+    let mut app = App::new();
+    let history = History::new();
+    let chrome = chrome_of(&app);
     let theme = Theme::default();
     let mut buf = Buffer::empty(area());
     let mut paint = |frame: &mut Frame| {
@@ -689,9 +698,21 @@ fn many_start(scratch: &Scratch, renames: bool, staged: bool) -> ManyStart {
             .expect("view");
         assert_eq!(view.rows.len(), body.diff, "the paint is not full");
         render(&mut buf, area(), &view, &theme, Glyphs::default(), &chrome);
+        view.churn
     };
-    paint(&mut frame);
+    let mut total = paint(&mut frame);
     let painted = began.elapsed();
+    let mut landing = painted;
+    while total.is_none() {
+        wakes
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the count never landed");
+        let paints = Instant::now();
+        total = paint(&mut frame);
+        landing = paints.elapsed();
+    }
+    let counted = began.elapsed();
+    let churn = total.expect("a total");
     let rows = frame.files().len();
     let renamed = frame
         .files()
@@ -708,12 +729,67 @@ fn many_start(scratch: &Scratch, renames: bool, staged: bool) -> ManyStart {
 
     ManyStart {
         walked,
-        counted,
         painted,
+        counted,
+        landing,
         next,
         rows,
         renamed,
         lines: churn.added + churn.removed,
+    }
+}
+
+/// I7 at I4's size, 100,000 changed lines in ten thousand files: the diff is drawn
+/// before they are counted, and the total comes on a later frame.
+#[test]
+fn many_files_budget() {
+    if !absolute_gates_apply("cargo test --release -p vigia --test first_paint") {
+        return;
+    }
+    let _timed = exclusively_timed();
+    let scratch = many_files("first-paint-gate", MANY, 0);
+    let mut runs: Vec<ManyStart> = (0..ROUNDS)
+        .map(|_| many_start(&scratch, true, false))
+        .collect();
+    runs.sort_by_key(|run| run.painted);
+    let median = &runs[ROUNDS / 2];
+    eprintln!(
+        "note: {MANY} files: first paint {:?} in the median (walk {:?}), the total after {:?}, on a paint of {:?}",
+        median.painted, median.walked, median.counted, median.landing
+    );
+    assert!(
+        median.landing != median.painted,
+        "the first paint counted all"
+    );
+    assert_eq!(median.lines as usize, MANY * EDITED * 2);
+    assert!(
+        median.painted <= budget(I7_STARTUP),
+        "I7: {MANY} changed files: the first paint took {:?}, over {:?}, of which the walk is {:?}",
+        median.painted,
+        budget(I7_STARTUP),
+        median.walked
+    );
+}
+
+/// How many changed files a first paint still counts itself, so the pane opens
+/// with its total: the gate holds a hundred, and the rest is for the record.
+#[test]
+fn whole_opening() {
+    if !absolute_gates_apply("cargo test --release -p vigia --test first_paint") {
+        return;
+    }
+    let _timed = exclusively_timed();
+    for files in [100, 150, 200, 250, 300, 400] {
+        let scratch = many_files("first-paint-whole", files, 0);
+        let whole = (0..ROUNDS)
+            .map(|_| many_start(&scratch, true, false))
+            .filter(|run| run.landing == run.painted)
+            .count();
+        eprintln!("note: {files} files: {whole} of {ROUNDS} opened with the total");
+        assert!(
+            files > 100 || whole > ROUNDS / 2,
+            "a hundred files were put off"
+        );
     }
 }
 
@@ -743,6 +819,7 @@ fn ten_thousand_files() {
                 clock(&runs[ROUNDS / 2])
             };
             let (walked, counted) = (median(|run| run.walked), median(|run| run.counted));
+            let landing = median(|run| run.landing);
             let (next, painted) = (median(|run| run.next), median(|run| run.painted));
             let run = &runs[0];
             let slowest = runs[ROUNDS - 1].painted;
@@ -758,9 +835,82 @@ fn ten_thousand_files() {
                 assert_eq!(run.lines as usize, files * EDITED * 2);
             }
             eprintln!(
-                "note: {files} files, {moved} moved, renames {renames}, staged {staged}: {} rows, {} renamed, {} lines, medians: walked {walked:?}, counted {counted:?}, painted {painted:?} ({:?} to {slowest:?}), next {next:?}",
+                "note: {files} files, {moved} moved, renames {renames}, staged {staged}: {} rows, {} renamed, {} lines, medians: walked {walked:?}, painted {painted:?} ({:?} to {slowest:?}), counted {counted:?} (that paint {landing:?}), next {next:?}",
                 run.rows, run.renamed, run.lines, run.painted,
             );
         }
+    }
+}
+
+/// What an open pane pays when ten thousand files it has counted are written
+/// again, and when ten thousand it never counted land. `SPEC.md` §10 holds the
+/// numbers.
+#[test]
+#[ignore = "a measurement for the record, not a gate"]
+fn ten_thousand_landing() {
+    let _timed = exclusively_timed();
+    for (case, counted) in [("counted", MANY), ("new", 1), ("untracked", 1)] {
+        let scratch = Scratch::new("first-paint-landing");
+        let write = |files: usize, lines: usize| {
+            for at in 0..files {
+                let body = support::generated(lines, &format!("mod_{at}"));
+                scratch.write(&format!("src/d{}/mod_{at}.rs", at % 100), body);
+            }
+        };
+        write(if case == "untracked" { 1 } else { MANY }, 50);
+        scratch.commit_all("baseline");
+        write(counted, 55);
+        scratch.wait_settled();
+        let worktree = Worktree::discover(scratch.root()).expect("discover");
+        let mut frame = worktree.frame();
+        vigia::arm_frame(&mut frame, &vigia::Config::default());
+        let (tx, wakes) = std::sync::mpsc::channel();
+        frame.hand_to(vigia::rediff_in(scratch.root().to_path_buf(), move || {
+            let _ = tx.send(());
+        }));
+        let mut highlighter = Highlighter::eager();
+        let mut app = App::new();
+        let history = History::new();
+        let mut paint = |frame: &mut Frame| {
+            let began = Instant::now();
+            let files = frame.files().len();
+            let body = body_layout(area(), &chrome_of(&app), files, files);
+            let view = app
+                .view(frame, &mut highlighter, &history, body)
+                .expect("view");
+            (began.elapsed(), view.churn.map(|churn| churn.added))
+        };
+        // Steady once the total has not changed and the worker has gone quiet.
+        let mut steady = |frame: &mut Frame, added: usize| {
+            let began = Instant::now();
+            frame.advance().expect("advance");
+            let walked = began.elapsed();
+            let (first, mut total) = paint(frame);
+            let (mut worst, mut paints) = (first, 1);
+            while total.map(|total| total as usize) != Some(added) {
+                let pause = frame.settles_in(std::time::SystemTime::now());
+                let pause = pause.unwrap_or(Duration::from_secs(60));
+                if wakes.recv_timeout(pause).is_err() {
+                    frame.advance().expect("advance");
+                }
+                let (cost, now) = paint(frame);
+                worst = worst.max(cost);
+                total = now;
+                paints += 1;
+                assert!(began.elapsed() < Duration::from_secs(120), "never steady");
+            }
+            (walked, first, worst, paints, began.elapsed())
+        };
+        steady(&mut frame, counted * 5);
+        write(MANY, 60);
+        let added = if case == "untracked" {
+            MANY * 60 - 50
+        } else {
+            MANY * 10
+        };
+        let (walked, first, worst, paints, whole) = steady(&mut frame, added);
+        eprintln!(
+            "note: {MANY} {case} files written: walk {walked:?}, first paint {first:?}, worst paint {worst:?}, {paints} paints, right total after {whole:?}"
+        );
     }
 }

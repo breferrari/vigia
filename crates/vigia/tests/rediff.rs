@@ -71,6 +71,8 @@ impl<'w> Pane<'w> {
         frame.hand_to(rediff_in(worktree.workdir().to_path_buf(), move || {
             let _ = tx.send(());
         }));
+        // Its own counts, on however slow a machine.
+        frame.count_for(Duration::from_secs(60));
         frame.advance().expect("advance");
         Self {
             app: App::past_first_paint(),

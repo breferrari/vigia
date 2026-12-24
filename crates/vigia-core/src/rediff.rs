@@ -72,6 +72,42 @@ pub(crate) struct Images {
     pub(crate) walk: u64,
 }
 
+/// Files never counted, answered all at once: a part of them gives no total, so
+/// a wake for each part would have nothing to draw.
+pub(crate) struct Counts {
+    /// The last is read first.
+    pub(crate) left: Vec<FileChange>,
+    pub(crate) found: Vec<Answer>,
+    pub(crate) total: usize,
+    pub(crate) svg: bool,
+    pub(crate) gauge: Option<Gauge>,
+    /// As [`Ask::walk`].
+    pub(crate) walk: u64,
+    /// As [`Ask::epoch`].
+    pub(crate) epoch: u64,
+    /// When the pane is woken before the end, once, where they are not done.
+    pub(crate) tell_at: Option<Instant>,
+}
+
+impl Counts {
+    fn next(&mut self) -> Option<Ask> {
+        Some(Ask {
+            change: self.left.pop()?,
+            want: Want::Span,
+            svg: self.svg,
+            gauge: self.gauge,
+            walk: self.walk,
+            epoch: self.epoch,
+            window: 0,
+            counted: true,
+        })
+    }
+
+    fn done(&self) -> bool {
+        self.found.len() == self.total
+    }
+}
+
 /// What a read found.
 pub(crate) enum Found {
     Span(Outline),
@@ -123,6 +159,11 @@ struct State {
     turn: u64,
     running: Option<(FileId, Want)>,
     answers: Vec<Answer>,
+    /// The files being counted for the first time, or counted and not taken yet.
+    counts: Option<Counts>,
+    /// Goes up when [`Self::counts`] are stopped, so a file read meanwhile is not
+    /// taken for one of the next.
+    counts_round: u64,
     /// The images being sized, or sized and not taken yet.
     images: Option<Images>,
     /// Old diffs, freed on the worker: a million lines take tens of
@@ -165,6 +206,16 @@ impl State {
     fn spans_owed(&self) -> bool {
         self.asks.values().any(|(_, ask)| ask.want == Want::Span)
             || matches!(self.running, Some((_, Want::Span)))
+    }
+
+    /// The next file to count for the first time, once no file asked for on its
+    /// own is left.
+    fn next_count(&mut self) -> Option<(Ask, u64)> {
+        if self.held {
+            return None;
+        }
+        let round = self.counts_round;
+        Some((self.counts.as_mut()?.next()?, round))
     }
 
     /// The next image to size, once no file is left to read.
@@ -229,6 +280,7 @@ impl Rediff {
                 state.dead = true;
                 state.running = None;
                 state.asks.clear();
+                state.counts = None;
                 state.images = None;
                 let closed = state.closed;
                 drop(state);
@@ -314,6 +366,34 @@ impl Rediff {
         std::mem::take(&mut state.answers)
     }
 
+    /// Count `counts` once every file asked for on its own is read, and after
+    /// them what is left of any not stopped before.
+    pub(crate) fn count(&self, mut counts: Counts) {
+        let mut state = self.shared.lock();
+        // Under one lock, or the file being read now would be in neither.
+        if let Some(before) = state.counts.take() {
+            counts.tell_at = before.tell_at;
+            counts.total += before.total;
+            counts.found = before.found;
+            counts.left.splice(0..0, before.left);
+        }
+        state.counts = Some(counts);
+        drop(state);
+        self.shared.ready.notify_all();
+    }
+
+    /// The files counted, once all of them are.
+    pub(crate) fn take_counted(&self) -> Option<Counts> {
+        self.shared.lock().counts.take_if(|counts| counts.done())
+    }
+
+    /// The files counted so far, with those left forgotten.
+    pub(crate) fn stop_counts(&self) -> Option<Counts> {
+        let mut state = self.shared.lock();
+        state.counts_round += 1;
+        state.counts.take()
+    }
+
     /// Size `images` once every file asked for is read, in place of any asked
     /// before.
     pub(crate) fn size(&self, images: Images) {
@@ -330,7 +410,8 @@ impl Rediff {
 
     /// Whether counts asked for are still to be read.
     pub(crate) fn counting(&self) -> bool {
-        self.shared.lock().spans_owed()
+        let state = self.shared.lock();
+        state.spans_owed() || state.counts.is_some()
     }
 
     pub(crate) fn dead(&self) -> bool {
@@ -437,7 +518,7 @@ fn serve(shared: &Shared, workdir: &std::path::Path, derive: Derive, wake: &dyn 
     // An answer landed with no wake, because more were queued behind it.
     let mut owed = false;
     loop {
-        let (ask, image, spent) = {
+        let (ask, count, image, spent) = {
             let mut state = shared.lock();
             loop {
                 if state.closed {
@@ -446,9 +527,12 @@ fn serve(shared: &Shared, workdir: &std::path::Path, derive: Derive, wake: &dyn 
                 let spent = std::mem::take(&mut state.spent);
                 let ask = state.next();
                 state.running = ask.as_ref().map(|ask| (FileId::of(&ask.change), ask.want));
-                let image = ask.is_none().then(|| state.next_image()).flatten();
-                if ask.is_some() || image.is_some() || !spent.is_empty() {
-                    break (ask, image, spent);
+                let free = ask.is_none();
+                let count = free.then(|| state.next_count()).flatten();
+                let free = free && count.is_none();
+                let image = free.then(|| state.next_image()).flatten();
+                if !free || image.is_some() || !spent.is_empty() {
+                    break (ask, count, image, spent);
                 }
                 if std::mem::take(&mut owed) && !state.answers.is_empty() {
                     drop(state);
@@ -464,6 +548,7 @@ fn serve(shared: &Shared, workdir: &std::path::Path, derive: Derive, wake: &dyn 
         };
         let asked = ask
             .as_ref()
+            .or(count.as_ref().map(|(ask, _)| ask))
             .map(|ask| ask.walk)
             .or(image.as_ref().map(|image| image.3));
         if let Some(asked) = asked {
@@ -493,13 +578,32 @@ fn serve(shared: &Shared, workdir: &std::path::Path, derive: Derive, wake: &dyn 
                 wake();
             }
         }
-        let answer = ask.map(|ask| {
+        let answer_to = |ask: Ask| {
             let worktree = opened.as_ref()?;
             crate::caught(|| {
                 crate::armed(crate::Stage::Rediff);
                 read(worktree, ask, derive)
             })
-        });
+        };
+        if let Some((ask, round)) = count {
+            let Some(answer) = answer_to(ask) else { return };
+            let mut state = shared.lock();
+            let stopped = state.counts_round != round;
+            let tell = state
+                .counts
+                .as_mut()
+                .filter(|_| !stopped)
+                .is_some_and(|counts| {
+                    counts.found.push(answer);
+                    let now = Instant::now();
+                    counts.tell_at.take_if(|at| now >= *at).is_some() || counts.done()
+                });
+            drop(state);
+            if tell {
+                wake();
+            }
+        }
+        let answer = ask.map(answer_to);
         if let Some(answer) = answer {
             let Some(answer) = answer else { return };
             let mut state = shared.lock();
