@@ -774,7 +774,7 @@ mod tests {
 
     /// Ways to meet the next element twice: what each step adds, `#` its number
     /// and `~` the next one's, and what draws the first.
-    const DOUBLED: [(&str, &str, &str); 19] = [
+    const DOUBLED: [(&str, &str, &str); 20] = [
         (
             "patterns",
             r##"<pattern id="p#" patternUnits="userSpaceOnUse" BOX><rect BOX fill="url(#p~)"/><rect BOX stroke="url(#p~)"/></pattern>"##,
@@ -851,6 +851,12 @@ mod tests {
         (
             "referenced text",
             r##"<desc id="t#">a</desc><pattern id="p#" patternUnits="userSpaceOnUse" BOX><text><tref xlink:href="#t#" fill="url(#p~)"/></text></pattern>"##,
+            r##"<rect BOX fill="url(#p0)"/>"##,
+        ),
+        (
+            // An underline takes the paint of what is around the text.
+            "underlined letters",
+            r##"<pattern id="p#" patternUnits="userSpaceOnUse" BOX><g fill="url(#p~)" text-decoration="underline"><text fill="url(#c#)">ab</text></g></pattern><pattern id="c#"/>"##,
             r##"<rect BOX fill="url(#p0)"/>"##,
         ),
         (
@@ -935,7 +941,7 @@ mod tests {
         let body = |shapes: usize| {
             let shapes = format!("<rect {BOX}/>").repeat(shapes);
             format!(
-                r##"<marker id="m" markerWidth="9" markerHeight="9"><use href="#g"/></marker><g id="g"><path d="M0 0{}" marker-mid="url(#m)"/>{shapes}</g><use href="#g"/>"##,
+                r##"<marker id="m" markerWidth="9" markerHeight="9"><use href="#g"/></marker><defs><g id="g"><path d="M0 0{}" marker-mid="url(#m)"/>{shapes}</g></defs><use href="#g"/>"##,
                 "h1".repeat(1_000)
             )
         };
