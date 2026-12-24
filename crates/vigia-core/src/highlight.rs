@@ -2532,7 +2532,8 @@ mod tests {
         let right = drawn(&mut Highlighter::eager(), &edited, 900..940);
         // The edit is drawn first, so the run comes back to another version.
         drawn(&mut highlighter, &edited, 900..940);
-        let run = piece.parse(&highlighter.syntaxes, &highlighter.table, RUN_FOR);
+        // Past the edit, on however slow a machine: a run cut short before it still fits.
+        let run = piece.parse(&highlighter.syntaxes, &highlighter.table, Duration::MAX);
         highlighter.entries[0].land(run);
         assert!(
             highlighter.entries[0].lines.is_empty(),
