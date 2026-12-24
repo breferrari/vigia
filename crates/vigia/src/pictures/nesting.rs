@@ -287,7 +287,7 @@ fn held(
 }
 
 /// The ids of `node`, whatever their namespace.
-fn ids<'a>(node: Node<'a, '_>) -> impl Iterator<Item = &'a str> {
+pub(super) fn ids<'a>(node: Node<'a, '_>) -> impl Iterator<Item = &'a str> {
     let ids = node.attributes().filter(|held| held.name() == "id");
     ids.map(|id| id.value())
 }

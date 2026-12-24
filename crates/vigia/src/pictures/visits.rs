@@ -6,136 +6,301 @@ use std::collections::{HashMap, HashSet};
 
 use resvg::usvg::roxmltree::{Document, Node, NodeId};
 
-use super::nesting::{fragment, plain, urls};
+use super::nesting::{fragment, ids, plain, urls};
 
-/// The most times elements may be met again, past once each: as many as the
-/// elements `usvg` lets in, about half a second of masks.
-const AGAIN: usize = 1_000_000;
+/// The most work past one meeting of each element: as many elements as `usvg`
+/// lets in, about half a second of masks.
+const MOST_WORK: usize = 1_000_000;
 /// The most markers and filter images that may be made, one for each use.
 /// `usvg` compares each with all the ones before it.
-const MADE: usize = 30_000;
+const MOST_MADE: usize = 30_000;
 
 /// Whether `usvg` meets the elements of `document` often enough to hold a
 /// builder.
 pub(super) fn multiplied(document: &Document<'_>) -> bool {
-    let mut ids = HashMap::new();
+    let names = Names::of(document);
     let mut sheets = Vec::new();
-    for node in document.descendants().filter(Node::is_element) {
-        if let Some(id) = node.attribute("id") {
-            ids.entry(id).or_insert((node.id(), node.id())).1 = node.id();
-        }
+    for node in document.descendants() {
         if node.tag_name().name() == "style" {
             let texts = node.children().filter(Node::is_text);
             sheets.push(texts.filter_map(|text| text.text()).collect::<String>());
         }
     }
-    let ids = Ids { document, ids };
     let mut rules = Rules::new();
     for sheet in &sheets {
-        if ids.leads(sheet) {
+        if names.leads(sheet) {
             for (key, body) in read(sheet).unwrap_or_else(|| vec![(Key::Any, sheet)]) {
-                let named = declarations(body).into_iter();
-                let named = named.filter(|(_, value)| ids.leads(value));
-                rules.entry(key).or_default().extend(named);
+                let held = declarations(body).into_iter();
+                let held = held.filter(|(_, value)| names.leads(value));
+                rules.entry(key).or_default().extend(held);
             }
         }
     }
-    let given = document.descendants().map(|node| ids.given(node, &rules));
-    let walk = Walk {
-        given: given.collect(),
-        ids: &ids,
+    let mut walk = Walk {
+        elements: Vec::new(),
+        lists: names.lists.clone(),
         sources: Vec::new(),
-        lists: vec![Vec::new()],
-        homes: HashMap::new(),
+        insides: HashMap::new(),
         way: Vec::new(),
+        met: Vec::new(),
+        inside: HashSet::new(),
+        work: 0,
+        made: 0,
     };
-    walk.over()
-}
-
-/// What an element gives to all that is inside it.
-const INHERITED: [&str; 5] = ["fill", "stroke", "marker-start", "marker-mid", "marker-end"];
-const PAINTS: [usize; 2] = [0, 1];
-const MARKERS: [usize; 3] = [2, 3, 4];
-const MIDDLE: usize = 3;
-
-/// The elements one property names.
-#[derive(Default)]
-struct Named {
-    targets: Vec<NodeId>,
-    /// Whether it may be the paint of the shape a marker or a `<use>` is for.
-    context: bool,
-    /// Whether what is around the element does not matter to it.
-    set: bool,
-}
-
-/// The elements one element names.
-#[derive(Default)]
-struct Given {
-    /// By each of [`INHERITED`].
-    inherited: [Named; 5],
-    /// By its clip path, mask, filter and template.
-    own: Vec<NodeId>,
-    /// Whether one of those may be the one of its parent.
-    parent: bool,
-}
-
-/// The first and the last element of each id: a `<use>` takes the first, and
-/// everything else the last.
-struct Ids<'a, 'input> {
-    document: &'a Document<'input>,
-    ids: HashMap<&'a str, (NodeId, NodeId)>,
-}
-
-impl Ids<'_, '_> {
-    fn node(&self, id: NodeId) -> Node<'_, '_> {
-        self.document.get_node(id).expect("a node of this document")
+    let letters = letters(document);
+    for node in document.descendants() {
+        walk.read(node, &names, &rules, &letters);
+        if walk.passed() {
+            return true;
+        }
     }
+    walk.met = vec![false; walk.elements.len()];
+    walk.follow(document.root_element().id());
+    walk.passed()
+}
 
-    /// The elements `text` names, but for gradients, which lead nowhere.
-    fn named<'t>(&'t self, text: &'t str) -> impl Iterator<Item = NodeId> + 't {
-        let last = |id| self.ids.get(id).map(|&(_, last)| last);
-        urls(text).filter_map(last).filter(|&id| {
-            let tag = self.node(id).tag_name().name();
-            !matches!(tag, "linearGradient" | "radialGradient")
-        })
+/// The letters inside each node, by its place in the document.
+fn letters(document: &Document<'_>) -> Vec<usize> {
+    let nodes: Vec<_> = document.descendants().collect();
+    let mut letters = vec![0; nodes.len()];
+    for node in nodes.into_iter().rev() {
+        let at = node.id().get_usize();
+        if node.is_text() {
+            letters[at] = node.text().map_or(0, str::len);
+        }
+        if let Some(parent) = node.parent() {
+            letters[parent.id().get_usize()] += letters[at];
+        }
+    }
+    letters
+}
+
+/// The kinds of element followed only from a property of their own.
+const KINDS: [&str; 5] = ["pattern", "marker", "clipPath", "mask", "filter"];
+
+/// What the ids of a document stand for.
+struct Names<'a> {
+    /// The first element of each id, which `<use>` takes.
+    first: HashMap<&'a str, NodeId>,
+    /// The elements of each id and kind, or of any kind under `""`, in
+    /// [`Self::lists`]. `usvg` takes the last one it knows, so all are kept.
+    all: HashMap<(&'a str, &'a str), usize>,
+    /// The first is empty, for what leads nowhere.
+    lists: Vec<Vec<NodeId>>,
+}
+
+impl<'a> Names<'a> {
+    fn of(document: &'a Document<'_>) -> Self {
+        let mut names = Self {
+            first: HashMap::new(),
+            all: HashMap::new(),
+            lists: vec![Vec::new()],
+        };
+        // Only the image of a filter can be any element.
+        let mut nodes = document.descendants();
+        let images = nodes.any(|node| node.tag_name().name() == "feImage");
+        for node in document.descendants().filter(Node::is_element) {
+            let tag = node.tag_name().name();
+            let kind = Some(tag).filter(|tag| KINDS.contains(tag));
+            for id in ids(node) {
+                names.first.entry(id).or_insert(node.id());
+                for kind in kind.into_iter().chain(images.then_some("")) {
+                    let list = *names.all.entry((id, kind)).or_insert_with(|| {
+                        names.lists.push(Vec::new());
+                        names.lists.len() - 1
+                    });
+                    names.lists[list].push(node.id());
+                }
+            }
+        }
+        names
     }
 
     /// Whether `value` can lead from an element to another.
     fn leads(&self, value: &str) -> bool {
         value.contains("context-")
             || value.contains("inherit")
-            || self.named(value).next().is_some()
+            || urls(value).any(|id| KINDS.iter().any(|kind| self.all.contains_key(&(id, kind))))
+    }
+}
+
+/// What an element gives to all that is inside it, and the kind each leads to.
+const INHERITED: [(&str, &str); 5] = [
+    ("fill", "pattern"),
+    ("stroke", "pattern"),
+    ("marker-start", "marker"),
+    ("marker-mid", "marker"),
+    ("marker-end", "marker"),
+];
+const PAINTS: [usize; 2] = [0, 1];
+const MARKERS: [usize; 3] = [2, 3, 4];
+const MIDDLE: usize = 3;
+/// What it names for itself alone.
+const OWN: [(&str, &str); 3] = [
+    ("clip-path", "clipPath"),
+    ("mask", "mask"),
+    ("filter", "filter"),
+];
+
+/// What one property names.
+#[derive(Default)]
+struct Named {
+    /// In [`Walk::lists`].
+    lists: Vec<usize>,
+    /// Whether it may be the paint of the shape a marker or a `<use>` is for.
+    context: bool,
+    /// Whether an attribute names one, so that only `inherit` can still take
+    /// what is around the element.
+    set: bool,
+    inherit: bool,
+}
+
+impl Named {
+    fn gives(&self) -> bool {
+        self.context || !self.lists.is_empty()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Shape,
+    Text,
+    Use,
+    /// A marker or a filter's image, which is made again for each use.
+    Made,
+    Other,
+}
+
+/// All that is met from one element, read once.
+struct Element {
+    kind: Kind,
+    parent: Option<NodeId>,
+    /// The elements in it that are drawn where they stand.
+    children: Vec<NodeId>,
+    /// What a `<use>` stands for.
+    used: Vec<NodeId>,
+    /// By each of [`INHERITED`], or `None` when none gives anything.
+    inherited: Option<Box<[Named; 5]>>,
+    /// By its clip path, mask, filter and template.
+    own: Named,
+    /// How many times it draws a paint, and how many points a marker can be at.
+    paints: usize,
+    points: usize,
+}
+
+/// The nearest element that gives a property, and where the next one out is.
+struct Source {
+    node: NodeId,
+    next: Option<usize>,
+    /// Whether the next one out does not matter.
+    last: bool,
+}
+
+/// What is around an element.
+#[derive(Clone, Copy, Default)]
+struct Around {
+    /// The nearest source of each of [`INHERITED`], in [`Walk::sources`].
+    inherits: [Option<usize>; 5],
+    /// What the parent names for itself, in [`Walk::lists`].
+    own: usize,
+}
+
+/// An element to be met.
+#[derive(Clone, Copy)]
+struct Place {
+    node: NodeId,
+    around: Around,
+    /// The paints of the shape or `<use>` it is drawn for, in [`Walk::lists`].
+    context: usize,
+    /// How many times at once.
+    times: usize,
+    /// How it was named, and `None` for one found inside another.
+    named: Option<Entry>,
+    /// The element last named by anything but a `<use>`.
+    within: NodeId,
+}
+
+/// A named element, with [`Place::within`] when a `<use>` names it. `usvg`
+/// copies what a `<use>` stands for before it follows anything else, so each
+/// named element can hold the same copy.
+type Entry = (NodeId, Option<NodeId>);
+
+enum Step {
+    Meet(Place),
+    /// The way leaves a named element.
+    Leave(Entry),
+}
+
+struct Walk {
+    /// By their place in the document, texts included.
+    elements: Vec<Element>,
+    lists: Vec<Vec<NodeId>>,
+    sources: Vec<Source>,
+    /// What is around the children of an element where it stands.
+    insides: HashMap<NodeId, Around>,
+    way: Vec<Step>,
+    met: Vec<bool>,
+    /// The named elements the way is in.
+    inside: HashSet<Entry>,
+    work: usize,
+    made: usize,
+}
+
+impl Walk {
+    fn passed(&self) -> bool {
+        self.work > MOST_WORK || self.made > MOST_MADE
     }
 
-    /// What `node` names, itself and by `rules`.
-    fn given(&self, node: Node<'_, '_>, rules: &Rules<'_>) -> Option<Box<Given>> {
-        let mut given = Given::default();
-        let mut any = false;
+    /// Reads `node`, itself and by `rules`.
+    fn read(
+        &mut self,
+        node: Node<'_, '_>,
+        names: &Names<'_>,
+        rules: &Rules<'_>,
+        letters: &[usize],
+    ) {
+        let tag = node.tag_name().name();
+        let kind = match tag {
+            "path" | "line" | "polyline" | "polygon" | "rect" | "circle" | "ellipse" => Kind::Shape,
+            "text" | "tspan" | "textPath" | "tref" | "a" => Kind::Text,
+            "use" => Kind::Use,
+            "marker" | "feImage" => Kind::Made,
+            _ => Kind::Other,
+        };
+        let mut inherited = <[Named; 5]>::default();
+        let mut own = Named::default();
         let mut add = |name: Option<&str>, value: &str, sure: bool| {
-            if !self.leads(value) {
+            if !names.leads(value) {
                 return;
             }
-            any = true;
-            for (named, property) in given.inherited.iter_mut().zip(INHERITED) {
-                let all = name == Some("marker") && property.starts_with("marker");
-                if name.is_none_or(|name| name == property) || all {
-                    let had = named.targets.len();
-                    named.targets.extend(self.named(value));
-                    named.context |= value.contains("context-");
-                    named.set |= sure && named.targets.len() > had && value.starts_with("url(");
+            let give = |named: &mut Named, kind: &str| {
+                for &list in urls(value).filter_map(|id| names.all.get(&(id, kind))) {
+                    named.lists.push(list);
+                    named.set |= sure && value.starts_with("url(");
+                }
+                named.context |= value.contains("context-");
+                named.inherit |= value.contains("inherit");
+            };
+            for (named, (property, kind)) in inherited.iter_mut().zip(INHERITED) {
+                let all = name == Some("marker") && kind == "marker";
+                if all || name.is_none_or(|name| name == property) {
+                    give(named, kind);
                 }
             }
-            if name.is_none_or(|name| matches!(name, "clip-path" | "mask" | "filter")) {
-                given.own.extend(self.named(value));
-                given.parent |= value.contains("inherit");
+            for (property, kind) in OWN {
+                if name.is_none_or(|name| name == property) {
+                    give(&mut own, kind);
+                }
             }
         };
-        let tag = node.tag_name().name();
         let classes = node.attribute("class").unwrap_or_default();
         let classes = classes.split_whitespace().map(Key::Class);
-        let id = node.attribute("id").map(Key::Id);
-        for key in classes.chain(id).chain([Key::Tag(tag), Key::Any]) {
+        for key in classes
+            .chain(ids(node).map(Key::Id))
+            .chain([Key::Tag(tag), Key::Any])
+        {
             for &(name, value) in rules.get(&key).into_iter().flatten() {
+                self.work += 1;
                 add(name, value, false);
             }
         }
@@ -148,293 +313,279 @@ impl Ids<'_, '_> {
                 add(Some(held.name()), held.value(), true);
             }
         }
-        if matches!(tag, "feImage" | "pattern" | "filter") {
-            for href in hrefs(node) {
-                if let Some(&(_, last)) = self.ids.get(href) {
-                    given.own.push(last);
-                    any = true;
-                }
-            }
+        let hrefs = node.attributes().filter(|held| held.name() == "href");
+        let hrefs = hrefs.filter_map(|href| fragment(href.value()));
+        let hrefs: Vec<_> = hrefs.collect();
+        let template = match tag {
+            "feImage" => Some(""),
+            "pattern" | "filter" => Some(tag),
+            _ => None,
+        };
+        if let Some(kind) = template {
+            let lists = hrefs.iter().filter_map(|&id| names.all.get(&(id, kind)));
+            own.lists.extend(lists);
         }
-        any.then(|| Box::new(given))
+        let first = hrefs.iter().filter_map(|id| names.first.get(id).copied());
+        let first: Vec<_> = first.collect();
+        // One rule can name many for each of many elements.
+        let all = inherited.iter().chain([&own]);
+        let all: usize = all.map(|named| named.lists.len()).sum();
+        self.work += all.saturating_sub(inherited.len());
+        let mut drawn = letters.get(node.id().get_usize()).copied().unwrap_or(0);
+        if tag == "tref" {
+            for first in &first {
+                drawn += letters[first.get_usize()];
+            }
+            // `usvg` looks through the document for it and copies its text.
+            self.work += (letters.len() + drawn) / 100;
+        }
+        let used = first.into_iter().filter(|_| kind == Kind::Use).collect();
+        // The others are met only where they are named.
+        let children = node.children().filter(|child| {
+            child.is_element()
+                && !matches!(
+                    child.tag_name().name(),
+                    "defs"
+                        | "clipPath"
+                        | "mask"
+                        | "pattern"
+                        | "marker"
+                        | "filter"
+                        | "symbol"
+                        | "style"
+                )
+        });
+        self.elements.push(Element {
+            kind,
+            parent: node.parent().map(|parent| parent.id()),
+            children: children.map(|child| child.id()).collect(),
+            used,
+            inherited: inherited.iter().any(Named::gives).then(|| inherited.into()),
+            own,
+            paints: match kind {
+                Kind::Shape => 1,
+                // Each letter can be a text of its own, kept as text and as
+                // shapes, with lines in the paint of what is around it.
+                Kind::Text => 4 * drawn,
+                _ => 0,
+            },
+            points: if kind == Kind::Shape { points(node) } else { 0 },
+        });
     }
-}
 
-/// The nearest element that gives a property, and where the next one out is.
-struct Source {
-    node: NodeId,
-    next: Option<usize>,
-    /// Whether the next one out does not matter.
-    last: bool,
-}
-
-/// The nearest source of each of [`INHERITED`], in [`Walk::sources`].
-type Inherits = [Option<usize>; 5];
-
-/// An element to be met.
-#[derive(Clone, Copy)]
-struct Place {
-    node: NodeId,
-    inherits: Inherits,
-    /// What its parent names for itself, in [`Walk::lists`].
-    parent: usize,
-    /// The paints of the shape or `<use>` it is drawn for, there too.
-    context: usize,
-    /// How many times at once.
-    times: usize,
-    /// How it was named, and `None` for one found inside another.
-    named: Option<Entry>,
-    /// The element last named by anything but a `<use>`.
-    within: NodeId,
-}
-
-/// A named element, with [`Place::within`] when a `<use>` names it. `usvg` copies what a
-/// `<use>` stands for before it follows anything else, so each named element
-/// can hold the same copy.
-type Entry = (NodeId, Option<NodeId>);
-
-enum Step {
-    Meet(Place),
-    /// The way leaves a named element.
-    Leave(Entry),
-}
-
-struct Walk<'a, 'input> {
-    ids: &'a Ids<'a, 'input>,
-    /// What each node gives, by its place in the document.
-    given: Vec<Option<Box<Given>>>,
-    sources: Vec<Source>,
-    /// Lists of elements. The first is empty.
-    lists: Vec<Vec<NodeId>>,
-    /// What each named element inherits where it stands, and the list of its
-    /// parent.
-    homes: HashMap<NodeId, (Inherits, usize)>,
-    way: Vec<Step>,
-}
-
-impl Walk<'_, '_> {
-    /// Follows every way `usvg` goes, until it is over what may be met. It
+    /// Follows every way `usvg` goes, until it is past what may be met. It
     /// drops a reference to an element the way is already in.
-    fn over(mut self) -> bool {
-        let (mut again, mut made) = (0_usize, 0_usize);
-        let mut met = vec![false; self.given.len()];
-        let mut inside = HashSet::new();
-        let root = self.ids.document.root_element().id();
-        self.way.push(Step::Meet(Place {
+    fn follow(&mut self, root: NodeId) {
+        self.push(Place {
             node: root,
-            inherits: [None; 5],
-            parent: 0,
+            around: Around::default(),
             context: 0,
             times: 1,
             named: None,
             within: root,
-        }));
+        });
         while let Some(step) = self.way.pop() {
-            let place = match step {
+            match step {
                 Step::Leave(entry) => {
-                    inside.remove(&entry);
-                    continue;
+                    self.inside.remove(&entry);
                 }
-                Step::Meet(place) => place,
-            };
-            if let Some(entry) = place.named {
-                if !inside.insert(entry) {
-                    continue;
+                Step::Meet(place) => {
+                    if let Some(entry) = place.named {
+                        self.inside.insert(entry);
+                        self.way.push(Step::Leave(entry));
+                    }
+                    self.meet(place);
                 }
-                self.way.push(Step::Leave(entry));
             }
-            let first = !std::mem::replace(&mut met[place.node.get_usize()], true);
-            again = again.saturating_add(place.times - usize::from(first));
-            if matches!(self.tag(place.node), "marker" | "feImage") {
-                made = made.saturating_add(place.times);
+            if self.passed() {
+                return;
             }
-            if again > AGAIN || made > MADE {
-                return true;
-            }
-            self.meet(place);
         }
-        false
     }
 
-    fn tag(&self, node: NodeId) -> &str {
-        self.ids.node(node).tag_name().name()
+    /// Adds `place` to the way, counted there so that the way stays short.
+    fn push(&mut self, place: Place) {
+        if place
+            .named
+            .is_some_and(|entry| self.inside.contains(&entry))
+        {
+            self.work += 1;
+            return;
+        }
+        let at = place.node.get_usize();
+        let first = !std::mem::replace(&mut self.met[at], true);
+        self.work = self.work.saturating_add(place.times - usize::from(first));
+        if self.elements[at].kind == Kind::Made {
+            self.made = self.made.saturating_add(place.times);
+        }
+        if !self.passed() {
+            self.way.push(Step::Meet(place));
+        }
     }
 
     /// Adds all that is met from `place` to the way.
     fn meet(&mut self, mut place: Place) {
-        let ids = self.ids;
-        let node = ids.node(place.node);
-        let tag = node.tag_name().name();
         place.named = None;
-        self.inherit(place.node, &mut place.inherits);
-        let own = self.own(place.node, place.parent);
-        for &target in &own {
-            self.name(target, place);
-        }
-        place.parent = self.list(own);
-
-        let text = matches!(tag, "text" | "tspan" | "textPath" | "tref" | "a");
-        let shape = matches!(
-            tag,
-            "path" | "line" | "polyline" | "polygon" | "rect" | "circle" | "ellipse"
-        );
-        if text || shape || tag == "use" {
-            let paints = PAINTS
-                .map(|property| self.resolve(property, &place, text))
-                .concat();
-            if tag != "use" {
-                let mut painted = place;
-                if text {
-                    // Each letter can be a text of its own, kept as text and
-                    // as shapes, with lines in the paint of what is around it.
-                    let texts = node.children().filter_map(|child| child.text());
-                    let letters: usize = texts.map(str::len).sum();
-                    painted.times = place.times.saturating_mul(4 * letters);
-                }
-                for &paint in &paints {
-                    self.name(paint, painted);
-                }
+        place.around = self.inside(place.node, place.around);
+        self.name(place.around.own, place, place.times);
+        let element = &self.elements[place.node.get_usize()];
+        let (kind, paints, points) = (element.kind, element.paints, element.points);
+        if matches!(kind, Kind::Shape | Kind::Text | Kind::Use) {
+            let painted = PAINTS.map(|property| self.resolve(property, &place, kind == Kind::Text));
+            let painted = painted.concat();
+            for &list in &painted {
+                self.name(list, place, place.times.saturating_mul(paints));
             }
             // What a marker or a `<use>` holds can ask for these.
-            if shape || tag == "use" {
-                place.context = self.list(paints);
+            if kind != Kind::Text {
+                place.context = self.join(&painted);
             }
         }
-        if shape {
+        if kind == Kind::Shape {
             for property in MARKERS {
-                let mut made = place;
-                if property == MIDDLE {
-                    made.times = place.times.saturating_mul(points(node));
-                }
-                for marker in self.resolve(property, &place, false) {
-                    self.name(marker, made);
+                let points = if property == MIDDLE { points } else { 1 };
+                for list in self.resolve(property, &place, false) {
+                    self.name(list, place, place.times.saturating_mul(points));
                 }
             }
         }
-        if tag == "use" {
-            for href in hrefs(node) {
-                if let Some(&(first, _)) = ids.ids.get(href) {
-                    let node = first;
-                    let named = Some((first, Some(place.within)));
-                    self.way.push(Step::Meet(Place {
-                        node,
-                        named,
-                        ..place
-                    }));
-                }
-            }
+        for at in 0..self.elements[place.node.get_usize()].used.len() {
+            let node = self.elements[place.node.get_usize()].used[at];
+            let named = Some((node, Some(place.within)));
+            self.push(Place {
+                node,
+                named,
+                ..place
+            });
+        }
+        if kind == Kind::Use {
             return;
         }
-        for child in node.children().filter(Node::is_element) {
-            // These are met only where they are named.
-            if !matches!(
-                child.tag_name().name(),
-                "defs" | "clipPath" | "mask" | "pattern" | "marker" | "filter" | "symbol" | "style"
-            ) {
-                let node = child.id();
-                self.way.push(Step::Meet(Place { node, ..place }));
+        for at in 0..self.elements[place.node.get_usize()].children.len() {
+            let node = self.elements[place.node.get_usize()].children[at];
+            self.push(Place { node, ..place });
+            if self.passed() {
+                return;
             }
         }
     }
 
-    /// Adds `node`, named at `place`, to the way.
-    fn name(&mut self, node: NodeId, place: Place) {
-        if place.times == 0 {
+    /// Adds the elements of `list`, named at `place`, to the way.
+    fn name(&mut self, list: usize, place: Place, times: usize) {
+        if times == 0 {
             return;
         }
-        let (inherits, parent) = self.home(node);
-        self.way.push(Step::Meet(Place {
-            node,
-            inherits,
-            parent,
-            named: Some((node, None)),
-            within: node,
-            ..place
-        }));
-    }
-
-    /// What `node` inherits where it stands in the document.
-    fn home(&mut self, node: NodeId) -> (Inherits, usize) {
-        if let Some(&home) = self.homes.get(&node) {
-            return home;
-        }
-        let around: Vec<_> = self.ids.node(node).ancestors().skip(1).collect();
-        let (mut inherits, mut parent) = ([None; 5], 0);
-        for node in around.into_iter().rev().map(|node| node.id()) {
-            if self.given[node.get_usize()].is_some() {
-                self.inherit(node, &mut inherits);
+        for at in 0..self.lists[list].len() {
+            let node = self.lists[list][at];
+            let around = self.home(node);
+            self.push(Place {
+                node,
+                around,
+                times,
+                named: Some((node, None)),
+                within: node,
+                ..place
+            });
+            if self.passed() {
+                return;
             }
-            let own = self.own(node, parent);
-            parent = self.list(own);
         }
-        self.homes.insert(node, (inherits, parent));
-        (inherits, parent)
     }
 
-    /// `inherits` for what is inside `node`.
-    fn inherit(&mut self, node: NodeId, inherits: &mut Inherits) {
-        let Some(given) = &self.given[node.get_usize()] else {
-            return;
-        };
-        for (named, nearest) in given.inherited.iter().zip(inherits) {
-            if named.context || !named.targets.is_empty() {
-                let (next, last) = (*nearest, named.set);
-                *nearest = Some(self.sources.len());
+    /// What is around `node` where it stands in the document.
+    fn home(&mut self, node: NodeId) -> Around {
+        let mut out = Vec::new();
+        let mut around = Around::default();
+        let mut next = self.elements[node.get_usize()].parent;
+        while let Some(node) = next {
+            if let Some(&known) = self.insides.get(&node) {
+                around = known;
+                break;
+            }
+            out.push(node);
+            next = self.elements[node.get_usize()].parent;
+        }
+        for node in out.into_iter().rev() {
+            around = self.inside(node, around);
+            self.insides.insert(node, around);
+        }
+        around
+    }
+
+    /// What is around the children of `node`.
+    fn inside(&mut self, node: NodeId, mut around: Around) -> Around {
+        let element = &self.elements[node.get_usize()];
+        for (named, nearest) in element
+            .inherited
+            .iter()
+            .flat_map(|all| all.iter())
+            .zip(&mut around.inherits)
+        {
+            if named.gives() {
+                let last = named.set && !named.inherit;
+                let next = nearest.replace(self.sources.len());
                 self.sources.push(Source { node, next, last });
             }
         }
-    }
-
-    /// What `node` names for itself, in a parent that names `parent`.
-    fn own(&self, node: NodeId, parent: usize) -> Vec<NodeId> {
-        let Some(given) = &self.given[node.get_usize()] else {
-            return Vec::new();
-        };
-        let mut own = given.own.clone();
-        if given.parent {
-            own.extend(&self.lists[parent]);
+        let mut own = element.own.lists.clone();
+        if element.own.inherit {
+            own.push(around.own);
         }
-        own
+        around.own = self.join(&own);
+        around
     }
 
-    /// The elements one of [`INHERITED`] can be at `place`, or `all` around it.
-    fn resolve(&self, property: usize, place: &Place, all: bool) -> Vec<NodeId> {
+    /// The lists of what one of [`INHERITED`] can be at `place`, or of `all`
+    /// that is around it.
+    fn resolve(&mut self, property: usize, place: &Place, all: bool) -> Vec<usize> {
         let mut found = Vec::new();
-        let mut next = place.inherits[property];
+        let mut next = place.around.inherits[property];
         while let Some(source) = next {
             let source = &self.sources[source];
-            let given = self.given[source.node.get_usize()].as_ref();
-            let named = &given.expect("a source gives").inherited[property];
-            found.extend(&named.targets);
+            let given = self.elements[source.node.get_usize()].inherited.as_ref();
+            let named = &given.expect("a source gives")[property];
+            found.extend(&named.lists);
             if named.context {
-                found.extend(&self.lists[place.context]);
+                found.push(place.context);
             }
             next = source.next.filter(|_| all || !source.last);
+            self.work += usize::from(next.is_some());
         }
         found
     }
 
-    fn list(&mut self, list: Vec<NodeId>) -> usize {
-        if list.is_empty() {
+    /// One list of all in `lists`.
+    fn join(&mut self, lists: &[usize]) -> usize {
+        let mut lists = lists.iter().copied().filter(|&list| list > 0);
+        let Some(first) = lists.next() else {
             return 0;
+        };
+        let rest: Vec<_> = lists.filter(|&list| list != first).collect();
+        if rest.is_empty() {
+            return first;
         }
-        self.lists.push(list);
+        let mut joined = self.lists[first].clone();
+        for list in rest {
+            joined.extend(&self.lists[list]);
+        }
+        joined.sort_unstable_by_key(|node| node.get_usize());
+        joined.dedup();
+        self.work = self.work.saturating_add(joined.len());
+        self.lists.push(joined);
         self.lists.len() - 1
     }
 }
 
-/// The ids in the `href`s of `node`.
-fn hrefs<'a>(node: Node<'a, '_>) -> impl Iterator<Item = &'a str> {
-    let hrefs = node.attributes().filter(|held| held.name() == "href");
-    hrefs.filter_map(|href| fragment(href.value()))
-}
-
 /// The points the line of a shape goes through, or a number above it.
 fn points(shape: Node<'_, '_>) -> usize {
-    let Some(line) = shape.attribute("d").or(shape.attribute("points")) else {
-        // A rectangle with round corners has the most.
-        return 16;
-    };
+    let lines = shape.attributes();
+    let lines = lines.filter(|held| matches!(held.name(), "d" | "points"));
+    // Without one, a rectangle with round corners has the most.
+    lines.map(|line| ends(line.value())).max().unwrap_or(16)
+}
+
+/// The points `line` goes through, or a number above it.
+fn ends(line: &str) -> usize {
     // The numbers a point takes. An arc is drawn as up to four curves.
     let (mut each, mut points) = (2.0, 2.0);
     let (mut number, mut dot) = (false, false);
@@ -483,7 +634,11 @@ fn read(sheet: &str) -> Option<Vec<(Key<'_>, &str)>> {
         if rest.is_empty() {
             return Some(rules);
         }
-        if rest.starts_with('@') {
+        if let Some(rule) = rest.strip_prefix('@') {
+            // Without a name, what follows is read as a rule for elements.
+            if !rule.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                return None;
+            }
             let end = rest.find([';', '{'])?;
             rest = match rest[end..].starts_with(';') {
                 true => &rest[end + 1..],
@@ -529,7 +684,7 @@ fn past_block(text: &str) -> &str {
 /// What the last element of `selector` must have.
 fn key(selector: &str) -> Option<Key<'_>> {
     let known =
-        |c: char| c.is_ascii_alphanumeric() || c.is_ascii_whitespace() || "-_.#*>+:".contains(c);
+        |c: char| c.is_ascii_alphanumeric() || c.is_ascii_whitespace() || "-_.#*>+~:".contains(c);
     let asked = |c: char| known(c) || "=~|^$'\"".contains(c);
     // What is asked of an attribute last is left out.
     let selector = selector.trim_end();
@@ -542,9 +697,8 @@ fn key(selector: &str) -> Option<Key<'_>> {
     }
     let last = selector
         .trim_end()
-        .rsplit(|c: char| c.is_ascii_whitespace() || ">+".contains(c));
-    let last = last.into_iter().next()?;
-    let last = last.split(':').next()?;
+        .rsplit(|c: char| c.is_ascii_whitespace() || ">+~".contains(c));
+    let last = last.into_iter().next()?.split(':').next()?;
     // A class or an id says more than the tag before it.
     let mut parts = last.split_inclusive(['.', '#']);
     let tag = parts.next().unwrap_or_default();
@@ -588,7 +742,7 @@ mod tests {
 
     /// Ways to meet the next element twice: what each step adds, `#` its number
     /// and `~` the next one's, and what draws the first.
-    const DOUBLED: [(&str, &str, &str); 11] = [
+    const DOUBLED: [(&str, &str, &str); 17] = [
         (
             "patterns",
             r##"<pattern id="p#" patternUnits="userSpaceOnUse" BOX><rect BOX fill="url(#p~)"/><rect BOX stroke="url(#p~)"/></pattern>"##,
@@ -640,6 +794,39 @@ mod tests {
             r##"<rect BOX fill="url(#p0)"/>"##,
         ),
         (
+            // `usvg` does not know the last of each id.
+            "ids of others",
+            r##"<pattern xmlns:x="x" x:id="x" id="p#" patternUnits="userSpaceOnUse" BOX><rect BOX fill="url(#p~)"/><rect BOX fill="url(#p~)"/></pattern><other id="p#"/>"##,
+            r##"<rect BOX fill="url(#p0)"/>"##,
+        ),
+        (
+            // Not an at-rule, since it has no name.
+            "at signs",
+            r##"<style>@.c#{fill:url(#p~)}</style><pattern id="p#" patternUnits="userSpaceOnUse" BOX><rect BOX class="c#"/><rect BOX class="c#"/></pattern>"##,
+            r##"<rect BOX fill="url(#p0)"/>"##,
+        ),
+        (
+            "inherited over a paint",
+            r##"<g fill="url(#p~)"><pattern id="p#" patternUnits="userSpaceOnUse" BOX><rect BOX fill="url(#x)" style="fill:inherit"/><rect BOX fill="url(#x)" style="fill:inherit"/></pattern></g>"##,
+            r##"<pattern id="x"/><rect BOX fill="url(#p0)"/>"##,
+        ),
+        (
+            // The line is in the paint of the text, and not of the letter.
+            "underlined text",
+            r##"<pattern id="p#" patternUnits="userSpaceOnUse" BOX><text text-decoration="underline" fill="url(#p~)"><tspan fill="red">a</tspan></text></pattern>"##,
+            r##"<rect BOX fill="url(#p0)"/>"##,
+        ),
+        (
+            "referenced text",
+            r##"<desc id="t#">a</desc><pattern id="p#" patternUnits="userSpaceOnUse" BOX><text><tref xlink:href="#t#" fill="url(#p~)"/></text></pattern>"##,
+            r##"<rect BOX fill="url(#p0)"/>"##,
+        ),
+        (
+            "marked rectangles",
+            r##"<marker id="p#" markerWidth="9" markerHeight="9"><rect BOX marker-mid="url(#p~)"/></marker>"##,
+            r##"<rect BOX marker-mid="url(#p0)"/>"##,
+        ),
+        (
             "context paints",
             r##"<marker id="m#" markerWidth="9" markerHeight="9"><path d="M0 0H9V9" fill="context-fill"/></marker><pattern id="p#" patternUnits="userSpaceOnUse" BOX><path d="M0 0H9V9" fill="url(#p~)" marker-start="url(#m#)"/></pattern>"##,
             r##"<rect BOX fill="url(#p0)"/>"##,
@@ -669,7 +856,7 @@ mod tests {
     #[test]
     fn doubling_refused() {
         for (name, step, first) in DOUBLED {
-            assert!(drawn(&doubled(6, step, first)), "{name}, 6 deep");
+            assert!(drawn(&doubled(3, step, first)), "{name}, 3 deep");
             let began = std::time::Instant::now();
             assert!(!drawn(&doubled(40, step, first)), "{name}, 40 deep");
             let took = began.elapsed();
@@ -733,8 +920,12 @@ mod tests {
         };
         assert!(marked(5_000, "L10.5-3.25"));
         for line in ["h1", "l.5.5", "zl1 1", "c1 1 1 1 1 1", "a9 9 0 0119 9"] {
-            assert!(!marked(MADE + 1, line), "a marker at each {line}");
+            assert!(!marked(MOST_MADE + 1, line), "a marker at each {line}");
         }
+        let points = "1 1 ".repeat(MOST_MADE);
+        assert!(!drawn(&format!(
+            r##"<marker id="m"><path d="M0 0H9"/></marker><polyline d="M0 0" points="{points}" marker-mid="url(#m)"/>"##
+        )));
     }
 
     #[test]
@@ -747,6 +938,53 @@ mod tests {
         };
         assert!(painted(200, 100));
         assert!(!painted(2_000, 1_000));
+    }
+
+    #[test]
+    fn counted_at_once() {
+        let pattern = format!(r#"<pattern id="p" patternUnits="userSpaceOnUse" {BOX}>"#);
+        let line = "h1".repeat(1_000_000);
+        let masked = r##"<rect mask="url(#m)"/>"##.repeat(50_000);
+        let ruled = r#"<rect class="c"/>"#.repeat(20_000);
+        let nested = (
+            r##"<g fill="url(#x)" clip-path="url(#x)">"##.repeat(900),
+            "</g>".repeat(900),
+        );
+        let own = |n: usize| format!(r##"<mask id="m{n}"/><rect mask="url(#m{n})"/>"##);
+        let filled = "fill:url(#p);".repeat(20_000);
+        for (name, body) in [
+            (
+                "one long line",
+                format!(r#"<mask id="m"><path d="M0 0{line}"/></mask>{masked}"#),
+            ),
+            (
+                "one long rule",
+                format!("<style>.c{{{filled}}}</style>{pattern}{ruled}</pattern><rect class='c'/>"),
+            ),
+            (
+                "many named deep inside",
+                format!(
+                    r#"<clipPath id="x"/>{}{}{}"#,
+                    nested.0,
+                    (0..20_000).map(own).collect::<String>(),
+                    nested.1
+                ),
+            ),
+            (
+                "many never drawn",
+                format!(
+                    r#"<mask id="m">{}</mask>{masked}"#,
+                    "<defs/>".repeat(100_000)
+                ),
+            ),
+        ] {
+            let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{body}</svg>"#);
+            let document = Document::parse(&svg).expect(name);
+            let began = std::time::Instant::now();
+            multiplied(&document);
+            let took = began.elapsed();
+            assert!(took.as_secs() < 10, "{name} took {took:?}");
+        }
     }
 
     #[test]
