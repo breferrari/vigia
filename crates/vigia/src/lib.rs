@@ -2778,6 +2778,7 @@ impl Shell {
         let started =
             started.map(|root| vigia_core::Subagents::open(root).reading(process::directories()));
         let (agents, aimed) = (started.clone(), to.clone());
+        let (beside, names) = (started.clone(), self.session_names());
         let named = self.own_sessions();
         let others = self.app.outbox().agents().to_vec();
         let name = move |id: &str| {
@@ -2814,7 +2815,14 @@ impl Shell {
                     let reader = started
                         .and_then(|it| next_reader(&it, &workdir, aimed.as_deref(), &posted));
                     if let Some(agent) = reader {
-                        let said = post::next_step(&agent.kind);
+                        // Read now: the list can be from before its task was known.
+                        let here = beside.map(|it| it.shown_in(&workdir)).unwrap_or_default();
+                        let here = worktrees::agents_here(&here, &names);
+                        let named = here
+                            .iter()
+                            .find(|it| it.id == agent.id && agent.task.is_some());
+                        let said = named.map_or(agent.called(), |it| it.label.as_str());
+                        let said = post::next_step(said);
                         let _ = tx.send(Wake::Posted(visit, said));
                         return;
                     }

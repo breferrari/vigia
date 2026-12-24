@@ -596,6 +596,31 @@ fn outdated_not_picked() {
     assert_eq!(*pane.app.outbox().to(), To::Named("3".into()));
 }
 
+/// The Auto row gives up its reason before the agent's name.
+#[test]
+fn auto_names_agent() {
+    let long = "ae81 Review the unread tests";
+    for (name, wide, narrow) in [
+        (long, "ae81 Review the unre›", "ae81 Review th›"),
+        ("ae81 Review it", "ae81 Review it ", "ae81 Review it "),
+    ] {
+        pane!(at_80, "notes-list-auto-wide");
+        pane!(at_40, "notes-list-auto-narrow", 40 x 20, four());
+        for (mut pane, drawn) in [(at_80, wide), (at_40, narrow)] {
+            let mut listed = agents();
+            listed.truncate(1);
+            listed[0].name = name.to_owned();
+            pane.app.outbox_mut().set_agents(listed);
+            pane.key(KeyCode::Tab);
+            let rows = pane.paint();
+            let auto = rows.iter().find(|row| row.contains("Auto"));
+            let auto = auto.expect("no Auto row");
+            assert!(auto.contains(drawn), "{auto}");
+            assert!(!auto.contains("active"), "{auto}");
+        }
+    }
+}
+
 #[test]
 fn double_click_keeps() {
     pane!(pane, "notes-list-double");

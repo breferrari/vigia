@@ -1717,6 +1717,98 @@ fn box_names_agent_type() {
     quit(&mut child, &mut keys);
 }
 
+/// Every place that names an agent calls it by its task.
+#[test]
+fn agents_named_by_task() {
+    let scratch = fixture("agent-task");
+    let home = TempDir::new("agent-task-home");
+    let state = home.path().join("state/vigia");
+    let started = Started::new(&state, &scratch, "zg11");
+    for (agent, task) in [
+        ("a1234", "Take issue 19"),
+        ("a5678", "Review the unread fixes"),
+        ("a6789", "Review the unread tests"),
+    ] {
+        started.start(agent, "general-purpose");
+        started.agents.put_task(agent, task).expect("name");
+    }
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    let row = on_screen(&seen, "alpha_edit");
+    let click = format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m");
+    keys.write_all(click.as_bytes()).expect("click");
+    on_screen(&seen, "to a678 Review the");
+    keys.write_all(b"\t").expect("next");
+    on_screen(&seen, "to a567 Review the");
+    keys.write_all(b"\t").expect("next");
+    on_screen(&seen, "to Take issue 19");
+    keys.write_all(b"alpha_note_body\r").expect("write");
+    on_screen(&seen, "saved · Take issue 19 gets it at its next step");
+    let listing = Store::open(&state, scratch.root())
+        .and_then(|store| store.list())
+        .expect("list");
+    let holder = &listing.holders[&listing.notes[0].id];
+    assert_eq!(
+        (&*holder.session, &*holder.name),
+        ("a1234", "Take issue 19")
+    );
+
+    std::thread::sleep(Duration::from_millis(500));
+    keys.write_all(b"W").expect("menu");
+    on_screen(&seen, "↳ Take issue 19");
+    on_screen(&seen, "↳ a567 Review");
+    on_screen(&seen, "↳ a678 Review");
+    keys.write_all(b"\x1b").expect("close");
+    std::thread::sleep(Duration::from_millis(500));
+    keys.write_all(b"N").expect("list");
+    on_screen(&seen, "with Take issue 19");
+    keys.write_all(b"\t").expect("agents");
+    on_screen(&seen, "a567 Review the unread fixes");
+    keys.write_all(b"\x1b\x1b").expect("close");
+    std::thread::sleep(Duration::from_millis(500));
+    quit(&mut child, &mut keys);
+}
+
+/// Forty columns keep the id, which tells two agents apart.
+#[test]
+fn task_names_narrow() {
+    let scratch = fixture("agent-narrow");
+    let home = TempDir::new("agent-narrow-home");
+    let state = home.path().join("state/vigia");
+    let started = Started::new(&state, &scratch, "zh11");
+    for (agent, task) in [
+        ("a5678", "Review the unread fixes"),
+        ("a6789", "Review the unread tests"),
+    ] {
+        started.start(agent, "general-purpose");
+        started.agents.put_task(agent, task).expect("name");
+    }
+    let script = pty::Script {
+        quiet: true,
+        size: Some((40, 24, 400, 480)),
+        ..pty::Script::default()
+    };
+    let (mut child, master) = pty::start(pane(&scratch, &home), &script);
+    let mut keys = master.try_clone().expect("clone");
+    let seen = reader(master);
+    let row = on_screen(&seen, "alpha_edit");
+    let click = format!("\x1b[<0;2;{row}M\x1b[<0;2;{row}m");
+    keys.write_all(click.as_bytes()).expect("click");
+    on_screen(&seen, "to a678");
+    keys.write_all(b"\t").expect("next");
+    on_screen(&seen, "to a567");
+    keys.write_all(b"alpha_note\r").expect("write");
+    on_screen(&seen, "saved for a567 Review the");
+    std::thread::sleep(Duration::from_millis(500));
+    keys.write_all(b"N").expect("list");
+    on_screen(&seen, "auto: a678");
+    on_screen(&seen, "with a567");
+    keys.write_all(b"\t").expect("agents");
+    on_screen(&seen, "a567 Review the unread fixes");
+    keys.write_all(b"\x1b\x1b").expect("close");
+    std::thread::sleep(Duration::from_millis(500));
+    quit(&mut child, &mut keys);
+}
+
 #[test]
 fn finished_agent_posts_to_session() {
     let scratch = fixture("agent-done");

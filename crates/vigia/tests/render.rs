@@ -8487,6 +8487,61 @@ fn agent_footer_short() {
     assert_eq!(short, Some(("saved for the agent", false)));
 }
 
+/// The footer never cuts the sentence: it takes a shorter one, then cuts the name.
+#[test]
+fn agent_footer_ladder() {
+    let view = a_list_of(3, 3, 0);
+    let name = "a5a5 Review the unread fixes";
+    let said = vigia::post::next_step(name);
+    let short = format!("saved for {name}");
+    let forms = [
+        &*said,
+        &*short,
+        "saved for a5a5 Revie",
+        "saved for the agent",
+        "saved ",
+    ];
+    let mut seen = [false; 5];
+    for notes in [0, 1, 1000] {
+        let mut chrome = diagnostics_chrome();
+        chrome.notes.total = notes;
+        chrome.notice_narrow = vigia::post::shown(&said).map(|(narrow, _)| narrow.to_owned());
+        chrome.notice = Some(said.clone());
+        chrome.voice = Some(vigia::Voice::Said);
+        let mut last = 0;
+        for width in (32..=140).rev() {
+            for height in [4, 24] {
+                let backend = screen_on(Glyphs::Braille, width, height, &view, &chrome);
+                let row = row_text(&backend, height - 1);
+                let form = forms.iter().position(|form| row.contains(form));
+                let form = form.unwrap_or_else(|| panic!("{width}x{height}: {row:?}"));
+                assert!(!row.contains('…'), "{width}x{height}: {row:?}");
+                assert_eq!(row.contains('›'), form == 2, "{width}x{height}: {row:?}");
+                if form == 4 {
+                    assert!(
+                        !row.contains("saved ·") && !row.contains("saved for"),
+                        "{row:?}"
+                    );
+                }
+                seen[form] = true;
+                if width == 80 && height == 24 {
+                    last = form;
+                }
+            }
+        }
+        assert_eq!(last, 1, "80 columns with {notes} notes");
+    }
+    assert_eq!(seen, [true; 5], "a form no pane draws");
+
+    // A short name is whole where a long one would leave the sentence.
+    let mut chrome = diagnostics_chrome();
+    chrome.notes.total = 1;
+    chrome.notice = Some(vigia::post::next_step("Fix it"));
+    let backend = screen_on(Glyphs::Braille, 40, 4, &view, &chrome);
+    let row = row_text(&backend, 3);
+    assert!(row.contains("saved for Fix it "), "{row:?}");
+}
+
 /// A menu whose longest name takes `name` cells, on a row that is marked in
 /// [`marked_columns`].
 fn named_menu(name: usize, agents: bool) -> vigia::WorktreeMenu {

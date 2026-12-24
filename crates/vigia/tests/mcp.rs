@@ -5200,6 +5200,139 @@ fn agent_hook_binary() {
     assert_eq!(pending_with(&payload.to_string(), |_| None), None);
 }
 
+/// Where an agent's task comes from.
+impl Moves {
+    fn task_of(&self, agent: &str) -> Option<String> {
+        self.agents().get(agent).expect("on record").task
+    }
+
+    fn transcript(&self) -> PathBuf {
+        self.root.path().join("projects/repo/s1.jsonl")
+    }
+
+    /// Write `said` as Claude Code's own file on `agent`.
+    fn about(&self, agent: &str, said: &str) {
+        let dir = self.transcript().with_extension("").join("subagents");
+        fs::create_dir_all(&dir).expect("folder");
+        fs::write(dir.join(format!("agent-{agent}.meta.json")), said).expect("write");
+    }
+
+    /// The hook after a tool call by `agent`, with its session's transcript.
+    fn works(&self, agent: &str, cwd: &Path) {
+        let mut payload = Self::agent_payload("PostToolUse", agent, "s1", cwd);
+        payload["transcript_path"] = json!(self.transcript());
+        self.agent_hook(&payload);
+    }
+
+    /// The hook after the call that started `agent`, by the session or by `by`.
+    fn starts(&self, agent: &str, by: Option<(&str, &Path)>, task: &str) {
+        let main = self.main.root();
+        let mut payload = match by {
+            Some((by, cwd)) => Self::agent_payload("PostToolUse", by, "s1", cwd),
+            None => json!({
+                "hook_event_name": "PostToolUse", "session_id": "s1", "cwd": main,
+            }),
+        };
+        payload["tool_name"] = json!("Agent");
+        payload["tool_input"] = json!({ "description": task, "prompt": "" });
+        payload["tool_response"] = json!({
+            "status": "async_launched", "agentId": agent, "description": task,
+        });
+        assert_eq!(pending_with(&payload.to_string(), self.env()), None);
+    }
+}
+
+#[test]
+fn task_from_start_call() {
+    let (moves, _) = two_agents("task-call");
+    assert_eq!(moves.task_of("a1"), None);
+    moves.starts("a1", None, "Take issue 19");
+    moves.starts("a2", Some(("a1", &moves.linked)), "Review the diff");
+    assert_eq!(moves.task_of("a1").as_deref(), Some("Take issue 19"));
+    assert_eq!(moves.task_of("a2").as_deref(), Some("Review the diff"));
+    moves.starts("../a3", None, "Escape");
+    moves.starts("a3", None, "Beside its session");
+    assert_eq!(moves.agents().list().len(), 2);
+}
+
+#[test]
+fn task_from_file() {
+    let (moves, second) = two_agents("task-file");
+    moves.works("a1", &moves.linked);
+    assert_eq!(moves.task_of("a1"), None, "named with no file");
+    for bad in [
+        "",
+        "{",
+        "[]",
+        r#"{"description":7}"#,
+        r#"{"agentType":"x"}"#,
+    ] {
+        moves.about("a1", bad);
+        moves.works("a1", &moves.linked);
+        assert_eq!(moves.task_of("a1"), None, "named by {bad:?}");
+    }
+    moves.about(
+        "a1",
+        r#"{"agentType":"general-purpose","description":"Fix\nit"}"#,
+    );
+    moves.works("a2", &second);
+    assert_eq!(moves.task_of("a2"), None, "named by another's file");
+    moves.works("a1", &moves.linked);
+    assert_eq!(moves.task_of("a1").as_deref(), Some("Fix it"));
+
+    // Read once: what it says later changes nothing.
+    moves.about("a1", r#"{"description":"Another"}"#);
+    moves.works("a1", &moves.linked);
+    assert_eq!(moves.task_of("a1").as_deref(), Some("Fix it"));
+}
+
+/// An agent that shares its session's folder is named as its work first places it.
+#[test]
+fn task_when_placed() {
+    let (moves, second) = by_path("task-placed");
+    moves.about("a1", r#"{"description":"Take issue 19"}"#);
+    let file = second.join("new.rs");
+    fs::write(&file, "").expect("write");
+    let mut payload = Moves::agent_payload("PostToolUse", "a1", "s1", moves.main.root());
+    payload["tool_name"] = json!("Edit");
+    payload["tool_input"] = json!({ "file_path": file });
+    payload["transcript_path"] = json!(moves.transcript());
+    moves.agent_hook(&payload);
+    assert_eq!(moves.place_of("a1"), canonical(&second));
+    assert_eq!(moves.task_of("a1").as_deref(), Some("Take issue 19"));
+}
+
+/// The note says who has it by the same name.
+#[test]
+fn claimed_note_named_by_task() {
+    let (moves, _) = two_agents("task-claim");
+    moves.starts("a1", None, "Take issue 19");
+    moves.pin(&moves.linked, "n1");
+    let said = moves.agent("PostToolUse", "a1", &moves.linked);
+    assert!(said.is_some());
+    let holder = moves.store(&moves.linked).holder("n1").expect("read");
+    assert_eq!(holder.expect("a holder").name, "Take issue 19");
+
+    // One beside it that reads alike.
+    assert_eq!(moves.agent("SubagentStart", "a3333", &moves.linked), None);
+    moves.starts("a3333", None, "Take issue 1102");
+    moves.pin(&moves.linked, "n2");
+    let said = moves.agent("PostToolUse", "a3333", &moves.linked);
+    assert!(said.is_some());
+    let holder = moves.store(&moves.linked).holder("n2").expect("read");
+    assert_eq!(holder.expect("a holder").name, "a333 Take issue 1102");
+
+    // One that reads like a session.
+    moves.prompt_titled("s1", moves.main.root(), Some("Review the diff"));
+    assert_eq!(moves.agent("SubagentStart", "a4444", &moves.linked), None);
+    moves.starts("a4444", None, "Review the diff");
+    moves.pin(&moves.linked, "n3");
+    let said = moves.agent("PostToolUse", "a4444", &moves.linked);
+    assert!(said.is_some());
+    let holder = moves.store(&moves.linked).holder("n3").expect("read");
+    assert_eq!(holder.expect("a holder").name, "a444 Review the diff");
+}
+
 /// Claude Code puts an agent's worktree inside the session's own.
 #[test]
 fn nested_worktree_agent() {

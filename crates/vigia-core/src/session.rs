@@ -116,6 +116,15 @@ const AGENT_LINE: &str = "vigia agent 1";
 // Not a field of the agent's record, which an older pane would then refuse to read.
 const NEXT_EXT: &str = "next";
 
+// Nor is this one, for the same reason.
+const TASK_EXT: &str = "task";
+
+/// The first line of every file with an agent's task.
+const TASK_LINE: &str = "vigia task 1";
+
+/// The most characters of a task that are kept.
+const TASK_MAX: usize = 120;
+
 /// Reads the directory of the process listening on a session's socket, or
 /// `None` where it cannot be told. Called wherever sessions are listed, so it
 /// must not wait.
@@ -1036,6 +1045,8 @@ pub struct Subagent {
     pub session: String,
     /// Its type, such as `general-purpose`.
     pub kind: String,
+    /// What it was started to do, such as `Take issue 19`, where that is known.
+    pub task: Option<String>,
     /// Where it works.
     pub place: Place,
     /// When it started, or was last resumed.
@@ -1050,6 +1061,28 @@ impl Subagent {
     pub const fn runs(&self) -> bool {
         self.finished.is_none()
     }
+
+    /// What it was started to do, else its type.
+    #[must_use]
+    pub fn called(&self) -> &str {
+        self.task.as_deref().unwrap_or(&self.kind)
+    }
+}
+
+/// `text` as one line that is safe to draw, cut to [`TASK_MAX`] characters. A
+/// character that turns the direction of text, or that nobody can see, is left out.
+fn one_line(text: &str) -> String {
+    let hidden = |c: &char| {
+        matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    };
+    let spaced = text.chars().filter(|c| !hidden(c));
+    let spaced: String = spaced
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let words: Vec<&str> = spaced.split_whitespace().collect();
+    let line: String = words.join(" ").chars().take(TASK_MAX).collect();
+    line.trim_end().to_owned()
 }
 
 /// The agents that sessions started, one file each. Apart from the
@@ -1133,6 +1166,7 @@ impl Subagents {
             id: id.to_owned(),
             session,
             kind: kind.to_owned(),
+            task: None,
             place,
             started,
             finished: None,
@@ -1215,9 +1249,42 @@ impl Subagents {
         self.dir.join(format!("{id}.{NEXT_EXT}"))
     }
 
+    /// Record that the agent `id` was started to do `task`. One that is not on
+    /// record is not named, nor is any by a task with nothing to read in it.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be written and moved into place.
+    pub fn put_task(&self, id: &str, task: &str) -> Result<()> {
+        let task = one_line(task);
+        let known = self.get(id);
+        if task.is_empty() || known.is_none_or(|it| it.task.as_ref() == Some(&task)) {
+            return Ok(());
+        }
+        let mut text = String::new();
+        let _ = writeln!(text, "{TASK_LINE}");
+        block(&mut text, "task", &task);
+        write_into(&self.dir, &self.task_file(id), &text)
+    }
+
+    fn task(&self, id: &str) -> Option<String> {
+        let bytes = read_whole(&self.task_file(id))?;
+        let mut cursor = Cursor::over(&bytes);
+        if cursor.line().ok()? != TASK_LINE {
+            return None;
+        }
+        let task = one_line(&cursor.block("task").ok()?);
+        (cursor.at_end() && !task.is_empty()).then_some(task)
+    }
+
+    fn task_file(&self, id: &str) -> PathBuf {
+        self.dir.join(format!("{id}.{TASK_EXT}"))
+    }
+
     /// Forget the agent `id`.
     fn remove(&self, id: &str) -> Result<()> {
         remove_if_present(&self.dir.join(id))?;
+        remove_if_present(&self.task_file(id))?;
         remove_if_present(&self.next_file(id))
     }
 
@@ -1347,6 +1414,7 @@ impl Subagents {
             id: id.to_owned(),
             session,
             kind,
+            task: self.task(id),
             place: Place { workdir, cwd, key },
             started,
             finished,

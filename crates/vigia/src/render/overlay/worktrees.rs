@@ -57,8 +57,14 @@ const MARKED_NAME: usize = 8;
 /// The narrowest menu drawn at all.
 const WORKTREES_FLOOR: u16 = 20;
 
-/// The agent column's width.
-const WORKTREES_AGENT: usize = 14;
+/// The agent column's width at the least, which holds `↳ session 3f2a`.
+const AGENT_LEAST: usize = worktrees::NAME_LEAST + 2;
+
+/// What an agent's name asks for before the counts.
+const AGENT_NAMED: usize = crate::outbox::NAME + 2;
+
+/// The most the agent column takes of a wide pane.
+const AGENT_MOST: usize = 40;
 
 /// Where a file row's letter and path start, from the name's column; `●` sits
 /// one in.
@@ -114,6 +120,8 @@ struct MenuColumns {
     marks: bool,
     /// Where the agent column starts from the name's, when it is drawn.
     agent: Option<usize>,
+    /// How wide the agent column is.
+    agent_width: usize,
     /// Where the activity column starts from the name's.
     activity: usize,
     /// Whether activity takes its 40-column form.
@@ -135,7 +143,8 @@ fn marks_width(marks: &Marks) -> usize {
 
 /// The columns for `rows` in `room` columns: the commits and changes columns go
 /// first, together, then the agent column, then the activity column narrows,
-/// then the name is cut, then the marks go. All but the last two need every name
+/// then the name is cut, then the marks go. The agent column takes what is left
+/// once those are placed, as far as its longest name needs it. All but the last two need every name
 /// whole beside its marks, so a wider pane never hides the marks again.
 fn menu_columns(rows: &[MenuRow], room: usize) -> MenuColumns {
     let named = || {
@@ -150,7 +159,17 @@ fn menu_columns(rows: &[MenuRow], room: usize) -> MenuColumns {
     let gap = WORKTREES_GAP;
     let [wide, tight] = WORKTREES_ACTIVITY;
     let sessions = rows.iter().any(|row| !row.sessions.is_empty());
-    let agent = sessions && longest + gap + WORKTREES_AGENT + gap + wide <= room;
+    let widest = |wanted: fn(&&String) -> bool| {
+        let labels = rows.iter().flat_map(|row| &row.sessions).filter(wanted);
+        let widths = labels.map(|label| width_of(label));
+        widths.max().unwrap_or(0).max(AGENT_LEAST)
+    };
+    let started = widest(|label| label.starts_with(worktrees::STARTED_BY));
+    let fits = |width: usize| longest + gap + width + gap + wide <= room;
+    let agent = sessions && fits(AGENT_LEAST);
+    let mut agent_width = Some(started.min(AGENT_NAMED))
+        .filter(|&width| fits(width))
+        .unwrap_or(AGENT_LEAST);
     let narrow = longest + gap + wide > room;
     let name = longest.min(room.saturating_sub(gap + tight));
     let marks = named()
@@ -162,16 +181,23 @@ fn menu_columns(rows: &[MenuRow], room: usize) -> MenuColumns {
         .chain([width_of(WORKTREES_LABELS[4])])
         .max()
         .unwrap_or(0);
-    let activity = name + gap + if agent { WORKTREES_AGENT + gap } else { 0 };
-    let commits = activity + wide + gap;
-    let ends = commits + width_of(WORKTREES_LABELS[3]) + gap + changes;
+    let counted = gap + width_of(WORKTREES_LABELS[3]) + gap + changes;
+    let before = |width: usize| name + gap + if agent { width + gap } else { 0 };
+    let counts = (agent || !sessions) && before(agent_width) + wide + counted <= room;
+    if agent {
+        let taken = before(agent_width) + wide + if counts { counted } else { 0 };
+        let whole = widest(|_| true).min(AGENT_MOST);
+        agent_width = whole.clamp(agent_width, agent_width + room.saturating_sub(taken));
+    }
+    let activity = before(agent_width);
     MenuColumns {
         name,
         marks,
         agent: agent.then_some(name + gap),
+        agent_width,
         activity,
         narrow,
-        commits: ((agent || !sessions) && ends <= room).then_some(commits),
+        commits: counts.then_some(activity + wide + gap),
     }
 }
 
@@ -379,7 +405,7 @@ impl Painter<'_> {
         let agent = |painter: &mut Self, label: &str| {
             if let Some(agent) = columns.agent.map(at) {
                 let room = usize::from(end.saturating_sub(agent));
-                painter.put_marked(agent, y, label, WORKTREES_AGENT.min(room), dim);
+                painter.put_marked(agent, y, label, columns.agent_width.min(room), dim);
             }
         };
         let row = match line {
@@ -585,6 +611,33 @@ mod menu_tests {
         assert_eq!((narrow.agent, narrow.narrow, narrow.name), (None, true, 16));
         let cut = menu_columns(&rows, 20);
         assert_eq!((cut.narrow, cut.name), (true, 7));
+    }
+
+    #[test]
+    fn agent_width() {
+        let widths = |label: &str, room: usize| {
+            let mut rows = [row("main", 1, true), row("feat/a", 1, false)];
+            rows[1].sessions = vec![label.to_owned()];
+            let columns = menu_columns(&rows, room);
+            (
+                columns.agent.map(|_| columns.agent_width),
+                columns.commits.is_some(),
+            )
+        };
+        // Name 8, then 3 + agent + 3 + activity 13, then 3 + 7 + 3 + 7 of counts.
+        let long = "↳ Take issue 19: reuse gix's stat";
+        assert_eq!(widths(long, 80), (Some(33), true));
+        assert_eq!(widths(long, 65), (Some(18), true));
+        // The name is worth more than the counts, whose room it then has.
+        assert_eq!(widths(long, 64), (Some(33), false));
+        assert_eq!(widths(long, 45), (Some(18), false));
+        assert_eq!(widths(long, 44), (Some(17), false));
+        assert_eq!(widths(long, 41), (Some(14), false));
+        assert_eq!(widths(long, 40), (None, false));
+        assert_eq!(widths("↳ vigia", 80), (Some(14), true));
+        // A session's title gives way to the counts, as it did.
+        assert_eq!(widths("a session with a long title", 61), (Some(14), true));
+        assert_eq!(widths(&"↳ ".repeat(40), 200), (Some(40), true));
     }
 
     #[test]

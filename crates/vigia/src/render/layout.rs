@@ -253,7 +253,7 @@ pub fn notice_area(area: Rect, chrome: &Chrome, view: &View) -> Option<Rect> {
     let width = text
         .width
         .saturating_sub(u16::try_from(taken).unwrap_or(u16::MAX))
-        .min(u16::try_from(width_of(footer.left)).unwrap_or(u16::MAX));
+        .min(u16::try_from(width_of(&footer.left)).unwrap_or(u16::MAX));
     (width > 0).then_some(Rect { width, ..text })
 }
 

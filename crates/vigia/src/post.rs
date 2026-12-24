@@ -196,11 +196,32 @@ pub fn words(posted: &Posted, name: impl Fn(&str) -> Option<String>, advice: Adv
 /// What [`next_step`] ends with, and what it says where it does not fit.
 const NEXT_STEP: (&str, &str) = (" gets it at its next step", "saved for the agent");
 
-/// What the footer says of a note for an agent of the type `kind`: nothing is
+/// What the footer says of a note for the agent called `name`: nothing is
 /// posted to one, and its own hook gives it the note.
 #[must_use]
-pub fn next_step(kind: &str) -> String {
-    format!("saved · {kind}{}", NEXT_STEP.0)
+pub fn next_step(name: &str) -> String {
+    format!("{}{name}{}", SAVED_FOR.0, NEXT_STEP.0)
+}
+
+/// What [`next_step`] starts with, and what its short form does.
+const SAVED_FOR: (&str, &str) = ("saved · ", "saved for ");
+
+/// The most of `message`, one of [`next_step`], that is whole in `room` columns:
+/// the sentence, a short one with the name, the same with the name cut, then one
+/// that names nobody, then one word. `None` for any other message.
+pub(crate) fn next_step_within(message: &str, room: usize) -> Option<String> {
+    use crate::render::{clipped, width_of};
+    let named = message.strip_suffix(NEXT_STEP.0)?;
+    let name = named.strip_prefix(SAVED_FOR.0)?;
+    if width_of(message) <= room {
+        return Some(message.to_owned());
+    }
+    let left = room.saturating_sub(width_of(SAVED_FOR.1));
+    if width_of(name) <= left || left >= crate::worktrees::NAME_LEAST {
+        return Some(format!("{}{}", SAVED_FOR.1, clipped(name, left)));
+    }
+    let fits = width_of(NEXT_STEP.1) <= room;
+    Some(if fits { NEXT_STEP.1 } else { "saved" }.to_owned())
 }
 
 /// `said` of a note in a worktree the pane has left: its advice was for there.

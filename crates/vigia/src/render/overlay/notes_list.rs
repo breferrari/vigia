@@ -526,13 +526,23 @@ impl Painter<'_> {
                 PickLine::Choice(choice) => *choice,
             };
             let agent = choice.checked_sub(1).and_then(|at| agents.get(at));
+            let until = |from: u16| usize::from(tick.saturating_sub(from + 1));
+            let beside = MEANS.1.min(until(area.x + MEANS.0));
             let (name, means) = match agent {
                 Some(agent) if agent.outdated => (agent.name.clone(), Some(OUTDATED.to_owned())),
                 Some(agent) => (agent.name.clone(), agent.elsewhere.clone()),
                 None => (
                     "Auto".to_owned(),
                     Some(match menu.outbox.auto() {
-                        Some(agent) => format!("{}, active last", clipped(&agent.name, 8)),
+                        Some(agent) => {
+                            let whole = format!("{}, active last", agent.name);
+                            // The name says more than why it was picked.
+                            if width_of(&whole) <= beside {
+                                whole
+                            } else {
+                                agent.name.clone()
+                            }
+                        }
                         None => "no agent here".to_owned(),
                     }),
                 ),
@@ -546,14 +556,13 @@ impl Painter<'_> {
             if on {
                 self.put(area.x + 2, y, CARET, 1, self.theme.chrome);
             }
-            let until = |from: u16| usize::from(tick.saturating_sub(from + 1));
             // With nothing beside it a name takes the row.
             let room = if means.is_some() { AGENT.1 } else { width };
             let from = area.x + AGENT.0;
             self.put_marked(from, y, &name, room.min(until(from)), ink);
             let from = area.x + MEANS.0;
             let means = means.unwrap_or_default();
-            self.put_marked(from, y, &means, MEANS.1.min(until(from)), dim);
+            self.put_marked(from, y, &means, beside, dim);
             if Some(choice) == has {
                 self.put(tick, y, "✓", 1, self.theme.added);
             }
