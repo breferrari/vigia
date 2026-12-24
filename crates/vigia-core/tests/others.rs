@@ -853,6 +853,10 @@ fn remade_registry_read() {
     for beside in ["where", "agents"] {
         fs::create_dir_all(state.join("sessions").join(beside)).expect("mkdir");
     }
+    for tree in ["one", "two"] {
+        let there = vigia_core::Registry::open(&state, &scratch.path_of(tree)).expect("registry");
+        fs::create_dir_all(there.dir()).expect("mkdir");
+    }
     let (others, _woken) = started_with(&scratch, Some(state.clone()));
     let reads = others.agent_reads();
     others.want_sessions(true);
