@@ -65,9 +65,9 @@ if (!base) process.exit(0);
 // survives a new title, which renames the file.
 const decisions = (commit) =>
 	new Set(
-		(git("grep", "-l", "-E", "^  - decision$", commit, "--", "backlog/tasks") ?? "")
+		(git("grep", "-l", "-E", "^  - decision$", commit, "--", ":/backlog/tasks", ":/backlog/completed") ?? "")
 			.split("\n")
-			.map((line) => /\/(vigia-\d+)[^/]*$/i.exec(line)?.[1].toLowerCase())
+			.map((line) => /\/(vigia-\d+(?:\.\d+)*)[^/]*$/i.exec(line)?.[1].toLowerCase())
 			.filter(Boolean),
 	);
 
@@ -76,7 +76,7 @@ const before = decisions(base);
 const filed = [...head].filter((id) => !before.has(id));
 if (filed.length === 0) process.exit(0);
 
-const spec = git("diff", `${base}...HEAD`, "--", "SPEC.md") ?? "";
+const spec = git("diff", `${base}...HEAD`, "--", ":/SPEC.md") ?? "";
 const ruled = spec
 	.split("\n")
 	.filter((line) => line.startsWith("+") && !line.startsWith("+++"))

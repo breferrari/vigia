@@ -2401,6 +2401,9 @@ fn shared_task_ids(root: &Path) -> Vec<String> {
             continue;
         };
         for file in files.flatten() {
+            if file.path().extension().is_none_or(|kind| kind != "md") {
+                continue;
+            }
             let text = read(&file.path());
             let id = text
                 .lines()

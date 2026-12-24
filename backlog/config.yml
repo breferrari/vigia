@@ -5,7 +5,6 @@ statuses: ["To Do", "In Progress", "Done"]
 labels: []
 date_format: "yyyy-mm-dd"
 max_column_width: 20
-default_editor: 'zed --wait'
 auto_open_browser: false
 default_port: 6420
 browser_hostname: "127.0.0.1"

@@ -22,7 +22,3 @@ Not "later". Never. Listed so the debate does not have to recur.
 ## Invariants
 
 The invariants and their budgets are in [`SPEC.md`](../../SPEC.md) §3. Each has a test that fails when it is violated.
-
-## Changing this file
-
-The maintainer approves every change.

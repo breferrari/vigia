@@ -68,6 +68,10 @@ fresh
 is "no retired invariant reads clean" "ok no open task names a retired invariant" "$(pre 2)"
 task c VIGIA-3 "To Do" m-0 "I9: gone from the spec"
 is "an open task naming a retired invariant is reported" "DRIFT an open task names I9 and SPEC.md no longer declares it" "$(pre 2)"
+task c VIGIA-3 "To Do" m-0 "Two ids, I2a I9, side by side"
+is "the second of two ids is read" "DRIFT an open task names I9 and SPEC.md no longer declares it" "$(pre 2)"
+printf 'No front matter\n' > "$FIX/backlog/tasks/README.md"
+is "a file with no front matter is no task" "ok every open task has a milestone" "$(pre 3)"
 task c VIGIA-3 Done m-0 "I9: gone from the spec"
 is "a done task may name a retired invariant" "ok no open task names a retired invariant" "$(pre 2)"
 
@@ -89,7 +93,7 @@ DRIFT branch task-297-x'
 is "a task in flight is reported" "$want" "$(pre 5 297)"
 is "a free task reads clean" "ok no worktree or branch names task 29, and it is To Do" "$(pre 5 29)"
 is "a task claimed on some branch is reported" "DRIFT VIGIA-29 is In Progress on some branch" "$(STATUS='In Progress' pre 5 29)"
-is "a status that cannot be read is reported" "DRIFT the status of VIGIA-29 could not be read" "$(STATUS= pre 5 29)"
+is "a status that cannot be read is reported" "DRIFT the status of VIGIA-29 could not be read (needs Node and jq)" "$(STATUS= pre 5 29)"
 is "no task, no check 5" "" "$(pre 5)"
 
 fresh; : > "$FIX/refs.txt"

@@ -705,7 +705,7 @@ Two narrower gaps travel with this one. File handles can be counted only from `/
 - [x] ~~Default view: unstaged only, or working-tree-vs-HEAD?~~ **Closed 2026-10-20, reader: unstaged only** ([#50](https://github.com/breferrari/vigia/issues/50), §11.2 B17).
 
 
-- [ ] Windows: supported target or best-effort? This is a posture question with no work left in it: whether the README and the release notes say *supported* or *best-effort*. It belongs with the first release. The roadmap recorded that placement from before the technical halves closed. Tracked by [#11](https://github.com/breferrari/vigia/issues/11).
+- [ ] Windows: supported target or best-effort? This is a posture question with no work left in it: whether the README and the release notes say *supported* or *best-effort*. It belongs with the first release. It was placed there before the technical halves closed. Tracked by [#11](https://github.com/breferrari/vigia/issues/11).
 
 
 **The colour half closed 2026-07-31**: degradation is a mechanism with a gate over every rung rather than a hope, so a console that cannot draw 24-bit gets 256 by detection and not by accident.

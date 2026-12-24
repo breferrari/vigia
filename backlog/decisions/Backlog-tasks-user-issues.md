@@ -1,8 +1,8 @@
 ---
 id: decision-1
-title: Keep tasks in the backlog and issues for users
+title: Backlog tasks, user issues
 date: '2026-12-24T17:28:31Z'
-status: proposed
+status: accepted
 ---
 ## Context
 
@@ -14,6 +14,8 @@ Tasks were kept twice: as GitHub issues and as rows in a roadmap file that mirro
 
 <!-- SECTION:DECISION:BEGIN -->
 Tasks, their order, their state and their questions live in backlog/, one file per task, changed through tools/backlog. A milestone is a phase. A GitHub issue is a report or a request from a user. One the maintainer approves becomes a task that links back, and the issue closes when the task ships. A finding made while working becomes a task, never an issue.
+
+Ruled 2026-12-24, reader. User-facing: none
 <!-- SECTION:DECISION:END -->
 
 ## Consequences

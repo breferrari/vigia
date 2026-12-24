@@ -39,6 +39,7 @@ if [ -n "${PREFLIGHT_SPEC_FILE:-}" ]; then cp "$PREFLIGHT_SPEC_FILE" "$tmp/spec.
 else git show "$REF:SPEC.md" > "$tmp/spec.md" || exit 2; fi
 if [ -n "${PREFLIGHT_BACKLOG_DIR:-}" ]; then BACKLOG="$PREFLIGHT_BACKLOG_DIR"
 else
+  git cat-file -e "$REF:backlog" || exit 2
   git archive "$REF" backlog | tar -x -C "$tmp" || exit 2
   BACKLOG="$tmp/backlog"
 fi
@@ -51,9 +52,9 @@ fi
 set -- "$BACKLOG"/tasks/*.md "$BACKLOG"/completed/*.md
 for f; do [ -f "$f" ] && set -- "$@" "$f"; shift; done
 [ $# -gt 0 ] && awk '
-  function row() { if (seen) printf "%s\t%s\t%s\t%s\n", id, status, (ms == "" ? "NONE" : ms), title }
+  function row() { if (id != "") printf "%s\t%s\t%s\t%s\n", id, status, (ms == "" ? "NONE" : ms), title }
   { sub(/\r$/, "") }
-  FNR == 1 { row(); seen = 1; id = status = ms = title = ""; on = ($0 == "---"); next }
+  FNR == 1 { row(); id = status = ms = title = ""; on = ($0 == "---"); next }
   on && $0 == "---" { on = 0 }
   on && /^id: / { id = toupper(substr($0, 5)) }
   on && /^status: / { status = substr($0, 9) }
@@ -74,7 +75,7 @@ B='(^|[^A-Za-z0-9])'; A='([^A-Za-z0-9]|$)'
 # timing runs, above all), the check only makes the claim visible. It exists
 # because a 24-hour window was once recorded only in a commit message, and a
 # parallel session ruled the same run unauthorised while it was in flight.
-# Every worktree's target/ is swept, not this one's: sessions run in per-issue
+# Every worktree's target/ is swept, not this one's: sessions run in per-task
 # worktrees, a soak runs in whichever one launched it, and a check that only
 # looked beside itself would miss the one machine-level fact it exists to see.
 # The signal is the PROCESS, not a log's mtime. The first version watched for a
@@ -93,7 +94,7 @@ elif command -v pgrep >/dev/null 2>&1; then
 fi
 if [ -n "$soak_proc" ]; then
   say "  CLAIMED a soak test process is running on this machine."
-  say "          Defer release-tier timing runs; check the window's issue for when it ends."
+  say "          Defer release-tier timing runs; check the window's task for when it ends."
 else
   say "  ok    no measurement window in flight"
 fi
@@ -108,7 +109,7 @@ done < "$tmp/spec-invariants.txt" > "$tmp/untracked.out"
 report "$tmp/untracked.out" "every declared invariant is named"
 
 say "2. orphan: open task titles naming an invariant the spec no longer declares:"
-awk -F'\t' '$2 != "Done"' "$tmp/tasks.tsv" | cut -f4 | grep -oE "${B}I[0-9]+[a-z]?${A}" | grep -oE 'I[0-9]+[a-z]?' | sort -u > "$tmp/task-invariants.txt"
+awk -F'\t' '$2 != "Done"' "$tmp/tasks.tsv" | cut -f4 | tr -c 'A-Za-z0-9\n' '\n' | grep -xE 'I[0-9]+[a-z]?' | sort -u > "$tmp/task-invariants.txt"
 while IFS= read -r inv; do
   grep -qxF "$inv" "$tmp/spec-invariants.txt" || printf '  DRIFT an open task names %s and SPEC.md no longer declares it\n' "$inv"
 done < "$tmp/task-invariants.txt" > "$tmp/orphan.out"
@@ -132,10 +133,10 @@ if [ -n "$TAKEN" ]; then
   fi
   grep -E "(^|[^a-z])task-${TAKEN}([^0-9]|\$)" "$tmp/refs.txt" | sed 's/^/  DRIFT /' > "$tmp/flight.out"
   if [ -n "${PREFLIGHT_STATUS+x}" ]; then status="$PREFLIGHT_STATUS"
-  else status=$(sh "$(dirname "$0")/../../../tools/backlog" task view "VIGIA-$TAKEN" --json 2>/dev/null | jq -r '.task.status // empty' 2>/dev/null | tr -d '\r'); fi
+  else status=$(cd "$(git rev-parse --show-toplevel)" && sh tools/backlog task view "VIGIA-$TAKEN" --json 2>/dev/null | jq -r '.task.status // empty' 2>/dev/null | tr -d '\r'); fi
   case "$status" in
     "To Do") ;;
-    "") printf '  DRIFT the status of VIGIA-%s could not be read\n' "$TAKEN" >> "$tmp/flight.out" ;;
+    "") printf '  DRIFT the status of VIGIA-%s could not be read (needs Node and jq)\n' "$TAKEN" >> "$tmp/flight.out" ;;
     *) printf '  DRIFT VIGIA-%s is %s on some branch\n' "$TAKEN" "$status" >> "$tmp/flight.out" ;;
   esac
   report "$tmp/flight.out" "no worktree or branch names task $TAKEN, and it is To Do"

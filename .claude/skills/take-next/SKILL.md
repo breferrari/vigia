@@ -52,10 +52,9 @@ After you edit `preflight.sh` or these rules, run `sh .claude/skills/take-next/s
 0. No soak test runs on this machine (advisory).
 1. A task title names each invariant in the spec that landed after the backlog began.
 2. No open task names an invariant that the spec removed.
-3. No two tasks share an id.
-4. Each open task has a milestone.
-5. The open bullets in `SPEC.md` §10 are printed for you to read. A bullet with ordering words (*before*, *first*, *until*, *blocked*) and no task is a blocker. Create a task for it. Then decide whether it is in scope or goes first. Do this before you plan.
-6. Given a task number, no worktree or branch names it, and it is To Do on every branch.
+3. Each open task has a milestone.
+4. The open bullets in `SPEC.md` §10 are printed for you to read. A bullet with ordering words (*before*, *first*, *until*, *blocked*) and no task is a blocker. Create a task for it. Then decide whether it is in scope or goes first. Do this before you plan.
+5. Given a task number, no worktree or branch names it, and it is To Do on every branch.
 
 A false positive means that the check is wrong: fix it, never skip it. A command in this file that stops doing what it says is fixed in the pass that finds it, as a correction, not under step 4's filing rule.
 
@@ -117,13 +116,13 @@ The same holds after the plan. A claim about how something outside the repo beha
 
 **One fresh context must hold the work.** The context must hold the task, the spec sections, the changed files and the new tests. It must also have room to think. If it cannot, split the task into child tasks. Each child needs a full path through spec, code and gates. Mark which child blocks which with `--dep`. A split is stop 2. Show the split in the plan, and create the child tasks after the reader approves. For a wide mechanical refactor, use expand then contract: add the new form, move the call sites in batches, then delete the old form.
 
-Before you write code, put the approved plan in the task: `tools/backlog task edit <id> --plan`, and one `--ac` for each thing a test or a person can check. Commit and push it. When you take a deviation, write it and its reason at that time with `--append-notes`. A reason that you write at review time does not count.
+Before you write code, put the approved plan in the task: `tools/backlog task edit <id> --plan`, and one `--ac` for each thing a test or a person can check. Commit it with the claim (step 4). When you take a deviation, write it and its reason at that time with `--append-notes`. A reason that you write at review time does not count.
 
 ## 4. Build
 
 - **Runners: CONTRIBUTING.md, Running things.** A suite runs under `cargo nextest run --profile ci`, installed if missing, not `cargo test`.
 - **One task, one branch, one worktree, one PR.** Work in a worktree, not in the main checkout. The main checkout stays on `main`, so `origin/main` and the tree agree. First take a free `../vigia.*` worktree no other session uses (its `target/` is warm), and run `git -C <dir> checkout -B task-<n>-<slug> origin/main`. If no worktree is free, add one with `git worktree add ../vigia.<n> -b task-<n>-<slug> origin/main`. After the merge, remove the worktree that you added.
-- **Claim it first.** In the worktree, `tools/backlog task edit <id> -s "In Progress" -a @<you>`, commit and push the branch at once, so others see it is taken. An edit refused because another branch holds a newer copy of the task means that branch is ahead: read it before you go on.
+- **Claim it first.** In the worktree, `tools/backlog task edit <id> -s "In Progress" -a @<you>`, commit and push the branch at once. A refused edit means another branch holds a newer copy: read it first.
 - **If the reader is present,** run `vigia` in a side pane on the worktree.
 - **A run that lasts longer than the pass** needs a note in its task. When the run starts, write what runs, where the output goes, and when it ends.
 - **Open a draft PR early** with `gh pr create --draft`.
@@ -131,7 +130,7 @@ Before you write code, put the approved plan in the task: `tools/backlog task ed
 - **A change to the frame path runs the budget gate.**
 - **Add no dependency that `SPEC.md` does not name.** First, propose it in the spec, in its own commit.
 - **If reality contradicts the spec, stop (stop 1).** Say which one you think is wrong, and wait. After the reader answers, change that one in its own commit. If reality contradicts the plan, decide which is wrong. If the plan is wrong, write the deviation and its reason in the task at that time. Then correct the plan there. Step 6 then compares against the plan as it is now.
-- **Each finding becomes a task, never an issue.** Fix in-scope findings in this PR. Do not move an in-scope finding to a new task to close the PR. An out-of-scope finding goes to the phase it belongs in: `git fetch` first, then `tools/backlog task create "..." -d "why, and its dated reason" -m "<phase title>" --ordinal <n>`, on this branch, so it merges with the PR. When no phase fits, add a milestone after the last. A defect in a gate, a check, a skill or a workflow goes the same way. There is no shelf. If that work blocks a product pass, do it, and make it as small as the blockage.
+- **Each finding becomes a task, never an issue.** An issue he approved becomes a task with `--ref <issue URL>`. Fix in-scope findings in this PR. Do not move an in-scope finding to a new task to close the PR. An out-of-scope finding goes to the phase it belongs in: `git fetch` first, then `tools/backlog task create "..." -d "why, and its dated reason" -m "<phase title>" --ordinal <n>`, on this branch, so it merges with the PR. When no phase fits, add a milestone after the last. A defect in a gate, a check, a skill or a workflow goes the same way. There is no shelf. If that work blocks a product pass, do it, and make it as small as the blockage.
 
 ## 5. Scope the checks
 
