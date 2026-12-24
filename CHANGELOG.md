@@ -4,6 +4,29 @@ Every released version of `vigia`, newest first. The date is the day the release
 
 Each version lists the pull requests labelled `release`, one line each: what the pane shows or does, a key or gesture, a theme, installation, or the MCP tools. Internal work such as CI, tests and documentation is not listed.
 
+## [1.10.0] - 2026-12-24
+
+- Pressing Esc with a click, a mouse move, an arrow or a paste no longer presses other keys on macOS and Linux.
+- An SVG of wide strokes at a tiny scale draws smaller, and no longer holds up other pictures.
+- A note for an agent that was resumed, or that another hook ended, is no longer marked seen when the agent did not read it.
+- A click on a line number opens the note box also when the pane changes during the click.
+- An SVG of many large shapes draws smaller, and no longer holds up other pictures.
+- The header shows `notes ▾` before you have written a note. It opens the notes list, where you can choose who your next note goes to before you write it.
+- A note that an agent did not read before it handed back its report now goes to its session instead of being marked seen.
+- A changed SVG whose patterns or masks multiply no longer holds up other pictures.
+- The worktree menu, the note box and the notes list call each agent by what it was started to do, such as `Take issue 19`, instead of only by its session.
+- The pane no longer stalls when a very large file is written again at the same length.
+- A changed SVG nested very deep no longer ends the pane.
+- The pane no longer stalls when thousands of changed files are all written again.
+- An agent's answer to a note shows again after the notes folder was deleted and made again, and the footer says so once if the pane can no longer hear of the notes.
+- A diff with thousands of changed files is drawn at once, and its line total and scrollbar follow when every file is counted.
+- Deleting a worktree's folder and making it again no longer leaves the pane on the old one: it follows the new folder, and says `not watching` while it cannot.
+- Deleting the folder of a worktree opened from the menu takes the pane back to the worktree it was launched in.
+- Jumping into the middle of a large file shows its text at once instead of freezing the pane while the colours are worked out.
+- vigia answers sooner while thousands of edited files are in the diff.
+- A changed image shows its picture as soon as you scroll to it, instead of leaving a blank space while it is built.
+- Changed SVGs draw more accurately, including filters, markers, masks, gradients and text alignment, and ones with many filters draw sharper.
+
 ## [1.9.0] - 2026-12-23
 
 - An agent that has given its report is no longer listed as working, and new notes no longer go to it.
