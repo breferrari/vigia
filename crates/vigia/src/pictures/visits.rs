@@ -877,11 +877,19 @@ mod tests {
         ),
     ];
 
-    fn drawn(body: &str) -> bool {
-        let svg = format!(
+    fn page(body: &str) -> String {
+        format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24">{body}</svg>"#
-        );
-        super::super::svg_tree(svg.as_bytes()).is_some()
+        )
+    }
+
+    fn drawn(body: &str) -> bool {
+        super::super::svg_tree(page(body).as_bytes()).is_some()
+    }
+
+    /// Asks the count alone: a conversion it wrongly lets through never ends.
+    fn refused(body: &str) -> bool {
+        multiplied(&Document::parse(&page(body)).expect("a document"))
     }
 
     fn doubled(steps: usize, step: &str, first: &str) -> String {
@@ -902,10 +910,15 @@ mod tests {
         for (name, step, first) in DOUBLED {
             assert!(drawn(&doubled(3, step, first)), "{name}, 3 deep");
             let began = std::time::Instant::now();
-            assert!(!drawn(&doubled(40, step, first)), "{name}, 40 deep");
+            assert!(refused(&doubled(40, step, first)), "{name}, 40 deep");
             let took = began.elapsed();
             assert!(took.as_secs() < 10, "{name} took {took:?}");
         }
+        // Converted, these end after some seconds.
+        let mask =
+            r##"<mask id="p#" BOX><rect BOX mask="url(#p~)"/><rect BOX mask="url(#p~)"/></mask>"##;
+        let masks = doubled(20, mask, r##"<rect BOX mask="url(#p0)"/>"##);
+        assert!(!drawn(&masks), "the count is not asked");
     }
 
     #[test]
@@ -913,7 +926,7 @@ mod tests {
         let step = r##"<style>.c#{x:f(}.z{);fill:url(#p~)}</style><pattern id="p#" patternUnits="userSpaceOnUse" BOX><rect BOX class="c#"/><rect BOX class="c#"/></pattern>"##;
         let first = r##"<rect BOX fill="url(#p0)"/>"##;
         assert!(drawn(&doubled(2, step, first)));
-        assert!(!drawn(&doubled(40, step, first)));
+        assert!(refused(&doubled(40, step, first)));
     }
 
     #[test]
@@ -927,7 +940,7 @@ mod tests {
             )
         };
         assert!(drawn(&body(10)));
-        assert!(!drawn(&body(1_000)));
+        assert!(refused(&body(1_000)));
         assert!(
             drawn(r##"<g id="g"><use href="#g"/></g><use href="#g"/>"##),
             "a loop"
@@ -967,7 +980,7 @@ mod tests {
             assert!(!marked(MOST_MADE + 1, line), "a marker at each {line}");
         }
         let points = "1 1 ".repeat(MOST_MADE);
-        assert!(!drawn(&format!(
+        assert!(refused(&format!(
             r##"<marker id="m"><path d="M0 0H9"/></marker><polyline d="M0 0" points="{points}" marker-mid="url(#m)"/>"##
         )));
     }
