@@ -65,7 +65,7 @@ Take the **first ready task**. If a later task blocks it, say so, add the depend
 - Reach a decline early.
 - A decline has a higher bar than a build: its reason must survive a check. "It costs a wake", "it needs a timer" and "no API reports that" are claims with answers.
 - If the reader asked for the thing, build it. "Possible, affordable, but I prefer another design" is a preference, not a reason.
-- Put the reason in `SPEC.md` in the fewest words that evidence can prove false. Put the evidence in `RULINGS.md`.
+- Put the reason in `SPEC.md` in the fewest words that evidence can prove false. Put the evidence in `backlog/decisions/`.
 
 ### A `decision` task is ruled first and built second
 
@@ -74,7 +74,7 @@ The `decision` label belongs to the reader. Do not apply it or infer it. A task 
 For a task with the `decision` label:
 
 - Put the ruling in the `SPEC.md` section that the task names, with its `Ruled <date>, reader|session` line. Close its §10 bullet. A ruling that is only in the task is not filed.
-- Put the rejected option in `RULINGS.md`.
+- Put the rejected option in `backlog/decisions/`.
 - A *yes* is half the pass. Create the build as its own task. Take it next, in its own PR. This is not stop 2, because the build is a separate task, not a split. Size is the only reason to stop after the ruling. If the build is too big for this pass, start the report with "nothing yet" and the build task (step 9).
 - If you cannot make a ruling, put what can settle it in the task with `tools/backlog task ask`. Leave the task open.
 

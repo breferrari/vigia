@@ -1086,7 +1086,8 @@ fn the_repositorys_own_markdown_parses_identically_under_the_guard() {
     for name in [
         "SPEC.md",
         "backlog/docs/Shipped-work.md",
-        "RULINGS.md",
+        "backlog/decisions/I4-the-walk-became-incremental-2026-08-04.md",
+        "backlog/decisions/B10-the-terminal-survey-the-hover-reversal-turned-on.md",
         "CLAUDE.md",
         "README.md",
     ] {

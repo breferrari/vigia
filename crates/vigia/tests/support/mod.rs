@@ -198,7 +198,7 @@ pub fn place_of(action: &Action) -> Place {
             "the list moves where the pane stands, which `SPEC.md` §11.2 B6 keeps              out of the file for the same reason `b` is out of it",
         ),
         // A key of the file since `SPEC.md` §11.2 B22, whose exclusion
-        // `REVOCATIONS.md` holds: remembering what this reader pressed is not a
+        // `backlog/docs/Revocations.md` holds: remembering what this reader pressed is not a
         // file configuring I5 away for one who never asked.
         Action::ToggleFollow => Place::Key {
             key: "follow",
