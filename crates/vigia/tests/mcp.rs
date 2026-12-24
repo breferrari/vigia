@@ -4794,9 +4794,23 @@ fn reported(report: &str) -> Value {
     }})
 }
 
+/// The record of a message to an agent.
+fn asked(text: &str) -> Value {
+    json!({ "type": "user", "message": { "content": text } })
+}
+
+/// The record of what Claude Code 2.1.358 tells an agent in auto mode that ended
+/// with text, written before its stop's hooks run.
+fn unreported() -> Value {
+    asked(
+        "[handback-send-enforce] Your report has not been delivered. Call \
+         SubagentHandback({message: <your full report>}) now; the call ends your run.",
+    )
+}
+
 /// An agent's transcript that ends with `last`.
 fn transcript(last: &[Value]) -> String {
-    let task = json!({ "type": "user", "message": { "content": "the task" } });
+    let task = asked("the task");
     let lines = std::iter::once(&task).chain(last);
     lines.map(|line| format!("{line}\n")).collect()
 }
@@ -5024,6 +5038,15 @@ fn unsure_stop_leaves_note() {
     let mut unfinished = ended("my report");
     unfinished["message"]["stop_reason"] = Value::Null;
     let whole = transcript(&[ended("my report")]);
+    let request = json!({ "type": "api-request", "id": "r1" });
+    let queued = json!({ "type": "attachment", "attachment": {
+        "type": "queued_command",
+        "prompt": "one more",
+    }});
+    let resumed = transcript(&[ended("my report"), asked("go on")]);
+    let mut blocks = asked("go on");
+    blocks["message"]["content"] = json!([{ "type": "text", "text": "go on" }]);
+    let report = reported("my report").to_string();
     let cases = [
         (
             "an earlier turn",
@@ -5040,6 +5063,32 @@ fn unsure_stop_leaves_note() {
         ),
         ("out of tokens", transcript(&[cut]), "my report"),
         ("not ended", transcript(&[unfinished]), "my report"),
+        ("resumed, no report yet", resumed.clone(), "my report"),
+        (
+            "resumed, half a report",
+            resumed + &report[..report.len() - 5],
+            "my report",
+        ),
+        (
+            "half a report",
+            whole.clone() + &report[..report.len() - 5],
+            "my report",
+        ),
+        (
+            "told to report, no report yet",
+            transcript(&[ended("my report"), unreported(), request]),
+            "my report",
+        ),
+        (
+            "resumed in blocks",
+            transcript(&[ended("my report"), blocks]),
+            "my report",
+        ),
+        (
+            "sent a message",
+            transcript(&[ended("my report"), queued]),
+            "my report",
+        ),
     ];
     let unread = |case: &str, given: Option<String>| {
         assert_eq!(given, None, "{case}");
@@ -5059,14 +5108,36 @@ fn unsure_stop_leaves_note() {
     unread("no file", moves.agent_hook(&payload));
 }
 
-/// Records of other kinds follow the last answer, and lines can end in CRLF.
+/// Records of other kinds follow the last answer, as does Claude Code's word that
+/// its text is no report. The answer can have more than one block, what follows it
+/// can be long, and lines can end in CRLF.
 #[test]
 fn text_stop_hands_note() {
     let (moves, _) = two_agents("agents-text-stop");
-    let after = json!({ "type": "attachment", "attachment": { "type": "prompt_snapshot" } });
-    let enforced = json!({ "type": "user", "message": { "content": "not delivered" } });
-    let ends = transcript(&[reported("earlier"), ended("all done\n"), after, enforced]);
-    for (id, ends) in [("n1", ends.clone()), ("n2", ends.replace('\n', "\r\n"))] {
+    let after = |content: &str| {
+        json!({ "type": "attachment", "attachment": {
+            "type": "hook_success",
+            "content": content,
+        }})
+    };
+    let ends = transcript(&[
+        reported("earlier"),
+        ended("all done\n"),
+        after(""),
+        unreported(),
+    ]);
+    let mut blocks = ended("all done");
+    blocks["message"]["content"] = json!([
+        { "type": "text", "text": "first" },
+        { "type": "text", "text": "all done" },
+    ]);
+    let long = transcript(&[ended("all done"), after(&"x".repeat(300_000))]);
+    for (id, ends) in [
+        ("n1", ends.clone()),
+        ("n2", ends.replace('\n', "\r\n")),
+        ("n3", transcript(&[blocks])),
+        ("n4", long),
+    ] {
         moves.send(&moves.linked, id, "a1", "before you go");
         let said = moves.stops("a1", &moves.linked, &ends, "all done");
         assert!(
@@ -5076,6 +5147,28 @@ fn text_stop_hands_note() {
         assert_eq!(moves.status(&moves.linked, id), Status::Seen);
         assert!(moves.agents().get("a1").expect("there").runs());
     }
+}
+
+/// With no note to give, a stop does not open the transcript, which can be large.
+/// Opening a pipe that nobody writes to waits for ever.
+#[cfg(unix)]
+#[test]
+fn idle_stop_reads_nothing() {
+    let (moves, _) = two_agents("agents-idle-stop");
+    let mut payload = moves.stop_payload("a1", &moves.linked, "", "all done");
+    let pipe = moves.root.path().join("pipe");
+    let made = Command::new("mkfifo").arg(&pipe).status().expect("mkfifo");
+    assert!(made.success());
+    payload["agent_transcript_path"] = json!(pipe);
+    let (done, stopped) = mpsc::channel();
+    thread::scope(|scope| {
+        scope.spawn(|| done.send(moves.agent_hook(&payload)));
+        let given = stopped.recv_timeout(support::ceiling(budget(Duration::from_secs(10))));
+        // Lets a hook that did open it end, so the test can say so.
+        let _ = fs::OpenOptions::new().read(true).write(true).open(&pipe);
+        assert_eq!(given, Ok(None));
+    });
+    assert!(!moves.agents().get("a1").expect("there").runs());
 }
 
 /// Another hook can refuse a stop, and the agent goes on with no start reported.

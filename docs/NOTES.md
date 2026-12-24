@@ -176,6 +176,7 @@ Without the hook a row asks for, the session moves at its next prompt. The serve
 - When an agent has finished, the notes it had are its session's. A new note in that worktree goes to that session, with the agent's name, so the session can resume it or do the work itself.
 - An agent that works in the same worktree as its session is not listed. The session gets the notes there.
 - An agent stopped by an API error can stay listed until its session ends.
+- An agent whose definition sets `maxTurns` does not read a note it gets at the end of its last turn. The note says seen, and the agent stays listed until its session ends.
 
 `PostToolUse` runs `vigia mcp pending` after every tool call. When the call is not an agent's, it stops before reading any file, unless the call starts or stops an agent. This was tried on macOS with Claude Code 2.1.355, and not yet on Windows.
 
