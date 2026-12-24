@@ -1056,6 +1056,30 @@ fn neighbours_wake_nothing() {
     assert!(!watch.stale());
 }
 
+/// With no state root yet, what other programs write beside it wakes no pane. On
+/// macOS nothing is armed, since the watch's own thread would wake for each.
+#[test]
+fn missing_root_waits_free() {
+    let scratch = Scratch::new("notes-missing");
+    let above = TempDir::new("state-missing");
+    let beside = above.path().join("other").join("deep");
+    fs::create_dir_all(&beside).expect("mkdir");
+    let store = Store::open(&above.path().join("vigia"), scratch.root()).expect("open");
+    let (tx, rx) = mpsc::channel();
+    let watch = store
+        .watch(move || {
+            let _ = tx.send(());
+        })
+        .expect("arm");
+    assert_eq!(watch.is_none(), cfg!(target_os = "macos"));
+    for n in 0..20 {
+        fs::write(beside.join(n.to_string()), "x").expect("write");
+        fs::write(above.path().join(n.to_string()), "x").expect("write");
+    }
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(rx.try_iter().count(), 0, "another program woke the pane");
+}
+
 /// A state root reached through a symlink, which is every macOS temporary
 /// directory: events carry the resolved path, and the store's own directory
 /// is not there yet to resolve when the watch arms.
