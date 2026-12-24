@@ -2813,8 +2813,15 @@ impl Shell {
         };
         let taken = self.app.take_box();
         // The agent chosen for the next note was for this one.
-        if arrived.is_some() && taken.is_some_and(|open| open.over().is_none()) {
-            self.app.outbox_mut().choose(outbox::To::Auto);
+        if arrived.is_some()
+            && let Some(open) = taken.filter(|open| open.over().is_none())
+        {
+            // One kept to send still has to reach that agent.
+            if open.enter() == notes::Enter::Keeps {
+                self.app.outbox_mut().keep_choice();
+            } else {
+                self.app.outbox_mut().choose(outbox::To::Auto);
+            }
         }
         self.box_effect = None;
         // The first write made the directory, so there is something to watch.

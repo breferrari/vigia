@@ -43,8 +43,6 @@ pub enum Lead {
     Agents,
     /// Opens the config menu, where Claude Code is connected.
     Connect,
-    /// Nothing: the agent is chosen when the notes are sent.
-    Nothing,
 }
 
 /// Lines before the first note.
@@ -415,7 +413,6 @@ impl NotesList {
         let entries = outbox.entries();
         Some(match line {
             Line::How => return None,
-            Line::Empty if self.lead == Lead::Nothing => return None,
             Line::Send | Line::Empty | Line::Clear if self.is_redrawn(outbox) => return None,
             Line::Send | Line::Empty => 0,
             Line::Clear => 1,
@@ -444,9 +441,6 @@ impl NotesList {
         self.at = to.min(stops(outbox) - 1);
         if self.line(outbox) == Line::How {
             self.at = if down { ACTS } else { 0 };
-        }
-        if self.line(outbox) == Line::Empty && self.lead == Lead::Nothing {
-            self.at = ACTS;
         }
         self.hold(outbox);
     }
@@ -479,7 +473,6 @@ impl NotesList {
                     return Routed::Taken;
                 }
                 Lead::Connect => Wish::Connect,
-                Lead::Nothing => return Routed::Taken,
             },
             Line::Send => Wish::Send,
             Line::Clear => {

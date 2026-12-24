@@ -840,7 +840,7 @@ impl App {
         let open = NoteBox::open(anchor, existing).keeping(keeps);
         self.note_box = Some(match post {
             Some(crate::outbox::Post::With { agent, .. }) => open.with_agent(Some(agent.into())),
-            None if existing.is_none() && !keeps => {
+            None if existing.is_none() => {
                 let next = self.outbox.next_agent();
                 open.with_choice(next.as_ref().map(Into::into))
             }
@@ -1586,9 +1586,7 @@ impl App {
             return Lead::Agents;
         }
         let setup = self.claude.setup.as_ref();
-        if !self.auto_send {
-            Lead::Nothing
-        } else if self.outbox.has_read()
+        if self.outbox.has_read()
             && self.outbox.agents().is_empty()
             && setup.is_some_and(|it| it.in_use && Advice::of(it, false) == Advice::Connect)
         {
@@ -1614,9 +1612,6 @@ impl App {
         if let Some(list) = self.notes_list.as_mut() {
             list.lead = lead;
             list.settle(&self.outbox);
-        } else if !self.auto_send && self.outbox.next_agent().is_some() {
-            // Chosen at the send then, and nothing on screen names this one.
-            self.outbox.choose(crate::outbox::To::Auto);
         }
     }
 
