@@ -1,7 +1,7 @@
 ---
 id: decision-16
 title: I9 — a profile is shared by four targets, and this one was tuned by accident
-date: '2026-12-24T20:33:08Z'
+date: '2026-08-22'
 status: accepted
 ---
 Same pass. `codegen-units = 1` had been in `[profile.release]` since the budgets were first written, on the usual reasoning that fewer codegen units optimise harder.

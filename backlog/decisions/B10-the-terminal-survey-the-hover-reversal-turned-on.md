@@ -1,7 +1,7 @@
 ---
 id: decision-13
 title: B10 — the terminal survey the hover reversal turned on
-date: '2026-12-24T20:33:01Z'
+date: '2026-08-16'
 status: accepted
 ---
 > [!NOTE]

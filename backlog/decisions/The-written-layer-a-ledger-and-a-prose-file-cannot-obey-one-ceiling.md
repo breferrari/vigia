@@ -1,7 +1,7 @@
 ---
 id: decision-29
 title: The written layer — a ledger and a prose file cannot obey one ceiling
-date: '2026-12-24T20:33:41Z'
+date: '2026-09-04'
 status: accepted
 ---
 Ruled 2026-09-04, reader ([#374](https://github.com/breferrari/vigia/issues/374)); implemented 2026-09-10. `WRITTEN_LAYER_BUDGET` gave six documents a byte ceiling each, and each ceiling equalled its file's size on the commit that set it. In practice, the written layer could never grow. That is right for prose and wrong for a ledger.

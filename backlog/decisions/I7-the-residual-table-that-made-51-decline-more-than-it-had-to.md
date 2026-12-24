@@ -1,7 +1,7 @@
 ---
 id: decision-4
 title: 'I7 — the residual table that made #51 decline more than it had to'
-date: '2026-12-24T20:32:40Z'
+date: '2026-08-21'
 status: accepted
 ---
 Corrected 2026-08-21 with [#129](https://github.com/breferrari/vigia/issues/129).

@@ -1,7 +1,7 @@
 ---
 id: decision-11
 title: I8 — why it no longer says SIGINT
-date: '2026-12-24T20:32:57Z'
+date: '2026-08-05'
 status: accepted
 ---
 > [!NOTE]

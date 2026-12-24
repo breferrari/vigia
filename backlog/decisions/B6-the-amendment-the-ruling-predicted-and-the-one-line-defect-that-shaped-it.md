@@ -3,7 +3,7 @@ id: decision-23
 title: >-
   B6 — the amendment the ruling predicted, and the one-line defect that shaped
   it
-date: '2026-12-24T20:33:25Z'
+date: '2026-08-25'
 status: accepted
 ---
 `SPEC.md` §11.2 B6 is the ruling and §11.1 is the behaviour. This entry says why the result is two files, not three more keys in one.

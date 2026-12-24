@@ -1,7 +1,7 @@
 ---
 id: decision-8
 title: I4 — the walk became incremental 2026-08-04
-date: '2026-12-24T20:32:50Z'
+date: '2026-08-04'
 status: accepted
 ---
 > [!NOTE]

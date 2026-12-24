@@ -1,7 +1,7 @@
 ---
 id: decision-15
 title: 'I9 — #261''s stated cause was wrong in every part, and what it cost to find out'
-date: '2026-12-24T20:33:06Z'
+date: '2026-08-22'
 status: accepted
 ---
 Recorded 2026-08-22, closing [#261](https://github.com/breferrari/vigia/issues/261). It is here and not only in the issue because each wrong explanation is plausible and was believed for a while. The next reader who meets a slow Markdown frame will reach for them in roughly this order.

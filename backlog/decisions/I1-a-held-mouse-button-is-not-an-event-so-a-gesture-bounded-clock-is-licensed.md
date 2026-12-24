@@ -3,7 +3,7 @@ id: decision-5
 title: >-
   I1 — a held mouse button is not an event, so a gesture-bounded clock is
   licensed
-date: '2026-12-24T20:32:43Z'
+date: '2026-08-15'
 status: accepted
 ---
 > [!IMPORTANT]

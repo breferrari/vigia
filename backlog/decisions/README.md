@@ -5,3 +5,5 @@
 The rule for what lives where: **an active constraint belongs in `SPEC.md`; the evidence trail that earned it belongs here.** A new ruling lands in the spec first. Its measurement history moves here when the next reader no longer needs it to apply the rule, and not before. A correction callout over a body that still says the old thing is not a correction.
 
 The entries were one file, `RULINGS.md`, until 2026-12-24. Each was moved word for word, with its heading as the title.
+
+The entries keep the order they had in that file as `decision-2` to `decision-34`, so "the entry above" in one of them means the entry with the id before it, and "this file" means the whole ledger. Each entry's `date` is the date it states (ruled, recorded, read or measured). Where it states none, it is the day the entry was first committed. `decision-1` and any later record of how the project is run sit in this folder too.

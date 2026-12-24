@@ -1,7 +1,7 @@
 ---
 id: decision-3
 title: I1 — a warm that finishes is a fourth sender, and the row does not reach it
-date: '2026-12-24T20:32:38Z'
+date: '2026-08-21'
 status: accepted
 ---
 Ruled 2026-08-21 with [#129](https://github.com/breferrari/vigia/issues/129). The frame path stopped parsing under grammars not yet compiled, so a hunk can be on screen in plain text with its colour still owed. Something has to tell a loop blocked on `recv` that the colour arrived.

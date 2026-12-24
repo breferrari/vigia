@@ -1,7 +1,7 @@
 ---
 id: decision-9
 title: I4 — a note's rows and a quoted block's parse follow the window, 2026-09-30
-date: '2026-12-24T20:32:52Z'
+date: '2026-09-30'
 status: accepted
 ---
 Before [#530](https://github.com/breferrari/vigia/issues/530), `Pin::rows` built every row of every note twice a frame, once for the clamp's count and once to emit, and `answer_of` parsed every line of a fenced block on the frame the answer arrived. Measured in release on the note rig on 2026-09-12: a 2,000-line fenced answer cost 160.5ms on its arrival frame against 13.2ms as prose, and 10,000 lines cost 757.2ms. The steady frame held (12.557ms fenced against 12.483ms prose for twenty four-line answers), which is why the row sat on the Shelf as "paid once".

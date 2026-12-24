@@ -3,7 +3,7 @@ id: decision-25
 title: >-
   B21 — the alternatives refused on measurement, and the facts the ruling
   corrected
-date: '2026-12-24T20:33:30Z'
+date: '2026-09-05'
 status: accepted
 ---
 `SPEC.md` §11.2 B21 is the ruling. This is the trail, read and measured on 2026-09-05.

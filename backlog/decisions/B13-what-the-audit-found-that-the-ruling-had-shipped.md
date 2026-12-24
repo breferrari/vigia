@@ -1,7 +1,7 @@
 ---
 id: decision-18
 title: B13 — what the audit found that the ruling had shipped
-date: '2026-12-24T20:33:13Z'
+date: '2026-08-24'
 status: accepted
 ---
 Both defects belong to B13. The change that made the sheet page introduced both, and the suite that shipped it could see neither.

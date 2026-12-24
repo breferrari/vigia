@@ -1,7 +1,7 @@
 ---
 id: decision-7
 title: 'I4 — narrowed 2026-08-01: counting a height is not summing content'
-date: '2026-12-24T20:32:47Z'
+date: '2026-08-01'
 status: accepted
 ---
 > [!NOTE]

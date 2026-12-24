@@ -3,7 +3,7 @@ id: decision-20
 title: >-
   B15 — the arrows were free, and the only thing they cost is a spelling on the
   sheet
-date: '2026-12-24T20:33:18Z'
+date: '2026-08-25'
 status: accepted
 ---
 The ruling is `SPEC.md` §11.2 B15, and the behaviour is in §11.1. This entry holds the trade and a correction.

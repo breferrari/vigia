@@ -1,7 +1,7 @@
 ---
 id: decision-33
 title: '#667 — a rebase that changed only the backlog or the changelog'
-date: '2026-12-24T20:33:58Z'
+date: '2026-10-19'
 status: accepted
 ---
 Ruled 2026-10-19, reader, relayed by the coordinator session. A pull request that was green, then rebased with only files under `backlog/` or `CHANGELOG.md` changed and `git range-diff` showing its own commits unchanged, gets no re-review and no local suites, and merges as soon as `ci complete` is green on the new head (next-task step 7).

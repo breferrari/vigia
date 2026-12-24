@@ -1,7 +1,7 @@
 ---
 id: decision-31
 title: §7 — how off-CPU time is counted
-date: '2026-12-24T20:33:51Z'
+date: '2026-09-30'
 status: accepted
 ---
 **Per breaching frame on a fine clock, per round with a floor on a coarse one.** Ruled 2026-09-30, reader ([#270](https://github.com/breferrari/vigia/issues/270)). User-facing: none

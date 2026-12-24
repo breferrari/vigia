@@ -1,7 +1,7 @@
 ---
 id: decision-14
 title: B10 — what the mark is drawn in, and the contradiction it shipped with
-date: '2026-12-24T20:33:04Z'
+date: '2026-08-16'
 status: accepted
 ---
 > [!NOTE]

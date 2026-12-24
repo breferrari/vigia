@@ -1,7 +1,7 @@
 ---
 id: decision-12
 title: I3 — why the scheduled soak is not twenty-four hours long
-date: '2026-12-24T20:32:59Z'
+date: '2026-09-29'
 status: accepted
 ---
 > [!NOTE]

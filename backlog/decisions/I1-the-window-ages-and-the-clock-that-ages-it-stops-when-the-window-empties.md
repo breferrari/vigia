@@ -1,7 +1,7 @@
 ---
 id: decision-6
 title: I1 — the window ages, and the clock that ages it stops when the window empties
-date: '2026-12-24T20:32:45Z'
+date: '2026-08-22'
 status: accepted
 ---
 **Ruled 2026-08-22 for [#243](https://github.com/breferrari/vigia/issues/243). #243 filed itself as an I1 amendment, and it is one.** The request came from use: *the graph should age*. `History::roll` had a single caller, the tick path, so a quiet worktree left the window frozen.

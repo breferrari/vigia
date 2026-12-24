@@ -1,7 +1,7 @@
 ---
 id: decision-19
 title: B14 — the rail arrived on its own, and one number is the whole argument
-date: '2026-12-24T20:33:16Z'
+date: '2026-08-24'
 status: accepted
 ---
 The ruling is `SPEC.md` §11.2 B14, and the shell's behaviour is in §11.1. This entry holds the trade. The reversal is narrow, and the part that was *not* reversed is the part most likely to be argued again.

@@ -1,7 +1,7 @@
 ---
 id: decision-24
 title: B19 — the neighbour that already solved this, and the scrollbar's total
-date: '2026-12-24T20:33:27Z'
+date: '2026-08-26'
 status: accepted
 ---
 `SPEC.md` §11.2 B19 is the ruling and §11.1 is the behaviour. This entry is the trail.

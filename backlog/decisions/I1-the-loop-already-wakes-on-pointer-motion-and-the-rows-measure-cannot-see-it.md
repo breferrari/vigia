@@ -3,7 +3,7 @@ id: decision-2
 title: >-
   I1 — the loop already wakes on pointer motion, and the row's measure cannot
   see it
-date: '2026-12-24T20:32:35Z'
+date: '2026-08-15'
 status: accepted
 ---
 > [!NOTE]

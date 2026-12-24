@@ -1,7 +1,7 @@
 ---
 id: decision-22
 title: B16 — eight audit rounds, one mechanism
-date: '2026-12-24T20:33:23Z'
+date: '2026-08-27'
 status: accepted
 ---
 The ruling is `SPEC.md` §11.2 B16. Eight audit rounds ran over it. **Every serious finding after the first had one cause: a claim that stopped being true when the code moved under it.**

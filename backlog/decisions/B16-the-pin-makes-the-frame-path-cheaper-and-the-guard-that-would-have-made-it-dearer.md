@@ -3,7 +3,7 @@ id: decision-21
 title: >-
   B16 — the pin makes the frame path cheaper, and the guard that would have made
   it dearer
-date: '2026-12-24T20:33:20Z'
+date: '2026-08-25'
 status: accepted
 ---
 The ruling is `SPEC.md` §11.2 B16, and the behaviour is in §11.1. This entry records one defect found by reading, one premise checked instead of inherited, and what a thirteenth key did to the sheet.

@@ -1,7 +1,7 @@
 ---
 id: decision-34
 title: '#638 — a decode limit in hayro-syntax'
-date: '2026-12-24T20:34:01Z'
+date: '2026-10-19'
 status: accepted
 ---
 Ruled 2026-10-19, reader, relayed by the coordinator session. `hayro` holds every stream it decodes whole, and a stream can decode to a thousand times its size: 1019 KiB of object stream decoded to 1 GiB inside `Pdf::new`, measured 2026-10-19, release, macOS aarch64. The ruling is a vendored `hayro-syntax` 0.8.0 with a thread-local decode limit, published with the rest of the `hayro` chain as the `vigia-hayro*` forks (ruled 2026-10-21, reader), and PDFs behind a `pdf` feature (SPEC §6).

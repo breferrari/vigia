@@ -3,7 +3,7 @@ id: decision-17
 title: >-
   B13 — the sheet's height axis dropped gestures in silence, and the width axis
   still can
-date: '2026-12-24T20:33:11Z'
+date: '2026-08-24'
 status: accepted
 ---
 The ruling is `SPEC.md` §11.2 B13, and the shell's behaviour is in §11.1. This entry holds the measurement the ruling rests on.

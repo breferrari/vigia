@@ -1,7 +1,7 @@
 ---
 id: decision-10
 title: I2 — why it is two numbers
-date: '2026-12-24T20:32:54Z'
+date: '2026-08-05'
 status: accepted
 ---
 > [!NOTE]
