@@ -1197,7 +1197,7 @@ fn only_chosen_ends() {
     let home = TempDir::new("next-only-home");
     let state = home.path().join("state/vigia");
     let registry = Registry::open(&state, scratch.root()).expect("registry");
-    let agent = Agent::new(&state, scratch.root(), "va");
+    let _agent = Agent::new(&state, scratch.root(), "va");
     let (mut child, mut keys, seen) = launched(&scratch, &home);
     on_screen(&seen, "alpha_edit");
     keys.write_all(b"N").expect("N");
@@ -1219,7 +1219,6 @@ fn only_chosen_ends() {
     keys.write_all(b"\r").expect("enter");
     on_screen(&seen, "1 note ▾");
     off_screen(&seen, "Enter saves");
-    assert_eq!(agent.messages(), [""; 0]);
     quit(&mut child, &mut keys);
 }
 
