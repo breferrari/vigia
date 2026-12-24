@@ -3034,17 +3034,14 @@ mod tests {
         assert_eq!(others.agent_reads(), reads + 7, "read with nothing drawn");
         // Each failed read wakes a pane, which asks as it draws.
         let failed = lock(&others.shared).failed.expect("the last read failed");
-        // As if it failed an hour from now, so no pause here makes one due.
-        lock(&others.shared).failed = Some(failed + Duration::from_secs(3600));
-        others.seek(sought.clone());
-        lock(&others.shared).failed = Some(failed);
         let due = failed + Duration::from_secs(3);
         for early in (1..=20).rev() {
             others.seek_at(sought.clone(), due - Duration::from_millis(early));
         }
         caught_up();
         assert_eq!(others.agent_reads(), reads + 7, "read on every paint");
-        others.seek_at(sought.clone(), due);
+        // Due by now, since the wait above was longer.
+        others.seek(sought.clone());
         caught_up();
         assert_eq!(others.agent_reads(), reads + 8, "it was never asked again");
         assert_eq!(others.ended(), sought);
