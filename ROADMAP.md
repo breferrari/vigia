@@ -433,7 +433,7 @@ Milestone: [Phase 11](https://github.com/breferrari/vigia/milestone/12). Ships i
 | ✅ | Budget the re-diff of drawn files inside the settle margin | [#73](https://github.com/breferrari/vigia/issues/73) |
 | ⬜ | Stop syntect recompiling a fence's closing regex on every search **Ruled 2026-10-20, reader: vendored patch plus upstream; the build is Phase 11's** | [#264](https://github.com/breferrari/vigia/issues/264) |
 | ⬜ | Measure an @ guard on Markdown's email auto-link pattern | [#265](https://github.com/breferrari/vigia/issues/265) |
-| ⬜ | Keep an edit above a long fence off the paint | [#729](https://github.com/breferrari/vigia/issues/729) |
+| ✅ | Keep an edit above a long fence off the paint | [#729](https://github.com/breferrari/vigia/issues/729) |
 | ✅ | Rename candidate matrix per walk | [#736](https://github.com/breferrari/vigia/issues/736) |
 | ⬜ | Paint before counting every changed file **Found by [#48](https://github.com/breferrari/vigia/issues/48)** | [#1059](https://github.com/breferrari/vigia/issues/1059) |
 | ⬜ | Bound the first diff of a screenful of new files **Found by [#73](https://github.com/breferrari/vigia/issues/73)** | [#1079](https://github.com/breferrari/vigia/issues/1079) |
