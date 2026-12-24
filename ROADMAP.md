@@ -540,7 +540,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ✅ | Decide unresolved encodings in a status comparer | [#881](https://github.com/breferrari/vigia/issues/881) |
 | ⬜ | Find why a waiting watcher hangs on Windows CI | [#888](https://github.com/breferrari/vigia/issues/888) |
 | ✅ | Send a note only to the session working in this worktree | [#889](https://github.com/breferrari/vigia/issues/889) |
-| ⬜ | Show a repository's linked worktrees and switch between them | [#890](https://github.com/breferrari/vigia/issues/890) |
+| ✅ | Show a repository's linked worktrees and switch between them | [#890](https://github.com/breferrari/vigia/issues/890) |
 | ✅ | Prune registrations of sessions that ended without `SessionEnd` | [#891](https://github.com/breferrari/vigia/issues/891) |
 | ✅ | List an unreadable tracked file as changed | [#902](https://github.com/breferrari/vigia/issues/902) |
 | ⬜ | List every change beside an unreadable `.gitattributes` | [#905](https://github.com/breferrari/vigia/issues/905) |
@@ -568,6 +568,11 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ✅ | Hold the count worker until the test has drawn. **Found on a loaded Mac** | [#1143](https://github.com/breferrari/vigia/issues/1143) |
 | ✅ | Ignore an earlier run's answer at an agent's stop. **Found by review on #1137** | [#1144](https://github.com/breferrari/vigia/issues/1144) |
 | ✅ | Price SVG strokes at tiny scales. **Found in the review of #1141** | [#1148](https://github.com/breferrari/vigia/issues/1148) |
+| ⬜ | Clear only the notes the question counted. **Found in the review of #1138** | [#1152](https://github.com/breferrari/vigia/issues/1152) |
+| ⬜ | Keep a key on the note it was pressed for. **Found in the review of #1138** | [#1153](https://github.com/breferrari/vigia/issues/1153) |
+| ⬜ | Open the agent list when setup lands with a press. **Found in the review of #1138** | [#1154](https://github.com/breferrari/vigia/issues/1154) |
+| ⬜ | Keep or announce a chosen agent when the list closes. **Found in the review of #1138** | [#1155](https://github.com/breferrari/vigia/issues/1155) |
+| ⬜ | Bound the style sheet of an SVG. **Found while fixing #1092** | [#1156](https://github.com/breferrari/vigia/issues/1156) |
 
 ## Phase 13 — testable by construction
 
@@ -624,7 +629,6 @@ Milestone: [Phase 14](https://github.com/breferrari/vigia/milestone/15). Interna
 | ✅ | Write fewer files in `focus_during_count`. **Found on #1040** | [#1090](https://github.com/breferrari/vigia/issues/1090) |
 | ✅ | Allow fewer scored pairs in `pair_sides_read_once`. **Found on #1040** | [#1093](https://github.com/breferrari/vigia/issues/1093) |
 | ✅ | Wait for the idle thread in `idle_sides_dropped`. **Found on #1093** | [#1106](https://github.com/breferrari/vigia/issues/1106) |
-| ⬜ | Make `caught_panic_keeps_screen` hold on a slow runner. **Found on #1059** | [#1124](https://github.com/breferrari/vigia/issues/1124) |
 | ✅ | Clear the tech pack's validation warnings | [#778](https://github.com/breferrari/vigia/issues/778) |
 | ✅ | Pass the required check on main again | [#787](https://github.com/breferrari/vigia/issues/787) |
 | ✅ | Build `listing_ends`'s fixture without `git add` | [#801](https://github.com/breferrari/vigia/issues/801) |
