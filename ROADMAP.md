@@ -406,7 +406,7 @@ vigia2's lane:
 |---|---|---|
 | ⬜ | Fuzz every decoder and parser that reads repository content **Found by the standards review, 2026-10-20; first in this phase** **Moved from Phase 12: two pull requests** | [#677](https://github.com/breferrari/vigia/issues/677) |
 | ✅ | Test the diff engine against git with generated changes **Found by the standards review, 2026-10-20** **Moved from Phase 13: before any Phase 11 engine change** | [#681](https://github.com/breferrari/vigia/issues/681) |
-| ⬜ | Decide whether gix status gets a seam **Ruled 2026-10-20, reader: build the seam, pure moves plus a contract per call and no trait** **Moved from Phase 13** | [#74](https://github.com/breferrari/vigia/issues/74) |
+| ✅ | Decide whether gix status gets a seam **Ruled 2026-10-20, reader: build the seam, pure moves plus a contract per call and no trait** **Moved from Phase 13** | [#74](https://github.com/breferrari/vigia/issues/74) |
 | ⬜ | Publish to crates.io by trusted publishing and delete the registry token **Moved from Phase 14: needs the reader to register on crates.io** | [#141](https://github.com/breferrari/vigia/issues/141) |
 
 ## Phase 11 — off the paint
@@ -442,6 +442,16 @@ Milestone: [Phase 11](https://github.com/breferrari/vigia/milestone/12). Ships i
 | ⬜ | Tell the worker which pairs a full record dropped **Approved by the PO, 2026-10-21** | [#740](https://github.com/breferrari/vigia/issues/740) |
 | ✅ | Find why the rename refactor budget takes minutes on Windows | [#755](https://github.com/breferrari/vigia/issues/755) |
 | ⬜ | Keep scrolling over pictures smooth inside herdr without blinking them | [#759](https://github.com/breferrari/vigia/issues/759) |
+| ⬜ | Release each side's bytes after its last pair in the listing's walk | [#792](https://github.com/breferrari/vigia/issues/792) |
+| ✅ | List the next pair batch without a walk per answer | [#800](https://github.com/breferrari/vigia/issues/800) |
+| ✅ | Hand on only new pairs when a walk finds the worker busy | [#805](https://github.com/breferrari/vigia/issues/805) |
+| ⬜ | Price a blob header read at what it costs | [#808](https://github.com/breferrari/vigia/issues/808) |
+| ⬜ | Keep the sizes a walk asked for when the caches fill | [#809](https://github.com/breferrari/vigia/issues/809) |
+| ✅ | Time a frame with a deletion standing against the frame budget | [#839](https://github.com/breferrari/vigia/issues/839) |
+| ⬜ | Search for unreadable folders off the frame thread | [#896](https://github.com/breferrari/vigia/issues/896) |
+| ⬜ | Watch only the folders the pane lists, on Linux | [#897](https://github.com/breferrari/vigia/issues/897) |
+| ✅ | Find why rename tracking doubles a walk with nothing deleted. **Not planned** | [#937](https://github.com/breferrari/vigia/issues/937) |
+| ⬜ | Colour a jump into a large file off the paint | [#1096](https://github.com/breferrari/vigia/issues/1096) |
 
 ## Phase 12 — correct at the edges
 
@@ -455,12 +465,12 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ✅ | Choose how the header draws a worktree name with invisible characters **Ruled 2026-10-20, reader: the name draws as a content row does; built** | [#89](https://github.com/breferrari/vigia/issues/89) |
 | ✅ | Rule on a CP437 fallback for the caret, pulse and elision marks **Ruled 2026-10-20, reader: substitutes accepted, no second ladder** | [#237](https://github.com/breferrari/vigia/issues/237) |
 | ✅ | Catch a write that restores the modification time | [#16](https://github.com/breferrari/vigia/issues/16) |
-| ⬜ | Key the frame cache on raw path bytes, not a lossy string | [#17](https://github.com/breferrari/vigia/issues/17) |
+| ✅ | Key the frame cache on raw path bytes, not a lossy string | [#17](https://github.com/breferrari/vigia/issues/17) |
 | ⬜ | Check whether a default tmux sends mouse events to a non-active pane | [#188](https://github.com/breferrari/vigia/issues/188) |
 | ⬜ | Follow a mid-session theme flip once crossterm can deliver it | [#332](https://github.com/breferrari/vigia/issues/332) |
 | ⬜ | Cap wrapped breaks the same way in the short check and the layout | [#661](https://github.com/breferrari/vigia/issues/661) |
-| ⬜ | Wake the staged count until every staged side is weighed **Found by review on #675** | [#686](https://github.com/breferrari/vigia/issues/686) |
-| ⬜ | Weigh pending rename sides without a fresh status walk **Found by review on #675** | [#687](https://github.com/breferrari/vigia/issues/687) |
+| ✅ | Wake the staged count until every staged side is weighed **Found by review on #675** | [#686](https://github.com/breferrari/vigia/issues/686) |
+| ✅ | Weigh pending rename sides without a fresh status walk **Found by review on #675** | [#687](https://github.com/breferrari/vigia/issues/687) |
 | ✅ | Text renames by git's rule | [#734](https://github.com/breferrari/vigia/issues/734) |
 | ⬜ | Offer unscored removals to git's rename slots **Found by [#736](https://github.com/breferrari/vigia/issues/736)** | [#1075](https://github.com/breferrari/vigia/issues/1075) |
 | ⬜ | Bound the cost of text-heavy PDF and many-path SVG pictures **Found by #722** | [#1065](https://github.com/breferrari/vigia/issues/1065) |
@@ -471,8 +481,8 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ✅ | Show and fix the Claude Code setup in the config menu | [#984](https://github.com/breferrari/vigia/issues/984) |
 | ✅ | Register an open session at its next prompt | [#986](https://github.com/breferrari/vigia/issues/986) |
 | ⬜ | Fall back from the file-list symbol in terminals whose fonts lack it | [#772](https://github.com/breferrari/vigia/issues/772) |
-| ⬜ | Set the picture protocol and the update check in the config file, and regroup the config menu **Moved out of 1.2.1 by the reader, 2026-10-21; draft #773 parked** | [#768](https://github.com/breferrari/vigia/issues/768) |
-| ⬜ | Pair moved files by git's rule wherever gix would have guessed | [#750](https://github.com/breferrari/vigia/pull/750) |
+| ✅ | Set the picture protocol and the update check in the config file, and regroup the config menu **Moved out of 1.2.1 by the reader, 2026-10-21; draft #773 parked** | [#768](https://github.com/breferrari/vigia/issues/768) |
+| ✅ | Pair moved files by git's rule wherever gix would have guessed | [#750](https://github.com/breferrari/vigia/pull/750) |
 | ✅ | Place a session in the worktree it is working in | [#976](https://github.com/breferrari/vigia/issues/976) |
 | ✅ | Open the history menu with all the commits that fit. **Found while building #974** | [#996](https://github.com/breferrari/vigia/issues/996) |
 | ✅ | Read the history menu off the frame thread | [#974](https://github.com/breferrari/vigia/issues/974) |
@@ -496,6 +506,50 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ✅ | Keep an agent ended after it hands back its report. **Reported by the reader** | [#1101](https://github.com/breferrari/vigia/issues/1101) |
 | ⬜ | Clear agents left listed by older versions. **Left out of #1101** | [#1104](https://github.com/breferrari/vigia/issues/1104) |
 | ✅ | Scroll wrapped lines one row at a time and keep the thumb's length. **Asked by the reader, 2026-12-23** | [#1083](https://github.com/breferrari/vigia/issues/1083) |
+| ⬜ | Let a theme file's `base = system` ask the terminal | [#717](https://github.com/breferrari/vigia/issues/717) |
+| ✅ | Pair a moved LFS file as git does | [#741](https://github.com/breferrari/vigia/issues/741) |
+| ✅ | Keep enough rename scores for a few hundred moved files | [#744](https://github.com/breferrari/vigia/issues/744) |
+| ✅ | Keep a paste from running as commands | [#793](https://github.com/breferrari/vigia/issues/793) |
+| ✅ | Decide binary for each side of a rename at its own path | [#795](https://github.com/breferrari/vigia/issues/795) |
+| ⬜ | Keep the best four candidates per addition, not every score | [#802](https://github.com/breferrari/vigia/issues/802) |
+| ⬜ | Show where the config file is | [#814](https://github.com/breferrari/vigia/issues/814) |
+| ✅ | Resolve the `koi8` and `ks_c_5601-1987` encoding names | [#815](https://github.com/breferrari/vigia/issues/815) |
+| ⬜ | Re-cut the hayro forks on 0.10.0 | [#825](https://github.com/breferrari/vigia/issues/825) |
+| ✅ | Watch the config folder when it is made outside the pane | [#834](https://github.com/breferrari/vigia/issues/834) |
+| ⬜ | Tell a paste from keys on Windows by the console's own input queue | [#835](https://github.com/breferrari/vigia/issues/835) |
+| ✅ | Check the bytes under a diff driver that does not set binary | [#837](https://github.com/breferrari/vigia/issues/837) |
+| ✅ | Watch a linked config folder made after launch | [#842](https://github.com/breferrari/vigia/issues/842) |
+| ⬜ | Reload git config when the global or system file changes | [#846](https://github.com/breferrari/vigia/issues/846) |
+| ⬜ | Find the hang in a linked worktree's HEAD watch on Windows | [#848](https://github.com/breferrari/vigia/issues/848) |
+| ⬜ | Key the picture cache on the change time too | [#860](https://github.com/breferrari/vigia/issues/860) |
+| ✅ | Keep the pane up when an untracked name is not valid UTF-16 | [#861](https://github.com/breferrari/vigia/issues/861) |
+| ⬜ | Show which file a row means when two names read the same | [#862](https://github.com/breferrari/vigia/issues/862) |
+| ⬜ | Key notes, history and highlighting on the file's bytes | [#863](https://github.com/breferrari/vigia/issues/863) |
+| ✅ | Say when an untracked folder cannot be read | [#866](https://github.com/breferrari/vigia/issues/866) |
+| ⬜ | Mark the pane while untracked files are left out | [#868](https://github.com/breferrari/vigia/issues/868) |
+| ✅ | Keep an alert that arrives while the footer is leaving | [#869](https://github.com/breferrari/vigia/issues/869) |
+| ✅ | Keep the pane up when a folder holding a tracked file cannot be entered | [#874](https://github.com/breferrari/vigia/issues/874) |
+| ✅ | Keep following changes on Linux when one folder cannot be read | [#878](https://github.com/breferrari/vigia/issues/878) |
+| ✅ | Keep the pane up when a file names an encoding nothing resolves | [#880](https://github.com/breferrari/vigia/issues/880) |
+| ✅ | Decide unresolved encodings in a status comparer | [#881](https://github.com/breferrari/vigia/issues/881) |
+| ⬜ | Find why a waiting watcher hangs on Windows CI | [#888](https://github.com/breferrari/vigia/issues/888) |
+| ✅ | Send a note only to the session working in this worktree | [#889](https://github.com/breferrari/vigia/issues/889) |
+| ⬜ | Show a repository's linked worktrees and switch between them | [#890](https://github.com/breferrari/vigia/issues/890) |
+| ✅ | Prune registrations of sessions that ended without `SessionEnd` | [#891](https://github.com/breferrari/vigia/issues/891) |
+| ✅ | List an unreadable tracked file as changed | [#902](https://github.com/breferrari/vigia/issues/902) |
+| ⬜ | List every change beside an unreadable `.gitattributes` | [#905](https://github.com/breferrari/vigia/issues/905) |
+| ✅ | Watch a folder again once it can be read | [#908](https://github.com/breferrari/vigia/issues/908) |
+| ✅ | Choose the glyph style in the config menu | [#909](https://github.com/breferrari/vigia/issues/909) |
+| ✅ | Start when the config file has a key this version does not know | [#911](https://github.com/breferrari/vigia/issues/911) |
+| ✅ | Add a menu action that removes unused config lines | [#915](https://github.com/breferrari/vigia/issues/915) |
+| ✅ | Draw an empty sparkline bucket as `▁` on the block rung | [#921](https://github.com/breferrari/vigia/issues/921) |
+| ✅ | Keep merged-in commits when the positions list loads its next page | [#932](https://github.com/breferrari/vigia/issues/932) |
+| ⬜ | Take the pulse's object format from the worktree listing's own open | [#942](https://github.com/breferrari/vigia/issues/942) |
+| ✅ | Hold a `W` pressed before the worktrees are listed | [#960](https://github.com/breferrari/vigia/issues/960) |
+| ⬜ | Send fewer commands for small pictures | [#1095](https://github.com/breferrari/vigia/issues/1095) |
+| ⬜ | Keep the text still when line numbers gain a digit | [#1097](https://github.com/breferrari/vigia/issues/1097) |
+| ⬜ | Check that a reported agent reads its last note | [#1108](https://github.com/breferrari/vigia/issues/1108) |
+| ⬜ | Round layer sizes up in the SVG price | [#1110](https://github.com/breferrari/vigia/issues/1110) |
 
 ## Phase 13 — testable by construction
 
@@ -510,9 +564,24 @@ Milestone: [Phase 13](https://github.com/breferrari/vigia/milestone/14). Interna
 | ⬜ | Make the rail's arrival width depend on the glyph rung | [#284](https://github.com/breferrari/vigia/issues/284) |
 | ⬜ | Classify every tracked markdown file under one written-layer rule | [#504](https://github.com/breferrari/vigia/issues/504) |
 | ✅ | Rename listing test bounds | [#727](https://github.com/breferrari/vigia/issues/727) |
-| ⬜ | Time the rename walk gate on thread CPU | [#730](https://github.com/breferrari/vigia/issues/730) |
+| ✅ | Time the rename walk gate on thread CPU | [#730](https://github.com/breferrari/vigia/issues/730) |
 | ⬜ | Hold the burst watch test to delivery timing | [#742](https://github.com/breferrari/vigia/issues/742) |
 | ⬜ | Replace absolute-millisecond PR gates with work counts and same-run ratios, and run the budgets on a schedule | [#754](https://github.com/breferrari/vigia/issues/754) |
+| ✅ | Loosen the oracle's per-case ceiling | [#798](https://github.com/breferrari/vigia/issues/798) |
+| ⬜ | Test three gix 0.91 changes against git | [#811](https://github.com/breferrari/vigia/issues/811) |
+| ✅ | Save the count's walk state in one struct | [#828](https://github.com/breferrari/vigia/issues/828) |
+| ✅ | Test that each frame clears the walk's sides | [#844](https://github.com/breferrari/vigia/issues/844) |
+| ✅ | Keep the index's mtime on the oracle's copy | [#852](https://github.com/breferrari/vigia/issues/852) |
+| ⬜ | Run the frame gates' other checks in the PR suite | [#855](https://github.com/breferrari/vigia/issues/855) |
+| ⬜ | Watch the Kitty first-draw gate on macOS | [#856](https://github.com/breferrari/vigia/issues/856) |
+| ⬜ | Fail the suite when it writes the real config folder | [#879](https://github.com/breferrari/vigia/issues/879) |
+| ⬜ | Remove what is deprecated at the next major version | [#913](https://github.com/breferrari/vigia/issues/913) |
+| ⬜ | Set the rename-tracking ratio gate from measured runner headroom | [#935](https://github.com/breferrari/vigia/issues/935) |
+| ⬜ | Test the config recount while the menu is open | [#938](https://github.com/breferrari/vigia/issues/938) |
+| ✅ | Decide whether the gix boundary check sees method calls. **Not planned** | [#939](https://github.com/breferrari/vigia/issues/939) |
+| ✅ | Wait for chunk 2 in the `cancel_open` test | [#940](https://github.com/breferrari/vigia/issues/940) |
+| ⬜ | Test the worktree watch budget at its edge | [#947](https://github.com/breferrari/vigia/issues/947) |
+| ⬜ | Attribute a stall in the arrival budget test | [#1002](https://github.com/breferrari/vigia/issues/1002) |
 
 ## Phase 14 — the instruments
 
@@ -525,10 +594,10 @@ Milestone: [Phase 14](https://github.com/breferrari/vigia/milestone/15). Interna
 | ✅ | Class every prose path as docs and merge docs-only rebases without fresh CI. **Asked by the reader; taken before #659** | [#667](https://github.com/breferrari/vigia/issues/667) |
 | ✅ | Read the take-order from ROADMAP.md, not milestone titles | [#108](https://github.com/breferrari/vigia/issues/108) |
 | ⬜ | Harden the bump.yml gates against reindents, echoes and env values | [#145](https://github.com/breferrari/vigia/issues/145) |
-| ⬜ | Fail the build when the README calls a released version unreleased. **Found by review on #670** **Taken with the README rework (vigia), 2026-10-20** | [#671](https://github.com/breferrari/vigia/issues/671) |
+| ✅ | Fail the build when the README calls a released version unreleased. **Not planned.** **Found by review on #670** **Taken with the README rework (vigia), 2026-10-20** | [#671](https://github.com/breferrari/vigia/issues/671) |
 | ✅ | Fail the flake-rate workflow when its filter matches no test. **Found on #673** | [#674](https://github.com/breferrari/vigia/issues/674) |
 | ✅ | Decide whether vigia-core's public API is stable **Ruled C by the reader, 2026-10-20** | [#684](https://github.com/breferrari/vigia/issues/684) |
-| ⬜ | Stop a release before it builds when a vendored fork is not on crates.io | [#757](https://github.com/breferrari/vigia/issues/757) |
+| ✅ | Stop a release before it builds when a vendored fork is not on crates.io | [#757](https://github.com/breferrari/vigia/issues/757) |
 | ⬜ | Bring the Windows test job's time near the other platforms | [#769](https://github.com/breferrari/vigia/issues/769) |
 | ⬜ | Return to the upstream crates when they release the forks' patches | [#758](https://github.com/breferrari/vigia/issues/758) |
 | ✅ | Require the latest stable Rust, 1.100 | [#789](https://github.com/breferrari/vigia/issues/789) |
@@ -537,6 +606,19 @@ Milestone: [Phase 14](https://github.com/breferrari/vigia/milestone/15). Interna
 | ✅ | Write fewer files in `focus_during_count`. **Found on #1040** | [#1090](https://github.com/breferrari/vigia/issues/1090) |
 | ✅ | Allow fewer scored pairs in `pair_sides_read_once`. **Found on #1040** | [#1093](https://github.com/breferrari/vigia/issues/1093) |
 | ⬜ | Wait for the idle thread in `idle_sides_dropped`. **Found on #1093** | [#1106](https://github.com/breferrari/vigia/issues/1106) |
+| ✅ | Clear the tech pack's validation warnings | [#778](https://github.com/breferrari/vigia/issues/778) |
+| ✅ | Pass the required check on main again | [#787](https://github.com/breferrari/vigia/issues/787) |
+| ✅ | Build `listing_ends`'s fixture without `git add` | [#801](https://github.com/breferrari/vigia/issues/801) |
+| ⬜ | Call graviola's own CPU check | [#812](https://github.com/breferrari/vigia/issues/812) |
+| ✅ | Delete `banner.jpg` after the next release | [#817](https://github.com/breferrari/vigia/issues/817) |
+| ⬜ | Check every README image URL weekly | [#821](https://github.com/breferrari/vigia/issues/821) |
+| ✅ | Cut the past-cache rename tests' time on Windows | [#830](https://github.com/breferrari/vigia/issues/830) |
+| ✅ | Decide whether `FrameStats` is inside the semver promise | [#872](https://github.com/breferrari/vigia/issues/872) |
+| ✅ | Pin the release-tag guard in `package.rs` | [#885](https://github.com/breferrari/vigia/issues/885) |
+| ✅ | Put the release summary in the docs lane | [#886](https://github.com/breferrari/vigia/issues/886) |
+| ⬜ | Plan the Intel macOS build before macos-15-intel retires | [#893](https://github.com/breferrari/vigia/issues/893) |
+| ⬜ | Build crates.io installs with the release profile | [#918](https://github.com/breferrari/vigia/issues/918) |
+| ⬜ | Split `collect_rows` and `wrap_rows` into their stages | [#987](https://github.com/breferrari/vigia/issues/987) |
 
 ## Phase 15 — notes for one agent
 
@@ -603,7 +685,7 @@ Milestone: [Shelf](https://github.com/breferrari/vigia/milestone/5), closed.
 | ✅ | A body-file path the leak guard cannot read is allowed in silence. **Found by [#508](https://github.com/breferrari/vigia/issues/508), which published a session URL past it** | [#520](https://github.com/breferrari/vigia/issues/520) |
 | ✅ | A gate can rebuild its expected value from the value under test, and one did | [#499](https://github.com/breferrari/vigia/issues/499) |
 | ✅ | The fingerprint cannot see a timestamp-preserving write. **Moved to Phase 12, 2026-10-19** | [#16](https://github.com/breferrari/vigia/issues/16) |
-| ⬜ | Two paths differing outside UTF-8 collapse onto one cache key. **Moved to Phase 12, 2026-10-19** | [#17](https://github.com/breferrari/vigia/issues/17) |
+| ✅ | Two paths differing outside UTF-8 collapse onto one cache key. **Moved to Phase 12, 2026-10-19** | [#17](https://github.com/breferrari/vigia/issues/17) |
 | ✅ | A frame reads a whole file to discover it is binary | [#18](https://github.com/breferrari/vigia/issues/18) |
 | ⬜ | An idle frame is one `stat` per changed file. **Moved to Phase 11, 2026-10-19** | [#19](https://github.com/breferrari/vigia/issues/19) |
 | ✅ | `take-next`: the pre-flight cannot see an untracked spec prerequisite | [#34](https://github.com/breferrari/vigia/issues/34) |
@@ -619,7 +701,7 @@ Milestone: [Shelf](https://github.com/breferrari/vigia/milestone/5), closed.
 | ✅ | A file the attributes declare binary is diffed as text anyway | [#68](https://github.com/breferrari/vigia/issues/68) |
 | ✅ | An LFS-tracked text file diffs its pointer against its content | [#69](https://github.com/breferrari/vigia/issues/69) |
 | ✅ | The settle margin's cost is bounded structurally and unbounded temporally. **Moved to Phase 11, 2026-10-19** | [#73](https://github.com/breferrari/vigia/issues/73) |
-| ⬜ | The `gix` status surface is load-bearing on every budget with no seam. **Moved to Phase 13, 2026-10-19** | [#74](https://github.com/breferrari/vigia/issues/74) |
+| ✅ | The `gix` status surface is load-bearing on every budget with no seam. **Moved to Phase 13, 2026-10-19** | [#74](https://github.com/breferrari/vigia/issues/74) |
 | ✅ | A push to `main` was cancelled where the concurrency guard says it cannot be | [#75](https://github.com/breferrari/vigia/issues/75) |
 | ✅ | `take-next`: a deferral reason is a dated claim and nothing re-reads one | [#76](https://github.com/breferrari/vigia/issues/76) |
 | ✅ | The wheel ignores the pointer, and the thumb it draws cannot be grabbed | [#79](https://github.com/breferrari/vigia/issues/79) |
