@@ -1039,9 +1039,9 @@ fn store_made_followed() {
 #[test]
 fn neighbours_wake_nothing() {
     let (_scratch, root, store) = store("notes-neighbours");
-    store.put(&named("n1")).expect("put");
+    // No note in it: macOS can tell the watch of one written before it armed.
+    fs::create_dir_all(store.dir()).expect("mkdir");
     let (watch, rx) = armed(&store);
-    while rx.recv_timeout(Duration::from_millis(500)).is_ok() {}
     let other = root.path().join("sessions");
     fs::create_dir(&other).expect("mkdir");
     fs::write(other.join("a.json"), "{}").expect("write");
@@ -1404,7 +1404,8 @@ fn held_rewrite_needs_held() {
 #[test]
 fn held_note_wakes_no_agent() {
     let (_scratch, _root, store) = store("notes-quiet");
-    store.put(&named("first")).expect("make the directory");
+    // Not a sent note: macOS can tell the watch of one written before it armed.
+    store.hold(&named("first")).expect("make the directory");
     let (tx, rx) = mpsc::channel();
     let watch = store
         .watch_sent(move || {
@@ -1412,8 +1413,6 @@ fn held_note_wakes_no_agent() {
         })
         .expect("arm")
         .expect("the directory exists");
-    // What the platform still owes for the write above.
-    while rx.recv_timeout(Duration::from_millis(300)).is_ok() {}
     store.hold(&named("kept")).expect("hold");
     assert!(
         rx.recv_timeout(Duration::from_millis(500)).is_err(),
