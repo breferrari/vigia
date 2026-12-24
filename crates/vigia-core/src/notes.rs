@@ -1,5 +1,5 @@
 //! Notes a reader pins to lines of the diff for the agent, and the store that
-//! holds them between the two processes (`SPEC.md` §11.2 B21).
+//! holds them between the two processes (spec §11.2 B21).
 //!
 //! Headless: nothing here draws, and nothing here decides which rows are on
 //! screen. The pane hands [`resolve`] the rows it drew and [`run_of`] the entries

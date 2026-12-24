@@ -354,7 +354,7 @@ pub const SHEET_PURPOSE: [&str; 2] = [
 ];
 
 /// Rows [`SHEET_PURPOSE`] costs a one-column rung, the line and a blank under it.
-/// `SPEC.md` §11.1 says what each of the three rungs pays and why.
+/// Spec §11.1 says what each of the three rungs pays and why.
 const PURPOSE_ROWS: usize = 2;
 
 /// What the mouse group's heading spells, spaces included.
@@ -1138,7 +1138,7 @@ mod sheet_tables {
 
     #[test]
     fn the_whole_table_in_one_column_fits_i6s_forty_columns() {
-        // The arithmetic behind `SPEC.md` §11.2 B13's promise, asserted where a copy
+        // The arithmetic behind spec §11.2 B13's promise, asserted where a copy
         // edit will trip over it.
         let (keys, verb, total) = sheet_fields(1, 0, true);
         assert_eq!(

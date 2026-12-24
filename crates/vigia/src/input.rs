@@ -457,7 +457,7 @@ impl Regions {
         self.diff.on_content_origin(column, row).then_some(row)
     }
 
-    /// What a pointer at `column`, `row` is over, for the mark `SPEC.md`
+    /// What a pointer at `column`, `row` is over, for the mark the spec
     /// §11.2 B10 adopts.
     pub fn hover_at(self, column: u16, row: u16) -> Option<Hovered> {
         // The question takes every press, so nothing under it lights.
@@ -981,7 +981,7 @@ pub enum Action {
     ToggleAutoSend,
     /// Stand at the branch point, or come back.
     ToggleStanding,
-    /// Read the commit the pane stands at the other way. `SPEC.md` §11.1.
+    /// Read the commit the pane stands at the other way. Spec §11.1.
     ToggleReading,
     /// Draw a file-type icon before every listed path, or stop. No key: the menu
     /// and the file are the two ways to it.
@@ -1269,7 +1269,7 @@ impl Action {
     ///
     /// A note goes to the agent beside the pane and a historical line gives it
     /// nothing to act on; the staged run is the index against `HEAD`; and a still
-    /// picture has no newest change to follow. `SPEC.md` §11.1.
+    /// picture has no newest change to follow. Spec §11.1.
     #[must_use]
     pub const fn needs_the_working_tree(self) -> bool {
         matches!(
@@ -1387,7 +1387,7 @@ fn key_action(key: &KeyEvent) -> Option<Action> {
         // `m` for the menu: every accurate noun's initial was taken, so the key
         // carries the mnemonic and the bar carries the destination. B22.
         KeyCode::Char('m') => Some(Action::ToggleMenu),
-        // `?` and nothing else, which is `SPEC.md` §11.2's B12: `btop`, `bottom` and
+        // `?` and nothing else, which is spec §11.2's B12: `btop`, `bottom` and
         // `rtop` all open help on it, it was unbound here, and `h` is refused because
         // it is a vi motion everywhere else on a pane with no horizontal scroll.
         KeyCode::Char('?') => Some(Action::ToggleSheet),
@@ -1406,7 +1406,7 @@ fn mouse_action(mouse: &MouseEvent, regions: Regions) -> Option<Action> {
     // The sheet is checked before everything, because it is drawn over everything.
     // The menu, which is never up at the same time, answers its own events in
     // `menu::menu_route` before this is reached.
-    // `SPEC.md` §11.2's B12: the close control dismisses, and any other event landing
+    // Spec §11.2's B12: the close control dismisses, and any other event landing
     // on the sheet does nothing at all.
     if let Some(sheet) = regions.sheet
         && sheet.covers(mouse.column, mouse.row)
@@ -1475,7 +1475,7 @@ fn mouse_action(mouse: &MouseEvent, regions: Regions) -> Option<Action> {
 
     match mouse.kind {
         // The wheel scrolls whatever it is over. A reader hovering the map
-        // and turning the wheel means the map; `SPEC.md` §2 makes `btop` the
+        // and turning the wheel means the map; spec §2 makes `btop` the
         // reference and that is what `btop` does.
         MouseEventKind::ScrollDown if regions.over_list(mouse.column, mouse.row) => {
             Some(Action::ScrollList(1))

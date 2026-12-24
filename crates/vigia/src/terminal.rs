@@ -28,7 +28,7 @@ enum Step {
     RawMode,
     /// The alternate screen, so the reader's scrollback survives being watched.
     AlternateScreen,
-    /// Mouse reporting, which `SPEC.md` §4 puts in scope for the wheel.
+    /// Mouse reporting, which spec §4 puts in scope for the wheel.
     MouseCapture,
     /// Focus reporting, so a mark drawn from pointer state can be cleared when
     /// the reader looks away.
@@ -265,7 +265,7 @@ impl Session {
     ///
     /// For an escape that draws nothing and so owns no cell. It could not go
     /// through the painter in any case: `ratatui`'s `set_stringn` drops a
-    /// grapheme containing a control character, which is `SPEC.md` §11.2 B8's
+    /// grapheme containing a control character, which is spec §11.2 B8's
     /// finding. Queued on the writer after the frames before it, so it cannot
     /// interleave with one.
     ///
@@ -1210,9 +1210,7 @@ mod tests {
                 Step::AlternateScreen => {
                     "the alternate screen, without which a reader loses scrollback"
                 }
-                Step::MouseCapture => {
-                    "mouse reporting, which SPEC.md 4 puts in scope for the wheel"
-                }
+                Step::MouseCapture => "mouse reporting, which spec §4 puts in scope for the wheel",
                 Step::FocusChange => "focus reporting, the middle rung of 11.1's clearing ladder",
                 Step::BracketedPaste => "bracketed paste, without which a paste runs as keys",
                 Step::Cursor => "the cursor, which a monitor never places anywhere meaningful",
@@ -1758,7 +1756,7 @@ mod tests {
 
     #[test]
     fn a_second_external_signal_kills_a_shell_that_ignored_the_first() {
-        // The failing test I8's new by-choice exclusion needs. `SPEC.md` §11.1 rules
+        // The failing test I8's new by-choice exclusion needs. Spec §11.1 rules
         // that the second ask takes the default disposition: it kills the process and
         // restores nothing.
         let dir = std::env::temp_dir().join(format!("vigia-wedged-{}", std::process::id()));
@@ -1867,7 +1865,7 @@ mod tests {
     fn deliver(pid: u32) -> Result<(), String> {
         // Shelling out rather than taking `libc` as a dev-dependency, the same
         // choice the fixtures make with `git`, and for the same reason: it keeps
-        // the dependency list exactly what `SPEC.md` names.
+        // the dependency list exactly what the spec names.
         let out = std::process::Command::new("kill")
             .args(["-TERM", &pid.to_string()])
             .output()

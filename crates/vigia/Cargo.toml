@@ -12,7 +12,7 @@ authors.workspace = true
 keywords = ["git", "diff", "tui", "monitor", "terminal"]
 categories = ["command-line-utilities", "development-tools"]
 
-# `SPEC.md` section 9 counts forty-nine *files* here that read outside this
+# Spec section 9 counts forty-nine *files* here that read outside this
 # package: forty-six reach `vigia-core/tests/support` by `#[path]`, and six read
 # repository documents through `CARGO_MANIFEST_DIR`, of which `soak.rs`,
 # `sheet.rs` and `frames.rs` are in both groups, which is what makes the total
@@ -60,9 +60,9 @@ vigia-core.workspace = true
 rustls-graviola.workspace = true
 ureq.workspace = true
 
-# `libc` on macOS also raises the open-file limit at start (SPEC.md section 6).
+# `libc` on macOS also raises the open-file limit at start (spec section 6).
 # Here and not in `vigia-core`, because the memory readout is a drawn thing:
-# SPEC.md section 6 keeps the core free of anything the shell decides, and a
+# Spec section 6 keeps the core free of anything the shell decides, and a
 # number that exists to be painted is the shell's. Linux is deliberately absent
 # from the two blocks immediately below, since `/proc/self/status` needs no
 # crate and no `unsafe`. So does every other target, which reports the readout
@@ -81,24 +81,24 @@ windows-sys.workspace = true
 # above: a signal is not a readout, and `std` has no API for one anywhere. The
 # shell rather than the core for the same reason as the pair above, one step
 # further out. Taking a terminal is the shell's, so giving it back on a signal
-# nobody typed is too, and SPEC.md section 6 puts terminal I/O outside
+# nobody typed is too, and spec section 6 puts terminal I/O outside
 # `vigia-core` entirely.
 [target.'cfg(unix)'.dependencies]
-# SPEC.md section 6 names rustix for two acts: polling the tty for the OSC 11
+# Spec section 6 names rustix for two acts: polling the tty for the OSC 11
 # background reply at startup (#325), and the terminal writer's own descriptor,
 # opened by `ttyname` and polled for room. Already in the graph beneath
 # crossterm and notify; declaring it makes the direct use deliberate.
 rustix = { version = "1", default-features = false, features = ["alloc", "event", "fs", "std", "termios"] }
 signal-hook.workspace = true
 
-# The process at the other end of a session's socket (SPEC.md section 6).
+# The process at the other end of a session's socket (spec section 6).
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", default-features = false, features = ["net"] }
 
 # The tests reach `vigia-core/tests/support` by `#[path]`, the way
 # `vigia-core/benches/engine.rs` does, so a shell test and an engine gate cannot
 # drift into measuring different repositories. That module shells out to real
-# `git`, which is also what keeps this list exactly what SPEC.md names.
+# `git`, which is also what keeps this list exactly what the spec names.
 #
 # `tests/soak.rs` reaches one step further out, to `.github/workflows/soak.yml`
 # through `CARGO_MANIFEST_DIR`, so that a CI invariant with no other home is
@@ -109,7 +109,7 @@ rustix = { version = "1", default-features = false, features = ["net"] }
 # CI: a Windows runner's `bash` is WSL's launcher with no distribution behind
 # it, which starts and then fails, so those three skip there. Both escapes assume a checkout of
 # this repository: neither survives a packaged or vendored copy, where `.github`
-# is not in the `.crate` tarball at all. That is a constraint on SPEC.md section
+# is not in the `.crate` tarball at all. That is a constraint on the spec section
 # 9's publish rather than a reason to weaken either gate, and the `#[path]` one
 # above breaks harder and earlier, at compile time.
 [dev-dependencies]

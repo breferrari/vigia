@@ -331,7 +331,7 @@ fn drawn_rung(rungs: &[Rung], room: usize) -> usize {
 /// The header's left-hand side, widest rung first.
 ///
 /// `vigia · 3 changed`, then the worktree name alone. Both rungs are facts about
-/// the tree, which is what puts them on one side (`SPEC.md` §11.1).
+/// the tree, which is what puts them on one side (spec §11.1).
 ///
 /// The count is the rung that drops and the name is the token that marks its
 /// edge. The count goes first because the name is the one header fact a reader

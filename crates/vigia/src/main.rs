@@ -17,7 +17,7 @@ fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
 
     // The classification is `vigia::request_for` rather than a test on these strings,
-    // because the surface it decides is one B6 rules on and `SPEC.md` §7 wants it where
+    // because the surface it decides is one B6 rules on and spec §7 wants it where
     // a test can reach it.
     match vigia::request_for(&args) {
         // Before anything else happens. No terminal is taken, no repository is

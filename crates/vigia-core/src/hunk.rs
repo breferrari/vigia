@@ -652,7 +652,7 @@ mod tests {
     }
 
     /// A new file has no index side at all, which is the commonest change an
-    /// agent makes (`SPEC.md` §11.1) and the one where the two sides differ most.
+    /// agent makes (spec §11.1) and the one where the two sides differ most.
     #[test]
     fn an_addition_counts_the_whole_new_file() {
         let diff = compute(

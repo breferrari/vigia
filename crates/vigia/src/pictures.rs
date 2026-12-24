@@ -1,5 +1,5 @@
 //! The pictures of a changed image: where they go on the pane, and how they are
-//! built off the paint and kept while they are on or near the screen. `SPEC.md` §11.1.
+//! built off the paint and kept while they are on or near the screen. Spec §11.1.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 #[cfg(test)]
@@ -1730,7 +1730,7 @@ impl resvg::usvg::FontResolver for LazyFonts {
         let mut one = resvg::usvg::fontdb::Database::new();
         let id = one.push_face_info(face.clone());
         // SAFETY: a font file truncated while it is mapped can stop the
-        // process, as it can wherever `fontdb` maps one to read it. SPEC.md
+        // process, as it can wherever `fontdb` maps one to read it. The spec
         // section 6 accepts that.
         let (data, index) = unsafe { one.make_shared_face_data(id) }?;
         Some(resvg::usvg::FontData { data, index })

@@ -1,6 +1,6 @@
 //! The clipboard write, as the escape the terminal answers.
 //!
-//! `SPEC.md` §11.1. `crossterm` ships this as `clipboard::CopyToClipboard`
+//! Spec §11.1. `crossterm` ships this as `clipboard::CopyToClipboard`
 //! behind an `osc52` feature that is `dep:base64`, and `crossterm` is not a
 //! declared dependency of this workspace at all: it arrives as
 //! `ratatui::crossterm`. Taking the feature would mean declaring one crate in

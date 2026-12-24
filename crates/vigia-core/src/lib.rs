@@ -3,7 +3,7 @@
 //! Everything that can be proven without a terminal: opening a repository,
 //! streaming working-tree-vs-index changes, and turning them into hunks. No
 //! `ratatui` and no terminal I/O, which is what makes every invariant in
-//! `SPEC.md` except I6 and I8 testable headlessly.
+//! the spec except I6 and I8 testable headlessly.
 //!
 //! [`Worktree::changes`] and [`Worktree::diff`] are the primitives and
 //! recompute everything they are asked for. A monitor redrawing on every

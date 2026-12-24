@@ -94,7 +94,7 @@ const fn affords_bar(width: u16) -> bool {
 }
 
 /// The pane's whole margin, both sides counted together: blank columns it keeps
-/// between its own edge and any glyph. Widest pane first. `SPEC.md` §11.1.
+/// between its own edge and any glyph. Widest pane first. Spec §11.1.
 const MARGIN_RUNGS: [(u16, u16); 4] = [(80, 4), (79, 3), (44, 2), (43, 1)];
 
 /// The margin a pane this wide takes, both sides together.
@@ -163,7 +163,7 @@ pub(super) fn content_span(region: Rect, pane: Rect) -> Rect {
 }
 
 /// The pane width from which the pinned list may become a left rail beside
-/// the diff rather than a strip above it. `SPEC.md` §11.2 B14.
+/// the diff rather than a strip above it. Spec §11.2 B14.
 const RAIL_FROM: u16 = 139;
 
 /// Path columns the rail keeps beside a settled glance cluster.
@@ -257,7 +257,7 @@ pub fn notice_area(area: Rect, chrome: &Chrome, view: &View) -> Option<Rect> {
     (width > 0).then_some(Rect { width, ..text })
 }
 
-/// How the body divides between the regions `SPEC.md` §11.1 rules.
+/// How the body divides between the regions spec §11.1 rules.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Body {
     /// Blank rows between the header and whatever the body opens with.

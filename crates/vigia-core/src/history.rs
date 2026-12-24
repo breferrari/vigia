@@ -630,7 +630,7 @@ mod tests {
         assert_eq!(history.recency("a"), Recency::Live);
     }
 
-    /// `SPEC.md` §11.2 B2: follow moves to the write that landed last, and the
+    /// Spec §11.2 B2: follow moves to the write that landed last, and the
     /// pulse is what says the others in the batch moved too. One tick, one
     /// ordinal, so a twelve-file save lights all twelve.
     #[test]

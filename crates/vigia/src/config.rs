@@ -13,7 +13,7 @@ pub const CONFIG_FILE: &str = ".config/vigia/config";
 pub struct Config {
     /// Move the viewport to what just changed. `f`.
     ///
-    /// A key of this file only since `SPEC.md` §11.2 B22: the ruling that made the
+    /// A key of this file only since spec §11.2 B22: the ruling that made the
     /// config menu the way in also made what a reader flips here worth keeping, and
     /// `f` is a toggle like any other once the writing is theirs.
     pub follow: bool,

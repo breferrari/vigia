@@ -62,7 +62,7 @@
 //! a time. See [`PAINTED_GAP`].
 //!
 //! What this module does not do is decide a colour. It maps a syntax scope
-//! onto one of nine [`Class`]es and stops, because `SPEC.md` §6 puts no terminal
+//! onto one of nine [`Class`]es and stops, because spec §6 puts no terminal
 //! in this crate and §11.1 leaves the palette to the shell.
 
 use std::borrow::Cow;
@@ -967,7 +967,7 @@ impl Highlighter {
             // fifty distinct extensions warmed forty-three files in
             // 3.93s of held core before this line existed, against the
             // 1.053s worst case the per-grammar cap was reasoned about with.
-            // No single-language fixture can see that, which is `SPEC.md`
+            // No single-language fixture can see that, which is the spec
             // §7's ASCII-fixture rule one axis over.
             if report.warmed >= WARM_TOTAL {
                 break;
@@ -1700,7 +1700,7 @@ pub struct WarmReport {
 /// than on its presence.
 ///
 /// A path with no grammar is a no-op. Crate-private, which is what keeps `syntect`
-/// out of `vigia`'s vocabulary (`SPEC.md` §6); [`Highlighter::warm_ahead`] is the
+/// out of `vigia`'s vocabulary (spec §6); [`Highlighter::warm_ahead`] is the
 /// way in.
 fn warm(syntaxes: &SyntaxSet, path: &str, text: &str) {
     // The text is in hand, so resolution here sees the same first line the frame path
@@ -1723,7 +1723,7 @@ fn warm(syntaxes: &SyntaxSet, path: &str, text: &str) {
 
 /// Extensions whose grammar is chosen by a written rule rather than by
 /// registration accident, because more than one grammar in the dump claims
-/// them. `SPEC.md` §6 carries the reasons row by row; the short form:
+/// them. Spec §6 carries the reasons row by row; the short form:
 const AMBIGUOUS: [(&str, &str); 5] = [
     ("h", "Objective-C"),
     ("m", "Objective-C"),
@@ -1733,7 +1733,7 @@ const AMBIGUOUS: [(&str, &str); 5] = [
 ];
 
 /// Formats whose own grammar this stack cannot carry, resolved to the nearest
-/// grammar in the dump rather than to nothing. `SPEC.md` §6 records each gap
+/// grammar in the dump rather than to nothing. Spec §6 records each gap
 /// with its reason; the short form:
 const CONTENT_SENSITIVE: [&str; 1] = ["ts"];
 
@@ -1757,7 +1757,7 @@ const NEAREST: [(&str, &str); 5] = [
     ("🔥", "Python"),
 ];
 
-/// The grammar for `path`, by `SPEC.md` §6's five steps: the ambiguity rules,
+/// The grammar for `path`, by spec §6's five steps: the ambiguity rules,
 /// the whole file name (with a leading-dot retry), the extension, the
 /// nearest-grammar approximations of [`NEAREST`], and the file's first line.
 fn syntax_for<'s>(
@@ -2107,7 +2107,7 @@ mod tests {
         );
     }
 
-    /// A file type nothing recognises, which `SPEC.md` §11.1 rules is ordinary.
+    /// A file type nothing recognises, which spec §11.1 rules is ordinary.
     #[test]
     fn an_unrecognised_file_type_is_one_plain_span_and_parses_nothing() {
         let source = hunk(vec![line(LineKind::Added, "fn this is not any language")]);

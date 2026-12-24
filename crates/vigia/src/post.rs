@@ -1,5 +1,5 @@
 //! Enter's second act: the note the store just took, posted into the running
-//! agent session's socket (`SPEC.md` §11.2 B21's send rung).
+//! agent session's socket (spec §11.2 B21's send rung).
 //!
 //! The wire is two lines on one connection, and the shape of the second is a
 //! fact about Claude Code rather than a choice made here: the receiving side

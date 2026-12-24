@@ -1,5 +1,5 @@
 //! Where a running agent session records the socket a note can be posted into
-//! (`SPEC.md` §11.2 B21's send rung).
+//! (spec §11.2 B21's send rung).
 //!
 //! The agent's session writes one file here from a hook and clears it when it
 //! ends; the pane reads them on Enter. It is keyed by worktree exactly as the
