@@ -350,7 +350,7 @@ impl MenuPlan {
 impl Painter<'_> {
     /// Draw the gestures sheet over whatever the regions already drew.
     /// The config menu, drawn over cells the regions have already painted.
-    /// `SPEC.md` §11.2 B22. It shares the sheet's frame, splice, counter and close
+    /// Spec §11.2 B22. It shares the sheet's frame, splice, counter and close
     /// control, so the two read as one kind of thing.
     pub(in crate::render) fn menu(&mut self, plan: &MenuPlan, menu: &Menu) {
         let area = plan.area;

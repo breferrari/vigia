@@ -15,7 +15,7 @@ use crate::theme::Theme;
 use crate::view::{BOX_FRAME, BoxPart, NoteLead};
 
 /// What the gutter draws under the pointer, and on a line carrying a note with
-/// no body. `SPEC.md` §10 records `»` as its CP437 stand-in.
+/// no body. Spec §10 records `»` as its CP437 stand-in.
 pub(super) const NOTE_ICON: char = '✎';
 
 /// What a file row draws for a note the agent has resolved, for as long as the

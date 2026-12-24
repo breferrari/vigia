@@ -12,11 +12,11 @@ exclude = [
 
 [workspace.package]
 # Both crates move together, because both are published together and a registry
-# will not take `vigia` until `vigia-core` resolves on it (SPEC.md section 9).
+# will not take `vigia` until `vigia-core` resolves on it (spec section 9).
 # Independent versions would buy nothing and cost a second tag format.
 version = "1.10.0"
 edition = "2024"
-# The latest stable, which is what CI builds with. See SPEC.md §6.
+# The latest stable, which is what CI builds with. See spec §6.
 rust-version = "1.100"
 license = "MIT"
 repository = "https://github.com/breferrari/vigia"
@@ -57,7 +57,7 @@ gix = { version = "0.91", default-features = false, features = [
     "status",
     "max-performance",
     "sha1",
-    # `merge_base` and `rev_walk`, for SPEC.md section 11.1's position. A feature
+    # `merge_base` and `rev_walk`, for spec section 11.1's position. A feature
     # rather than a crate: `gix-revision` is already compiled beneath `status`,
     # so this adds nothing to the graph. Measured at 213 crates either way.
     "revision",
@@ -68,15 +68,15 @@ gix = { version = "0.91", default-features = false, features = [
     "encoding-asian",
 ] }
 # Header reads and decoding for a changed image. The defaults add rayon and an
-# AVIF encoder that builds C, so only the nine formats SPEC.md §11.1 draws.
+# AVIF encoder that builds C, so only the nine formats spec §11.1 draws.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "qoi", "tga"] }
 # Encodes and draws a picture as half-blocks or a terminal image protocol. The
 # defaults pull libchafa through pkg-config and turn image's defaults back on.
-# Pinned to the release candidate whose terminal query fits; see SPEC.md §6.
+# Pinned to the release candidate whose terminal query fits; see spec §6.
 ratatui-image = { version = "=12.0.0-rc.3", default-features = false, features = ["crossterm"] }
 # The Kitty transmit vigia encodes itself: ratatui-image's base64 encoder, and
 # miniz_oxide called directly rather than through flate2, whose backend the
-# whole build shares. SPEC.md section 6.
+# whole build shares. Spec section 6.
 base64-simd = "0.8"
 miniz_oxide = "0.8"
 # A changed SVG's pictures, labels included. `memmap-fonts` maps the system's
@@ -95,15 +95,15 @@ skrifa = { version = "0.50", default-features = false, features = ["std"] }
 # taken, because the pane's motions are written in it, and it adds `anpa`, which
 # has no dependencies of its own. It adds `bon` and `micromath` and no C
 # toolchain; `compact_str` and `unicode-width` are already here beneath
-# ratatui-core, and `thiserror` beneath gix. See `SPEC.md` §6.
+# ratatui-core, and `thiserror` beneath gix. See spec §6.
 tachyonfx = { version = "0.25", default-features = false, features = ["std", "dsl"] }
-# The note box's editor, SPEC.md section 11.2 B21: the text, the caret, the
+# The note box's editor, spec section 11.2 B21: the text, the caret, the
 # editing keys and undo. Under the `ratatui` organisation like tachyonfx above.
 # The shell draws its cells itself, so the widget half of the crate is unused
 # and the box wraps by the note rows' own rule. `default-features = false`
 # with `crossterm` alone: no `search`, so no `regex`, and no `serde`. It
 # declares `ratatui-widgets` with that crate's defaults, so `time` and its
-# tree arrive through it, measured in SPEC.md section 6; pure Rust throughout.
+# tree arrive through it, measured in spec section 6; pure Rust throughout.
 ratatui-textarea = { version = "0.9.2", default-features = false, features = [
     "crossterm",
 ] }
@@ -119,12 +119,12 @@ notify = { version = "9.0", default-features = false, features = [
 # the graph and costs musl-static and Windows tier-1. `regex-fancy` is the
 # pure-Rust engine, and the `no C toolchain` CI job is what keeps it that way.
 #
-# `dump-load` reads the embedded grammar dump `xtask` builds (SPEC.md section
+# `dump-load` reads the embedded grammar dump `xtask` builds (the spec section
 # 6), and brings `flate2` and `miniz_oxide`, which are pure Rust too.
 # `default-syntaxes` is deliberately absent since #235: it is the superseded
 # ST3-era snapshot, and carrying it beside the crate's own dump would be dead
 # weight in the binary. `default-themes`, `html`, `plist-load` and `yaml-load`
-# are off because the engine emits classes rather than colours (SPEC.md section
+# are off because the engine emits classes rather than colours (the spec section
 # 11.1): a theme is the shell's business, so loading one in the core would be
 # paying for a decision made somewhere else.
 # `vigia-syntect`: syntect 5.3.0 with the patches in `vendor/syntect/PATCHES.md`.
@@ -133,21 +133,21 @@ syntect = { package = "vigia-syntect", version = "=5.3.0", path = "vendor/syntec
     "dump-load",
     "regex-fancy",
 ] }
-# The `hide` pattern, SPEC.md section 11.2 B6. Declared rather than reached
+# The `hide` pattern, spec section 11.2 B6. Declared rather than reached
 # through `syntect`, which is the only way rust lets a crate `use` one; the
 # graph is untouched either way, because `regex-fancy` above already puts this
 # exact version in it with these exact default features. `regex` would have
 # looked equally free and is not: it is in the lock as a dev-dependency of
 # `criterion` alone, so taking it would grow the shipped binary.
 fancy-regex = "0.19"
-# The startup update check, SPEC.md section 11.1. One request per process, and
+# The startup update check, spec section 11.1. One request per process, and
 # the only one this program makes.
 #
 # `default-features = false` drops `ring`, which is `cc`: the crate's own
 # `rustls` feature turns it on, and `rustls`'s untouched default is `aws-lc-rs`,
 # which is `cmake`. `rustls-no-provider` leaves the choice open and
 # `rustls-graviola` below fills it, which is the only combination measured clean
-# on all four of SPEC.md section 9's targets.
+# on all four of spec section 9's targets.
 #
 # `rustls-webpki-roots` bundles the root store rather than reading the host's,
 # because a static musl binary cannot rely on one being there. A root that ages
@@ -175,12 +175,12 @@ rustls-graviola = "0.4"
 # beneath syntect, so this costs `serde_json` and `zmij` and nothing else. No
 # derive, so no proc macro enters the build graph either.
 serde_json = "1"
-# Named by SPEC.md section 7 for I4, I7 and I9. Trimmed: plotters and rayon
+# Named by spec section 7 for I4, I7 and I9. Trimmed: plotters and rayon
 # only produce nicer local reports and cost CI compile time.
 criterion = { version = "0.8", default-features = false, features = [
     "cargo_bench_support",
 ] }
-# The `crossterm` feature is not a preference, it is SPEC.md section 6: ratatui
+# The `crossterm` feature is not a preference, it is spec section 6: ratatui
 # also ships termion, termwiz and termina, and termion is Unix-only. It carries
 # crossterm in as `ratatui::crossterm`, which is why crossterm is not declared
 # separately. Two declarations of the same crate that drift apart by a major
@@ -191,21 +191,21 @@ criterion = { version = "0.8", default-features = false, features = [
 # every line below it, so the shape of the screen stops meaning anything. Not
 # taking the widgets kept `time` and its transitive tree out of the graph until
 # `ratatui-textarea` below brought `ratatui-widgets` in with its defaults, which
-# nothing on this side can turn back off; SPEC.md section 6 carries the count.
+# nothing on this side can turn back off; spec section 6 carries the count.
 ratatui = { version = "0.30", default-features = false, features = [
     "crossterm",
 ] }
-# Named by SPEC.md section 7 as the snapshot instrument. Defaults kept, unlike
+# Named by spec section 7 as the snapshot instrument. Defaults kept, unlike
 # every pin above: the one default is coloured diffs, and a diff is the entire
 # output of a failing snapshot test.
 insta = "1.48"
-# The status bar's memory readout, SPEC.md section 5.1, and on Windows one
+# The status bar's memory readout, spec section 5.1, and on Windows one
 # further thing the block below names. Both are FFI
 # declarations against facilities the OS already ships, both are pinned to the
 # version already resolved for that target, and neither adds a crate to any
 # graph: gix pulls libc into the Apple graph through gix-hash and cpufeatures,
 # and windows-sys 0.61 into the Windows graph through gix-sec. Confirmed with
-# `cargo tree -i`, not from memory, which is the mistake SPEC.md section 6
+# `cargo tree -i`, not from memory, which is the mistake spec section 6
 # records.
 #
 # Named at the workspace root beside the rest even though only `vigia` takes
@@ -224,14 +224,14 @@ libc = "0.2"
 # could be written as `-1` instead but would then be a magic number nobody could
 # check against a header. Console is SetConsoleCtrlHandler and the CTRL_*
 # constants, which is the Windows half of the externally delivered signal in
-# SPEC.md section 6, and it adds no crate because a feature never does.
+# Spec section 6, and it adds no crate because a feature never does.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_System_Console",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
 ] }
-# The Unix half of that same decision, SPEC.md section 6. Windows has no
+# The Unix half of that same decision, spec section 6. Windows has no
 # signals, so the two halves are two crates rather than one behind a cfg.
 #
 # `default-features = false` with `iterator` put back is exactly what the
@@ -275,7 +275,7 @@ lto = "thin"
 # aarch64) this profile and cargo's default, 16 units and no thin LTO, sit within
 # 5% on the frame gates. Recording the platform matters
 # because the first write-up of this treated the penalty as a property of the
-# profile, and a profile is shared by four targets (SPEC.md section 9).
+# profile, and a profile is shared by four targets (spec section 9).
 #
 # Two rather than sixteen because the win saturates immediately and the cost
 # does not: 2 is +3.5% binary on Windows and +3.2% on Linux, while 16 is +9.6%
@@ -308,7 +308,7 @@ debug = true
 [profile.dist]
 inherits = "release"
 
-# `cargo-dist` 0.32, whose binary is named `dist`. SPEC.md section 9 is the
+# `cargo-dist` 0.32, whose binary is named `dist`. Spec section 9 is the
 # contract; this is the machine-readable half of it.
 #
 # `publish-jobs` carries the registry job because **dist has no crates.io

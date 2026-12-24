@@ -1,5 +1,5 @@
 //! Where the shell keeps what outlives a process: the notes store
-//! (`SPEC.md` §11.2 B21).
+//! (spec §11.2 B21).
 
 use std::path::{Path, PathBuf};
 

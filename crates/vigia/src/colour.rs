@@ -15,7 +15,7 @@
 //! quantises to a saturated primary at roughly 2.5x the intended luminance, which
 //! is a slab behind the syntax colours rather than a tint; the grey ramp is no
 //! escape either, since an added and a removed wash average to the same grey.
-//! `SPEC.md` §5.1.
+//! Spec §5.1.
 //!
 //! [`Depth::None`] serves `NO_COLOR`, which asks for no *colour*: bold survives.
 //! Quantisation runs once, in

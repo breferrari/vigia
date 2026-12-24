@@ -148,7 +148,7 @@ pub struct Chrome {
     /// let two rows of one frame disagree about the present, and a frame is one
     /// answer about one moment.
     pub now: i64,
-    /// The config menu, when `m` has drawn it. `SPEC.md` §11.2 B22.
+    /// The config menu, when `m` has drawn it. Spec §11.2 B22.
     pub menu: Option<Menu>,
     /// Whether listed paths carry a file-type icon, from the config file's
     /// `icons` key.
@@ -158,7 +158,7 @@ pub struct Chrome {
     pub links: bool,
     /// The worktree's absolute path, for the links' `file://` targets.
     pub root: String,
-    /// What recent frames cost, which `SPEC.md` §5.1 rules is their p99.
+    /// What recent frames cost, which spec §5.1 rules is their p99.
     pub frame: Option<Duration>,
     /// Resident set size in bytes, as of the last change.
     pub memory: Option<u64>,

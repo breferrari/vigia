@@ -1,5 +1,5 @@
 //! What the pane did and when, for a test that times it from inside: nothing
-//! is called unless the test set a hook. `SPEC.md` §7.
+//! is called unless the test set a hook. Spec §7.
 
 use std::sync::OnceLock;
 

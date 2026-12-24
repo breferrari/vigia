@@ -136,7 +136,7 @@ impl Painter<'_> {
             return;
         }
 
-        // The stream's own width rather than the list's: `SPEC.md` §11.1 rules each
+        // The stream's own width rather than the list's: spec §11.1 rules each
         // region plans its own slots and the two are entitled to differ.
         let shown = usize::from(area.height);
         let columns = Columns::plan(glyphs.width, self.glyphs);
@@ -822,7 +822,7 @@ impl Painter<'_> {
         }
 
         // The wash above took the whole row and the glyphs take the inset one, which is
-        // the half of `SPEC.md` §5.3 that makes the inset design rather than padding: a
+        // the half of spec §5.3 that makes the inset design rather than padding: a
         // band the content sits *on* reads as a band, and a band that stopped where the
         // text stopped would read as a highlight someone misaligned.
         let mut x = glyphs.x;
@@ -839,7 +839,7 @@ impl Painter<'_> {
                 Some(number) => format!("{number:>gutter$} "),
                 None => " ".repeat(gutter + 1),
             };
-            // crush's two-tone gutter (`SPEC.md` §11.2 B18): on a changed row the
+            // crush's two-tone gutter (spec §11.2 B18): on a changed row the
             // number cells take a tone one step off the wash, so the gutter reads as a
             // column with no border spent.
             let tone = match kind {

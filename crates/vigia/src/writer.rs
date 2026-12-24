@@ -1,6 +1,6 @@
 //! The terminal's one writer. Every byte the pane writes after the takeover
 //! goes through it, on its own thread, so a terminal that reads slowly holds
-//! this thread and never the event loop. `SPEC.md` §6, the terminal writer.
+//! this thread and never the event loop. Spec §6, the terminal writer.
 
 use std::collections::VecDeque;
 use std::io::{self, Write};

@@ -1523,7 +1523,7 @@ impl<'w> Frame<'w> {
         // The staged run is the index against `HEAD`, which is only definable where
         // the pane's own comparison has the index in it. Beside a commit's own diff
         // it would draw a live run against a historical one and count both on one
-        // header. `SPEC.md` §11.1.
+        // header. Spec §11.1.
         if self.staged && self.is_live() {
             let mut walk = self.worktree.walk_of(Origin::Staged, options)?;
             for change in &mut walk {

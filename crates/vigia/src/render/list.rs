@@ -359,7 +359,7 @@ pub enum Heat {
     Added(Band),
     /// Removals only.
     Removed(Band),
-    /// Both, which `SPEC.md` §5.1 rules yellow: every alternative paints a
+    /// Both, which spec §5.1 rules yellow: every alternative paints a
     /// mixed slice as pure, and separating addition from removal by position is
     /// the strip's whole job.
     Mixed(Band),
@@ -555,7 +555,7 @@ pub(super) fn spark_of(
 }
 
 impl Painter<'_> {
-    /// Draw the pinned file list, `SPEC.md` §11.1's upper region.
+    /// Draw the pinned file list, spec §11.1's upper region.
     pub(super) fn list(&mut self, area: Rect, available: u16, view: &View, pane: u16) {
         // Against this region's full width rather than the rect it was handed: `area`
         // has already lost the bar's columns when one is drawn, and deciding from it

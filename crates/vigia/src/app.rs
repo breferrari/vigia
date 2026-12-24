@@ -353,7 +353,7 @@ pub struct App {
     /// Retained between frames, or an agent's write dismisses it.
     sheet: Option<usize>,
     /// Where the reader is inside the config menu, or `None` while it is away.
-    /// `SPEC.md` §11.2 B22.
+    /// Spec §11.2 B22.
     menu: Option<Caret>,
     /// Rows the config menu's window has on this pane, from [`Body::menu_rows`].
     menu_rows: usize,
@@ -2152,7 +2152,7 @@ impl App {
                 self.unstep();
                 // And the frame is walked here, which no other toggle needs. A walk
                 // that fails leaves the previous frame whole, so the state goes back
-                // with it: `SPEC.md` §11.2 B22's menu draws this one as a word, and a
+                // with it: spec §11.2 B22's menu draws this one as a word, and a
                 // row reading `on` over a run the pane is not drawing is the
                 // disagreement `stand` already refuses one gesture over.
                 if let Err(e) = frame.advance() {
@@ -2383,7 +2383,7 @@ impl App {
                 self.scroll(rows, frame)?;
             }
             // Moves the window and nothing else, which is the whole of
-            // `SPEC.md` §11.1's ruling: the diff does not move, follow is not
+            // spec §11.1's ruling: the diff does not move, follow is not
             // disengaged (see `Action::is_manual_scroll`), and `anchored` is
             // untouched because that word is about how the *diff's* position was
             // reached.

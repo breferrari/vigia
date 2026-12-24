@@ -1,4 +1,4 @@
-/// Which comparison a change was found by. `SPEC.md` §11.2 B17.
+/// Which comparison a change was found by. Spec §11.2 B17.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Origin {
     /// The working tree against the index. The pane's default, and the thesis:

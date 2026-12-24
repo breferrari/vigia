@@ -1,5 +1,5 @@
 //! The box a press on a content row's gutter opens, what Enter and Esc do with
-//! it, and what the pane keeps of the store between wakes (`SPEC.md` §11.2
+//! it, and what the pane keeps of the store between wakes (spec §11.2
 //! B21).
 
 use std::cmp::Reverse;

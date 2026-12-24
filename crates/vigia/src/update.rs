@@ -1,6 +1,6 @@
 //! Whether a newer `vigia` has been published, asked once at startup.
 //!
-//! `SPEC.md` §11.1: one request, on a thread, and a footer notice when the
+//! Spec §11.1: one request, on a thread, and a footer notice when the
 //! answer is higher than this binary. Current, offline, refused, slow,
 //! unparseable and an architecture the TLS provider does not compile on are one
 //! outcome between them, which is silence.

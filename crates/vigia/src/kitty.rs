@@ -1,5 +1,5 @@
 //! The Kitty graphics protocol, as vigia sends it: the transmit, chunked, and
-//! the Unicode placeholder cells that place it. `SPEC.md` §11.1.
+//! the Unicode placeholder cells that place it. Spec §11.1.
 
 use std::fmt::Write as _;
 use std::sync::Arc;

@@ -7,7 +7,7 @@
 //! here counts a duration the effect could be asked for.
 //!
 //! The durations are here for the reason the same table always is: copies
-//! drift. `SPEC.md` §5.1 and §11.1 rule what each one is.
+//! drift. Spec §5.1 and §11.1 rule what each one is.
 
 use std::time::{Duration, Instant};
 

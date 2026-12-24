@@ -1388,7 +1388,7 @@ fn moves_refs(inside: &Path) -> bool {
 }
 
 /// Pure, and deliberately not inlined into [`Watcher::accept`], for the reason
-/// `SPEC.md` §7 gives: neither of the two things it decides has a reachable integration
+/// spec §7 gives: neither of the two things it decides has a reachable integration
 /// path on every platform.
 fn followable(rela: &Path) -> Option<String> {
     let mut components = rela.components().peekable();
@@ -2299,7 +2299,7 @@ mod tests {
         assert_eq!(accepted.newest, None);
     }
 
-    /// The burst accumulator, tested directly for the reason `SPEC.md` §7
+    /// The burst accumulator, tested directly for the reason spec §7
     /// gives about the racily-clean guard: the cases that matter need ten
     /// thousand writes inside one hundred-millisecond window, which no
     /// integration test in this suite can arrange on demand.

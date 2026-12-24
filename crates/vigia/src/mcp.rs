@@ -1,4 +1,4 @@
-//! `vigia mcp`: the notes store served to the agent over stdio (`SPEC.md`
+//! `vigia mcp`: the notes store served to the agent over stdio (the spec
 //! §11.2 B21).
 //!
 //! One JSON-RPC message per line in, at most one out, hand-rolled over

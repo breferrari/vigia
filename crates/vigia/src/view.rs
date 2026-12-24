@@ -85,7 +85,7 @@ pub enum Row {
         kind: LineKind,
         /// The tail, from the split to the end of the line. Still the whole
         /// tail: past the cap it is the painter that clips it and marks it,
-        /// which is `SPEC.md` §11.1's clipping rule reaching the lower row.
+        /// which is spec §11.1's clipping rule reaching the lower row.
         text: String,
         /// [`Row::Line::spans`], re-based onto `text`.
         spans: Vec<Span>,
@@ -98,7 +98,7 @@ pub enum Row {
     },
     /// Why a file has no lines under it.
     Reason(String),
-    /// A changed image's size line, with the pictures hung under it. `SPEC.md`
+    /// A changed image's size line, with the pictures hung under it. The spec
     /// §11.1.
     Sized {
         /// The line itself.
@@ -128,7 +128,7 @@ pub enum Row {
         ready: Option<crate::pictures::Ready>,
     },
     /// One display row of a reader's note, under the line it is pinned to or
-    /// under the file's heading once that line is gone (`SPEC.md` §11.2 B21).
+    /// under the file's heading once that line is gone (spec §11.2 B21).
     /// A display row the scrollbar does not count.
     Note {
         /// The note this row belongs to, by id.
@@ -712,7 +712,7 @@ mod tests {
         assert_eq!(map[HEAT_BUCKETS - 1].removed, 1);
     }
 
-    /// Both kinds in one slice, which is the case `SPEC.md` §5.1 left unruled
+    /// Both kinds in one slice, which is the case spec §5.1 left unruled
     /// and which the renderer draws as [`crate::Heat::Mixed`].
     #[test]
     fn a_bucket_holding_both_kinds_records_both() {

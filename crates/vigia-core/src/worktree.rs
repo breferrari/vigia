@@ -2369,7 +2369,7 @@ impl Worktree {
     ///
     /// A path that cancels by *existence* is not a row at all, and [`compose`]
     /// says why. A path that cancels by *content* is one: detecting that it came
-    /// back to the base bytes is a read per path, and `SPEC.md` §3's I4 says a
+    /// back to the base bytes is a read per path, and spec §3's I4 says a
     /// walk does not read content, so the diff under it draws zero hunks and says
     /// so, which is the cheaper honesty.
     ///

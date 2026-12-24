@@ -41,7 +41,7 @@ pub enum Setting {
 ///
 /// The order is the reader's drawing: what the body is made of first, then what
 /// a listed path carries. `b` is absent because where the pane stands is a
-/// state rather than a setting, which is `SPEC.md` §11.2 B22's rule.
+/// state rather than a setting, which is spec §11.2 B22's rule.
 pub const SETTINGS: [Setting; 10] = [
     Setting::Follow,
     Setting::Rail,

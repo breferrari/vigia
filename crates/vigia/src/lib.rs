@@ -7,7 +7,7 @@ mod app;
 mod clipboard;
 mod colour;
 pub mod commits;
-/// What the pane starts as, which `SPEC.md` §11.2 B6 puts in a file.
+/// What the pane starts as, which spec §11.2 B6 puts in a file.
 pub mod config;
 pub mod drift;
 mod escapes;
@@ -19,11 +19,11 @@ mod input;
 /// The Kitty images [`pictures`] builds, public because its panels hold them.
 pub mod kitty;
 pub mod limits;
-/// The agent's side of `SPEC.md` §11.2 B21: `vigia mcp`, the stdio server
+/// The agent's side of spec §11.2 B21: `vigia mcp`, the stdio server
 /// over the notes store. Public because the suite drives it as the loop does.
 pub mod mcp;
 pub mod memory;
-/// `SPEC.md` §11.2 B22's config menu: the pane's settings, drawn where a reader
+/// Spec §11.2 B22's config menu: the pane's settings, drawn where a reader
 /// can see them. Public because the suite drives the overlay as the loop does.
 pub mod menu;
 /// Public for [`theme`]'s reason, and because the pane's motions are its
@@ -37,13 +37,13 @@ pub mod notes_list;
 pub mod outbox;
 /// The history list's reads and `b`'s branch point, off the loop thread.
 pub mod pager;
-/// `SPEC.md` §11.1's pictures of a changed image. Public because the suite
+/// Spec §11.1's pictures of a changed image. Public because the suite
 /// builds them as the pane does.
 pub mod pictures;
-/// `SPEC.md` §11.1's position list. Public for [`menu`]'s reason: the suite drives the
+/// Spec §11.1's position list. Public for [`menu`]'s reason: the suite drives the
 /// overlay as the loop does.
 pub mod positions;
-/// `SPEC.md` §11.2 B21's send rung: what Enter puts on the agent session's
+/// Spec §11.2 B21's send rung: what Enter puts on the agent session's
 /// socket. Public because the wire is the whole subject and no drawn cell shows
 /// it, so the suite drives it as the pane does.
 pub mod post;
@@ -55,7 +55,7 @@ pub mod process;
 mod quitting;
 mod quote;
 mod render;
-/// `SPEC.md` §11.2 B24's Claude Code setup. Public for [`config`]'s reason: the
+/// Spec §11.2 B24's Claude Code setup. Public for [`config`]'s reason: the
 /// suite reads and writes scratch folders through it.
 pub mod setup;
 mod signal;
@@ -68,7 +68,7 @@ pub mod theme;
 pub mod update;
 mod view;
 mod worked;
-/// `SPEC.md` §11.1's worktree menu. Public for [`positions`]' reason.
+/// Spec §11.1's worktree menu. Public for [`positions`]' reason.
 pub mod worktrees;
 mod writer;
 
@@ -350,7 +350,7 @@ pub enum Request {
     Watch,
     /// Print the version and exit successfully.
     Version,
-    /// Serve the notes store to the agent over stdio, `SPEC.md` §11.2 B21.
+    /// Serve the notes store to the agent over stdio, spec §11.2 B21.
     Mcp,
     /// Record this agent session's socket, or clear it, from a hook.
     McpRegister,
@@ -371,7 +371,7 @@ pub fn request_for(args: &[OsString]) -> Request {
         [] => Request::Watch,
         [arg] => request_for_one(arg),
         // The server has words of its own, which are the server's and not the
-        // pane's: they take no terminal and change no frame. `SPEC.md` §11.2 B6
+        // pane's: they take no terminal and change no frame. Spec §11.2 B6
         // as amended by B21.
         [first, second] if first == OsStr::new("mcp") => match second.to_str() {
             Some("register") => Request::McpRegister,
@@ -489,7 +489,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
     let mut frame = worktree.frame();
 
     // Same rule one input over: an error painted inside a TUI that then hands
-    // the terminal back is an error nobody sees. `SPEC.md` §11.1.
+    // the terminal back is an error nobody sees. Spec §11.1.
     // The palette is asked for only when it will be used, so the default costs
     // one query and not eighteen.
     let wanted = theme::wants_colours(|key| std::env::var(key).ok());
@@ -516,12 +516,12 @@ pub fn run(path: &Path) -> Result<(), Failure> {
 
     // Here rather than inside `App` for the palette's reason: a config file that
     // does not parse has to be reported on a terminal the reader can still read.
-    // `SPEC.md` §11.2 B6.
+    // Spec §11.2 B6.
     let config = config::from_env(|key| std::env::var(key).ok())?;
 
     // Resolved beside the read rather than at the first flip: a reader with no home
     // has nowhere to keep settings, and that is a fact about the environment the
-    // launch already knows. `SPEC.md` §11.2 B22.
+    // launch already knows. Spec §11.2 B22.
     let config_path = theme::home_file(config::CONFIG_FILE, &|key| std::env::var(key).ok());
 
     // Read here for that same reason, so a value it refuses is reported on a
@@ -710,7 +710,7 @@ pub fn run(path: &Path) -> Result<(), Failure> {
 
     // After the first paint, so a terminal slow to answer delays only the
     // pictures, and before the input thread, which would read the answer as
-    // keys. `SPEC.md` §11.1.
+    // keys. Spec §11.1.
     // Unix asks only a terminal that answered the background query; Windows,
     // which sends no other, always asks. Forced half-blocks need no answer.
     // The query writes the terminal directly, so the first frame has to be out
@@ -882,7 +882,7 @@ fn visit<'w>(
             shell.draw(frame, worktree, began)?;
             shell.request_colour(worktree, tx);
             // A timeout is a frame and belongs in the frame time the bar reports, which
-            // `SPEC.md` §5.1 defines as the whole turn of this loop.
+            // spec §5.1 defines as the whole turn of this loop.
             shell.app.record_frame(began.elapsed());
             continue;
         };
@@ -2832,7 +2832,7 @@ impl Shell {
     }
 
     /// Hand the notes, in one message, to the agent `to`, or to every one in this
-    /// worktree without it, which is `SPEC.md` §11.2 B21 ruling 6's second half: the store is written
+    /// worktree without it, which is spec §11.2 B21 ruling 6's second half: the store is written
     /// first either way, and this runs after it.
     ///
     /// On a thread of its own, because opening a socket is the one act here that
@@ -5861,7 +5861,7 @@ mod tests {
         );
 
         // The timeout arm walks status only through the frame's own settle check: a
-        // walk on the ageing path is the difference `SPEC.md` §11.1 prices on.
+        // walk on the ageing path is the difference spec §11.1 prices on.
         let arm = &code[code
             .find("let Some(wake) = wake else {")
             .expect("the loop no longer has a timeout arm")..];
@@ -5893,7 +5893,7 @@ mod tests {
         // the call leaves the whole suite green, because a frame time nobody
         // asserts on is invisible to every test in the repo.
         let timed = arm.find("record_frame(").expect(
-            "a timeout frame is not recorded, so the readout `SPEC.md` §5.1 \
+            "a timeout frame is not recorded, so the readout spec §5.1 \
              defines as the whole turn of the loop silently omits what is now the \
              most common frame on a quiet tree",
         );
@@ -6036,7 +6036,7 @@ mod tests {
         );
     }
 
-    /// `SPEC.md` §11.2 B21 ruling 6: Enter writes the store first either way, so
+    /// Spec §11.2 B21 ruling 6: Enter writes the store first either way, so
     /// a note no socket takes is still the reader's.
     ///
     /// The order is inside a private method, which the suite cannot drive, so it
