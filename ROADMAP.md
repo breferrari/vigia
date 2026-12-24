@@ -566,6 +566,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ✅ | Order the second ref read in its test. **Found in CI on #1137** | [#1140](https://github.com/breferrari/vigia/issues/1140) |
 | ✅ | Hold the count worker until the test has drawn. **Found on a loaded Mac** | [#1143](https://github.com/breferrari/vigia/issues/1143) |
 | ✅ | Ignore an earlier run's answer at an agent's stop. **Found by review on #1137** | [#1144](https://github.com/breferrari/vigia/issues/1144) |
+| ✅ | Price SVG strokes at tiny scales. **Found in the review of #1141** | [#1148](https://github.com/breferrari/vigia/issues/1148) |
 
 ## Phase 13 — testable by construction
 

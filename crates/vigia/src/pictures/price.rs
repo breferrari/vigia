@@ -264,7 +264,7 @@ impl Walk {
                 Node::Image(image) if image.is_visible() => {
                     let size = image.size();
                     self.price.decoded += (size.width() * size.height()) as u64;
-                    let (across, down) = space.to.get_scale();
+                    let (across, down) = scales(space.to);
                     let (width, height) = (size.width() * across, size.height() * down);
                     let pages = self.pages(width, height);
                     self.price.paint += pages.min(space.pages) * STAMP_CELLS;
@@ -279,6 +279,10 @@ impl Walk {
 
     fn group(&mut self, group: &Group, space: Space) {
         let to = space.to.pre_concat(group.transform());
+        if !measured(to) {
+            self.price.cells = f64::INFINITY;
+            return;
+        }
         if !group.should_isolate() {
             return self.children(group, Space { to, ..space });
         }
@@ -462,7 +466,7 @@ impl Walk {
     /// Adds what a path costs beside its pattern's tile. One that `clips` is
     /// blended with the layer it cuts.
     fn painted(&mut self, path: &Path, space: Space, clips: bool) {
-        let (across, down) = space.to.get_scale();
+        let (across, down) = scales(space.to);
         let (data, stroke) = (path.data(), path.stroke());
         let wide = stroke.map_or(0.0, |stroke| stroke.width().get());
         let scale = across.max(down);
@@ -473,7 +477,7 @@ impl Walk {
             LineJoin::Round | LineJoin::Bevel => 1.0,
         });
         let reach = across * joint;
-        if !scale.is_finite() || !reach.is_finite() {
+        if !measured(space.to) || !reach.is_finite() {
             self.price.cells = f64::INFINITY;
             return;
         }
@@ -556,7 +560,7 @@ impl Walk {
     /// stretches it to whole pixels. That adds half a pixel at most, and no
     /// more than doubles it: a tile under half a pixel is not drawn.
     fn pattern(&mut self, pattern: &Pattern, space: Space) {
-        let (across, down) = space.to.pre_concat(pattern.transform()).get_scale();
+        let (across, down) = scales(space.to.pre_concat(pattern.transform()));
         let tile = pattern.rect();
         let half = 0.5 * self.pixel();
         let across = (across + half / tile.width()).min(2.0 * across);
@@ -602,6 +606,18 @@ impl Walk {
         let long = f64::from(self.long());
         f64::from(width) / long * (f64::from(height) / long)
     }
+}
+
+/// As `get_scale`, without squares that underflow and overflow.
+fn scales(to: Transform) -> (f32, f32) {
+    (to.sx.hypot(to.kx), to.ky.hypot(to.sy))
+}
+
+/// Whether `to` still says how large its content is. resvg scales the page
+/// first, so it can draw at full size what is 0 here.
+fn measured(to: Transform) -> bool {
+    let (across, down) = scales(to);
+    across.is_normal() && down.is_normal()
 }
 
 /// What the stops of a gradient cost each time it is used, at any size.
@@ -822,6 +838,14 @@ mod tests {
             r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}">{body}</svg>"##
         );
         super::super::svg_tree(svg.as_bytes()).expect("a tree").0
+    }
+
+    /// The price of a drawing on a page of `side`, from a view box of `span`.
+    fn boxed(side: &str, span: &str, body: &str) -> Price {
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{side}" height="{side}" viewBox="0 0 {span} {span}">{body}</svg>"##
+        );
+        Price::of(&super::super::svg_tree(svg.as_bytes()).expect("a tree").0)
     }
 
     /// The price of what is refused before it has a tree.
@@ -1218,7 +1242,7 @@ mod tests {
         assert_eq!(side("sRGB", 32_000), least, "stops read for each use");
         let mixed = shaded("linearRGB", 10_000);
         assert_eq!(mixed.long_side(), None, "stops mixed for each use");
-        assert!(mixed.cells.is_infinite(), "walked to its end");
+        assert!(mixed.cells.is_infinite(), "refused at every size");
         let bends = "c.01 0 .01 .01 0 .01".repeat(500);
         let bends = format!(r#"<path d="M9 9{bends}"/>"#).repeat(8_000);
         assert_eq!(price(&bends).long_side(), least, "filled curves");
@@ -1300,10 +1324,15 @@ mod tests {
             None,
             "curves off the page"
         );
-        for more in ["", r#"stroke="red" stroke-width="9""#] {
-            let huge = format!(r#"<g transform="scale(1e20)"><path d="M0 0h1v1z" {more}/></g>"#);
-            assert_eq!(price(&huge).long_side(), None, "a scale past a number");
-        }
+        let huge = |scale: &str, more: &str| {
+            let shape = format!(r#"<path transform="scale({scale})" d="M0 0h1v1z" {more}/>"#);
+            price(&format!(r#"<g transform="scale({scale})">{shape}</g>"#)).long_side()
+        };
+        let stroke = r#"stroke="red" stroke-width="9""#;
+        assert_eq!(huge("1e30", ""), None, "a scale past a number");
+        assert_eq!(huge("1e19", stroke), None, "a stroke past a number");
+        assert_eq!(huge("1e10", stroke), None, "a stroke far too wide");
+        assert_eq!(huge("1e10", ""), Some(1024.0), "a fill is cut at the page");
         let near = r#"<path d="M9 0C9 0 9 9 9 9" fill="none" stroke="red"/>"#;
         assert_eq!(price(&near.repeat(10_000)).long_side(), Some(1024.0));
         let near = price(near).segments;
@@ -1311,6 +1340,93 @@ mod tests {
             (900.0..1_100.0).contains(&near),
             "a curve on the page: {near}"
         );
+    }
+
+    #[test]
+    fn tiny_scales_priced() {
+        let drawn = |side: &str, span: &str, body: &str| {
+            let price = boxed(side, span, &body.replace("SPAN", span));
+            [price.cells, price.paint, price.edges, price.segments]
+        };
+        let close = |one: [f64; 4], other: [f64; 4]| {
+            let near = |(one, other): (f64, f64)| (one - other).abs() <= 1e-3 * other;
+            one.into_iter().zip(other).all(near)
+        };
+        let stroke = r#"fill="none" stroke="red" stroke-width="SPAN""#;
+        let tile = r##"<pattern id="p" patternUnits="userSpaceOnUse" width="SPAN" height="SPAN"><rect width="SPAN" height="SPAN"/></pattern><rect width="SPAN" height="SPAN" fill="url(#p)"/>"##;
+        let image = r#"<image width="SPAN" height="SPAN" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="/>"#;
+        let far =
+            r#"<path d="M0 0C9000 0 0 9000 9000 9000" fill="none" stroke="red" stroke-width="9"/>"#;
+        for (what, body) in [
+            ("a line", format!(r#"<path d="M0 0LSPAN SPAN" {stroke}/>"#)),
+            ("a tile", tile.to_owned()),
+            ("an image", image.to_owned()),
+            ("a far curve", far.to_owned()),
+        ] {
+            let same = drawn("1000", "1000", &body);
+            assert!(same[1] > 0.0, "{what} is drawn");
+            let small = drawn("1e-24", "1000", &body);
+            assert!(
+                close(small, same),
+                "{what} on a tiny page: {small:?}, {same:?}"
+            );
+            if !body.contains("9000") {
+                let wide = drawn("1000", "1e26", &body);
+                assert!(
+                    close(wide, same),
+                    "{what} in a huge box: {wide:?}, {same:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn lost_scales_refused() {
+        // resvg fills the page with each of these.
+        let shape = r#"<rect width="1e13" height="1e13"/>"#;
+        let layer = format!(r#"<g opacity=".5">{shape}{shape}</g>"#);
+        let clip = r##"<clipPath id="c"><path transform="scale(1e-5)" d="M0 0h1e13v1e13z"/></clipPath><rect width="1e8" height="1e8" clip-path="url(#c)"/>"##;
+        let within =
+            |scale: &str, body: &str| format!(r#"<g transform="scale({scale})">{body}</g>"#);
+        for (what, body) in [
+            ("both ways", within("1e-5", &within("1e-5", shape))),
+            ("one way", within("1e-5 1", &within("1e-5 1", shape))),
+            ("a layer", within("1e-5 1", &within("1e-5 1", &layer))),
+            ("a clip", clip.to_owned()),
+            (
+                "too few digits",
+                within("1e-5", &shape.replace("1e13", "1e8")),
+            ),
+        ] {
+            assert_eq!(boxed("1e-33", "1000", &body).long_side(), None, "{what}");
+            assert!(boxed("1000", "1000", &body).long_side().is_some(), "{what}");
+        }
+    }
+
+    #[test]
+    fn refused_walk_stops() {
+        // What comes after a refused shape is counted and not gone into.
+        let refused = r#"<path transform="scale(1e30)" d="M0 0h1v1z"/>"#;
+        let shapes = r#"<path d="M0 0h1v1z"/>"#.repeat(4);
+        let nodes = |body: &str| {
+            let price = price(body);
+            assert!(price.cells.is_infinite());
+            price.nodes
+        };
+        let drawn = |after: &str| {
+            nodes(&format!(
+                r#"<g transform="scale(1e30)">{refused}</g>{after}"#
+            ))
+        };
+        let groups = format!(r#"<g opacity=".5">{shapes}</g>"#).repeat(9);
+        assert_eq!(drawn(&groups), drawn("") + 9, "a drawing's groups");
+        let clip = |after: &str| {
+            nodes(&format!(
+                r##"<clipPath id="i">{shapes}</clipPath><clipPath id="c">{refused}{after}</clipPath><g transform="scale(1e30)"><rect width="9e-30" height="9e-30" clip-path="url(#c)"/></g>"##
+            ))
+        };
+        let cut = r##"<path d="M0 0h1v1z" clip-path="url(#i)"/>"##.repeat(9);
+        assert_eq!(clip(&cut), clip("") + 9, "a clip's shapes");
     }
 
     #[test]
