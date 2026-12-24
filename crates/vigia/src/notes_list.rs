@@ -19,6 +19,10 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// One line the caret stops on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Line {
+    /// Says there are no notes, and names the agent the next one goes to.
+    Empty,
+    /// Says how to write one. The caret does not stop on it.
+    How,
     /// Sends what waits, and names the agent it goes to.
     Send,
     /// Asks, then removes every note.
@@ -29,6 +33,18 @@ pub enum Line {
     Shown,
     /// The setting that sends each note as it is written.
     AutoSend,
+}
+
+/// What the first line does in a list with no notes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Lead {
+    /// Opens the agents, to choose who the next note goes to.
+    #[default]
+    Agents,
+    /// Opens the config menu, where Claude Code is connected.
+    Connect,
+    /// Nothing: the agent is chosen when the notes are sent.
+    Nothing,
 }
 
 /// Lines before the first note.
@@ -44,6 +60,8 @@ struct Drawn {
     agents: Vec<Agent>,
     /// The first line of the agent list it drew.
     agents_top: usize,
+    /// Whether it drew the list with no notes.
+    empty: bool,
 }
 
 /// The open list.
@@ -61,8 +79,11 @@ pub struct NotesList {
     /// The agent list's caret, while it is open. It holds the agent and not its
     /// place, because the order changes while the list is open.
     picking: Option<To>,
-    /// What the last frame drew, so a click takes what was on the row.
-    drawn: Drawn,
+    /// What the last frame drew, so a click takes what was on the row. `None`
+    /// before the first.
+    drawn: Option<Drawn>,
+    /// What the first line does with no notes.
+    pub lead: Lead,
     /// When a click opened the agent list.
     clicked: Option<Instant>,
     /// The question's caret, while it is asked: whether it is on the answer that
@@ -83,6 +104,8 @@ pub enum Wish {
     Clear,
     /// Put the diff at this note's line.
     Open(String),
+    /// Open the config menu on the row that connects Claude Code.
+    Connect,
     /// Flip the setting that draws the notes in the code.
     Shown,
     /// Flip the setting that sends each note as it is written.
@@ -124,16 +147,19 @@ pub struct Tray {
     pub held: usize,
     /// Every note.
     pub total: usize,
+    /// Whether the header offers the list with no notes in it.
+    pub offered: bool,
 }
 
 impl Tray {
-    /// What the token says before its arrow, whole and then short. Nothing to
-    /// count is nothing to say.
+    /// What the token says before its arrow, whole and then short.
     #[must_use]
     pub fn words(self) -> Option<[String; 2]> {
         match self {
-            Self { total: 0, .. } => None,
-            Self { held: 0, total } => Some([counted(total), total.to_string()]),
+            Self {
+                total: 0, offered, ..
+            } => offered.then(|| ["notes".to_owned(), "notes".to_owned()]),
+            Self { held: 0, total, .. } => Some([counted(total), total.to_string()]),
             Self { held, .. } => Some([format!("{held} to send"), held.to_string()]),
         }
     }
@@ -156,7 +182,7 @@ pub struct Layout {
     pub air: bool,
     /// The first note drawn.
     pub top: usize,
-    /// How many notes are drawn.
+    /// How many notes are drawn. Zero is a list with none.
     pub shown: usize,
 }
 
@@ -164,7 +190,12 @@ impl Layout {
     /// Lines it takes, blanks between them included.
     #[must_use]
     pub const fn lines(self) -> usize {
-        ACTS + self.shown + SETS + if self.air { 2 } else { 0 }
+        let gaps = match (self.air, self.shown) {
+            (false, _) => 0,
+            (true, 0) => 1,
+            (true, _) => 2,
+        };
+        ACTS + self.shown + SETS + gaps
     }
 
     /// The offset the first note is drawn at.
@@ -178,6 +209,8 @@ impl Layout {
     pub fn line(self, offset: usize) -> Option<Line> {
         let first = self.notes_at();
         match offset {
+            0 if self.shown == 0 => Some(Line::Empty),
+            1 if self.shown == 0 => Some(Line::How),
             0 => Some(Line::Send),
             1 => Some(Line::Clear),
             _ if offset < first => None,
@@ -189,14 +222,16 @@ impl Layout {
     }
 }
 
-/// How many caret stops there are.
+/// How many places the caret can be at.
 fn stops(outbox: &Outbox) -> usize {
     ACTS + outbox.entries().len() + SETS
 }
 
-/// The line stop `at` is.
+/// The line at place `at`.
 fn line_at(at: usize, notes: usize) -> Line {
     match at {
+        0 if notes == 0 => Line::Empty,
+        1 if notes == 0 => Line::How,
         0 => Line::Send,
         1 => Line::Clear,
         _ if at - ACTS < notes => Line::Note(at - ACTS),
@@ -280,9 +315,9 @@ fn to_at(at: usize, agents: &[Agent]) -> To {
 
 impl NotesList {
     /// The list as it opens: on Send, or on the first note when nothing waits,
-    /// and never on Clear.
+    /// and never on Clear. With no notes, on the first line that does something.
     #[must_use]
-    pub fn opened(outbox: &Outbox) -> Self {
+    pub fn opened(outbox: &Outbox, lead: Lead) -> Self {
         let at = if outbox.due().ids.is_empty() && !outbox.entries().is_empty() {
             ACTS
         } else {
@@ -290,9 +325,10 @@ impl NotesList {
         };
         let mut list = Self {
             at,
+            lead,
             ..Self::default()
         };
-        list.hold(outbox);
+        list.go(at, outbox);
         list
     }
 
@@ -313,11 +349,19 @@ impl NotesList {
     pub fn drew(&mut self, cells: &NotesCells, outbox: &Outbox) {
         self.top = cells.layout.top;
         let notes = outbox.entries().iter().map(|it| it.note.id.clone());
-        self.drawn = Drawn {
+        self.drawn = Some(Drawn {
             notes: notes.collect(),
             agents: outbox.agents().to_vec(),
             agents_top: cells.agents_top,
-        };
+            empty: outbox.entries().is_empty(),
+        });
+    }
+
+    /// Whether the first note came, or the last one went, since the last frame. A
+    /// press on the first lines was then aimed at what they no longer say.
+    fn is_redrawn(&self, outbox: &Outbox) -> bool {
+        let drawn = self.drawn.as_ref();
+        drawn.is_some_and(|drawn| drawn.empty != outbox.entries().is_empty())
     }
 
     fn open_picker(&mut self, outbox: &Outbox) {
@@ -346,13 +390,15 @@ impl NotesList {
                 None => self.at = 0,
             }
         }
-        self.at = self.at.min(stops(outbox) - 1);
         if let Some(pick) = self.picking.as_mut()
             && choice_of(pick, outbox.agents()).is_none()
         {
             *pick = To::Auto;
         }
-        self.hold(outbox);
+        if entries.is_empty() {
+            self.asking = None;
+        }
+        self.go(self.at, outbox);
     }
 
     fn hold(&mut self, outbox: &Outbox) {
@@ -363,14 +409,18 @@ impl NotesList {
         };
     }
 
-    /// The stop for the `line` a frame drew, or `None` for a note since gone.
+    /// The stop for the `line` a frame drew, or `None` where a press does nothing:
+    /// on a note since gone, or a line that is no stop.
     fn stop_drawn(&self, line: Line, outbox: &Outbox) -> Option<usize> {
         let entries = outbox.entries();
         Some(match line {
-            Line::Send => 0,
+            Line::How => return None,
+            Line::Empty if self.lead == Lead::Nothing => return None,
+            Line::Send | Line::Empty | Line::Clear if self.is_redrawn(outbox) => return None,
+            Line::Send | Line::Empty => 0,
             Line::Clear => 1,
             Line::Note(at) => {
-                let id = self.drawn.notes.get(at)?;
+                let id = self.drawn.as_ref()?.notes.get(at)?;
                 ACTS + entries.iter().position(|it| &it.note.id == id)?
             }
             Line::Shown => ACTS + entries.len(),
@@ -388,8 +438,16 @@ impl NotesList {
         Routed::Taken
     }
 
+    /// Put the caret at `to`, or on the nearest line that does something.
     fn go(&mut self, to: usize, outbox: &Outbox) {
+        let down = to > self.at;
         self.at = to.min(stops(outbox) - 1);
+        if self.line(outbox) == Line::How {
+            self.at = if down { ACTS } else { 0 };
+        }
+        if self.line(outbox) == Line::Empty && self.lead == Lead::Nothing {
+            self.at = ACTS;
+        }
         self.hold(outbox);
     }
 
@@ -410,6 +468,19 @@ impl NotesList {
 
     fn act(&mut self, outbox: &Outbox) -> Routed {
         Routed::Wish(match self.line(outbox) {
+            Line::Send | Line::Empty | Line::Clear if self.is_redrawn(outbox) => {
+                return Routed::Taken;
+            }
+            Line::How => return Routed::Taken,
+            Line::Empty => match self.lead {
+                Lead::Agents => {
+                    self.open_picker(outbox);
+                    self.clicked = None;
+                    return Routed::Taken;
+                }
+                Lead::Connect => Wish::Connect,
+                Lead::Nothing => return Routed::Taken,
+            },
             Line::Send => Wish::Send,
             Line::Clear => {
                 self.asking = Some(false);
@@ -497,6 +568,9 @@ impl NotesList {
             KeyCode::Esc => Routed::Wish(Wish::Close),
             KeyCode::Down => self.step(true, outbox),
             KeyCode::Up => self.step(false, outbox),
+            KeyCode::Tab if outbox.entries().is_empty() && self.lead != Lead::Agents => {
+                Routed::Taken
+            }
             KeyCode::Tab => {
                 self.go(0, outbox);
                 self.open_picker(outbox);
@@ -579,10 +653,10 @@ impl NotesList {
                     return Routed::Taken;
                 };
                 self.go(stop, outbox);
-                if !cells.on_word(x, y) {
+                if !cells.on_word(x, y) || line == Line::Empty && self.lead == Lead::Connect {
                     return self.act(outbox);
                 }
-                if line == Line::Send {
+                if matches!(line, Line::Send | Line::Empty) {
                     self.open_picker(outbox);
                     self.clicked = Some(now);
                     return Routed::Taken;
@@ -621,12 +695,14 @@ impl NotesList {
         let at = self.picking(outbox).unwrap_or(0);
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                let line = over
-                    .row_at(y)
-                    .map(|offset| self.drawn.agents_top + usize::from(offset));
-                let line = line.and_then(|line| pick_lines(&self.drawn.agents).get(line).copied());
+                let Some(drawn) = &self.drawn else {
+                    return Routed::Taken;
+                };
+                let line = over.row_at(y);
+                let line = line.map(|offset| drawn.agents_top + usize::from(offset));
+                let line = line.and_then(|line| pick_lines(&drawn.agents).get(line).copied());
                 if let Some(PickLine::Choice(choice)) = line {
-                    self.picking = Some(to_at(choice, &self.drawn.agents));
+                    self.picking = Some(to_at(choice, &drawn.agents));
                     return self.pick(outbox);
                 }
             }

@@ -209,6 +209,8 @@ pub struct NoteBox {
     away: bool,
     /// The id of one that works in another worktree.
     elsewhere: Option<String>,
+    /// The id of the one chosen in the notes list before the box opened.
+    chosen: Option<String>,
     /// The agents that have ended, as of that read.
     ended: HashSet<String>,
     /// Whether Enter keeps the note to send later.
@@ -298,6 +300,7 @@ impl NoteBox {
             aimed: 0,
             away: false,
             elsewhere: None,
+            chosen: None,
             ended: HashSet::new(),
             keeps: false,
             read: false,
@@ -317,6 +320,13 @@ impl NoteBox {
     pub fn with_agent(mut self, agent: Option<Recipient>) -> Self {
         self.targets = agent.into_iter().collect();
         self
+    }
+
+    /// The box aimed at the agent the reader chose for this note, and naming it.
+    #[must_use]
+    pub fn with_choice(mut self, agent: Option<Recipient>) -> Self {
+        self.chosen = agent.as_ref().map(|agent| agent.id.clone());
+        self.with_agent(agent)
     }
 
     /// The agents it can be sent to, the one Auto picks first. The aim stays on
@@ -362,6 +372,9 @@ impl NoteBox {
         self.away = self.targets.iter().all(|target| target.id != now.id);
         self.targets
             .retain(|target| target.id == was || target.id != now.id);
+        if self.chosen.as_deref() == Some(was) {
+            self.chosen = Some(now.id.clone());
+        }
         let at = self.targets.iter().position(|target| target.id == was);
         self.aimed = at.unwrap_or(0);
         self.targets[self.aimed] = now;
@@ -398,12 +411,15 @@ impl NoteBox {
     }
 
     /// [`NoteBox::recipient`] when the box names it: there is another to choose,
-    /// or it is not the one agent here.
+    /// the reader chose it, or it is not the one agent here.
     #[must_use]
     pub fn aim(&self) -> Option<&Recipient> {
-        let elsewhere = |to: &Recipient| self.elsewhere.as_ref() == Some(&to.id);
+        let named = |to: &Recipient| {
+            let id = Some(&to.id);
+            self.elsewhere.as_ref() == id || self.chosen.as_ref() == id
+        };
         self.recipient()
-            .filter(|to| !self.saves() && (self.away || self.has_choice() || elsewhere(to)))
+            .filter(|to| !self.saves() && (self.away || self.has_choice() || named(to)))
     }
 
     /// Whether Tab has another agent to choose.
@@ -551,10 +567,23 @@ pub fn ended_said(label: &str) -> String {
 
 const ENDED: &str = " ended; note not sent";
 
-/// The short form of `message` when it is one of [`ended_said`].
+/// The footer when the agent chosen for the next note has ended.
+#[must_use]
+pub fn choice_ended_said(label: &str) -> String {
+    format!("{label}{CHOICE_ENDED}")
+}
+
+/// How [`choice_ended_said`] ends, and what it says where it does not fit.
+const CHOICE_ENDED: &str = " ended; back to Auto";
+const CHOICE_ENDED_NARROW: &str = "back to Auto";
+
+/// The short form of `message` when it is one of [`ended_said`] or
+/// [`choice_ended_said`].
 #[must_use]
 pub fn ended_narrow(message: &str) -> Option<&'static str> {
-    message.ends_with(ENDED).then_some(ENDED_NARROW)
+    let forms = [(ENDED, ENDED_NARROW), (CHOICE_ENDED, CHOICE_ENDED_NARROW)];
+    let form = forms.iter().find(|(wide, _)| message.ends_with(wide));
+    form.map(|(_, narrow)| *narrow)
 }
 
 /// [`ended_said`] where the whole of it does not fit.

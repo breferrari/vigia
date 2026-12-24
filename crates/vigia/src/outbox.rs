@@ -300,12 +300,39 @@ impl Outbox {
         self.open
     }
 
-    /// Open or close the list, with the choice back on [`To::Auto`], so one made
-    /// once takes no later note along. Opening waits for the agents again.
+    /// Open or close the list. Closing puts the choice back on [`To::Auto`], so one
+    /// made once takes no later note along, but with no notes it is for the next
+    /// one, which cannot be written with the list open. Opening waits for the
+    /// agents again.
     pub fn show(&mut self, open: bool) {
         self.open = open;
         self.read &= !open;
-        self.to = To::Auto;
+        if !open && !self.entries.is_empty() {
+            self.to = To::Auto;
+        }
+    }
+
+    /// Whether the agents were read since the list opened.
+    #[must_use]
+    pub const fn has_read(&self) -> bool {
+        self.read
+    }
+
+    /// The agent chosen for the next note: with no notes in the list, or with the
+    /// list closed.
+    #[must_use]
+    pub fn next_agent(&self) -> Option<Holder> {
+        let To::Named(id) = &self.to else {
+            return None;
+        };
+        if self.waiting.is_some() || (self.open && !self.entries.is_empty()) {
+            return None;
+        }
+        let name = self.target().map_or(&self.chosen, |agent| &agent.name);
+        Some(Holder {
+            session: id.clone(),
+            name: name.clone(),
+        })
     }
 
     /// Send was pressed. With the list closed the agents may be long out of date,
@@ -484,7 +511,8 @@ impl Outbox {
         &self.to
     }
 
-    /// Choose who the next send goes to, until that send or the list's close.
+    /// Choose who the next send goes to, until that send or [`Outbox::show`] says
+    /// otherwise.
     pub fn choose(&mut self, to: To) {
         self.to = to;
         self.chosen = self

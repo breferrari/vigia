@@ -2,7 +2,7 @@
 source: crates/vigia/tests/standing.rs
 expression: history_picture(110)
 ---
-  fixture · work ·┌current ▴┐· 1 changed                                                            +1    -0
+  fixture · work ·┌current ▴┐· 1 changed                                                  notes ▾   +1    -0
                   │         └───────────────────────────────────────────────────────────────────────────────┐
 ▸ A src/written.rs│     when   commit   what it did                                        files    changes │
 ──────────────────│                                                                                         │─

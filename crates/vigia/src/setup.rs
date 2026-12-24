@@ -184,6 +184,8 @@ pub struct Setup {
     pub hooks_off: bool,
     /// Why a file could not be read, when one could not.
     pub trouble: Option<String>,
+    /// Claude Code is in use here. The shell says, since [`read`] is not asked.
+    pub in_use: bool,
     missing: Vec<Hook>,
 }
 
@@ -323,6 +325,7 @@ pub fn read(files: &Files, windows: bool, registered: bool) -> Setup {
     }
     wanted.retain(|hook| lacks(*hook));
     Setup {
+        in_use: false,
         reads,
         reaches,
         mentions,

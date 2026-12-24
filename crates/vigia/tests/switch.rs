@@ -985,6 +985,82 @@ fn box_sends_to_one() {
     quit(&mut child, &mut keys);
 }
 
+/// Two sessions here, and the empty list with the one Auto does not take chosen
+/// and closed again. Which one that is comes back, as a place among the two.
+fn next_chosen(ids: [&str; 2], keys: &mut File, seen: &Arc<Mutex<Vec<u8>>>) -> usize {
+    keys.write_all(b"N").expect("N");
+    let auto = |id: &&str| {
+        screen(seen)
+            .concat()
+            .contains(&format!("auto: session {id}"))
+    };
+    support::wait_for("Auto named nobody", || ids.iter().any(|id| auto(&id)));
+    let other = usize::from(auto(&ids[0]));
+    keys.write_all(b"\t").expect("tab");
+    on_screen(seen, "Space pick");
+    keys.write_all(b"\x1b[B\x1b[B ").expect("pick");
+    on_screen(seen, &format!("to session {} ▾", ids[other]));
+    keys.write_all(b"N").expect("N");
+    off_screen(seen, "Click a line number");
+    other
+}
+
+#[test]
+fn chosen_for_next_note() {
+    // Chosen with no notes: the next note goes to it alone, and the one after
+    // is Auto's again.
+    let scratch = fixture("next-one");
+    let home = TempDir::new("next-one-home");
+    let state = home.path().join("state/vigia");
+    let ids = ["na", "nb"];
+    let agents = ids.map(|id| Agent::new(&state, scratch.root(), id));
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "alpha_edit");
+    let other = next_chosen(ids, &mut keys, &seen);
+    // Closing the box writes nothing, so the choice holds.
+    open_box(&mut keys, &seen);
+    on_screen(&seen, &format!("· to session {} ", ids[other]));
+    keys.write_all(b"\x1b").expect("escape");
+    off_screen(&seen, "Esc cancels");
+    open_box(&mut keys, &seen);
+    on_screen(&seen, &format!("· to session {} ", ids[other]));
+    keys.write_all(b"alpha_note_body\r").expect("write");
+    support::wait_for("the chosen agent was not sent it", || {
+        agents[other].messages().len() == 1
+    });
+    assert_eq!(agents[1 - other].messages(), [""; 0]);
+    keys.write_all(b"N").expect("N");
+    on_screen(&seen, &format!("auto: session {}", ids[1 - other]));
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn chosen_agent_ended() {
+    // It ends with nothing open. The box says so once and is aimed at Auto's.
+    let scratch = fixture("next-ended");
+    let home = TempDir::new("next-ended-home");
+    let state = home.path().join("state/vigia");
+    let registry = Registry::open(&state, scratch.root()).expect("registry");
+    let ids = ["pa", "pb"];
+    let agents = ids.map(|id| Agent::new(&state, scratch.root(), id));
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "alpha_edit");
+    let other = next_chosen(ids, &mut keys, &seen);
+    registry.remove(ids[other]).expect("end");
+    open_box(&mut keys, &seen);
+    on_screen(
+        &seen,
+        &format!("session {} ended; back to Auto", ids[other]),
+    );
+    off_screen(&seen, "· to session");
+    keys.write_all(b"alpha_note_body\r").expect("write");
+    support::wait_for("Auto's agent was not sent it", || {
+        agents[1 - other].messages().len() == 1
+    });
+    assert_eq!(agents[other].messages(), [""; 0]);
+    quit(&mut child, &mut keys);
+}
+
 #[test]
 fn box_agent_ended() {
     // The agent the box names has ended: nothing is written. With only the
@@ -1543,10 +1619,13 @@ fn next_agent_sees_note() {
 fn no_notes_no_agent() {
     let scratch = fixture("no-notes");
     let home = TempDir::new("no-notes-home");
-    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    let (mut child, mut keys, seen) = started(without_claude(&scratch, &home));
     let row = on_screen(&seen, "alpha_edit");
     keys.write_all(b"N").expect("N");
-    on_screen(&seen, "no notes yet · click a line number");
+    on_screen(&seen, "Click a line number to write one");
+    on_screen(&seen, "no agent here");
+    keys.write_all(b"N").expect("N");
+    off_screen(&seen, "Click a line number");
     let click = format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m");
     keys.write_all(click.as_bytes()).expect("click");
     on_screen(&seen, "Enter saves · Esc cancels");
@@ -1555,6 +1634,29 @@ fn no_notes_no_agent() {
     support::wait_for("the box closed", || {
         !screen(&seen).concat().contains("Enter saves")
     });
+    quit(&mut child, &mut keys);
+}
+
+/// A pane where nothing says that Claude Code is in use.
+fn without_claude(scratch: &Scratch, home: &TempDir) -> Command {
+    let mut command = pane(scratch, home);
+    command.env("PATH", "").env_remove("CLAUDE_CONFIG_DIR");
+    command
+}
+
+#[test]
+fn list_leads_to_setup() {
+    // Claude Code is in use and not connected, and there is no agent.
+    let scratch = fixture("no-setup");
+    let home = TempDir::new("no-setup-home");
+    std::fs::create_dir_all(home.path().join(".claude")).expect("create");
+    let (mut child, mut keys, seen) = started(without_claude(&scratch, &home));
+    on_screen(&seen, "alpha_edit");
+    keys.write_all(b"N").expect("N");
+    on_screen(&seen, "Space connect · Esc close");
+    keys.write_all(b" ").expect("space");
+    on_screen(&seen, "▸ Claude Code");
+    off_screen(&seen, "No notes yet");
     quit(&mut child, &mut keys);
 }
 

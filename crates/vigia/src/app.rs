@@ -9,7 +9,9 @@ use crate::input::{Action, Pointing};
 use crate::memory;
 use crate::menu::{Caret, Claude, Menu, PROTOCOLS, Row, Settings, TABS};
 use crate::notes::NoteBox;
+use crate::notes_list::Lead;
 use crate::positions::{self, Places, Positions};
+use crate::post::Advice;
 use crate::render::{Body, Chrome, Mode, NoteCount};
 use crate::view::{Anchor, Position, View, Viewport, rows_in};
 
@@ -306,6 +308,8 @@ pub struct App {
     note_box: Option<NoteBox>,
     /// The notes list, when it is open.
     notes_list: Option<crate::notes_list::NotesList>,
+    /// Whether the diff last drawn takes notes, which a past commit does not.
+    takes_notes: bool,
     /// The caret of the question before quitting, while it is asked.
     quitting: Option<bool>,
     /// The list in the header: every note, its agent, and who the next send goes to.
@@ -446,6 +450,7 @@ impl Default for App {
             auto_send: true,
             note_box: None,
             notes_list: None,
+            takes_notes: true,
             quitting: None,
             outbox: crate::outbox::Outbox::default(),
             note_count: NoteCount::default(),
@@ -824,12 +829,39 @@ impl App {
             Some(_) => post == Some(&crate::outbox::Post::Held),
             None => !self.auto_send,
         };
-        let agent = match post {
-            Some(crate::outbox::Post::With { agent, .. }) => Some(agent.into()),
-            _ => None,
-        };
-        let open = NoteBox::open(anchor, existing);
-        self.note_box = Some(open.keeping(keeps).with_agent(agent));
+        let open = NoteBox::open(anchor, existing).keeping(keeps);
+        self.note_box = Some(match post {
+            Some(crate::outbox::Post::With { agent, .. }) => open.with_agent(Some(agent.into())),
+            None if existing.is_none() && !keeps => {
+                let next = self.outbox.next_agent();
+                open.with_choice(next.as_ref().map(Into::into))
+            }
+            _ => open,
+        });
+    }
+
+    /// Follow the agent chosen for the next note after a read of the agents: to
+    /// `heir`, which it went on as, or back to Auto once it has `ended`. Its name is
+    /// handed back then, for the footer. A new note's box goes with it.
+    pub fn settle_choice(&mut self, heir: Option<String>, ended: bool) -> Option<String> {
+        use crate::outbox::To;
+        let next = self.outbox.next_agent()?;
+        let listed = |id: &str| self.outbox.agents().iter().any(|agent| agent.id == id);
+        if listed(&next.session) {
+            return None;
+        }
+        if let Some(heir) = heir.filter(|id| listed(id)) {
+            self.outbox.choose(To::Named(heir));
+            return None;
+        }
+        if !ended {
+            return None;
+        }
+        self.outbox.choose(To::Auto);
+        if let Some(open) = self.open_mut().filter(|open| open.over().is_none()) {
+            open.drop_target(&next.session);
+        }
+        Some(next.name)
     }
 
     /// Whether the reader's hand is in the box, so the keys are its and follow
@@ -1046,12 +1078,18 @@ impl App {
             tray: crate::notes_list::Tray {
                 held: self.outbox.held(),
                 total: self.outbox.entries().len(),
+                offered: live && (self.notes_shown || self.notes_list.is_some()),
             },
             notes_list: self
                 .notes_list
                 .as_ref()
                 .map(|list| crate::notes_list::NotesMenu {
-                    list: list.clone(),
+                    list: {
+                        // The agents can have been read since it was settled.
+                        let mut list = list.clone();
+                        list.lead = self.lead();
+                        list
+                    },
                     outbox: self.outbox.clone(),
                     shown: self.notes_shown,
                     auto_send: self.auto_send,
@@ -1519,20 +1557,55 @@ impl App {
         cells: Option<&crate::input::NotesCells>,
         now: std::time::Instant,
     ) -> crate::notes_list::Routed {
+        let lead = self.lead();
         match self.notes_list.as_mut() {
-            Some(list) => list.route(event, cells, &mut self.outbox, now),
+            Some(list) => {
+                list.lead = lead;
+                list.route(event, cells, &mut self.outbox, now)
+            }
             None => crate::notes_list::Routed::Through,
         }
     }
 
-    /// Bring the open list up to date with the notes, and close it with the last
-    /// of them.
+    /// What the first line of the notes list does with no notes in it.
+    fn lead(&self) -> Lead {
+        // The agents stay while the reader is choosing among them.
+        let picking = self.notes_list.as_ref();
+        if picking.is_some_and(|list| list.picking(&self.outbox).is_some()) {
+            return Lead::Agents;
+        }
+        let setup = self.claude.setup.as_ref();
+        if !self.auto_send {
+            Lead::Nothing
+        } else if self.outbox.has_read()
+            && self.outbox.agents().is_empty()
+            && setup.is_some_and(|it| it.in_use && Advice::of(it, false) == Advice::Connect)
+        {
+            Lead::Connect
+        } else {
+            Lead::Agents
+        }
+    }
+
+    /// Whether `N` opens the notes list. A past commit takes no notes, so with
+    /// none there is nothing to open there.
+    #[must_use]
+    pub fn opens_notes(&self, live: bool) -> bool {
+        live || !self.outbox.entries().is_empty()
+    }
+
+    /// Bring the open list up to date with the notes.
     pub fn settle_notes_list(&mut self) {
-        if self.outbox.entries().is_empty() {
+        if !self.opens_notes(self.takes_notes) {
             self.close_notes_list();
         }
+        let lead = self.lead();
         if let Some(list) = self.notes_list.as_mut() {
+            list.lead = lead;
             list.settle(&self.outbox);
+        } else if !self.auto_send && self.outbox.next_agent().is_some() {
+            // Chosen at the send then, and nothing on screen names this one.
+            self.outbox.choose(crate::outbox::To::Auto);
         }
     }
 
@@ -2132,13 +2205,15 @@ impl App {
             }
             Action::ToggleNotesList => {
                 let open = self.notes_list.is_some();
-                if !open && self.outbox.entries().is_empty() {
+                if !open && !self.opens_notes(frame.is_live()) {
                     return Ok(true);
                 }
                 self.close_overlays();
                 if !open {
                     self.outbox.show(true);
-                    self.notes_list = Some(crate::notes_list::NotesList::opened(&self.outbox));
+                    let lead = self.lead();
+                    let list = crate::notes_list::NotesList::opened(&self.outbox, lead);
+                    self.notes_list = Some(list);
                 }
             }
             // The shell's, which holds the store and the agents.
@@ -2667,6 +2742,7 @@ impl App {
         )?;
         // Off the screen the collect built rather than off the store: under `only`
         // nothing is placed, and a store count would name another tree's notes.
+        self.takes_notes = view.notes.writable;
         self.note_count = NoteCount {
             total: if view.notes.writable {
                 self.notes.len()

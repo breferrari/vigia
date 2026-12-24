@@ -9,7 +9,9 @@ use super::question::{ASK_ROWS, QUESTION, Question, answer_cells};
 use super::{MENU_EDGE_RULE, overlay_target, row_ink};
 use crate::input::{Hovered, NotesCells, Sheet, Token};
 use crate::menu::{OFF, ON, SENDS_EACH, SENDS_SHORT};
-use crate::notes_list::{Layout, Line, NotesMenu, PickLine, can_go, chosen, counted, pick_lines};
+use crate::notes_list::{
+    Layout, Lead, Line, NotesMenu, PickLine, can_go, chosen, counted, pick_lines,
+};
 use crate::outbox::{Entry, Outbox, Post, name_within};
 use crate::render::footer::Footer;
 use crate::render::header::tray_token;
@@ -44,6 +46,13 @@ const WORDS: usize = 16;
 const WAITS: &str = "to send";
 const SENDS: &str = "send";
 
+/// What the first two rows say with no notes, whole and short.
+const NONE: [&str; 2] = ["No notes yet", "No notes"];
+const HOW: [&str; 2] = ["Click a line number to write one", "Click a line number"];
+
+/// What the first row says in the agent's place where none can be chosen.
+const CONNECT: [&str; 2] = ["connect Claude Code", "connect"];
+
 /// The list of agents: its width, and where a name and what it means start.
 const AGENTS: u16 = 46;
 const AGENT: (u16, usize) = (4, 15);
@@ -66,8 +75,8 @@ pub(in crate::render) struct ListPlan {
     /// The header's count, when the header draws it.
     notch: Option<Token>,
     layout: Layout,
-    /// What the Send row says, and the agent at its end.
-    send: (String, String),
+    /// What the first row says, and the agent at its end.
+    lead: (String, String),
     /// The agent list's box, and the first of its lines drawn.
     agents: Option<(Rect, usize)>,
     /// The question's box.
@@ -94,7 +103,7 @@ impl ListPlan {
     }
 
     fn who(&self) -> Token {
-        let width = u16::try_from(width_of(&self.send.1)).unwrap_or(0);
+        let width = u16::try_from(width_of(&self.lead.1)).unwrap_or(0);
         Token {
             left: self.span().1.saturating_sub(width),
             row: self.first(),
@@ -147,12 +156,24 @@ fn agents_target(area: Rect) -> Sheet {
     sheet
 }
 
-/// What the Send row says and who it names, in `room` columns. The agent's name
+/// What the first row says and who it names, in `room` columns. The agent's name
 /// is cut before the count is, and the count's second half goes first.
-fn send_words(outbox: &Outbox, picking: bool, room: usize) -> (String, String) {
+fn lead_words(menu: &NotesMenu, room: usize) -> (String, String) {
+    let outbox = &menu.outbox;
+    if outbox.entries().is_empty() && menu.list.lead != Lead::Agents {
+        let who = match menu.list.lead {
+            Lead::Connect => {
+                let left = room.saturating_sub(NONE[0].len() + GAP);
+                *CONNECT.iter().find(|it| it.len() <= left).unwrap_or(&"")
+            }
+            _ => "",
+        };
+        return (NONE[0].to_owned(), who.to_owned());
+    }
     let due = outbox.due();
     let notes = counted(due.ids.len());
     let said = match (due.ids.len(), due.moved) {
+        _ if outbox.entries().is_empty() => NONE.map(str::to_owned),
         (0, _) => [
             "Nothing new to send".to_owned(),
             "Nothing to send".to_owned(),
@@ -165,6 +186,7 @@ fn send_words(outbox: &Outbox, picking: bool, room: usize) -> (String, String) {
         ],
     };
     let who = outbox.who();
+    let picking = menu.list.picking(outbox).is_some();
     let mark = if picking { OPENED } else { OPENS };
     let whole = width_of(&said[0]) + GAP + width_of(&who) + 2 <= room;
     let said = if whole { &said[0] } else { &said[1] };
@@ -185,30 +207,29 @@ pub(in crate::render) fn list_plan(
     let left = (area.x + margins.0.saturating_sub(1)).max(right.saturating_sub(WIDTH.0));
     let width = right.saturating_sub(left);
     let body = usize::from(area.height.saturating_sub(1 + footer_rows));
-    if width < WIDTH.1 || count == 0 {
+    if width < WIDTH.1 {
         return None;
     }
+    let least = count.min(1);
     let bare = Layout {
         air: false,
         top: 0,
-        shown: 0,
+        shown: least,
     };
     let airy = Layout { air: true, ..bare };
     // The frame, and with air a blank row under its top edge.
     let frame = usize::from(FRAME);
     let spare = |layout: Layout| body.checked_sub(layout.lines() + frame + usize::from(layout.air));
-    let (layout, spare) = [airy, bare].into_iter().find_map(|layout| {
-        spare(layout)
-            .filter(|spare| *spare > 0)
-            .map(|it| (layout, it))
-    })?;
+    let (layout, spare) = [airy, bare]
+        .into_iter()
+        .find_map(|layout| spare(layout).map(|it| (layout, it + least)))?;
     // Up to about half the pane, so the diff stays in sight under it.
     let half = (usize::from(area.height) / 2).saturating_sub(4).max(3);
     let shown = count.min(half).min(spare);
     let top = match menu.list.line(&menu.outbox) {
         Line::Note(at) => menu.list.top.clamp((at + 1).saturating_sub(shown), at),
         Line::Shown | Line::AutoSend => menu.list.top,
-        Line::Send | Line::Clear => 0,
+        Line::Empty | Line::How | Line::Send | Line::Clear => 0,
     }
     .min(count - shown);
     let layout = Layout {
@@ -228,11 +249,7 @@ pub(in crate::render) fn list_plan(
         area: list,
         notch: notch.filter(|token| token.left > left && token.left + token.width + 1 < right),
         layout,
-        send: send_words(
-            &menu.outbox,
-            menu.list.picking(&menu.outbox).is_some(),
-            room,
-        ),
+        lead: lead_words(menu, room),
         agents: None,
         question: None,
     };
@@ -289,14 +306,14 @@ pub(in crate::render) fn list_drawn(
 }
 
 /// The word the last change was to, for its arrival to run over: the agent on
-/// the Send row, or the setting's own.
+/// the first row, or the setting's own.
 #[must_use]
 pub fn notes_list_cell(area: Rect, chrome: &Chrome, view: &View) -> Option<Rect> {
     let menu = chrome.notes_list.as_ref()?;
     let footer = Footer::plan(area, chrome, view.files).height();
     let plan = list_drawn(area, footer, chrome, view)?;
     match menu.list.line(&menu.outbox) {
-        Line::Send => {
+        Line::Send | Line::Empty => {
             let who = plan.who();
             Some(Rect::new(who.left, who.row, who.width.saturating_sub(2), 1))
         }
@@ -315,7 +332,7 @@ pub fn notes_list_cell(area: Rect, chrome: &Chrome, view: &View) -> Option<Rect>
                 1,
             ))
         }
-        Line::Clear | Line::Note(_) => None,
+        Line::How | Line::Clear | Line::Note(_) => None,
     }
 }
 
@@ -436,9 +453,10 @@ impl Painter<'_> {
         }
         let outbox = &menu.outbox;
         match line {
-            Line::Send => {
-                let (said, who) = &plan.send;
-                let idle = outbox.due().ids.is_empty() && !on;
+            Line::Send | Line::Empty => {
+                let (said, who) = &plan.lead;
+                let none = line == Line::Empty;
+                let idle = none || (outbox.due().ids.is_empty() && !on);
                 self.put(x, y, said, room, if idle { dim } else { ink });
                 let at = plan.who();
                 let ink = if word_hovered {
@@ -447,6 +465,10 @@ impl Painter<'_> {
                     plain
                 };
                 self.put(at.left, y, who, usize::from(at.width), ink);
+            }
+            Line::How => {
+                let said = widest_fitting_or_last(&HOW, room);
+                self.put(x, y, said, room, dim);
             }
             Line::Clear => {
                 let said = format!("Clear {}…", counted(outbox.entries().len()));
@@ -619,6 +641,16 @@ impl Painter<'_> {
 fn hints_of(menu: &NotesMenu) -> [&'static str; 3] {
     let entries = menu.outbox.entries();
     match menu.list.line(&menu.outbox) {
+        Line::Empty if menu.list.lead == Lead::Connect => [
+            " ↑↓ move · Space connect · Esc close ",
+            " ↑↓ · Space · Esc ",
+            "",
+        ],
+        Line::Empty | Line::How => [
+            " ↑↓ move · Tab changes who · Esc close ",
+            " ↑↓ · Tab · Esc ",
+            "",
+        ],
         Line::Send => [
             " ↑↓ move · Space send · Tab changes who · Esc close ",
             " ↑↓ · Space · Tab · Esc ",

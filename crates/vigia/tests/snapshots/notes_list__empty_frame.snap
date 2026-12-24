@@ -1,0 +1,54 @@
+---
+source: crates/vigia/tests/notes_list.rs
+expression: "[closed, agents, narrow].join(\"\\n\\n\")"
+---
+  fixture · main · current ▾ · 3 changed                  ┌notes ▴┐  +90   -90
+        ┌─────────────────────────────────────────────────┘       └──────────┐
+▸ M src/│                                                                    │
+  M src/│ ▸ No notes yet                                    auto: agent-1 ▾  │
+  M src/│   Click a line number to write one                                 │
+────────│                                                                    │──
+  M src/│   Show notes in the code                                       on  │ ▲
+  @@ -1,│   Send each note as I write it                                 on  │ █
+  1 - ol└ ↑↓ move · Tab changes who · Esc close ─────────────────────────────┘ │
+  2 - old 2                                                                    │
+  3 - old 3                                                                    │
+  4 - old 4                                                                    │
+  5 - old 5                                                                    │
+  6 - old 6                                                                    ▼
+────────────────────────────────────────────────────────────────────────────────
+  q quit · f follow · m config · ? keys                          follow ▶  1/3
+
+  fixture · main · current ▾ · 3 changed                  ┌notes ▴┐  +90   -90
+        ┌─────────────────────────────────────────────────┘       └──────────┐
+▸ M src/│                                                                    │
+  M src/│ ▸ No notes yet                                    auto: agent-1 ▴  │
+  M src/│   Click a line number┌────────────────────────────────────────────┐│
+────────│                      │ ▸ Auto             agent-1, active last  ✓ ││──
+  M src/│   Show notes in the c│   agent-1                                  ││ ▲
+  @@ -1,│   Send each note as I│   agent-2                                  ││ █
+  1 - ol└ ↑↓ move · Tab changes│                                            │┘ │
+  2 - old 2                    │   Elsewhere                                │  │
+  3 - old 3                    │   agent-3          other-tree              │  │
+  4 - old 4                    │   agent-4          needs a new session     │  │
+  5 - old 5                    └ ↑↓ move · Space pick · Esc back ───────────┘  │
+  6 - old 6                                                                    ▼
+────────────────────────────────────────────────────────────────────────────────
+  q quit · f follow · m config · ? keys                          follow ▶  1/3
+
+fixture · main · 3 changed   +90   -90
+┌──────────────────────────────────────┐
+│                                      │
+│ ▸ No notes yet      auto: agent-1 ▾  │
+│   Click a line number to write one   │
+│                                      │
+│   Show notes in the code         on  │
+│   Send each note as I write it   on  │
+└ ↑↓ · Tab · Esc ──────────────────────┘
+2 - old 2                              │
+3 - old 3                              │
+4 - old 4                              │
+5 - old 5                              ▼
+────────────────────────────────────────
+                           follow ▶  1/3
+q quit · f follow · m config · ? keys

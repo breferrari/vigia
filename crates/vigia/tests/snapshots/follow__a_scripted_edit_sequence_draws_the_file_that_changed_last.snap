@@ -3,7 +3,7 @@ source: crates/vigia/tests/follow.rs
 assertion_line: 215
 expression: terminal.backend()
 ---
-" fixture · current ▾ · 3 changed                      +3    -3  "
+" fixture · current ▾ · 3 changed            notes ▾   +3    -3  "
 "                                                                "
 " M README.md             ■■■■■■■■■■■■ ▁▁▁▁▁▁▁▁▁▁▁▁    +1    -1  "
 " M src/first.rs          ■■■■■■■■■■■■ ▁▁▁▁▁▁▁▁▁▁▁▁    +1    -1  "

@@ -95,7 +95,7 @@ The press adds vigia's MCP server and its hooks to your own Claude Code settings
 
 4. **The agent fixes the line and resolves the note** with one line saying what it did. That line appears under your note, and then the note leaves. If it declines the note, it resolves it with the reason. If the note is unclear, it asks you in its own session, because you cannot answer in the pane.
 
-**See your notes in one list.** Press `N` to open it. To write several notes before any goes out, turn off `Send each note as I write it` there: `Enter` then keeps each one, and `S` sends them all as one message. `Tab` picks which Claude Code session gets them, in this project or another. Wherever that session works, its answer shows under your note.
+**See your notes in one list.** Press `N`, or click `notes ▾` in the header, to open it. To write several notes before any goes out, turn off `Send each note as I write it` there: `Enter` then keeps each one, and `S` sends them all as one message. `Tab` picks which Claude Code session gets them, in this project or another. Wherever that session works, its answer shows under your note.
 
 ![The vigia pane with the notes list open from the header. The first row sends the two notes that wait to the agent named at its right end. Under it are four notes with their file and line, two to send, one seen and one sent, then the settings to show notes in the code and to send each note as it is written.](https://raw.githubusercontent.com/breferrari/vigia/main/assets/frame-notes-list.svg)
 

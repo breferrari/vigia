@@ -3,7 +3,7 @@ source: crates/vigia/tests/standing.rs
 assertion_line: 2912
 expression: picture
 ---
-  fixture-app-doc · docs/readme ·┌current ▴┐· 1 changed               +1    -0
+  fixture-app-doc · docs/readme ·┌current ▴┐· 1 changed     notes ▾   +1    -0
                                  │         └──────────────────────────────────┐
 ▸ A src/written.rs               │    when commit what it did         changes │
 ─────────────────────────────────│                                            │─

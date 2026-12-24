@@ -355,7 +355,8 @@ pub(super) fn header_left(
     view: &View,
     margins: (u16, u16),
 ) -> Vec<Rung> {
-    let tray = tray_of(area, chrome, view, margins).is_some();
+    // With no notes its entry takes only what this leaves.
+    let tray = chrome.tray.total > 0 && tray_of(area, chrome, view, margins).is_some();
     let (worktree, branch, position) = (
         chrome.worktree.as_str(),
         chrome.branch.as_deref(),
@@ -573,16 +574,20 @@ fn left_room(area: Rect, chrome: &Chrome, view: &View, margins: (u16, u16)) -> (
     let header = Rect { height: 1, ..area };
     let text = text_within(header, margins);
     let edge = counts_edge(area.width, margins.1);
-    let room = usize::from(text.width);
-    let right = Right::of(view, chrome, room, edge).width(chrome, edge)
+    let right = Right::of(view, chrome, usize::from(text.width), edge).width(chrome, edge)
         + tray_of(area, chrome, view, margins).map_or(0, |tray| width_of(&tray) + TRAY_GAP);
+    (text, room_beside(text, right))
+}
+
+/// The columns of `text` left of a right side `right` wide.
+fn room_beside(text: Rect, right: usize) -> usize {
     let taken = flush_right(text, right).map_or(0, |_| right + 1);
-    (text, room.saturating_sub(taken))
+    usize::from(text.width).saturating_sub(taken)
 }
 
 /// The notes' count as the header draws it: whole, then short, then not at all.
 /// It takes only what the name, the branch, its marks, the position and the right side
-/// leave.
+/// leave. With no notes its place says `notes`, in columns nothing else would use.
 fn tray_of(area: Rect, chrome: &Chrome, view: &View, margins: (u16, u16)) -> Option<String> {
     let words = chrome.tray.words()?;
     let text = text_within(Rect { height: 1, ..area }, margins);
@@ -607,6 +612,11 @@ fn tray_of(area: Rect, chrome: &Chrome, view: &View, margins: (u16, u16)) -> Opt
     };
     let [whole, short] = words.map(|word| format!("{word} {mark}"));
     let fits = |left: usize, word: &str| left + 1 + width_of(word) + TRAY_GAP + right <= room;
+    if chrome.tray.total == 0 {
+        let rungs = header_left(area, chrome, view, margins);
+        let drawn = rungs.get(drawn_rung(&rungs, room_beside(text, right)))?;
+        return fits(width_of(&drawn.text), &whole).then_some(whole);
+    }
     let placed = joined(&[&name, branch, &token]);
     if let Some(word) = [&whole, &short].into_iter().find(|word| fits(placed, word)) {
         return Some(word.clone());
@@ -757,6 +767,8 @@ impl Painter<'_> {
                 self.theme.path_hover
             } else if chrome.tray.held > 0 {
                 self.theme.note_ink("to send")
+            } else if chrome.tray.total == 0 {
+                self.theme.chrome_dim
             } else {
                 self.theme.chrome
             };
