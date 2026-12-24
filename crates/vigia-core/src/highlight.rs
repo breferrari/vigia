@@ -572,8 +572,8 @@ impl Entry {
     }
 
     /// Take the lines from `keep` on out of the parse, to be drawn until they
-    /// are parsed again. What an earlier edit set aside stays, since nothing has
-    /// been parsed over it yet.
+    /// are parsed again. What an earlier edit set aside stays: the parse has not
+    /// reached the screen since, or it would be gone.
     fn set_aside(&mut self, keep: usize) {
         let lines = self.lines.split_off(keep);
         let prints = self.prints.split_off(keep);
@@ -659,7 +659,8 @@ impl Entry {
         {
             return spans;
         }
-        self.plain = plain(line.text.len());
+        self.plain.clear();
+        push(&mut self.plain, line.text.len(), Class::Plain);
         &self.plain
     }
 
@@ -2359,7 +2360,7 @@ mod tests {
     }
 
     #[test]
-    fn near_rows_stay_on_paint() {
+    fn near_rows_same_frame() {
         let source = long_hunk(200);
         let right = drawn(&mut Highlighter::eager(), &source, 0..200);
         let mut highlighter = handing();
@@ -2461,7 +2462,7 @@ mod tests {
     }
 
     #[test]
-    fn run_meets_a_scroll() {
+    fn run_meets_scroll() {
         let source = long_hunk(3_000);
         let right = drawn(&mut Highlighter::eager(), &source, 0..3_000);
         // The reader scrolls on from the top while the run for a jump is out.

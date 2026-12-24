@@ -4573,7 +4573,8 @@ fn source_jump_budget() {
     let screen = layout(&app, frame.files().len());
 
     // One frame as the shell makes it, what it hands off included. Beside its
-    // times, how many of its lines are there and how many have colours.
+    // times: how many of its lines are there, how many have colours, and the
+    // lines parsed so far.
     let (tx, landed) = std::sync::mpsc::channel();
     let mut buf = Buffer::empty(area());
     let mut draw = |to: Option<u32>| {
@@ -4605,7 +4606,8 @@ fn source_jump_budget() {
             .clone()
             .filter(|spans| spans.iter().any(|span| span.class != Class::Plain))
             .count();
-        ((wall, cpu), lines.count(), coloured)
+        let parsed = highlighter.stats().lines;
+        ((wall, cpu), lines.count(), coloured, parsed)
     };
 
     // The first frame lays the bar out, so only later ones can jump along it.
@@ -4614,7 +4616,7 @@ fn source_jump_budget() {
     let mut jump = || {
         at += 1;
         // All but the first few of a hundred places down the file.
-        let (took, lines, _) = draw(Some(vigia::TRACK_SCALE / 100 * (at * 37 % 90 + 10)));
+        let (took, lines, ..) = draw(Some(vigia::TRACK_SCALE / 100 * (at * 37 % 90 + 10)));
         assert_eq!(lines, screen.diff, "jump {at} drew a part of the screen");
         took
     };
@@ -4628,11 +4630,19 @@ fn source_jump_budget() {
     let claim = "I9: a jump in a source file of 100,000 new lines";
     holds_p99(claim, budget(I9_FRAME), &first, String::new, jump);
 
-    let (_, _, coloured) = draw(Some(vigia::TRACK_SCALE / 100 * 97));
+    let (_, _, coloured, mut parsed) = draw(Some(vigia::TRACK_SCALE / 100 * 97));
     assert_eq!(coloured, 0, "nothing can have parsed that far yet");
     let mut land = || {
-        landed.recv().expect("a run lands");
-        draw(None).0
+        // The jumps above took some runs without waiting for their wake, so a
+        // wake can be for one already taken.
+        loop {
+            landed.recv().expect("a run lands");
+            let (took, _, _, now) = draw(None);
+            if now > parsed {
+                parsed = now;
+                return took;
+            }
+        }
     };
     let mut first = Samples::new(LANDINGS);
     for _ in 0..LANDINGS {
@@ -4642,7 +4652,7 @@ fn source_jump_budget() {
     holds_p99(claim, budget(I9_FRAME), &first, String::new, land);
 
     // And the colours were on their way: a place already passed has them at once.
-    let (_, lines, coloured) = draw(Some(vigia::TRACK_SCALE / 100 * 2));
+    let (_, lines, coloured, _) = draw(Some(vigia::TRACK_SCALE / 100 * 2));
     assert_eq!(
         coloured, lines,
         "rows of parsed lines without their colours"
