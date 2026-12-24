@@ -8,7 +8,7 @@
 //! method-not-found it gets here, which is the answer its fallback rule names.
 
 use std::fs;
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
@@ -1813,6 +1813,25 @@ const ABOUT_MAX: u64 = 64 * 1024;
 /// The tool an agent gives its report with, as its last call.
 const REPORT_TOOL: &str = "SubagentHandback";
 
+/// How the messages begin that keep an agent from stopping: Claude Code's own, that
+/// its text is no report, and the one of another hook that refuses the stop. The
+/// agent still reads what this hook answers (observed on 2.1.358, macOS, 2026-12-24).
+const REFUSALS: [&str; 2] = ["[handback-send-enforce]", "Stop hook feedback:\n"];
+
+/// The attachments that can follow an agent's last answer while it still reads: a
+/// copy of its prompt, and what other hooks of the same stop left (observed on
+/// 2.1.358, macOS, 2026-12-24). After `hook_stopped_continuation` it reads nothing.
+const BESIDE_ANSWER: [&str; 4] = [
+    "hook_success",
+    "hook_system_message",
+    "hook_non_blocking_error",
+    "prompt_snapshot",
+];
+
+/// How much of a transcript's end is read first. The last answer was within 20 KiB
+/// of the end in 99% of 1,626 on one machine, and within 209 KB in all.
+const TAIL: u64 = 64 * 1024;
+
 /// What an agent is told after its notes.
 const TO_AGENT: &str = "\nYou are an agent that another session started. Do not call vigia's notes \
                         tool: it lists that session's notes. Without the resolve tool, give the \
@@ -1832,9 +1851,7 @@ pub fn agent_registers(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> O
         event @ "SubagentStop" => {
             let agents = Subagents::open(&root);
             let agent = agents.get(id).filter(Subagent::runs)?;
-            let said = ended_with_text(hook)
-                .then(|| handed(&root, &agent, event))
-                .flatten();
+            let said = handed(&root, &agent, event, || ended_with_text(hook));
             if said.is_none() {
                 finish_agent(&root, id);
             }
@@ -1856,22 +1873,69 @@ fn ended_with_text(hook: &Value) -> bool {
     ) else {
         return false;
     };
-    let Ok(transcript) = fs::read(path) else {
-        return false;
-    };
-    let mut records = transcript
-        .rsplit(|byte| *byte == b'\n')
-        .filter_map(|line| serde_json::from_slice::<Value>(line).ok());
-    let Some(last) = records.find(|record| record["type"] == "assistant") else {
-        return false;
-    };
-    let message = &last["message"];
-    let blocks = message["content"].as_array();
-    let shown = blocks.and_then(|blocks| blocks.last()?.get("text")?.as_str());
     let said = said.trim();
-    message["stop_reason"] == "end_turn"
-        && !said.is_empty()
-        && shown.is_some_and(|shown| shown.trim() == said)
+    let first = hook["stop_hook_active"] != true;
+    let ended = fs::File::open(path).and_then(|file| answer_is(file, said, first));
+    !said.is_empty() && ended.unwrap_or(false)
+}
+
+/// Whether the agent of `transcript` ended with the text `said`. Read from the end,
+/// since a transcript can be 20 MB.
+fn answer_is(mut transcript: impl Read + Seek, said: &str, first: bool) -> io::Result<bool> {
+    let end = transcript.seek(SeekFrom::End(0))?;
+    let mut length = TAIL;
+    loop {
+        let start = end.saturating_sub(length);
+        transcript.seek(SeekFrom::Start(start))?;
+        let mut tail = Vec::new();
+        transcript.read_to_end(&mut tail)?;
+        let mut lines = tail.split(|byte| *byte == b'\n');
+        if start > 0 {
+            // It can begin before what was read.
+            lines.next();
+        }
+        if let Some(ended) = lines.rev().find_map(|line| line_verdict(line, said, first)) {
+            return Ok(ended);
+        }
+        if start == 0 {
+            return Ok(false);
+        }
+        length *= 4;
+    }
+}
+
+/// Whether a transcript whose newest line is `line` ends with the text `said`.
+/// `None` where an older line decides. A line that does not parse is half written,
+/// and a message or a request after the answer began another turn. What made
+/// the agent go on passes only at the `first` stop of a run: at a later one it can
+/// be from the earlier, with the report still missing.
+fn line_verdict(line: &[u8], said: &str, first: bool) -> Option<bool> {
+    if line.trim_ascii().is_empty() {
+        return None;
+    }
+    let Ok(record) = serde_json::from_slice::<Value>(line) else {
+        return Some(false);
+    };
+    let message = &record["message"];
+    let passes = match record["type"].as_str() {
+        Some("assistant") => {
+            let blocks = message["content"].as_array();
+            let shown = blocks.and_then(|blocks| blocks.last()?.get("text")?.as_str());
+            let whole = message["stop_reason"] == "end_turn";
+            return Some(whole && shown.is_some_and(|shown| shown.trim() == said));
+        }
+        Some("attachment") => match record["attachment"]["type"].as_str() {
+            Some("hook_additional_context" | "hook_blocking_error") => first,
+            // Without it the user cancelled the agent.
+            Some("hook_cancelled") => record["attachment"]["timedOut"] == true,
+            kind => kind.is_some_and(|kind| BESIDE_ANSWER.contains(&kind)),
+        },
+        Some("user") => message["content"]
+            .as_str()
+            .is_some_and(|told| first && REFUSALS.iter().any(|begins| told.starts_with(begins))),
+        _ => false,
+    };
+    (!passes).then_some(false)
 }
 
 /// What `pending` does after a tool call, and what it answers. Every tool call of
@@ -1916,7 +1980,12 @@ fn agent_steps(
     if let Some(agent) = settled.filter(|it| it.place.cwd == cwd)
         && evidence.is_none()
     {
-        return handed(&root, &tasked(&root, hook, agent.clone()), TOOL_EVENT);
+        return handed(
+            &root,
+            &tasked(&root, hook, agent.clone()),
+            TOOL_EVENT,
+            || true,
+        );
     }
     // It finished while this hook ran, as when its session stops it.
     if known.is_some_and(|it| it.finished.is_some_and(|at| at > began)) {
@@ -1924,7 +1993,7 @@ fn agent_steps(
     }
     start_agent(&root, hook, env, evidence.map(|it| it.workdir));
     let agent = agents.get(id).filter(Subagent::runs)?;
-    handed(&root, &tasked(&root, hook, agent), TOOL_EVENT)
+    handed(&root, &tasked(&root, hook, agent), TOOL_EVENT, || true)
 }
 
 /// Name the agent that the call of `hook` started by its task. One in the
@@ -2131,8 +2200,9 @@ fn finish_agent(root: &Path, id: &str) {
 }
 
 /// The answer that gives `agent` its unread notes, as the hook of `event` says it.
-fn handed(root: &Path, agent: &Subagent, event: &str) -> Option<String> {
-    let mut said = unread(root, agent);
+/// `reads` says whether the agent still reads, and is asked only for a note to give.
+fn handed(root: &Path, agent: &Subagent, event: &str, reads: impl Fn() -> bool) -> Option<String> {
+    let mut said = unread(root, agent, reads);
     if said.is_empty() {
         return None;
     }
@@ -2159,7 +2229,7 @@ fn agent_stores(root: &Path, agent: &Subagent) -> Vec<(PathBuf, Store)> {
 
 /// The notes `agent` has not read, as many as one hook gives, each marked seen.
 /// Only the hook that marks a note says it, so two at once say it once.
-fn unread(root: &Path, agent: &Subagent) -> String {
+fn unread(root: &Path, agent: &Subagent, reads: impl Fn() -> bool) -> String {
     let size = |text: &str| text.encode_utf16().count();
     let room = HANDED_MAX - size(TO_AGENT);
     // Listing the agents beside it is only worth it for a note to give.
@@ -2179,6 +2249,12 @@ fn unread(root: &Path, agent: &Subagent) -> String {
         };
         let mut notes = listing.notes;
         notes.retain(|note| note.status == Status::Open);
+        if notes.is_empty() {
+            continue;
+        }
+        if !reads() {
+            return said;
+        }
         notes.sort_by(|a, b| (&a.path, a.line, &a.id).cmp(&(&b.path, b.line, &b.id)));
         for note in notes {
             let around = post::context_for(&workdir, &note);
@@ -2731,6 +2807,45 @@ fn emit(out: &Mutex<io::Stdout>, line: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file that counts the bytes read from it.
+    struct Counted(io::Cursor<Vec<u8>>, u64);
+
+    impl Read for Counted {
+        fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+            let read = self.0.read(to)?;
+            self.1 += read as u64;
+            Ok(read)
+        }
+    }
+
+    impl Seek for Counted {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
+
+    /// Whether a transcript of 2 MB, then an answer, then a record of `after` bytes
+    /// ends with that answer, and how much of it was read to say so.
+    fn read_back(after: usize) -> (bool, u64) {
+        let record = |bytes: usize| {
+            let content = "x".repeat(bytes);
+            json!({ "type": "attachment", "attachment": { "type": "hook_success", "content": content } })
+        };
+        let answer = json!({ "type": "assistant", "message": {
+            "stop_reason": "end_turn",
+            "content": [{ "type": "text", "text": "done" }],
+        }});
+        let whole = format!("{}\n{answer}\n{}\n", record(2_000_000), record(after));
+        let mut file = Counted(io::Cursor::new(whole.into_bytes()), 0);
+        (answer_is(&mut file, "done", true).expect("read"), file.1)
+    }
+
+    #[test]
+    fn transcript_read_from_end() {
+        assert_eq!(read_back(10), (true, TAIL));
+        assert_eq!(read_back(100_000), (true, TAIL + 4 * TAIL));
+    }
 
     /// A watch callback that writes the record as the server ends, or after it,
     /// leaves none behind.

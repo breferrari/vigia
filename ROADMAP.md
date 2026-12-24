@@ -565,6 +565,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ✅ | Make `held_note_wakes_no_agent` hold on a slow runner. **Found in CI on `main` at 1db66b62** | [#1135](https://github.com/breferrari/vigia/issues/1135) |
 | ✅ | Order the second ref read in its test. **Found in CI on #1137** | [#1140](https://github.com/breferrari/vigia/issues/1140) |
 | ✅ | Hold the count worker until the test has drawn. **Found on a loaded Mac** | [#1143](https://github.com/breferrari/vigia/issues/1143) |
+| ✅ | Ignore an earlier run's answer at an agent's stop. **Found by review on #1137** | [#1144](https://github.com/breferrari/vigia/issues/1144) |
 
 ## Phase 13 — testable by construction
 
