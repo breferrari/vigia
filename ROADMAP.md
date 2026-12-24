@@ -553,6 +553,7 @@ Milestone: [Phase 12](https://github.com/breferrari/vigia/milestone/13). Ships i
 | ⬜ | Round layer sizes up in the SVG price | [#1110](https://github.com/breferrari/vigia/issues/1110) |
 | ✅ | Go home when an opened worktree's folder is deleted, and find why `home_unreachable` failed once. **Found in CI on `main` at 4670ff66** | [#1115](https://github.com/breferrari/vigia/issues/1115) |
 | ⬜ | Go home from a removed worktree whose watch never armed. **Found while fixing #1115** | [#1117](https://github.com/breferrari/vigia/issues/1117) |
+| ⬜ | Hold the last diff when both worktrees are gone. **Found by review on #1119** | [#1120](https://github.com/breferrari/vigia/issues/1120) |
 
 ## Phase 13 — testable by construction
 
