@@ -1813,19 +1813,21 @@ const ABOUT_MAX: u64 = 64 * 1024;
 /// The tool an agent gives its report with, as its last call.
 const REPORT_TOOL: &str = "SubagentHandback";
 
-/// How the message begins that tells an agent its text is no report. Claude Code
-/// writes it before the stop's hooks run, and the agent still reads what they
-/// answer (observed on 2.1.358, macOS, 2026-12-24).
-const UNREPORTED: &str = "[handback-send-enforce]";
+/// How the messages begin that keep an agent from stopping: Claude Code's own, that
+/// its text is no report, and the one of another hook that refuses the stop. The
+/// agent still reads what this hook answers (observed on 2.1.358, macOS, 2026-12-24).
+const REFUSALS: [&str; 2] = ["[handback-send-enforce]", "Stop hook feedback:"];
 
 /// The attachments that can follow an agent's last answer while it still reads: a
 /// copy of its prompt, and what other hooks of the same stop left (observed on
 /// 2.1.358, macOS, 2026-12-24). After `hook_stopped_continuation` it reads nothing.
-const BESIDE_ANSWER: [&str; 5] = [
+const BESIDE_ANSWER: [&str; 7] = [
     "hook_success",
     "hook_additional_context",
     "hook_system_message",
     "hook_non_blocking_error",
+    "hook_blocking_error",
+    "hook_cancelled",
     "prompt_snapshot",
 ];
 
@@ -1927,7 +1929,7 @@ fn line_verdict(line: &[u8], said: &str) -> Option<bool> {
             .is_some_and(|kind| BESIDE_ANSWER.contains(&kind)),
         Some("user") => message["content"]
             .as_str()
-            .is_some_and(|told| told.starts_with(UNREPORTED)),
+            .is_some_and(|told| REFUSALS.iter().any(|begins| told.starts_with(begins))),
         _ => false,
     };
     (!passes).then_some(false)

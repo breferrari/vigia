@@ -5118,8 +5118,11 @@ fn text_stop_hands_note() {
         after("hook_additional_context", ""),
         after("hook_system_message", ""),
         after("hook_non_blocking_error", ""),
+        after("hook_blocking_error", ""),
+        after("hook_cancelled", ""),
         after("prompt_snapshot", ""),
         unreported(),
+        asked("Stop hook feedback:\nmore please"),
     ]);
     let mut blocks = ended("all done");
     blocks["message"]["content"] = json!([
