@@ -10,6 +10,7 @@ pub mod commits;
 /// What the pane starts as, which `SPEC.md` §11.2 B6 puts in a file.
 pub mod config;
 pub mod drift;
+mod escapes;
 mod glyphs;
 /// Public where its siblings are private: I3's harness in `soak.rs` is an
 /// integration test and must measure through the same reader the shell uses.
@@ -4528,9 +4529,34 @@ fn spawn_watch(
 /// Forward terminal events onto the shell's channel.
 fn spawn_input(tx: Sender<Wake>) {
     std::thread::spawn(move || {
-        while let Ok(event) = ratatui::crossterm::event::read() {
-            if tx.send(Wake::Input(event)).is_err() {
-                return;
+        use ratatui::crossterm::event;
+        let mut escapes = escapes::Escapes::default();
+        loop {
+            // crossterm reads 1,024 bytes and, on Linux, is told of the rest only once
+            // more comes. By then a paste would be read as keys.
+            if escapes.wait().is_some()
+                && matches!(event::poll(std::time::Duration::ZERO), Ok(false))
+            {
+                terminal::wake_unread();
+            }
+            let Ok(ready) = escapes.wait().map_or(Ok(true), event::poll) else {
+                break;
+            };
+            let events = if ready {
+                let Ok(event) = event::read() else { break };
+                // On Windows crossterm reads console records, which nothing splits.
+                if cfg!(unix) {
+                    escapes.take(event)
+                } else {
+                    [Some(event), None]
+                }
+            } else {
+                [escapes.quiet(), None]
+            };
+            for event in events.into_iter().flatten() {
+                if tx.send(Wake::Input(event)).is_err() {
+                    return;
+                }
             }
         }
         let _ = tx.send(Wake::InputLost);
