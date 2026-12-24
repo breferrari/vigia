@@ -57,7 +57,7 @@ pub use change::{ChangeKind, FileChange, Origin};
 pub use drift::Drift;
 pub use emphasis::{Emphasis, mark};
 pub use error::{Error, Result};
-pub use filewatch::{FileWatch, watch_file};
+pub use filewatch::{FileWatch, watch_file, watch_folder};
 pub use frame::{Churn, Frame, FrameStats, fingerprints};
 #[doc(hidden)]
 pub use git::live_walks;

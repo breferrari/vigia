@@ -16,6 +16,7 @@ use notify::{EventKind, RecursiveMode, Watcher as _};
 
 use crate::Hidden;
 use crate::error::{Error, Result};
+use crate::filewatch::ended;
 use crate::frame::{Fingerprint, config_moved, followed_print};
 use crate::git;
 use crate::history::HISTORY_PATHS;
@@ -210,6 +211,8 @@ enum Message {
     Unentered(PathBuf),
     /// A watch reported an error, and Windows stops a watch after most of them.
     Failed,
+    /// The watch on this folder ended with an error, which only Windows sends.
+    Ended(PathBuf),
     /// A store watch the arming thread finished.
     Armed {
         path: PathBuf,
@@ -331,6 +334,8 @@ pub struct Watcher<'repo> {
     entries_moved: bool,
     /// Every file named since [`Self::take_named`].
     named: Named,
+    /// Whether the watch on the worktree's folder or its git dir ended.
+    lost: bool,
     /// Whether a watch failed, so its files may move with no event from now on.
     failed: bool,
     /// When the rules were last refreshed. See [`RULES_EVERY`].
@@ -482,6 +487,7 @@ impl<'repo> Watcher<'repo> {
             stack_stale: false,
             entries_moved: false,
             named: Named::default(),
+            lost: false,
             failed: false,
             refreshed_at: None,
             _worktree: PhantomData,
@@ -662,7 +668,25 @@ impl<'repo> Watcher<'repo> {
         NAMES.then(|| if self.failed { Named::all() } else { named })
     }
 
-    /// Block until the working tree changes, then return one coalesced tick.
+    /// Whether the worktree's folder, or its git dir outside it, was removed or
+    /// renamed away. A folder made again at the same path is not the one
+    /// watched, so the caller arms a new watch. Never on macOS, which watches
+    /// the path.
+    pub fn lost(&self) -> bool {
+        self.lost
+    }
+
+    /// Whether the watch cannot outlive the folder at `path`.
+    fn stands_on(&self, path: &Path) -> bool {
+        self.roots.iter().any(|root| root == path)
+            || self
+                .git_dir
+                .iter()
+                .any(|dir| dir == path && within(&self.roots, dir).is_none())
+    }
+
+    /// Block until the working tree changes, then return one coalesced tick, or
+    /// `None` once a [`Stop`] or [`Self::lost`] ends the watch.
     pub fn next_tick(&mut self) -> Option<Tick> {
         loop {
             let message = self.rx.recv().ok()?;
@@ -723,7 +747,7 @@ impl<'repo> Watcher<'repo> {
         }
     }
 
-    /// `None` means stop.
+    /// `None` means stop, or [`Self::lost`].
     fn accept(&mut self, message: Message) -> Option<Accepted> {
         let event = match message {
             Message::Stop => return None,
@@ -740,6 +764,14 @@ impl<'repo> Watcher<'repo> {
                     relevant: NAMES,
                     ..Accepted::default()
                 });
+            }
+            Message::Ended(path) => {
+                if self.stands_on(&path) {
+                    self.lost = true;
+                    return None;
+                }
+                self.stats.filtered += 1;
+                return Some(Accepted::default());
             }
             Message::Unentered(path) => {
                 // Other watches share the handler; the re-watch walks only the worktree.
@@ -760,6 +792,11 @@ impl<'repo> Watcher<'repo> {
                 });
             }
         };
+        if ENDS_WITH_FOLDER && leaves(&event.kind) && event.paths.iter().any(|p| self.stands_on(p))
+        {
+            self.lost = true;
+            return None;
+        }
         // A dropped event may have been a ref's, or a write to any file.
         let lost = event.need_rescan();
         if lost {
@@ -1107,6 +1144,27 @@ impl IndexPrint {
     }
 }
 
+/// Whether a watch ends when its folder is removed or renamed away.
+pub(crate) const ENDS_WITH_FOLDER: bool = !cfg!(target_os = "macos");
+
+/// Whether `kind` says that a path is no longer where it was.
+pub(crate) fn leaves(kind: &EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_))
+    )
+}
+
+/// Whether `heard` is the end of the watch on one of `folders`.
+pub(crate) fn ends(heard: &notify::Result<notify::Event>, folders: &[PathBuf]) -> bool {
+    let names = |paths: &[PathBuf]| paths.iter().any(|path| folders.contains(path));
+    ENDS_WITH_FOLDER
+        && match heard {
+            Ok(event) => leaves(&event.kind) && names(&event.paths),
+            Err(error) => cfg!(windows) && ended(error) && names(&error.paths),
+        }
+}
+
 /// An OS watch whose events, and their count, go to `tx`.
 fn event_backend(
     tx: Sender<Message>,
@@ -1129,6 +1187,11 @@ fn forward(tx: &Sender<Message>, res: notify::Result<notify::Event>) {
         }
         Err(error) => {
             let _ = tx.send(Message::Failed);
+            if cfg!(windows) && ended(&error) {
+                for path in &error.paths {
+                    let _ = tx.send(Message::Ended(path.clone()));
+                }
+            }
             if skipped_folder(&error) {
                 for path in error.paths {
                     let _ = tx.send(Message::Unentered(path));

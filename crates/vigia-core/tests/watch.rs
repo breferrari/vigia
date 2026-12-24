@@ -1838,6 +1838,71 @@ fn file_watch_folder_gone() {
     }
 }
 
+#[test]
+fn folder_watch_inside() {
+    // What is made in the folder is told, and so is the folder's own end.
+    let scratch = Scratch::new("folder-watch");
+    let folder = scratch.root().join("b");
+    std::fs::create_dir(&folder).expect("make the folder");
+    let (tx, rx) = mpsc::channel();
+    let watch = vigia_core::watch_folder(&folder, move || {
+        let _ = tx.send(());
+    })
+    .expect("arm");
+    while rx.recv_timeout(IDLE).is_ok() {}
+    std::fs::write(folder.join(".git"), "gitdir: x\n").expect("write");
+    woke(&rx, "a file made in the folder");
+    std::fs::remove_dir_all(&folder).expect("remove the folder");
+    support::wait_for("the folder's own removal was not seen", || watch.lost());
+}
+
+/// The worktree's folder removed and made again: the watch says it lost it, or
+/// still hears a new file, as on macOS.
+#[test]
+fn root_remade() {
+    let scratch = Scratch::new("watch-root-remade");
+    let beside = support::TempDir::new("watch-root-remade-b");
+    scratch.write("a.txt", "first\n");
+    scratch.commit_all("first");
+    let root = beside.path().join("b");
+    scratch.git(&["worktree", "add", "-q", "-b", "b", &root.to_string_lossy()]);
+    let link = std::fs::read(root.join(".git")).expect("link");
+    let (tx, rx) = mpsc::channel();
+    let (armed, ready) = mpsc::channel();
+    let tree = root.clone();
+    std::thread::spawn(move || {
+        let worktree = vigia_core::Worktree::discover(&tree).expect("open");
+        let mut watcher = worktree.watch(WatchOptions::default()).expect("arm");
+        armed.send(watcher.stopper()).expect("ready");
+        while let Some(tick) = watcher.next_tick() {
+            let _ = tx.send(Ok(tick.paths));
+        }
+        let _ = tx.send(Err(watcher.lost()));
+    });
+    let _stop = ready.recv().expect("armed");
+
+    std::fs::remove_dir_all(&root).expect("remove");
+    // Windows can keep the name until the watch lets go of it.
+    support::wait_for("the folder was never made again", || {
+        std::fs::create_dir(&root).is_ok()
+    });
+    std::fs::write(root.join(".git"), link).expect("link");
+    std::thread::sleep(IDLE);
+    std::fs::write(root.join("fresh.txt"), "x\n").expect("write");
+    let until = Instant::now() + support::ceiling(SETTLE);
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left).expect("neither lost nor heard") {
+            Err(lost) => {
+                assert!(lost, "the watch ended and did not say why");
+                break;
+            }
+            Ok(paths) if paths.iter().any(|path| path == "fresh.txt") => break,
+            Ok(_) => {}
+        }
+    }
+}
+
 /// Removals that arrive while the callback is busy, as on a loaded machine.
 /// Windows then tells the folder's as an error.
 #[test]

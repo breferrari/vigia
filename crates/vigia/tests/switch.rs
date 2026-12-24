@@ -289,12 +289,143 @@ fn home_unreachable() {
         "the pane ended when neither worktree could be opened"
     );
 
-    // Home is back: the next change takes the pane there.
-    std::fs::rename(&moved, scratch.root()).expect("move home back");
+    // Home is back: that, or on macOS the next change, takes the pane there.
     let from = written(&seen);
+    std::fs::rename(&moved, scratch.root()).expect("move home back");
     scratch.git(&["branch", "newer"]);
     shown_after(&seen, from, &format!("back in {name}"));
     shown_after(&seen, from, "alpha_edit");
+    quit(&mut child, &mut keys);
+}
+
+/// The mode word, drawn where the worktree's watch ends with its folder.
+const UNWATCHED: Option<&str> = if cfg!(target_os = "macos") {
+    None
+} else {
+    Some("not watching")
+};
+
+/// Remove the folder `tree` and make it again with its `.git` file and `text`.
+fn remake(tree: &std::path::Path, text: &str) {
+    let link = std::fs::read(tree.join(".git")).expect("link");
+    std::fs::remove_dir_all(tree).expect("remove");
+    std::fs::create_dir(tree).expect("make");
+    std::fs::write(tree.join(".git"), link).expect("link");
+    std::fs::write(tree.join("a.txt"), text).expect("write");
+}
+
+#[test]
+fn remade_worktree_watched() {
+    // Removed and made again at once, twice: the pane stays, and hears of a
+    // file made afterwards.
+    let scratch = fixture("switch-remade");
+    let home = TempDir::new("switch-remade-home");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    shown_after(&seen, 0, "alpha_edit");
+    let from = written(&seen);
+    open_other(&mut keys, &seen);
+    shown_after(&seen, from, "beta_edit");
+    let tree = scratch.root().join("b");
+    watched(&seen, &tree.join("a.txt"));
+
+    for name in ["fresh_1", "fresh_2"] {
+        let text = format!("remade_{name}");
+        let from = written(&seen);
+        remake(&tree, &format!("{text}\n"));
+        shown_after(&seen, from, &text);
+        // Past the walk that the new watch asks for.
+        std::thread::sleep(Duration::from_millis(1000));
+        std::fs::write(tree.join(name), "x\n").expect("write");
+        shown_after(&seen, from, name);
+    }
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn unwatched_goes_home() {
+    // The watch ends and no other can arm, since git no longer knows the
+    // worktree. The pane says so, and still goes home when the folder goes.
+    let scratch = fixture("switch-unwatched");
+    let home = TempDir::new("switch-unwatched-home");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    shown_after(&seen, 0, "alpha_edit");
+    let from = written(&seen);
+    open_other(&mut keys, &seen);
+    shown_after(&seen, from, "beta_edit");
+    let tree = scratch.root().join("b");
+    watched(&seen, &tree.join("a.txt"));
+
+    let from = written(&seen);
+    let known = scratch.root().join(".git/worktrees/b");
+    std::fs::rename(&known, scratch.root().join(".git/b.off")).expect("forget");
+    if let Some(word) = UNWATCHED {
+        shown_after(&seen, from, word);
+    }
+    std::fs::remove_dir_all(&tree).expect("remove b");
+    shown_after(&seen, from, "b was removed; back in");
+    shown_after(&seen, from, "alpha_edit");
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn launch_folder_returns() {
+    // The worktree the pane was launched in goes and comes back later. There is
+    // no other to go to, so the pane says that it is not watching until then.
+    let scratch = fixture("switch-returns");
+    let home = TempDir::new("switch-returns-home");
+    let tree = scratch.root().join("b");
+    let (mut child, mut keys, seen) = started(pane_at(&tree, &home));
+    shown_after(&seen, 0, "beta_edit");
+    watched(&seen, &tree.join("a.txt"));
+
+    let from = written(&seen);
+    let away = scratch.root().join("b.away");
+    std::fs::rename(&tree, &away).expect("move away");
+    if let Some(word) = UNWATCHED {
+        shown_after(&seen, from, word);
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let from = written(&seen);
+    std::fs::write(away.join("a.txt"), "returned_edit\n").expect("write");
+    std::fs::rename(&away, &tree).expect("move back");
+    shown_after(&seen, from, "returned_edit");
+    std::thread::sleep(Duration::from_millis(1000));
+    std::fs::write(tree.join("fresh_1"), "x\n").expect("write");
+    shown_after(&seen, from, "fresh_1");
+    assert!(
+        !screen(&seen).join("\n").contains("not watching"),
+        "the pane watches again and does not say so:\n{}",
+        screen(&seen).join("\n")
+    );
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn slow_remake_watched() {
+    // The launch worktree made again step by step, as git does it: the folder
+    // is there for a while before it is a worktree.
+    let scratch = fixture("switch-slow");
+    let home = TempDir::new("switch-slow-home");
+    let tree = scratch.root().join("b");
+    let (mut child, mut keys, seen) = started(pane_at(&tree, &home));
+    shown_after(&seen, 0, "beta_edit");
+    watched(&seen, &tree.join("a.txt"));
+
+    let link = std::fs::read(tree.join(".git")).expect("link");
+    let from = written(&seen);
+    std::fs::remove_dir_all(&tree).expect("remove");
+    std::fs::create_dir(&tree).expect("make");
+    if let Some(word) = UNWATCHED {
+        shown_after(&seen, from, word);
+    }
+    std::thread::sleep(Duration::from_millis(1000));
+    let from = written(&seen);
+    std::fs::write(tree.join(".git"), link).expect("link");
+    std::fs::write(tree.join("a.txt"), "slow_edit\n").expect("write");
+    shown_after(&seen, from, "slow_edit");
+    std::thread::sleep(Duration::from_millis(1000));
+    std::fs::write(tree.join("fresh_1"), "x\n").expect("write");
+    shown_after(&seen, from, "fresh_1");
     quit(&mut child, &mut keys);
 }
 

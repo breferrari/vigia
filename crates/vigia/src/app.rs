@@ -631,9 +631,14 @@ impl App {
 
     /// Record that the watch has stopped, so the header stops claiming
     /// otherwise. Called *with* [`App::warn`], which carries the cause: state
-    /// belongs on the header and advice on the footer. One direction only.
+    /// belongs on the header and advice on the footer.
     pub fn watch_lost(&mut self) {
         self.mode = Mode::Lost;
+    }
+
+    /// Record that a watch is armed, the first or one after a lost one.
+    pub fn watching(&mut self) {
+        self.mode = Mode::Watching;
     }
 
     /// Record that something went wrong without giving up the screen. A runtime
@@ -2782,9 +2787,7 @@ mod tests {
             Mode::Lost
         );
 
-        // One way, and asserted rather than left implied by the absence of a setter.
-        // Nothing can revive a watch: the one handle that unblocks the watcher makes
-        // `next_tick` return `None` permanently.
+        // Only a new watch ends it, not the notice going or another taking its place.
         app.clear_notice();
         app.warn("a file vanished between being named and being read");
         assert_eq!(
@@ -2801,6 +2804,22 @@ mod tests {
             )
             .mode,
             Mode::Lost
+        );
+        app.watching();
+        assert_eq!(
+            app.chrome(
+                "fixture",
+                None,
+                Stood {
+                    standing: &vigia_core::Standing::Current,
+                    now: 0
+                },
+                Pointing::default(),
+                Counted::default(),
+                ""
+            )
+            .mode,
+            Mode::Watching
         );
     }
 

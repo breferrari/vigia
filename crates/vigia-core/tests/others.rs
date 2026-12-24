@@ -315,6 +315,29 @@ fn worktrees_remade() {
 }
 
 #[test]
+fn listed_folder_remade() {
+    // Another worktree removed and made again at once, so the listing is the
+    // same: a write in the new folder is still heard.
+    let scratch = three_trees("others-folder-remade");
+    let (others, woken) = started(&scratch);
+    let tree = scratch.path_of("one");
+    let link = std::fs::read(tree.join(".git")).expect("link");
+    fs::remove_dir_all(&tree).expect("remove");
+    support::wait_for("the folder was never made again", || {
+        fs::create_dir(&tree).is_ok()
+    });
+    fs::write(tree.join(".git"), link).expect("link");
+    std::thread::sleep(IDLE * 3);
+    let before = woken.load(Ordering::SeqCst);
+    fs::write(tree.join("a.txt"), "y\n").expect("write");
+    assert!(
+        woke(&woken, before),
+        "a write in the remade worktree was not heard{}",
+        explain(&others, &scratch)
+    );
+}
+
+#[test]
 fn pulse_runs_flat() {
     let scratch = three_trees("others-flat");
     let (others, woken) = started(&scratch);
