@@ -253,7 +253,7 @@ fn svg_external_href_not_read() {
 
 #[test]
 fn svg_deep_undecoded() {
-    // Deep enough to end the process, where the XML parser alone is run.
+    // The XML parser alone would run out of stack on it.
     let deep = svg(&format!(
         "{}{}",
         "<g>".repeat(50_000),

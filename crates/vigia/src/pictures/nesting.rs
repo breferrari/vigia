@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use resvg::usvg::roxmltree::{Document, Node, ParsingOptions};
 
 /// The most elements and references one inside the other in an SVG that is
-/// drawn. The deepest of 1,900 ordinary files and `resvg`'s own test files has 18.
+/// drawn. The deepest of 1,929 ordinary files and `resvg`'s own test files has 24.
 pub(super) const DEEPEST: usize = 1000;
 /// The stack of a thread that draws an SVG as deep as [`DEEPEST`]. Measured on
 /// macOS, a level takes up to 4 KiB in a release build and 17 in a debug one.
@@ -37,8 +37,18 @@ const ENTITIES: usize = 10;
 /// Text that is not XML is counted at least up to the fault, where the parser
 /// stops.
 fn elements(text: &str) -> usize {
+    let mut entities = 0;
+    let open = tags(text, &mut |entity| {
+        entities = tags(entity, &mut |_| ()).max(entities)
+    });
+    open + ENTITIES * entities
+}
+
+/// The most elements open at once in `text`, each entity declared in it handed
+/// to `declared`.
+fn tags(text: &str, declared: &mut dyn FnMut(&str)) -> usize {
     let past = |at: usize, end: &str| text[at..].find(end).map(|found| at + found + end.len());
-    let (mut open, mut most, mut held, mut at) = (0_usize, 0, 0, 0);
+    let (mut open, mut most, mut at) = (0_usize, 0, 0);
     while let Some(found) = text[at..].find('<') {
         at += found;
         let rest = &text[at..];
@@ -49,20 +59,19 @@ fn elements(text: &str) -> usize {
         } else if rest.starts_with("<?") {
             past(at + 2, "?>")
         } else if rest.starts_with("<!ENTITY") {
-            let end = tag_end(text, at);
-            let value = &text[at + 1..end.unwrap_or(text.len())];
-            held = held.max(value.matches('<').count());
+            let end = unquoted(text, at, b">");
+            declared(&text[at + 8..end.unwrap_or(text.len())]);
             end
         } else if rest.starts_with("<!DOCTYPE") {
-            // Its own declarations are read next, one at a time.
-            subset(text, at)
+            // Up to its own declarations, which are read next, or its end.
+            unquoted(text, at, b"[>")
         } else if rest.starts_with("<!") {
             past(at, ">")
         } else if rest.starts_with("</") {
             open = open.saturating_sub(1);
             past(at, ">")
         } else {
-            let end = tag_end(text, at);
+            let end = unquoted(text, at, b">");
             if end.is_some_and(|end| !text[..end].ends_with("/>")) {
                 open += 1;
                 most = most.max(open);
@@ -74,12 +83,7 @@ fn elements(text: &str) -> usize {
         };
         at = next;
     }
-    most + ENTITIES * held
-}
-
-/// Past the `>` that ends the tag at `at`: one in quotes does not.
-fn tag_end(text: &str, at: usize) -> Option<usize> {
-    unquoted(text, at, b">")
+    most
 }
 
 /// Past the first of `ends` from `at` that is not in quotes.
@@ -97,156 +101,198 @@ fn unquoted(text: &str, at: usize, ends: &[u8]) -> Option<usize> {
     None
 }
 
-/// Past the `[` that opens a document type's own declarations, or past its
-/// `>` when it has none.
-fn subset(text: &str, at: usize) -> Option<usize> {
-    unquoted(text, at, b"[>")
-}
-
-/// How deep one element goes.
+/// What an element holds: its children, and what its `<use>` stand for.
 #[derive(Clone, Copy, Default)]
-struct Depth {
-    /// The elements one inside the other, from this one down.
-    content: usize,
-    /// The same, with the paints, masks and markers they name.
-    whole: usize,
+struct Held {
+    /// The most of them one inside the other, this one included.
+    height: usize,
+    /// Whether one names an element `usvg` follows.
+    names: bool,
 }
 
 /// How far the walk is with one element.
 #[derive(Clone, Copy)]
 enum Met {
     Never,
-    /// It is on the way down to where the walk is.
     Open,
-    Done(Depth),
+    Done(Held),
 }
-
-/// What `usvg` reaches from an element.
-#[derive(Clone, Copy)]
-enum Link<'a, 'input> {
-    /// A child, or what a `<use>`, a filter image or a template stands for.
-    Content(Node<'a, 'input>),
-    /// What a `url(#id)` names. Everything in the element may inherit it.
-    Named(Node<'a, 'input>),
-}
-
-type Ids<'a, 'input> = HashMap<&'a str, Vec<Node<'a, 'input>>>;
 
 /// The most elements one inside the other as `usvg` meets them, following each
 /// reference, or a number above it.
 ///
-/// It is the longest way down the elements. Two kinds of reference are left out
-/// of it and added whole, since a way down takes each once at most: what a style
-/// sheet names, which any element may use, and one that closes a loop, which
-/// `usvg` drops at a place of its own.
+/// A way down enters each referenced element once at most: `usvg` drops a
+/// reference that closes a loop. It goes on from one only when something in it
+/// or around it names another. So the heights of those are added up, and of the
+/// others only the highest counts. Which one names which is not worked out: a
+/// paint can be inherited, and a style sheet can name it from anywhere.
 fn levels(document: &Document<'_>) -> usize {
-    let mut ids = Ids::new();
+    let elements = || document.descendants().filter(Node::is_element);
+    let count = document.descendants().count();
+    let images = elements().any(|node| node.tag_name().name() == "feImage");
     let mut sheets = String::new();
-    let mut nodes = 0;
-    for node in document.descendants() {
-        nodes = nodes.max(node.id().get_usize() + 1);
-        for id in node.attributes().filter(|held| held.name() == "id") {
-            ids.entry(id.value()).or_default().push(node);
+    let mut targets = HashMap::new();
+    let mut follows = HashSet::new();
+    for node in elements() {
+        let tag = node.tag_name().name();
+        if tag == "style" {
+            let texts = node.children().filter(Node::is_text);
+            sheets.extend(texts.filter_map(|text| text.text()));
         }
-        if node.tag_name().name() == "style" {
-            sheets.extend(node.children().filter_map(|child| child.text()));
+        // A gradient leads nowhere, and a filter only through an image.
+        if !matches!(tag, "linearGradient" | "radialGradient") && (images || tag != "filter") {
+            follows.extend(ids(node));
+        }
+        if let Some(id) = node.attribute("id") {
+            targets.entry(id).or_insert(node);
         }
     }
-    let root = document.root_element();
-    let mut added: HashSet<_> = named(&sheets, &ids).map(|node| node.id()).collect();
-    let mut met = vec![Met::Never; nodes];
-    met[root.id().get_usize()] = Met::Open;
-    let mut way = vec![(root, links(root, &ids), Depth::default(), 0)];
-    while let Some((node, left, inside, under)) = way.last_mut() {
-        let Some(link) = left.last().copied() else {
-            let depth = Depth {
-                content: inside.content + 1,
-                whole: inside.whole.max(inside.content + *under) + 1,
-            };
-            met[node.id().get_usize()] = Met::Done(depth);
+
+    let mut named: HashSet<_> = urls(&sheets).filter(|id| follows.contains(id)).collect();
+    let styled = !named.is_empty();
+    let classes = by_class(&sheets);
+    // Whether an element names one that is followed, and whether one around it does.
+    let mut names = vec![false; count];
+    let mut around = vec![false; count];
+    let mut context = sheets.contains("context-");
+    for node in elements() {
+        let at = node.id().get_usize();
+        if let Some(parent) = node.parent() {
+            let parent = parent.id().get_usize();
+            around[at] = around[parent] || names[parent];
+        }
+        names[at] = styled && (!classes || node.has_attribute("class"));
+        let template = matches!(node.tag_name().name(), "feImage" | "pattern" | "filter");
+        for held in node.attributes() {
+            context |= held.value().contains("context-");
+            let href = held.name() == "href" && template;
+            let href = href.then(|| fragment(held.value())).flatten();
+            for id in urls(held.value()).chain(href) {
+                if follows.contains(id) {
+                    names[at] = true;
+                    named.insert(id);
+                }
+            }
+        }
+    }
+
+    let (held, looped) = held(document, &targets, &names);
+    let (mut all, mut highest, mut passed) = (held[0].height, 0, 0);
+    for node in elements().filter(|node| ids(*node).any(|id| named.contains(id))) {
+        let at = node.id().get_usize();
+        if held[at].names || around[at] {
+            all = all.saturating_add(held[at].height);
+            passed += 1;
+        } else {
+            highest = highest.max(held[at].height);
+        }
+    }
+    all = all.saturating_add(highest);
+    if looped && passed > 0 {
+        // `usvg` drops a loop of `<use>` or stops at 1024 levels of it, in each
+        // element entered.
+        return usize::MAX;
+    }
+    if context {
+        // A marker drawn with the paint of its path leads to that paint, and so
+        // can be met again inside each one.
+        all = all.saturating_mul(passed + 2);
+    }
+    all
+}
+
+/// What each node of `document` holds, by its place in it, and whether a `<use>`
+/// stands for something around it.
+fn held(
+    document: &Document<'_>,
+    targets: &HashMap<&str, Node<'_, '_>>,
+    names: &[bool],
+) -> (Vec<Held>, bool) {
+    let content = |node: Node<'_, '_>| {
+        let hrefs = node.attributes().filter(|held| held.name() == "href");
+        let hrefs = hrefs.filter(|_| node.tag_name().name() == "use");
+        let used = hrefs.filter_map(|href| targets.get(fragment(href.value())?));
+        let children = node.children().filter(Node::is_element);
+        children
+            .chain(used.copied())
+            .map(|node| node.id())
+            .collect::<Vec<_>>()
+    };
+    let mut looped = false;
+    let mut met = vec![Met::Never; names.len()];
+    let mut way = vec![(document.root(), content(document.root()), Held::default())];
+    while let Some((node, left, inside)) = way.last_mut() {
+        let at = node.id().get_usize();
+        let Some(&next) = left.last() else {
+            met[at] = Met::Done(Held {
+                height: inside.height + 1,
+                names: inside.names || names[at],
+            });
             way.pop();
             continue;
         };
-        let (Link::Content(next) | Link::Named(next)) = link;
-        match met[next.id().get_usize()] {
+        match met[next.get_usize()] {
             Met::Never => {
-                met[next.id().get_usize()] = Met::Open;
-                way.push((next, links(next, &ids), Depth::default(), 0));
-                // The link is read again once `next` is done.
+                // `next` stays in `left`, to be read again once it is done.
+                met[next.get_usize()] = Met::Open;
+                let next = document.get_node(next).expect("a node of this document");
+                way.push((next, content(next), Held::default()));
                 continue;
             }
-            Met::Open => {
-                added.insert(next.id());
-            }
-            Met::Done(depth) if matches!(link, Link::Named(_)) => {
-                *under = depth.whole.max(*under);
-            }
-            Met::Done(depth) => {
-                inside.content = inside.content.max(depth.content);
-                inside.whole = inside.whole.max(depth.whole);
+            Met::Open => looped = true,
+            Met::Done(held) => {
+                inside.height = inside.height.max(held.height);
+                inside.names |= held.names;
             }
         }
         left.pop();
     }
-    added.insert(root.id());
-    added
-        .iter()
-        .map(|id| match met[id.get_usize()] {
-            Met::Done(depth) => depth.whole,
-            Met::Never | Met::Open => 0,
-        })
-        .fold(0, usize::saturating_add)
+    let held = met.into_iter().map(|met| match met {
+        Met::Done(held) => held,
+        Met::Never | Met::Open => Held::default(),
+    });
+    (held.collect(), looped)
 }
 
-/// Every link out of `node`.
-fn links<'a, 'input>(node: Node<'a, 'input>, ids: &Ids<'a, 'input>) -> Vec<Link<'a, 'input>> {
-    let mut links: Vec<_> = node
-        .children()
-        .filter(Node::is_element)
-        .map(Link::Content)
-        .collect();
-    let follows = matches!(
-        node.tag_name().name(),
-        "use" | "feImage" | "pattern" | "filter"
-    );
-    for held in node.attributes() {
-        links.extend(named(held.value(), ids).map(Link::Named));
-        if follows && held.name() == "href" {
-            let id = held.value().trim_start().strip_prefix('#');
-            let id = id.and_then(|id| id.split(' ').next()).unwrap_or_default();
-            links.extend(
-                ids.get(id)
-                    .into_iter()
-                    .flatten()
-                    .copied()
-                    .map(Link::Content),
-            );
-        }
-    }
-    links
+/// The ids of `node`, whatever their namespace.
+fn ids<'a>(node: Node<'a, '_>) -> impl Iterator<Item = &'a str> {
+    let ids = node.attributes().filter(|held| held.name() == "id");
+    ids.map(|id| id.value())
 }
 
-/// The elements `text` names as `url(#id)`, read as `usvg` reads one. A
-/// gradient holds nothing that is followed.
-fn named<'a, 'input>(text: &str, ids: &Ids<'a, 'input>) -> impl Iterator<Item = Node<'a, 'input>> {
-    text.split("url(")
-        .skip(1)
-        .filter_map(|rest| {
-            let rest = rest.trim_start();
-            let quote = rest
-                .chars()
-                .next()
-                .filter(|first| matches!(first, '"' | '\''));
-            let Some(quote) = quote else {
-                return rest.strip_prefix('#')?.split([' ', ')']).next();
-            };
-            let id = rest[1..].trim_start().strip_prefix('#')?;
-            id.split(quote).next().map(str::trim_end)
-        })
-        .filter_map(|id| ids.get(id))
-        .flatten()
-        .copied()
-        .filter(|node| !matches!(node.tag_name().name(), "linearGradient" | "radialGradient"))
+/// The id an `href` holds.
+fn fragment(href: &str) -> Option<&str> {
+    href.trim_start().strip_prefix('#')?.split(' ').next()
+}
+
+/// The ids `text` names as `url(#id)`, read as `usvg` reads one.
+fn urls(text: &str) -> impl Iterator<Item = &str> {
+    text.split("url(").skip(1).filter_map(|rest| {
+        let rest = rest.trim_start();
+        let quote = rest
+            .chars()
+            .next()
+            .filter(|first| matches!(first, '"' | '\''));
+        let Some(quote) = quote else {
+            return rest.strip_prefix('#')?.split([' ', ')']).next();
+        };
+        let id = rest[1..].trim_start().strip_prefix('#')?;
+        id.split(quote).next().map(str::trim_end)
+    })
+}
+
+/// Whether every rule of `sheets` is for classes alone, as drawing programs
+/// write them. A comment or anything else unusual says no.
+fn by_class(sheets: &str) -> bool {
+    let class = |selector: &str| {
+        let name = selector.trim().strip_prefix('.').unwrap_or_default();
+        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+        !name.is_empty() && name.chars().all(plain)
+    };
+    sheets.split('}').all(|rule| match rule.split_once('{') {
+        Some((selectors, body)) => !body.contains('{') && selectors.split(',').all(class),
+        None => rule.trim().is_empty(),
+    })
 }
 
 #[cfg(test)]
@@ -257,7 +303,7 @@ mod tests {
     const BOX: &str = r#"x="0" y="0" width="24" height="24""#;
     /// Every way an SVG nests: what each step adds, `#` its number and `~` the
     /// next one's, and what draws the first.
-    const CHAINS: [(&str, &str, &str); 9] = [
+    const CHAINS: [(&str, &str, &str); 12] = [
         (
             "patterns",
             r##"<pattern id="p#" patternUnits="userSpaceOnUse" BOX><rect BOX fill="url(#p~)"/></pattern>"##,
@@ -299,6 +345,22 @@ mod tests {
             r##"<rect BOX fill="url(#p0)"/>"##,
         ),
         (
+            // The rectangle takes the paint of the group its pattern is in.
+            "inherited patterns",
+            r##"<g fill="url(#p~)"><pattern id="p#" patternUnits="userSpaceOnUse" BOX><rect BOX/></pattern></g>"##,
+            r##"<rect BOX fill="url(#p0)"/>"##,
+        ),
+        (
+            "inherited masks",
+            r##"<g mask="url(#p~)"><mask id="p#" mask="inherit" maskUnits="userSpaceOnUse" BOX><rect BOX/></mask></g>"##,
+            r##"<rect BOX mask="url(#p0)"/>"##,
+        ),
+        (
+            "split names",
+            r##"<style>.c#{fill:url(#<!--x-->p~)}</style><pattern id="p#" patternUnits="userSpaceOnUse" BOX><rect BOX class="c#"/></pattern>"##,
+            r##"<rect BOX fill="url(#p0)"/>"##,
+        ),
+        (
             "masks of groups",
             r##"<mask id="p#" maskUnits="userSpaceOnUse" BOX><g><g opacity=".5"><g><g><g><rect BOX fill="red" mask="url(#p~)"/><path d="M0 0H9V9"/></g></g></g></g></g></mask>"##,
             r##"<rect BOX mask="url(#p0)"/>"##,
@@ -308,17 +370,13 @@ mod tests {
     fn chain(steps: usize, step: &str, first: &str) -> String {
         let mut svg = ROOT.to_owned();
         for n in 0..steps {
-            let names = step.replace('~', &(n + 1).to_string());
-            // `#p1` and `#f1` name an element, `p#` numbers one.
-            let own = n.to_string();
-            let names = names
-                .replace("p#", &format!("p{own}"))
-                .replace("f#", &format!("f{own}"))
-                .replace("c#", &format!("c{own}"));
+            let mut names = step.replace('~', &(n + 1).to_string());
+            for own in ["p", "f", "c"] {
+                names = names.replace(&format!("{own}#"), &format!("{own}{n}"));
+            }
             svg.push_str(&names);
         }
-        let last = r#"<rect id="pLAST" BOX/>"#.replace("LAST", &steps.to_string());
-        svg.push_str(&last);
+        svg.push_str(&format!(r#"<rect id="p{steps}" BOX/>"#));
         svg.push_str(first);
         svg.push_str("</svg>");
         svg.replace("BOX", BOX)
@@ -365,14 +423,13 @@ mod tests {
                     }
                 }
                 assert!(low >= DEEPEST / 10, "{name} stopped at {low} steps");
-                // One that overflows ends the test process here. `usvg` refuses
-                // more `<use>` than half as many, by itself.
-                let tree = super::super::svg_tree(of(low).as_bytes());
-                assert!(tree.is_some() || name == "uses", "{name} was not drawn");
-                if let Some((tree, _)) = tree {
-                    super::super::price::Price::of(&tree);
-                    super::super::render_svg(&tree, 64.0).expect("a render");
-                }
+                // `usvg` itself refuses more `<use>` than about half as many.
+                let steps = if name == "uses" { low / 2 } else { low };
+                // One that overflows ends the test process here.
+                let tree = super::super::svg_tree(of(steps).as_bytes());
+                let (tree, _) = tree.expect(name);
+                super::super::price::Price::of(&tree);
+                super::super::render_svg(&tree, 64.0).expect("a render");
             }
         });
     }
@@ -390,48 +447,83 @@ mod tests {
     }
 
     #[test]
+    fn parser_not_reached() {
+        // The XML parser alone runs out of a builder's stack on this one.
+        let deep = nested(200 * DEEPEST, "g");
+        assert!(on_builder(move || document(&deep).is_none()));
+    }
+
+    #[test]
     fn tags_counted() {
         let hidden = r#"<?p <a> ?><!-- <a> ' --><a b='>"<' c="/"><![CDATA[<a>]]><a/></a>"#;
         assert_eq!(elements(hidden), 1);
         assert_eq!(elements("<a><b/><b><c></c></b></a><a>"), 3);
         assert_eq!(elements("<a><b"), 1, "a tag that never ends was counted");
         let typed = r#"<!DOCTYPE svg PUBLIC "[>" '<a>' [<!-- ]> --><!ELEMENT a "><!ENTITY b "<c><d/></c>">]><a>&b;</a>"#;
-        assert_eq!(elements(typed), 1 + ENTITIES * 3, "an entity's tags");
+        assert_eq!(elements(typed), 1 + ENTITIES, "an entity's tags");
         let plain = r#"<!DOCTYPE svg [<!ENTITY ns "http://a/">]><a xmlns="&ns;"/>"#;
         assert_eq!(elements(plain), 0);
     }
 
     #[test]
     fn entities_refused() {
+        let held = |inside: &str| {
+            document(&format!(
+                r#"<!DOCTYPE svg [<!ENTITY a "{inside}">]>{ROOT}&a;</svg>"#
+            ))
+            .is_some()
+        };
         let deep = "<g>".repeat(DEEPEST) + &"</g>".repeat(DEEPEST);
-        let svg = format!(r#"<!DOCTYPE svg [<!ENTITY a "{deep}">]>{ROOT}&a;</svg>"#);
-        assert!(
-            document(&svg).is_none(),
-            "nesting in an entity went through"
-        );
-        let svg = format!(r#"<!DOCTYPE svg [<!ENTITY a "<g><g/></g>">]>{ROOT}&a;</svg>"#);
-        assert!(
-            document(&svg).is_some(),
-            "an entity with a shape was refused"
-        );
+        assert!(!held(&deep), "nesting in an entity went through");
+        assert!(held(&"<g/>".repeat(DEEPEST)), "shapes in one were refused");
     }
 
     #[test]
     fn levels_followed() {
         let levels = |body: &str| levels(&Document::parse(&format!("{ROOT}{body}</svg>")).unwrap());
+        // The document, its root, and what is in it.
         let mask = r#"<mask id="m"><g><g/></g></mask>"#;
-        assert_eq!(levels(mask), 4);
-        // The group inherits what its parent names, two levels further down.
-        assert_eq!(levels(&format!(r#"{mask}<g fill="url(#m)"><g/></g>"#)), 6);
+        assert_eq!(levels(mask), 5);
+        let used = format!(r##"{mask}<g mask="url(#m)"/>"##);
+        assert_eq!(levels(&used), 5 + 3);
+        // It leads nowhere, so many of them are no deeper than one.
+        let many = mask.repeat(9) + &used;
+        assert_eq!(levels(&many), 5 + 3);
         let shade = r#"<linearGradient id="l"><stop/></linearGradient>"#;
-        assert_eq!(levels(&format!(r#"{shade}<g fill="url(#l)"/>"#)), 3);
-        // Dropped by `usvg` somewhere, so each is counted whole.
-        let looped = r#"<mask id="m"><g mask="url(#m)"/></mask>"#;
-        assert_eq!(levels(looped), 5);
-        assert_eq!(
-            levels(r##"<a href="#m" id="m"/>"##),
-            2,
-            "a link was followed"
-        );
+        assert_eq!(levels(&format!(r#"{shade}<g fill="url(#l)"/>"#)), 4);
+        let blur = r#"<filter id="f"><feGaussianBlur/></filter>"#;
+        assert_eq!(levels(&format!(r#"{blur}<g filter="url(#f)"/>"#)), 4);
+        assert_eq!(levels(r##"<a href="#m"/><g id="m"/>"##), 3, "a link");
+        let looped = r##"<g id="u"><use href="#u"/></g>"##;
+        assert_eq!(levels(looped), 4);
+        let chained = format!(r##"{looped}<mask id="m" mask="url(#n)"/><mask id="n"/>"##);
+        let chained = format!(r##"{chained}<g mask="url(#m)"/>"##);
+        assert!(levels(&chained) > DEEPEST, "a loop beside a chain");
+        // Each paint can hold the marker again.
+        let marked = r#"<pattern id="p"><path marker-end="url(#m)"/></pattern><marker id="m"><path fill="context-fill"/></marker><path fill="url(#p)"/>"#;
+        assert_eq!(levels(marked), (4 + 2 + 2) * 3);
+    }
+
+    #[test]
+    fn exports_drawn() {
+        // As a drawing program writes a page of clipped shapes.
+        let body = (0..2000)
+            .map(|n| {
+                format!(
+                    r##"<style>.c{n},.d{n}{{clip-path:url(#p{n});}}</style><defs><rect id="r{n}"/></defs><clipPath id="p{n}"><use xlink:href="#r{n}"/></clipPath><g class="c{n}"><path/></g>"##
+                )
+            })
+            .collect::<String>();
+        assert!(document(&format!("{ROOT}{body}</svg>")).is_some());
+    }
+
+    #[test]
+    fn same_ids_bounded() {
+        let body = r##"<rect id="x" fill="url(#x)"/>"##.repeat(50_000);
+        let long = format!(r#"<g fill="{}"/>"#, "url(#x)".repeat(50_000));
+        let began = std::time::Instant::now();
+        assert!(document(&format!("{ROOT}{body}{long}</svg>")).is_none());
+        let took = began.elapsed();
+        assert!(took.as_secs() < 10, "a document of one id took {took:?}");
     }
 }
