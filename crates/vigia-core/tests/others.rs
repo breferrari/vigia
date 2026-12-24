@@ -315,6 +315,42 @@ fn worktrees_remade() {
 }
 
 #[test]
+fn listed_folder_remade() {
+    // Another worktree removed and made again at once, so the listing is the
+    // same: a write in the new folder is still heard.
+    let scratch = three_trees("others-folder-remade");
+    let (others, woken) = started(&scratch);
+    let tree = scratch.path_of("one");
+    let link = std::fs::read(tree.join(".git")).expect("link");
+    // A process working in the folder keeps Linux from ending its watch.
+    #[cfg(unix)]
+    let mut shell = std::process::Command::new("sleep")
+        .arg("60")
+        .current_dir(&tree)
+        .spawn()
+        .expect("sleep");
+    fs::remove_dir_all(&tree).expect("remove");
+    support::wait_for("the folder was never made again", || {
+        fs::create_dir(&tree).is_ok()
+    });
+    fs::write(tree.join(".git"), link).expect("link");
+    std::thread::sleep(IDLE * 3);
+    let before = woken.load(Ordering::SeqCst);
+    fs::write(tree.join("a.txt"), "y\n").expect("write");
+    let heard = woke(&woken, before);
+    #[cfg(unix)]
+    {
+        let _ = shell.kill();
+        let _ = shell.wait();
+    }
+    assert!(
+        heard,
+        "a write in the remade worktree was not heard{}",
+        explain(&others, &scratch)
+    );
+}
+
+#[test]
 fn pulse_runs_flat() {
     let scratch = three_trees("others-flat");
     let (others, woken) = started(&scratch);

@@ -1,4 +1,4 @@
-//! Watching single files through the folders that hold them.
+//! Watching a single file through the folder that holds it, or one folder.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use notify::{EventKind, RecursiveMode, Watcher as _};
 
 use crate::error::{Error, Result};
-use crate::watch::roots_of;
+use crate::watch::{leaves, roots_of};
 
 /// An armed watch over one file, alive for as long as it is held.
 pub struct FileWatch {
@@ -82,23 +82,44 @@ pub fn watch_file(path: &Path, changed: impl Fn() + Send + 'static) -> Result<Op
     if folders.is_empty() {
         return watch_above(path, changed);
     }
+    let ours = move |path: &Path| spellings.iter().any(|file| file == path);
+    watch_in(&folders, spelled_folders, ours, changed).map(Some)
+}
+
+/// Call `changed` from the platform's watch thread whenever something directly
+/// in the folder `path` is made, written or removed, or the folder itself goes.
+///
+/// # Errors
+///
+/// The platform's watcher cannot be created or cannot watch the folder.
+pub fn watch_folder(path: &Path, changed: impl Fn() + Send + 'static) -> Result<FileWatch> {
+    watch_in(&[path.to_path_buf()], roots_of(path), |_| true, changed)
+}
+
+/// Watch `folders`, which events can name as in `spelled`, for a path `ours` takes.
+fn watch_in(
+    folders: &[PathBuf],
+    spelled: Vec<PathBuf>,
+    ours: impl Fn(&Path) -> bool + Send + 'static,
+    changed: impl Fn() + Send + 'static,
+) -> Result<FileWatch> {
     let lost = Arc::new(AtomicBool::new(false));
     let backend = backend(
-        &folders,
+        folders,
         RecursiveMode::NonRecursive,
-        listener(spellings, spelled_folders, Arc::clone(&lost), changed),
+        listener(ours, spelled, Arc::clone(&lost), changed),
     )?;
-    Ok(Some(FileWatch {
+    Ok(FileWatch {
         _backend: backend,
         waiting: false,
         lost,
-    }))
+    })
 }
 
-/// What [`watch_file`] does with each message about `files` and their `folders`:
-/// call `changed` for one about a file, and set `lost` first for a folder gone.
+/// What [`watch_in`] does with each message about `folders` and what is in them:
+/// call `changed` for a path `ours` takes, and set `lost` first for a folder gone.
 fn listener(
-    files: Vec<PathBuf>,
+    ours: impl Fn(&Path) -> bool,
     folders: Vec<PathBuf>,
     lost: Arc<AtomicBool>,
     changed: impl Fn(),
@@ -106,18 +127,14 @@ fn listener(
     move |heard| {
         let gone = match &heard {
             Ok(event) => {
-                let left = matches!(
-                    event.kind,
-                    EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_))
-                );
-                left && event.paths.iter().any(|path| folders.contains(path))
+                leaves(&event.kind) && event.paths.iter().any(|path| folders.contains(path))
             }
             Err(error) => ended(error),
         };
         if gone {
             lost.store(true, Ordering::Relaxed);
         }
-        if gone || names(&heard, |path, _| files.iter().any(|file| file == path)) {
+        if gone || names(&heard, |path, _| ours(path)) {
             changed();
         }
     }
@@ -127,7 +144,7 @@ fn listener(
 /// sends it in place of the removal when the folder is gone before the next read
 /// is asked for. Any other error is left alone: a folder that fails every watch
 /// would otherwise be armed again without end.
-fn ended(error: &notify::Error) -> bool {
+pub(crate) fn ended(error: &notify::Error) -> bool {
     matches!(&error.kind, notify::ErrorKind::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied)
 }
 
@@ -227,8 +244,9 @@ mod tests {
         let lost = Arc::new(AtomicBool::new(false));
         let woken = Arc::new(AtomicU32::new(0));
         let wakes = Arc::clone(&woken);
+        let named = file.clone();
         let heard = listener(
-            vec![file.clone()],
+            move |path| path == named,
             vec![folder],
             Arc::clone(&lost),
             move || {
