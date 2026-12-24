@@ -2676,7 +2676,7 @@ impl Shell {
         // First the screen as it is, which a write in this batch is not on yet, then
         // the line with a few above it, then alone where those wrap past the screen.
         for lead in [None, Some(app::NOTE_LEAD), Some(0)] {
-            let Some(span) = self.held_now(&held, frame) else {
+            let Some(span) = self.held_now(held, frame) else {
                 return Ok(());
             };
             if span.is_drawn(&self.screen) {
@@ -2692,7 +2692,7 @@ impl Shell {
             }
             self.draw(frame, worktree, Instant::now())?;
         }
-        if let Some(span) = self.held_now(&held, frame)
+        if let Some(span) = self.held_now(held, frame)
             && span.is_drawn(&self.screen)
         {
             self.open_box(&span, Instant::now());
