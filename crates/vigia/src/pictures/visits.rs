@@ -36,6 +36,10 @@ pub(super) fn multiplied(document: &Document<'_>) -> bool {
                 let values = declarations(body).into_iter();
                 let values = values.filter_map(|held| names.value(held));
                 let values: Rc<[_]> = values.collect();
+                // Not counted where it is used, so not kept.
+                if values.is_empty() {
+                    continue;
+                }
                 for key in keys {
                     rules.entry(key).or_default().push(Rc::clone(&values));
                 }
@@ -1043,6 +1047,14 @@ mod tests {
                     nested.0,
                     (0..20_000).map(own).collect::<String>(),
                     nested.1
+                ),
+            ),
+            (
+                "many empty bodies",
+                format!(
+                    "<style>.x{{mask:url(#m)}}{}</style>{}{masked}",
+                    "g{}".repeat(200_000),
+                    "<g/>".repeat(200_000)
                 ),
             ),
             (
