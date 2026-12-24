@@ -130,14 +130,21 @@ fn levels(document: &Document<'_>) -> usize {
     let elements = || document.descendants().filter(Node::is_element);
     let count = document.descendants().count();
     let images = elements().any(|node| node.tag_name().name() == "feImage");
-    let mut sheets = String::new();
+    let mut sheets = Vec::new();
     let mut targets = HashMap::new();
     let mut follows = HashSet::new();
+    let (mut context, mut inherit) = (false, false);
+    let mut words = |text: &str| {
+        context |= text.contains("context-");
+        inherit |= text.contains("inherit");
+    };
     for node in elements() {
         let tag = node.tag_name().name();
         if tag == "style" {
             let texts = node.children().filter(Node::is_text);
-            sheets.extend(texts.filter_map(|text| text.text()));
+            let sheet: String = texts.filter_map(|text| text.text()).collect();
+            words(&sheet);
+            sheets.push(sheet);
         }
         // A gradient leads nowhere, and a filter only through an image.
         if !matches!(tag, "linearGradient" | "radialGradient") && (images || tag != "filter") {
@@ -146,39 +153,61 @@ fn levels(document: &Document<'_>) -> usize {
         if let Some(id) = node.attribute("id") {
             targets.entry(id).or_insert(node);
         }
+        node.attributes().for_each(|held| words(held.value()));
     }
 
-    let mut named: HashSet<_> = urls(&sheets).filter(|id| follows.contains(id)).collect();
-    let styled = !named.is_empty();
-    let classes = by_class(&sheets);
-    // Whether an element names one that is followed, and whether one around it does.
-    let mut names = vec![false; count];
-    let mut around = vec![false; count];
-    let mut context = sheets.contains("context-");
-    for node in elements() {
-        let at = node.id().get_usize();
-        if let Some(parent) = node.parent() {
-            let parent = parent.id().get_usize();
-            around[at] = around[parent] || names[parent];
-        }
-        names[at] = styled && (!classes || node.has_attribute("class"));
-        let template = matches!(node.tag_name().name(), "feImage" | "pattern" | "filter");
-        for held in node.attributes() {
-            context |= held.value().contains("context-");
-            let href = held.name() == "href" && template;
-            let href = href.then(|| fragment(held.value())).flatten();
-            for id in urls(held.value()).chain(href) {
-                if follows.contains(id) {
-                    names[at] = true;
-                    named.insert(id);
+    let named = |text: &str| naming(text, &follows);
+    let mut entered: HashSet<&str> = sheets.iter().flat_map(|sheet| urls(sheet)).collect();
+    // What a style sheet says of any element, and of those of one class.
+    let mut any = Naming::default();
+    let mut classes: HashMap<&str, Naming> = HashMap::new();
+    for sheet in &sheets {
+        match rules(sheet) {
+            Some(rules) => {
+                for (class, body) in rules {
+                    classes.entry(class).or_default().add(named(body));
                 }
             }
+            None => any.add(named(sheet)),
         }
+    }
+    // Whether an element names one that is followed, and whether what one around
+    // it names reaches it.
+    let mut names = vec![false; count];
+    let mut around = vec![false; count];
+    for node in elements() {
+        let at = node.id().get_usize();
+        let template = matches!(node.tag_name().name(), "feImage" | "pattern" | "filter");
+        let mut own = any;
+        for held in node.attributes() {
+            let value = held.value();
+            match held.name() {
+                "class" => value
+                    .split_whitespace()
+                    .filter_map(|class| classes.get(class))
+                    .for_each(|class| own.add(*class)),
+                "href" if template => {
+                    let id = fragment(value).filter(|id| follows.contains(id));
+                    own.named |= id.is_some();
+                    entered.extend(id);
+                }
+                "clip-path" | "mask" | "filter" => own.named |= named(value).named,
+                _ => own.add(named(value)),
+            }
+            entered.extend(urls(value));
+        }
+        names[at] = own.named;
+        let reaches = own.inherited || (inherit && own.named);
+        around[at] |= node.parent().is_some_and(|up| around[up.id().get_usize()]);
+        // Its own is in `names`; its children read theirs from here.
+        around[at] |= reaches;
     }
 
     let (held, looped) = held(document, &targets, &names);
     let (mut all, mut highest, mut passed) = (held[0].height, 0, 0);
-    for node in elements().filter(|node| ids(*node).any(|id| named.contains(id))) {
+    for node in
+        elements().filter(|node| ids(*node).any(|id| entered.contains(id) && follows.contains(id)))
+    {
         let at = node.id().get_usize();
         if held[at].names || around[at] {
             all = all.saturating_add(held[at].height);
@@ -281,18 +310,55 @@ fn urls(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// Whether every rule of `sheets` is for classes alone, as drawing programs
-/// write them. A comment or anything else unusual says no.
-fn by_class(sheets: &str) -> bool {
-    let class = |selector: &str| {
-        let name = selector.trim().strip_prefix('.').unwrap_or_default();
-        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
-        !name.is_empty() && name.chars().all(plain)
-    };
-    sheets.split('}').all(|rule| match rule.split_once('{') {
-        Some((selectors, body)) => !body.contains('{') && selectors.split(',').all(class),
-        None => rule.trim().is_empty(),
-    })
+/// What a piece of style names among the elements that are followed.
+#[derive(Clone, Copy, Default)]
+struct Naming {
+    named: bool,
+    /// Whether it may be a paint or a marker, which what is inside inherits.
+    inherited: bool,
+}
+
+impl Naming {
+    fn add(&mut self, other: Self) {
+        self.named |= other.named;
+        self.inherited |= other.inherited;
+    }
+}
+
+/// What `text` names, a value or declarations. All but a clip path, a mask or a
+/// filter declared plainly is taken as inherited.
+fn naming(text: &str, follows: &HashSet<&str>) -> Naming {
+    let count = |text| urls(text).filter(|id| follows.contains(id)).count();
+    let all = count(text);
+    if all == 0 {
+        return Naming::default();
+    }
+    let kept = text.split(';').filter(|declaration| {
+        let name = declaration.split(':').next().unwrap_or_default();
+        matches!(name.trim(), "clip-path" | "mask" | "filter")
+    });
+    Naming {
+        named: true,
+        inherited: kept.map(count).sum::<usize>() < all,
+    }
+}
+
+/// The classes `sheet` styles, each with its declarations, when it has no other
+/// rule, as drawing programs write one. `None` at a comment or anything else.
+fn rules(sheet: &str) -> Option<Vec<(&str, &str)>> {
+    let mut rules = Vec::new();
+    for rule in sheet.split('}').filter(|rule| !rule.trim().is_empty()) {
+        let (selectors, body) = rule.split_once('{')?;
+        for selector in selectors.split(',') {
+            let class = selector.trim().strip_prefix('.')?;
+            let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+            if class.is_empty() || !class.chars().all(plain) || body.contains('{') {
+                return None;
+            }
+            rules.push((class, body));
+        }
+    }
+    Some(rules)
 }
 
 #[cfg(test)]
@@ -514,7 +580,32 @@ mod tests {
                 )
             })
             .collect::<String>();
-        assert!(document(&format!("{ROOT}{body}</svg>")).is_some());
+        // All of it inside one clipped group, which the clips do not inherit.
+        let clipped = |style: &str| {
+            document(&format!(
+                "{ROOT}<style>.top{{{style}}}</style><g class='top'>{body}</g></svg>"
+            ))
+            .is_some()
+        };
+        assert!(clipped("fill:#fff;clip-path:url(#p0)"));
+        assert!(!clipped("fill:url(#p0)"), "a paint is inherited");
+    }
+
+    #[test]
+    fn sheets_read_apart() {
+        let deep = "<g>".repeat(DEEPEST / 3);
+        let shut = "</g>".repeat(DEEPEST / 3);
+        let chain = |sheets: &str| {
+            document(&format!(
+                r#"{ROOT}{sheets}<pattern id="p">{deep}<circle/>{shut}</pattern><pattern id="q">{deep}<path/>{shut}</pattern><rect fill="url(#p)"/></svg>"#
+            ))
+            .is_some()
+        };
+        let classes = "<style>.a{fill:url(#q)}</style>";
+        assert!(chain(classes), "no element has the class");
+        // Together they read as a rule for a class.
+        let tag = "<style>.</style><style>circle{fill:url(#q)}</style>";
+        assert!(!chain(tag), "a rule for a tag was missed");
     }
 
     #[test]
