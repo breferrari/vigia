@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use ratatui_textarea::Input;
-use vigia_core::{Churn, Counted, Frame, Highlighter, History, Note, Reading, Result, Samples};
+use vigia_core::{Counted, Frame, Highlighter, History, Note, Reading, Result, Samples};
 
 use crate::input::{Action, Pointing};
 use crate::memory;
@@ -324,9 +324,8 @@ pub struct App {
     /// The place on screen since files were being counted, and the largest line
     /// number its line-number column was made for.
     numbered: Option<(Position, u32)>,
-    /// The last whole count's total, and its bar where the diff had one to
-    /// measure.
-    whole: Option<(Churn, Option<(usize, usize)>)>,
+    /// What the last whole count gave.
+    last_whole: Option<crate::view::Whole>,
     /// Where the last scroll step put the top, which later frames keep rather
     /// than trim back to the end of the diff, until one draws that end.
     kept: Option<Position>,
@@ -456,7 +455,7 @@ impl Default for App {
             owed: None,
             cut: None,
             numbered: None,
-            whole: None,
+            last_whole: None,
             kept: None,
             icons: false,
             // OSC 8 degrades silently, so it costs nothing where unsupported.
@@ -557,7 +556,7 @@ impl App {
             owed: None,
             cut: None,
             numbered: None,
-            whole: None,
+            last_whole: None,
             kept: None,
             staged: config.staged,
             following: config.follow,
@@ -1346,8 +1345,7 @@ impl App {
         self.worktree_files = None;
         self.unstep();
         self.cut = None;
-        self.numbered = None;
-        self.whole = None;
+        self.last_whole = None;
     }
 
     /// Put back where the reader stood and read in the worktree the pane is
@@ -2437,6 +2435,7 @@ impl App {
     fn unstep(&mut self) {
         self.owed = None;
         self.kept = None;
+        self.numbered = None;
     }
 
     /// Step down through the last frame's steps, from wherever among them the
@@ -2677,15 +2676,15 @@ impl App {
         };
         self.position = view.top;
         // A short count changes nothing on the screen until it ends.
-        let own_bar = view.total_rows > 0;
         if let Some(churn) = view.churn {
-            let bar = (view.bar_above(), view.bar_total());
-            let bar = self.pinned_file(frame).is_none().then_some(bar);
-            self.whole = Some((churn, bar));
+            let single = self.pinned_file(frame).is_some();
+            self.last_whole = Some(crate::view::Whole {
+                churn,
+                above: view.bar_above(),
+                rows: if single { 0 } else { view.bar_total() },
+            });
         } else if view.brief && frame.count_known() {
-            let (churn, bar) = self.whole.unzip();
-            view.churn = churn;
-            view.held_bar = bar.flatten().filter(|_| !own_bar);
+            view.held = self.last_whole;
         }
         // The count ends with nothing pressed, so text already on the screen does
         // not move for it. The next move takes the column the whole diff needs.

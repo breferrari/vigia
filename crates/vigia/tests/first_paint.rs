@@ -757,6 +757,10 @@ fn many_files_budget() {
         "note: {MANY} files: first paint {:?} in the median (walk {:?}), the total after {:?}, on a paint of {:?}",
         median.painted, median.walked, median.counted, median.landing
     );
+    assert!(
+        median.landing != median.painted,
+        "the first paint counted all"
+    );
     assert_eq!(median.lines as usize, MANY * EDITED * 2);
     assert!(
         median.painted <= budget(I7_STARTUP),
@@ -782,7 +786,10 @@ fn whole_opening() {
             .filter(|run| run.landing == run.painted)
             .count();
         eprintln!("note: {files} files: {whole} of {ROUNDS} opened with the total");
-        assert!(files > 100 || whole > 0, "a hundred files were put off");
+        assert!(
+            files > 100 || whole > ROUNDS / 2,
+            "a hundred files were put off"
+        );
     }
 }
 

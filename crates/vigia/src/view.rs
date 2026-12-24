@@ -1496,9 +1496,9 @@ pub struct View {
     pub counting: bool,
     /// Whether a short count is under way, which the header does not name.
     pub(crate) brief: bool,
-    /// The bar the last whole count gave, its rows above and its total, while a
-    /// short one is under way.
-    pub(crate) held_bar: Option<(usize, usize)>,
+    /// What the last whole count gave, while a short one is under way. Drawn, and
+    /// never given out as the total.
+    pub(crate) held: Option<Whole>,
     /// The largest line number the line-number column was made for, where wrapped
     /// text depends on it.
     pub(crate) numbered: Option<u32>,
@@ -1881,6 +1881,16 @@ pub(crate) fn extent(frame: &mut Frame, single: Option<usize>, measure: Measure)
             .sum::<usize>())
 }
 
+/// What a whole count gave the header and the diff's bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Whole {
+    pub(crate) churn: Churn,
+    /// Rows of the screen above the top row, and in all: zero where the bar
+    /// measured one file.
+    pub(crate) above: usize,
+    pub(crate) rows: usize,
+}
+
 /// What a row of the diff takes on the screen, as the last frame laid it out.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Measure {
@@ -2253,7 +2263,7 @@ impl View {
             churn: None,
             counting: false,
             brief: false,
-            held_bar: None,
+            held: None,
             numbered: None,
             rows_above: 0,
             added_total: 0,
@@ -2650,8 +2660,7 @@ impl View {
         }
         view.count(frame, measured_bar, single, opens)?;
         // Not on the first frame, whose reads are all the reader waits for.
-        // Nor from counts that are not in: a file not counted is no image yet.
-        if measured_bar && highlight && !view.counting {
+        if measured_bar && highlight {
             view.near = view.nearby(frame, first..stop, opens)?;
         }
         if let Some(kept) = kept.or(view.late) {
@@ -3417,6 +3426,11 @@ impl View {
         opens
     }
 
+    /// The run's total to draw: its own, or the one held through a short count.
+    pub(crate) fn drawn_churn(&self) -> Option<Churn> {
+        self.churn.or(self.held.map(|held| held.churn))
+    }
+
     /// Take the run's total, or that it is still being counted.
     fn sum(&mut self, frame: &mut Frame) -> Result<()> {
         self.churn = frame.churn()?;
@@ -3433,7 +3447,7 @@ impl View {
     /// Zero, which draws no bar, while there is no total and none held.
     pub fn bar_total(&self) -> usize {
         if self.counting && self.total_rows == 0 {
-            return self.held_bar.map_or(0, |(_, total)| total);
+            return self.held.map_or(0, |held| held.rows);
         }
         let rows = self.total_rows + self.added_total;
         if self.fits {
@@ -3446,8 +3460,8 @@ impl View {
     /// [`Self::bar_total`]'s rows above the screen. The bar reaches its end only
     /// where the diff does.
     pub fn bar_above(&self) -> usize {
-        if let Some((above, _)) = self.held_bar {
-            return above;
+        if let Some(held) = self.held.filter(|_| self.total_rows == 0) {
+            return held.above;
         }
         let travel = self.bar_total().saturating_sub(self.region);
         if self.ended {

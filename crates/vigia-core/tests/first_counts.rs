@@ -156,10 +156,43 @@ fn short_count() {
     hold(&frame, true);
     paint(&mut frame, 0);
     assert!(!frame.count_short() && !frame.count_known());
+    // Told once: a walk does not make a long count a short one.
     frame.count_briefly(PATIENCE);
     frame.advance().expect("advance");
     paint(&mut frame, 0);
-    assert!(frame.count_short());
+    assert!(!frame.count_short());
+    let (mut other, _wakes) = self::frame(&worktree);
+    other.count_briefly(PATIENCE);
+    hold(&other, true);
+    paint(&mut other, 0);
+    assert!(other.count_short());
+}
+
+/// A drawn file the worker has for its diff is not counted beside that.
+#[test]
+fn drawn_file_asked_once() {
+    let scratch = changed("counts-once", 20);
+    write(&scratch, 0, 200_000);
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = frame(&worktree);
+    hold(&frame, true);
+    assert_eq!(paint(&mut frame, 1), None);
+    assert_eq!(frame.stats().handed, 20);
+    hold(&frame, false);
+    assert_eq!(counted(&mut frame, &wakes).added, 19 * 2 + 199_999);
+}
+
+/// A new file too large to read on the paint is a short count as well.
+#[test]
+fn large_file_short() {
+    let scratch = Scratch::new("counts-large");
+    scratch.write("large.txt", "a line of text\n".repeat(200_000));
+    let worktree = scratch.worktree();
+    let (mut frame, _wakes) = frame(&worktree);
+    frame.count_for(PATIENCE);
+    hold(&frame, true);
+    assert_eq!(paint(&mut frame, 0), None);
+    assert!(frame.count_short(), "the pane would say it for one frame");
 }
 
 /// The count lands with no `stat` of its own where the walk's can say.

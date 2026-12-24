@@ -300,15 +300,25 @@ const COUNT_SHARE: Duration = Duration::from_millis(8);
 /// less would only blink.
 const SHORT_COUNT: Duration = Duration::from_millis(200);
 
+/// How the first counts go. Told once, when the first of them is put off, and
+/// kept over every walk until all are in, or the header would change its mind.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Going {
+    No,
+    /// They should end by then.
+    Short(Instant),
+    Long,
+}
+
 /// Whether `left` more first counts end within [`SHORT_COUNT`], when `made` of
 /// them took `spent`.
 fn ends_soon(left: usize, made: u32, spent: Duration) -> bool {
     let left = u32::try_from(left).unwrap_or(u32::MAX);
-    made > 0 && (spent / made).saturating_mul(left) <= SHORT_COUNT
+    left == 0 || made > 0 && (spent / made).saturating_mul(left) <= SHORT_COUNT
 }
 
-/// What the walk's own `stat` says of `change`, where it can prove `held`. Where
-/// it is not `dated` it cannot for a file `named` since.
+/// The walk's own `stat` of `change`, where that can prove `held`. Not where the
+/// watcher named the file since, on a platform that lists files late.
 fn walk_print(
     dated: bool,
     change: &FileChange,
@@ -751,10 +761,9 @@ pub struct Frame<'w> {
     count_until: Option<Instant>,
     /// What [`Self::count_until`] is worked out from, in a test.
     count_share: Option<Duration>,
-    /// Until when the count under way is a short one, and how long that is in a
-    /// test.
-    short_until: Option<Instant>,
-    count_short: Option<Duration>,
+    /// How long a short count is, in a test, where every one is short.
+    short_count: Option<Duration>,
+    going: Going,
     /// Whether nothing was counted under this comparison yet.
     opening: bool,
     /// Whether the whole diff was counted once under this comparison.
@@ -816,8 +825,8 @@ impl<'w> Frame<'w> {
             walk_began: Instant::now(),
             count_until: None,
             count_share: None,
-            short_until: None,
-            count_short: None,
+            short_count: None,
+            going: Going::No,
             opening: true,
             known: false,
             spans_asked: false,
@@ -991,9 +1000,8 @@ impl<'w> Frame<'w> {
         self.spans.clear();
         self.opening = true;
         self.known = false;
-        if let Some(worker) = &self.rediff {
-            worker.stop_counts();
-        }
+        self.going = Going::No;
+        self.stop_counts();
         self.free(old);
     }
 
@@ -1003,9 +1011,7 @@ impl<'w> Frame<'w> {
         if self.rediff.is_none() {
             return self.forget();
         }
-        if let Some(worker) = &self.rediff {
-            worker.stop_counts();
-        }
+        self.stop_counts();
         self.epoch += 1;
         let had = self.cached.len();
         let spans = &mut self.spans;
@@ -1048,6 +1054,20 @@ impl<'w> Frame<'w> {
         self.spans
             .get(change)
             .is_some_and(|held| !held.span.pending)
+    }
+
+    /// Whether the worker already has the file at `index`, whose count is then
+    /// answered for.
+    fn asked(&mut self, index: usize) -> bool {
+        let change = &self.files[index];
+        let asked = self
+            .rediff
+            .as_ref()
+            .is_some_and(|worker| worker.keep_queued(change, Want::Span, self.window));
+        if asked {
+            self.spans.get_or_put(change).answered = true;
+        }
+        asked
     }
 
     /// Ask the worker for the file at `index`, or `None` where it is read here.
@@ -1170,6 +1190,11 @@ impl<'w> Frame<'w> {
                 put_off: false,
             },
         );
+    }
+
+    /// Take the first counts back from the worker, those made and those not.
+    fn stop_counts(&self) -> Option<Counts> {
+        self.rediff.as_ref().and_then(Rediff::stop_counts)
     }
 
     /// Hold the first counts the worker made. One the paint has made since
@@ -1507,10 +1532,10 @@ impl<'w> Frame<'w> {
         // Whatever is left is a path that stopped being changed.
         self.stats.evicted += previous.len() as u64;
         self.free(previous);
-        let counted = self.rediff.as_ref().and_then(|worker| {
+        if let Some(worker) = &self.rediff {
             worker.drop_counts();
-            worker.stop_counts()
-        });
+        }
+        let counted = self.stop_counts();
 
         self.staged_at = staged_at;
         self.files = files;
@@ -1694,9 +1719,7 @@ impl<'w> Frame<'w> {
         if self.gauge.replace(gauge).is_some() {
             return;
         }
-        if let Some(worker) = &self.rediff {
-            worker.stop_counts();
-        }
+        self.stop_counts();
         for (spans, cached) in self.spans.runs.iter_mut().zip(&self.cached.runs) {
             for (key, held) in spans {
                 if let Some(cached) = cached.get(key) {
@@ -1799,7 +1822,7 @@ impl<'w> Frame<'w> {
     /// runs. One that goes on for longer wakes the pane.
     #[must_use]
     pub fn count_short(&self) -> bool {
-        self.short_until.is_some_and(|until| Instant::now() < until)
+        matches!(self.going, Going::Short(until) if Instant::now() < until)
     }
 
     /// Whether the whole diff was counted before, under this comparison.
@@ -1811,7 +1834,7 @@ impl<'w> Frame<'w> {
     /// Have every count be a short one for `time`. A test seam.
     #[doc(hidden)]
     pub fn count_briefly(&mut self, time: Duration) {
-        self.count_short = Some(time);
+        self.short_count = Some(time);
     }
 
     /// Have each paint count files never counted before for `share`, whatever
@@ -1895,6 +1918,7 @@ impl<'w> Frame<'w> {
             total.binary += usize::from(measured.span.binary);
         }
         self.known = true;
+        self.going = Going::No;
         Ok(Some(total))
     }
 
@@ -1930,7 +1954,7 @@ impl<'w> Frame<'w> {
         // Its worker may have ended with counts in hand.
         let aside = self.sizes_aside();
         let mut left = Vec::new();
-        let (mut first, mut made, mut waiting) = (None, 0, false);
+        let (mut first, mut made, mut pending) = (None, 0, false);
         for index in 0..self.files.len() {
             let held = self.spans.get(&self.files[index]);
             if held.is_some_and(|held| held.answered) {
@@ -1938,7 +1962,12 @@ impl<'w> Frame<'w> {
             }
             if aside && held.is_none_or(|held| held.span.pending) {
                 if held.is_some_and(|held| held.put_off) {
-                    waiting = true;
+                    pending = true;
+                    continue;
+                }
+                // The worker may have a drawn file already, for its diff.
+                if held.is_some() && self.asked(index) {
+                    pending = true;
                     continue;
                 }
                 if self.counts_spent() {
@@ -1949,15 +1978,16 @@ impl<'w> Frame<'w> {
                 made += 1;
             }
             self.fill_span(index, now)?;
+            // One too large to read here, which the worker has as well.
+            pending |= !self.counted(&self.files[index]);
+        }
+        if self.going == Going::No && (pending || !left.is_empty()) {
+            let spent = first.map_or(Duration::ZERO, |first| first.elapsed());
+            let short = ends_soon(left.len(), made, spent).then_some(SHORT_COUNT);
+            let short = self.short_count.or(short);
+            self.going = short.map_or(Going::Long, |time| Going::Short(Instant::now() + time));
         }
         if !left.is_empty() {
-            // How long a count goes on is told from its start.
-            if !waiting {
-                let spent = first.map_or(Duration::ZERO, |first| first.elapsed());
-                let short = ends_soon(left.len(), made, spent).then_some(SHORT_COUNT);
-                let short = self.count_short.or(short);
-                self.short_until = short.map(|time| Instant::now() + time);
-            }
             self.put_off(left);
         }
         self.opening = false;
@@ -1990,7 +2020,10 @@ impl<'w> Frame<'w> {
             gauge: self.gauge,
             walk: self.stats.walks,
             epoch: self.epoch,
-            tell_at: self.short_until,
+            tell_at: match self.going {
+                Going::Short(until) => Some(until),
+                Going::No | Going::Long => None,
+            },
         });
     }
 

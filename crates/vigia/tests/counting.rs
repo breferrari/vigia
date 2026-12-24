@@ -368,6 +368,7 @@ fn short_count_later() {
         shot.rows[10..].iter().map(ends).collect::<Vec<_>>()
     };
     assert_eq!(bar(&shot), bar(&whole));
+    assert_eq!(shot.view.churn, None, "an old total given out as this one");
     assert!(shot.rows[0].contains("+41   -41"), "{}", shot.rows[0]);
     frame.worker().expect("a worker").hold(false);
     let after = pane.counted(&mut frame, &wakes);
@@ -379,7 +380,8 @@ fn short_count_later() {
     frame.worker().expect("a worker").hold(true);
     frame.advance().expect("advance");
     let shot = pane.shot(&mut frame);
-    assert!(shot.view.counting && shot.view.churn.is_none());
+    assert!(!shot.rows[0].contains("-41"), "{}", shot.rows[0]);
+    assert!(shot.view.counting);
     assert_eq!(shot.bar, None);
 }
 
@@ -425,7 +427,7 @@ fn small_diff_opens_whole() {
 
 /// Many files landing in an open pane are counted off the paint as well.
 #[test]
-fn burst_in_an_open_pane() {
+fn burst_put_off() {
     let scratch = changed("counting-burst");
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
@@ -463,6 +465,14 @@ fn switch_drops_the_column() {
     pane.act(&mut frame, Action::ToggleWrap);
     let kept = pane.counted(&mut frame, &wakes);
     assert_eq!(kept.view.gutter, Some(2));
+    let mut other = Pane::new(80);
+    other.act(&mut frame, Action::ToggleWrap);
+    frame.stand(Standing::Current);
+    frame.advance().expect("advance");
+    other.counted(&mut frame, &wakes);
+    other.app.stood();
+    let stood = other.shot(&mut frame).view.gutter;
+    assert_eq!(stood, Some(4), "another comparison kept the column");
     pane.app.leave_worktree();
     let mut frame = narrow.frame();
     frame.advance().expect("advance");

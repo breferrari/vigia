@@ -213,11 +213,12 @@ impl Right {
         if view.counting && !view.brief {
             return Self::Counting;
         }
-        if view.counting && view.churn.is_none() {
+        if view.counting && view.held.is_none() {
             return Self::Nothing;
         }
-        let Some(Churn { added, removed, .. }) =
-            view.churn.filter(|run| run.added > 0 || run.removed > 0)
+        let Some(Churn { added, removed, .. }) = view
+            .drawn_churn()
+            .filter(|run| run.added > 0 || run.removed > 0)
         else {
             return Self::Word;
         };
@@ -361,7 +362,7 @@ pub(super) fn header_left(
         chrome.position.as_str(),
     );
     let (files, staged) = (view.files, chrome.staged);
-    let binary = view.churn.map_or(0, |run| run.binary);
+    let binary = view.drawn_churn().map_or(0, |run| run.binary);
     let hidden = hidden_of(view, chrome);
     let facts = facts_of(files, binary, hidden, staged);
     let mut rungs = Vec::with_capacity(facts.len() + 2);
@@ -614,7 +615,7 @@ fn tray_of(area: Rect, chrome: &Chrome, view: &View, margins: (u16, u16)) -> Opt
     // anyway the count costs it nothing.
     let facts = facts_of(
         view.files,
-        view.churn.map_or(0, |run| run.binary),
+        view.drawn_churn().map_or(0, |run| run.binary),
         hidden_of(view, chrome),
         chrome.staged,
     );

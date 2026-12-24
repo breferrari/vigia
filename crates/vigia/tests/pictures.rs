@@ -2448,6 +2448,33 @@ fn ahead_rewritten() {
 }
 
 #[test]
+fn ahead_during_count() {
+    // New files the worker counts do not drop a picture built ahead.
+    let sides = [&png(120, 260, 1)[..], &png(120, 260, 2)];
+    let (scratch, mut pane) = near_pane("ahead-count", "m.png", sides, ProtocolType::Halfblocks);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.hand_to(vigia::rediff_in(scratch.root().to_path_buf(), || {}));
+    frame.count_for(std::time::Duration::from_secs(60));
+    frame.advance().expect("advance");
+    let until = std::time::Instant::now() + support::ceiling(std::time::Duration::from_secs(60));
+    while pane.view(&mut frame).counting || frame.picture(1).is_none() {
+        assert!(std::time::Instant::now() < until, "never counted");
+        std::thread::yield_now();
+    }
+    rest_above(&mut pane, &mut frame);
+    pane.build_all();
+    assert_eq!(pane.pictures.kept(), 1);
+    (0..9).for_each(|at| scratch.write(&format!("zz{at}.txt"), "new\n"));
+    frame.worker().expect("a worker").hold(true);
+    frame.count_for(std::time::Duration::ZERO);
+    frame.advance().expect("advance");
+    let view = pane.view(&mut frame);
+    assert!(view.counting);
+    assert_eq!((view.near.len(), pane.pictures.kept()), (1, 1));
+}
+
+#[test]
 fn ahead_reads_nothing() {
     // What is past the window is counted and not diffed.
     let scratch = Scratch::new("ahead-text");
