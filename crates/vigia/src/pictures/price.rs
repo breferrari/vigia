@@ -71,10 +71,10 @@ const CURVE_CELLS: [f64; 2] = [250.0, 900.0];
 /// What two edges of one path that cross cost, once a drawing: its edges are
 /// kept in order across each row. Counted by their boxes.
 const CROSSED_CELLS: f64 = 1.8;
-/// The lines of a path held against all its others to count those, and the
-/// least a path has for it to matter.
-const SAMPLED: usize = 32;
-const CROWDED: usize = 1000;
+/// The least lines a path has for those to be counted, and the most cells the
+/// count lays along each side of it.
+const CROWDED: usize = 100;
+const MOST_ALONG: f32 = 1024.0;
 /// The most widths the point of a sharp join is priced to reach.
 const MOST_MITER: f32 = 64.0;
 /// The segments one dash is made of.
@@ -600,22 +600,61 @@ fn lines(path: &tiny_skia::Path) -> Vec<[Point; 2]> {
     lines
 }
 
-/// About how many pairs of `lines`, each `wide`, have boxes that meet.
+/// How many pairs of `lines`, each `wide`, have boxes that meet, not counting
+/// each line and its next. The boxes are rounded out to a grid, so it is never
+/// too few, and it takes as long as reading the lines a few times.
 fn crossed(lines: &[[Point; 2]], wide: f32) -> f64 {
     if lines.len() < CROWDED {
         return 0.0;
     }
-    let apart = |a: [f32; 2], b: [f32; 2]| {
-        a[0].max(a[1]) + wide < b[0].min(b[1]) || b[0].max(b[1]) + wide < a[0].min(a[1])
+    let side = (lines.len() as f32).sqrt().ceil().min(MOST_ALONG) as usize;
+    let cells = |of: fn(&Point) -> f32| {
+        let least = lines.iter().flatten().map(of).fold(f32::MAX, f32::min);
+        let most = lines.iter().flatten().map(of).fold(f32::MIN, f32::max);
+        let cell = ((most - least) / side as f32).max(f32::MIN_POSITIVE);
+        // A cast stops at 0, and at the largest number.
+        let at = move |place: f32| (((place - least) / cell) as usize).min(side - 1);
+        move |[a, b]: &[Point; 2]| {
+            let (a, b) = (of(a), of(b));
+            (at(a.min(b) - wide / 2.0), at(a.max(b) + wide / 2.0))
+        }
     };
-    let sample = lines.iter().step_by(lines.len() / SAMPLED).take(SAMPLED);
-    let met = sample.map(|[a, b]| {
-        let meets =
-            |[c, d]: &&[Point; 2]| !apart([a.x, b.x], [c.x, d.x]) && !apart([a.y, b.y], [c.y, d.y]);
-        // Those next to it always meet.
-        lines.iter().filter(meets).count().saturating_sub(3)
-    });
-    met.sum::<usize>() as f64 / SAMPLED as f64 * lines.len() as f64 / 2.0
+    let (across, down) = (cells(|point| point.x), cells(|point| point.y));
+    let boxes: Vec<_> = lines
+        .iter()
+        .map(|line| (across(line), down(line)))
+        .collect();
+    // What two boxes share is a box, which has one more cell and inner corner
+    // than inner edges.
+    let pairs = |right: usize, below: usize| {
+        let row = side + 1;
+        let mut held = vec![0_i32; row * row];
+        for &((left, end), (top, bottom)) in &boxes {
+            if left + right <= end && top + below <= bottom {
+                let (end, bottom) = (end + 1 - right, bottom + 1 - below);
+                held[top * row + left] += 1;
+                held[top * row + end] -= 1;
+                held[bottom * row + left] -= 1;
+                held[bottom * row + end] += 1;
+            }
+        }
+        let mut all = 0.0;
+        for at in 0..held.len() {
+            let before = if at % row > 0 { held[at - 1] } else { 0 };
+            let above = if at >= row { held[at - row] } else { 0 };
+            let both = if at % row > 0 && at >= row {
+                held[at - row - 1]
+            } else {
+                0
+            };
+            held[at] += before + above - both;
+            let held = f64::from(held[at]);
+            all += held * (held - 1.0) / 2.0;
+        }
+        all
+    };
+    let met = pairs(0, 0) - pairs(1, 0) - pairs(0, 1) + pairs(1, 1);
+    (met - lines.len() as f64).max(0.0)
 }
 
 /// `to` and `most` in the axes of a filtered group's layer. resvg draws that
@@ -1215,6 +1254,47 @@ mod tests {
         for (count, points) in [(20_000, "one"), (60_000, "three")] {
             let side = map(count).long_side();
             assert_eq!(side, Some(1024.0), "a map of {points} million points");
+        }
+    }
+
+    #[test]
+    fn crossings_counted() {
+        let place = |at: usize, by: usize| (at * by % 2399) as f32;
+        let counts = |far: usize, reach: f32, wide: f32| {
+            let line = |at: usize| {
+                // Every fourth is in one corner, where a sample could miss it.
+                let scale = if at.is_multiple_of(4) { 0.01 } else { 1.0 };
+                let from = [place(at, 7919), place(at, 104_729)].map(|to| to * scale);
+                let end = [place(at, 31), place(at, 577)].map(|by| by / 2399.0 * reach * scale);
+                [
+                    Point::from_xy(from[0], from[1]),
+                    Point::from_xy(from[0] + end[0], from[1] + end[1]),
+                ]
+            };
+            let lines: Vec<_> = (0..far).map(line).collect();
+            let meet = |a: &[Point; 2], b: &[Point; 2]| {
+                a[0].x <= b[1].x + wide
+                    && b[0].x <= a[1].x + wide
+                    && a[0].y <= b[1].y + wide
+                    && b[0].y <= a[1].y + wide
+            };
+            let pairs = lines.iter().enumerate();
+            let met = pairs.map(|(at, a)| lines[at + 1..].iter().filter(|b| meet(a, b)).count());
+            (crossed(&lines, wide), met.sum::<usize>() as f64)
+        };
+        for (far, reach, wide) in [
+            (150, 900.0, 0.0),
+            (2_000, 900.0, 0.0),
+            (2_000, 90.0, 0.0),
+            (2_000, 9.0, 300.0),
+            (2_000, 0.0, 0.0),
+        ] {
+            let (counted, met) = counts(far, reach, wide);
+            let next = far as f64;
+            assert!(counted + next >= met, "{counted} of {met}, {reach} long");
+            // Those that share a cell without meeting, most of them in the corner.
+            let most = met * 1.3 + next * next / 16.0;
+            assert!(counted <= most, "{counted} for {met}, {reach} long");
         }
     }
 
