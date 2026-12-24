@@ -5110,16 +5110,15 @@ fn unsure_stop_leaves_note() {
 #[test]
 fn text_stop_hands_note() {
     let (moves, _) = two_agents("agents-text-stop");
-    let after = |content: &str| {
-        json!({ "type": "attachment", "attachment": {
-            "type": "hook_success",
-            "content": content,
-        }})
-    };
+    let after = |kind: &str, content: &str| json!({ "type": "attachment", "attachment": { "type": kind, "content": content } });
     let ends = transcript(&[
         reported("earlier"),
         ended("all done\n"),
-        after(""),
+        after("hook_success", ""),
+        after("hook_additional_context", ""),
+        after("hook_system_message", ""),
+        after("hook_non_blocking_error", ""),
+        after("prompt_snapshot", ""),
         unreported(),
     ]);
     let mut blocks = ended("all done");
@@ -5127,7 +5126,10 @@ fn text_stop_hands_note() {
         { "type": "text", "text": "first" },
         { "type": "text", "text": "all done" },
     ]);
-    let long = transcript(&[ended("all done"), after(&"x".repeat(300_000))]);
+    let long = transcript(&[
+        ended("all done"),
+        after("hook_success", &"x".repeat(300_000)),
+    ]);
     for (id, ends) in [
         ("n1", ends.clone()),
         ("n2", ends.replace('\n', "\r\n")),

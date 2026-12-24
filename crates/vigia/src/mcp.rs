@@ -1818,9 +1818,9 @@ const REPORT_TOOL: &str = "SubagentHandback";
 /// answer (observed on 2.1.358, macOS, 2026-12-24).
 const UNREPORTED: &str = "[handback-send-enforce]";
 
-/// The attachments that can follow an agent's last answer while it still reads:
-/// what other hooks of the same stop left (observed on 2.1.358, macOS, 2026-12-24).
-/// Not `hook_stopped_continuation`, after which the agent reads nothing.
+/// The attachments that can follow an agent's last answer while it still reads: a
+/// copy of its prompt, and what other hooks of the same stop left (observed on
+/// 2.1.358, macOS, 2026-12-24). After `hook_stopped_continuation` it reads nothing.
 const BESIDE_ANSWER: [&str; 5] = [
     "hook_success",
     "hook_additional_context",
@@ -1875,13 +1875,13 @@ fn ended_with_text(hook: &Value) -> bool {
         return false;
     };
     let said = said.trim();
-    let ended = fs::File::open(path).and_then(|file| ends_with(file, said));
+    let ended = fs::File::open(path).and_then(|file| answer_is(file, said));
     !said.is_empty() && ended.unwrap_or(false)
 }
 
 /// Whether the agent of `transcript` ended with the text `said`. Read from the end,
-/// since a transcript can be tens of megabytes.
-fn ends_with(mut transcript: impl Read + Seek, said: &str) -> io::Result<bool> {
+/// since a transcript can be 20 MB.
+fn answer_is(mut transcript: impl Read + Seek, said: &str) -> io::Result<bool> {
     let end = transcript.seek(SeekFrom::End(0))?;
     let mut length = TAIL;
     loop {
@@ -1894,7 +1894,7 @@ fn ends_with(mut transcript: impl Read + Seek, said: &str) -> io::Result<bool> {
             // It can begin before what was read.
             lines.next();
         }
-        if let Some(ended) = lines.rev().find_map(|line| ending(line, said)) {
+        if let Some(ended) = lines.rev().find_map(|line| line_verdict(line, said)) {
             return Ok(ended);
         }
         if start == 0 {
@@ -1904,10 +1904,10 @@ fn ends_with(mut transcript: impl Read + Seek, said: &str) -> io::Result<bool> {
     }
 }
 
-/// Whether a transcript whose newest line is `line` ends with the text `said`, or
-/// nothing where that is for an older line to say. A line that does not parse is
-/// half written, and a message or a request after the answer began another turn.
-fn ending(line: &[u8], said: &str) -> Option<bool> {
+/// Whether a transcript whose newest line is `line` ends with the text `said`.
+/// `None` where an older line decides. A line that does not parse is half written,
+/// and a message or a request after the answer began another turn.
+fn line_verdict(line: &[u8], said: &str) -> Option<bool> {
     if line.trim_ascii().is_empty() {
         return None;
     }
@@ -2833,7 +2833,7 @@ mod tests {
         }});
         let whole = format!("{}\n{answer}\n{}\n", record(2_000_000), record(after));
         let mut file = Counted(io::Cursor::new(whole.into_bytes()), 0);
-        (ends_with(&mut file, "done").expect("read"), file.1)
+        (answer_is(&mut file, "done").expect("read"), file.1)
     }
 
     #[test]
