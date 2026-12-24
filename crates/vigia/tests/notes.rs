@@ -2375,6 +2375,9 @@ fn click_holds_its_line() {
     assert_eq!(alone(&[(3, "twin"), (40, "twin")]), Some(3));
     assert_eq!(alone(&[(9, "twin")]), Some(9));
     assert_eq!(alone(&[(9, "twin"), (40, "twin")]), None);
+    // One line beside it that is the same is not enough.
+    let beside = [(8, "one"), (9, "twin"), (40, "twin")];
+    assert_eq!(alone(&beside), None);
 }
 
 #[test]
