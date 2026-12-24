@@ -1,0 +1,3 @@
+#!/bin/sh
+# Backlog.md at the version this repository uses. Nothing is installed: npx keeps a cached copy.
+exec npx --yes backlog.md@2.0.5 "$@"
