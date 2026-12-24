@@ -3531,7 +3531,7 @@ fn pdf_stream_bound() {
         );
         let mut rows = view.rows.clone();
         let began = Instant::now();
-        pictures.attach(&mut rows, &frame);
+        pictures.attach(&mut rows, &[], &frame);
         assert!(
             pictures.settle(support::ceiling(Duration::from_secs(60))),
             "the picture was not built"
@@ -3619,7 +3619,7 @@ fn picture_beside_slow() {
         let limit = support::ceiling(Duration::from_secs(60));
         while pictures.get(&quick).is_none() {
             assert!(began.elapsed() < limit, "the screenshot was not built");
-            pictures.attach(&mut rows, &frame);
+            pictures.attach(&mut rows, &[], &frame);
             std::thread::sleep(Duration::from_millis(1));
         }
         let took = began.elapsed();
@@ -3628,7 +3628,7 @@ fn picture_beside_slow() {
             "the PDF was built first, so nothing was waited for"
         );
         // Its build ends here rather than beside the next one.
-        pictures.attach(&mut [], &frame);
+        pictures.attach(&mut [], &[], &frame);
         assert!(pictures.settle(limit), "the PDF's build never ended");
         took
     };
@@ -3648,6 +3648,75 @@ fn picture_beside_slow() {
         || (round(), None),
     );
 }
+
+/// I9 for a page down onto a changed screenshot, whose picture that one frame
+/// has to draw. It took 0.113 seconds when nothing was built ahead.
+#[test]
+fn near_picture_ready() {
+    use vigia::pictures::{Inks, Pictures};
+
+    let _timed = exclusively_timed();
+    let scratch = Scratch::new("i9-near-ready");
+    scratch.write("a.txt", "");
+    scratch.write("m.png", support::screen_png(1));
+    scratch.write("z.txt", "");
+    scratch.commit_all("baseline");
+    scratch.write("a.txt", support::numbered_lines(40));
+    scratch.write("m.png", support::screen_png(2));
+    scratch.write("z.txt", support::numbered_lines(200));
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let pane = Rect::new(0, 0, 120, 40);
+    let mut paged = || {
+        let mut app = App::new();
+        app.draw_pictures(true);
+        let layout = layout_of(&app, pane, frame.files().len());
+        let (mut highlighter, history) = (Highlighter::eager(), History::new());
+        let inks = Inks {
+            canvas: (0x0d, 0x11, 0x17),
+            changed: (0xf8, 0x51, 0x49),
+        };
+        let picker = ratatui_image::picker::Picker::halfblocks();
+        let mut pictures = Pictures::new(inks, picker, Box::new(|| {}));
+        let mut draw = |app: &mut App, pictures: &mut Pictures, frame: &mut Frame| {
+            let view = app.view(frame, &mut highlighter, &history, layout);
+            let mut view = view.expect("view");
+            pictures.attach(&mut view.rows, &view.near, frame);
+            view
+        };
+        draw(&mut app, &mut pictures, &mut frame);
+        draw(&mut app, &mut pictures, &mut frame);
+        assert!(pictures.settle(support::ceiling(Duration::from_secs(60))));
+        app.apply(Action::Page(1), &mut frame, layout.diff)
+            .expect("a page");
+        let (view, wall, cpu) = timed_cpu(|| draw(&mut app, &mut pictures, &mut frame));
+        let mut hung = view.rows.iter().filter_map(|row| match row {
+            vigia::Row::Picture { ready, .. } => Some(ready.is_some()),
+            _ => None,
+        });
+        assert!(hung.next().is_some_and(|ready| ready) && hung.all(|ready| ready));
+        (wall, cpu)
+    };
+    paged();
+    if !absolute_gates_apply("cargo test --release -p vigia --test budgets") {
+        return;
+    }
+    let mut pages = Samples::new(NEAR_PAGES);
+    for _ in 0..NEAR_PAGES {
+        pages.push(paged().0);
+    }
+    holds_p99(
+        "I9: the page down that draws a picture built ahead",
+        budget(I9_FRAME),
+        &pages,
+        String::new,
+        &mut paged,
+    );
+}
+
+/// Page downs timed, each in a pane of its own.
+const NEAR_PAGES: usize = 20;
 
 /// Builds of the 20 MB page timed per round.
 #[cfg(feature = "pdf")]
@@ -3737,7 +3806,7 @@ fn pdf_frame_read() {
         let mut view = app
             .view(frame, highlighter, &history, screen_layout)
             .expect("view");
-        pictures.attach(&mut view.rows, frame);
+        pictures.attach(&mut view.rows, &view.near, frame);
         render(&mut buf, pane, &view, &theme, Glyphs::default(), &chrome);
         view
     };
@@ -3863,7 +3932,7 @@ fn pdf_cold_paint(scratch: &Scratch, pane: Rect) -> (usize, u64, Duration, Durat
         let mut view = app
             .view(&mut frame, &mut highlighter, &history, screen_layout)
             .expect("view");
-        pictures.attach(&mut view.rows, &frame);
+        pictures.attach(&mut view.rows, &view.near, &frame);
         render(
             &mut buf,
             pane,
@@ -3881,7 +3950,7 @@ fn pdf_cold_paint(scratch: &Scratch, pane: Rect) -> (usize, u64, Duration, Durat
         .count();
     // Nothing on screen, so the worker skips what it has queued; its job in
     // flight finishes here rather than beside the next timed frame.
-    pictures.attach(&mut [], &frame);
+    pictures.attach(&mut [], &[], &frame);
     assert!(
         pictures.settle(support::ceiling(Duration::from_secs(60))),
         "a fresh pane's worker did not finish"
@@ -3973,7 +4042,7 @@ fn pictures_frame_at(
         let mut view = app
             .view(frame, highlighter, &history, screen_layout)
             .expect("view");
-        pictures.attach(&mut view.rows, frame);
+        pictures.attach(&mut view.rows, &view.near, frame);
         // What the shell's writer does with an upload, here at once: a Kitty
         // picture draws once the terminal holds it.
         let uploads = pictures.written_at_once();
@@ -3985,7 +4054,7 @@ fn pictures_frame_at(
                         .map(|upload| upload.data.len())
                         .sum::<usize>(),
             );
-            pictures.attach(&mut view.rows, frame);
+            pictures.attach(&mut view.rows, &view.near, frame);
         }
         render(&mut buf, pane, &view, &theme, Glyphs::default(), &chrome);
         view

@@ -5,7 +5,7 @@ mod support;
 
 use std::assert_matches;
 use std::io::Cursor;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use image::{ImageEncoder, ImageFormat, Rgba, RgbaImage};
 use ratatui::Terminal;
@@ -15,7 +15,7 @@ use ratatui_image::picker::{Picker, ProtocolType};
 use support::{Scratch, animated_gif, claimed_png, png};
 use vigia::kitty::PLACEHOLDER;
 use vigia::pictures::{Inks, Kind, Pictures};
-use vigia::{Action, App, Glyphs, Pointing, Row, Theme, View, body_layout, render};
+use vigia::{Action, App, Glyphs, Pointing, Position, Row, Theme, View, body_layout, render};
 use vigia_core::{Frame, Highlighter, History, Standing};
 
 /// The dark palette's pane and its removed bar.
@@ -90,7 +90,7 @@ impl Pane {
             for upload in uploads {
                 self.sent.push_str(&upload.data);
             }
-            self.pictures.attach(&mut view.rows, frame);
+            self.pictures.attach(&mut view.rows, &view.near, frame);
         }
         view
     }
@@ -102,7 +102,7 @@ impl Pane {
             .app
             .view(frame, &mut self.highlighter, &self.history, body)
             .expect("view");
-        self.pictures.attach(&mut view.rows, frame);
+        self.pictures.attach(&mut view.rows, &view.near, frame);
         view
     }
 
@@ -111,14 +111,16 @@ impl Pane {
         std::mem::take(&mut self.sent)
     }
 
+    /// Wait for every picture asked for, with no frame drawn.
+    fn build_all(&mut self) {
+        let limit = support::ceiling(Duration::from_secs(60));
+        assert!(self.pictures.settle(limit), "the pictures were not built");
+    }
+
     /// A frame after every queued picture is built.
     fn settled(&mut self, frame: &mut Frame) -> View {
         self.view(frame);
-        assert!(
-            self.pictures
-                .settle(support::ceiling(Duration::from_secs(60))),
-            "the pictures were not built"
-        );
+        self.build_all();
         self.view(frame)
     }
 
@@ -801,7 +803,7 @@ fn worker_skips_hidden() {
         std::thread::sleep(Duration::from_millis(5));
     }
     let mut nothing: Vec<Row> = Vec::new();
-    pane.pictures.attach(&mut nothing, &frame);
+    pane.pictures.attach(&mut nothing, &[], &frame);
     drop(release);
     assert!(
         pane.pictures
@@ -915,7 +917,7 @@ fn placed_after_upload() {
             .settle(support::ceiling(Duration::from_secs(60))),
         "the pictures were not built"
     );
-    pane.pictures.attach(&mut view.rows, &frame);
+    pane.pictures.attach(&mut view.rows, &view.near, &frame);
     assert!(
         picture_rows(&view).iter().all(|(_, built)| !built),
         "a Kitty picture drew before the terminal held it"
@@ -925,7 +927,7 @@ fn placed_after_upload() {
     for upload in uploads {
         upload.ticket.written();
     }
-    pane.pictures.attach(&mut view.rows, &frame);
+    pane.pictures.attach(&mut view.rows, &view.near, &frame);
     assert!(
         picture_rows(&view).iter().all(|(_, built)| *built),
         "the picture did not draw once its uploads were written"
@@ -1728,13 +1730,13 @@ fn strips_wait_for_all() {
     for upload in uploads {
         upload.ticket.written();
     }
-    pane.pictures.attach(&mut view.rows, &frame);
+    pane.pictures.attach(&mut view.rows, &view.near, &frame);
     assert!(
         picture_rows(&view).iter().all(|(_, built)| !built),
         "it drew with a strip missing"
     );
     last.ticket.written();
-    pane.pictures.attach(&mut view.rows, &frame);
+    pane.pictures.attach(&mut view.rows, &view.near, &frame);
     assert!(picture_rows(&view).iter().all(|(_, built)| *built));
 }
 
@@ -2283,4 +2285,462 @@ fn position_ignores_pictures() {
     let plain = pane.view(&mut frame);
     assert_eq!(plain.top.file, view.top.file);
     assert_eq!(plain.files, view.files);
+}
+
+/// A changed image between two long text files, and a pane for them.
+fn near_pane(name: &str, path: &str, sides: [&[u8]; 2], protocol: ProtocolType) -> (Scratch, Pane) {
+    let scratch = Scratch::new(name);
+    for (path, bytes) in [("a.txt", &b""[..]), (path, sides[0]), ("z.txt", b"")] {
+        scratch.write(path, bytes);
+    }
+    scratch.commit_all("baseline");
+    scratch.write("a.txt", support::numbered_lines(NEAR_LINES));
+    scratch.write(path, sides[1]);
+    scratch.write("z.txt", support::numbered_lines(NEAR_LINES));
+    (scratch, Pane::drawn_by(100, 30, protocol))
+}
+
+/// Lines of each text file around the image.
+const NEAR_LINES: usize = 200;
+
+/// Move from the top to the last screen before the image's heading.
+fn rest_above(pane: &mut Pane, frame: &mut Frame) {
+    pane.view(frame);
+    let height = isize::try_from(pane.body(frame).diff).expect("small");
+    // A heading, a hunk's header, the lines and the blank.
+    pane.scroll(frame, 3 + NEAR_LINES as isize - height);
+    let view = pane.view(frame);
+    assert!(sized(&view).is_none(), "the image is on screen already");
+    assert_eq!(view.near.len(), 1, "the image is not near the screen");
+}
+
+fn step(pane: &mut Pane, frame: &mut Frame, action: Action) -> View {
+    let height = pane.body(frame).diff;
+    pane.app.apply(action, frame, height).expect("a step");
+    pane.view(frame)
+}
+
+#[test]
+fn ahead_ready() {
+    let sides = [&png(120, 260, 1)[..], &png(120, 260, 2)];
+    let (scratch, mut pane) = near_pane("ahead", "m.png", sides, ProtocolType::Halfblocks);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    rest_above(&mut pane, &mut frame);
+    pane.build_all();
+
+    let view = step(&mut pane, &mut frame, Action::Page(1));
+    let rows = picture_rows(&view);
+    assert!(
+        !rows.is_empty() && rows.iter().all(|(_, built)| *built),
+        "the first frame that draws the image left its rows blank: {rows:?}"
+    );
+
+    // Past it and back up, which has let it go in between.
+    pane.scroll(&mut frame, 100);
+    pane.settled(&mut frame);
+    assert_eq!(pane.pictures.kept(), 0, "a picture far away was kept");
+    // Its last row is a quarter of a screen above.
+    let view = pane.view(&mut frame);
+    let up = isize::try_from(view.top.row).expect("small") - 5;
+    let view = step(&mut pane, &mut frame, Action::Scroll(-up));
+    assert!(sized(&view).is_none(), "the image is on screen already");
+    pane.build_all();
+    let view = step(&mut pane, &mut frame, Action::HalfPage(-1));
+    let rows = picture_rows(&view);
+    assert!(
+        !rows.is_empty() && rows.iter().all(|(_, built)| *built),
+        "coming back up, its rows were blank: {rows:?}"
+    );
+}
+
+#[test]
+fn ahead_svg_refused() {
+    // Refused by the same limit, and known before it shows.
+    let blurs = (0..3_000).fold(String::new(), |blurs, _| {
+        blurs + r#"<g filter="url(#b)"><path d="M0 0h400v400H0z"/></g>"#
+    });
+    let blur = r#"<filter id="b"><feGaussianBlur stdDeviation="9"/></filter>"#;
+    let sides = [
+        &wrapped("")[..],
+        &wrapped(&format!("{blur}{blurs}{blurs}{blurs}")),
+    ];
+    let (scratch, mut pane) = near_pane("ahead-refused", "m.svg", sides, ProtocolType::Halfblocks);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.draw_svg(true);
+    frame.advance().expect("advance");
+    rest_above(&mut pane, &mut frame);
+    pane.build_all();
+    assert_eq!(pane.pictures.kept(), 1, "it was not tried before it showed");
+    let view = step(&mut pane, &mut frame, Action::Page(1));
+    let (_, found, ..) = sized(&view).expect("a size line");
+    assert_eq!(found.as_deref(), Some("could not be decoded"));
+}
+
+#[test]
+fn ahead_dropped() {
+    let sides = [&png(120, 260, 1)[..], &png(120, 260, 2)];
+    let (scratch, mut pane) = near_pane("ahead-dropped", "m.png", sides, ProtocolType::Kitty);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    rest_above(&mut pane, &mut frame);
+    pane.build_all();
+    assert_eq!(pane.pictures.kept(), 1, "it was not built ahead");
+    pane.view(&mut frame);
+    assert_eq!(pane.sent(), "", "a picture off screen was sent");
+
+    let view = step(&mut pane, &mut frame, Action::Top);
+    assert!(view.near.is_empty());
+    assert_eq!(pane.pictures.kept(), 0, "it was kept once it was far away");
+    assert_eq!(
+        pane.pictures.retired(),
+        "",
+        "the terminal was told to delete an image it never had"
+    );
+}
+
+#[test]
+fn ahead_sent_when_shown() {
+    let sides = [&png(120, 260, 1)[..], &png(120, 260, 2)];
+    let (scratch, mut pane) = near_pane("ahead-sent", "m.png", sides, ProtocolType::Kitty);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    rest_above(&mut pane, &mut frame);
+    pane.build_all();
+    let decoded = pane.pictures.decodes();
+    let height = pane.body(&frame).diff;
+    pane.app
+        .apply(Action::Page(1), &mut frame, height)
+        .expect("a page");
+    pane.unsent(&mut frame);
+    let (uploads, stopped) = pane.pictures.uploads();
+    assert_eq!(
+        uploads.len(),
+        3,
+        "it was not sent on the frame that shows it"
+    );
+    assert!(stopped.is_empty());
+    assert_eq!(pane.pictures.decodes(), decoded, "it was built again");
+}
+
+#[test]
+fn ahead_rewritten() {
+    let sides = [&png(120, 260, 1)[..], &png(120, 260, 2)];
+    let (scratch, mut pane) = near_pane("ahead-new", "m.png", sides, ProtocolType::Halfblocks);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    rest_above(&mut pane, &mut frame);
+    pane.build_all();
+    scratch.write("m.png", png(130, 260, 3));
+    frame.advance().expect("advance");
+    pane.view(&mut frame);
+    pane.build_all();
+    assert_eq!(pane.pictures.kept(), 1, "the older version was kept");
+    let view = step(&mut pane, &mut frame, Action::Page(1));
+    let (line, ..) = sized(&view).expect("a size line");
+    assert!(line.contains("130"), "the older version was drawn: {line}");
+    assert!(picture_rows(&view).iter().all(|(_, built)| *built));
+}
+
+#[test]
+fn ahead_reads_nothing() {
+    // What is past the window is counted and not diffed.
+    let scratch = Scratch::new("ahead-text");
+    for path in ["a.txt", "b.txt", "z.txt"] {
+        scratch.write(path, "");
+    }
+    scratch.write("m.png", png(120, 260, 1));
+    scratch.commit_all("baseline");
+    scratch.write("a.txt", support::numbered_lines(38));
+    scratch.write("b.txt", support::numbered_lines(5));
+    scratch.write("m.png", png(120, 260, 2));
+    scratch.write("z.txt", support::numbered_lines(200));
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let view = View::collect(
+        &mut frame,
+        &mut Highlighter::eager(),
+        &History::new(),
+        vigia::Viewport {
+            diff_rows: 30,
+            width: 90,
+            measured: true,
+            pictures: Some((10, 20)),
+            ..Default::default()
+        },
+    )
+    .expect("view");
+    let near: Vec<&str> = view
+        .near
+        .iter()
+        .map(|near| near.key.path.as_str())
+        .collect();
+    assert_eq!(near, ["m.png"]);
+    assert_eq!(frame.stats().computed, 1, "a file off the screen was read");
+}
+
+/// The images near a 30-row screen opened at `position`, nearest first.
+fn near_of(frame: &mut Frame, position: Position, wrap: bool, highlight: bool) -> Vec<String> {
+    let viewport = vigia::Viewport {
+        position,
+        diff_rows: 30,
+        width: 90,
+        measured: true,
+        wrap,
+        highlight,
+        pictures: Some((10, 20)),
+        ..Default::default()
+    };
+    let mut highlighter = Highlighter::eager();
+    let view = View::collect(frame, &mut highlighter, &History::new(), viewport);
+    let near = view.expect("view").near;
+    near.iter().map(|near| near.key.path.clone()).collect()
+}
+
+#[test]
+fn ahead_window() {
+    // A screen below is as far as it looks, and forty lines that wrap to three
+    // rows each are farther than that.
+    let wide = format!("{}\n", "word ".repeat(40));
+    for (name, text, wrap, highlight, near) in [
+        ("on", support::numbered_lines(5), false, true, false),
+        ("last", support::numbered_lines(55), false, true, true),
+        ("past", support::numbered_lines(56), false, true, false),
+        ("first", support::numbered_lines(55), false, false, false),
+        ("unwrapped", wide.repeat(40), false, true, true),
+        ("wrapped", wide.repeat(40), true, true, false),
+    ] {
+        let scratch = Scratch::new(&format!("ahead-window-{name}"));
+        scratch.write("a.txt", "");
+        scratch.write("m.png", png(120, 260, 1));
+        scratch.commit_all("baseline");
+        scratch.write("a.txt", text);
+        scratch.write("m.png", png(120, 260, 2));
+        let worktree = scratch.worktree();
+        let mut frame = worktree.frame();
+        frame.advance().expect("advance");
+        let found = near_of(&mut frame, Position::default(), wrap, highlight);
+        assert_eq!(!found.is_empty(), near, "{name}");
+    }
+}
+
+#[test]
+fn ahead_nearest_first() {
+    let scratch = Scratch::new("ahead-order");
+    scratch.write("b.txt", "");
+    for path in ["a.png", "c.png"] {
+        scratch.write(path, png(120, 260, 1));
+    }
+    scratch.commit_all("baseline");
+    scratch.write("b.txt", support::numbered_lines(40));
+    for path in ["a.png", "c.png"] {
+        scratch.write(path, png(120, 260, 2));
+    }
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let below = Position {
+        file: 1,
+        ..Default::default()
+    };
+    let found = near_of(&mut frame, below, false, true);
+    assert_eq!(found, ["a.png", "c.png"], "one row above, and 14 below");
+}
+
+#[test]
+fn frame_takes_built() {
+    // As the shell runs it: only frames, and nothing that waits for the pool.
+    let sides = [&png(120, 260, 1)[..], &png(120, 260, 2)];
+    let (scratch, mut pane) = near_pane("taken", "m.png", sides, ProtocolType::Halfblocks);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    rest_above(&mut pane, &mut frame);
+    let until = Instant::now() + support::ceiling(Duration::from_secs(60));
+    while pane.pictures.kept() == 0 {
+        assert!(Instant::now() < until, "no frame took the picture");
+        std::thread::sleep(Duration::from_millis(5));
+        pane.view(&mut frame);
+    }
+}
+
+#[test]
+fn ahead_not_past_pin() {
+    let sides = [&png(120, 260, 1)[..], &png(120, 260, 2)];
+    let (scratch, mut pane) = near_pane("ahead-pin", "m.png", sides, ProtocolType::Halfblocks);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    rest_above(&mut pane, &mut frame);
+    let view = step(&mut pane, &mut frame, Action::ToggleSingle);
+    assert!(view.near.is_empty(), "a pinned file has no neighbours");
+}
+
+/// An SVG of `paths` short paths, coloured from `seed`.
+fn paths_svg(paths: usize, seed: usize) -> Vec<u8> {
+    let mut svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400">"#.to_owned();
+    for n in 0..paths {
+        let fill = ["red", "blue"][(n + seed) % 2];
+        svg += &format!(
+            r#"<path d="M{} {}l4 1 1 4z" fill="{fill}"/>"#,
+            n % 390,
+            n / 390
+        );
+    }
+    (svg + "</svg>").into_bytes()
+}
+
+/// An SVG of `layers` layers of the page's size, none inside another.
+fn layers_svg(layers: usize, seed: usize) -> Vec<u8> {
+    let fill = ["red", "blue"][seed];
+    let layer = format!(
+        r#"<g opacity="0.5"><path d="M0 0h400v400H0z" fill="{fill}"/><path d="M0 0h9v9z"/></g>"#
+    );
+    wrapped(&layer.repeat(layers))
+}
+
+/// An SVG holding a flat PNG of `side` by `side`.
+fn embed_svg(side: usize, seed: usize) -> Vec<u8> {
+    let mut png = Vec::new();
+    image::GrayImage::from_pixel(side as u32, side as u32, image::Luma([seed as u8 * 99]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("encode");
+    wrapped(&format!(
+        r#"<image width="400" height="400" href="data:image/png;base64,{}"/>"#,
+        base64_simd::STANDARD.encode_to_string(png)
+    ))
+}
+
+/// An SVG of `fills` gradients of the page's size.
+fn gradient_svg(fills: usize, seed: usize) -> Vec<u8> {
+    let stops = r#"<stop stop-color="red"/><stop offset="1" stop-color="blue"/>"#;
+    let fill = format!(r#"<path d="M{seed} 0h390v400h-390z" fill="url(#g)"/>"#);
+    let fills = fill.repeat(fills);
+    wrapped(&format!(
+        r#"<linearGradient id="g">{stops}</linearGradient>{fills}"#
+    ))
+}
+
+/// An SVG of one path that crosses the page `times` over.
+fn crossed_svg(times: usize, seed: usize) -> Vec<u8> {
+    let lines: String = (0..times)
+        .map(|n| format!("L{} {}", (n * 7 + seed) % 400, n % 2 * 400))
+        .collect();
+    wrapped(&format!(r#"<path d="M0 0{lines}z" fill-rule="evenodd"/>"#))
+}
+
+/// An SVG of `stamps` images of two pixels, each drawn over the whole page.
+fn stamps_svg(stamps: usize, seed: usize) -> Vec<u8> {
+    let png = String::from_utf8(embed_svg(2, seed)).expect("text");
+    let (start, end) = (png.find("<image"), png.find("</svg>"));
+    let stamp = &png[start.expect("an image")..end.expect("an end")];
+    wrapped(&stamp.repeat(stamps))
+}
+
+/// An SVG of one gradient of `stops`.
+fn stops_svg(stops: usize, seed: usize) -> Vec<u8> {
+    let stops: String = (0..stops)
+        .map(|n| {
+            let fill = ["red", "blue"][(n + seed) % 2];
+            let at = n as f64 / stops as f64;
+            format!(r#"<stop offset="{at}" stop-color="{fill}"/>"#)
+        })
+        .collect();
+    let fill = r#"<path d="M0 0h400v400H0z" fill="url(#g)"/>"#;
+    wrapped(&format!(
+        r#"<linearGradient id="g">{stops}</linearGradient>{fill}"#
+    ))
+}
+
+/// An SVG of one line cut into `dashes`.
+fn dashes_svg(dashes: usize, seed: usize) -> Vec<u8> {
+    let dash = 200.0 / dashes as f64;
+    let line = format!(r#"d="M{} 0V400" stroke="red""#, 9 + seed * 9);
+    wrapped(&format!(r#"<path {line} stroke-dasharray="{dash}"/>"#))
+}
+
+/// A page cut by the path of [`crossed_svg`], given at a hundredth of its size.
+fn clipped_svg(times: usize, seed: usize) -> Vec<u8> {
+    let lines: String = (0..times)
+        .map(|n| format!("L{} {}", ((n * 7 + seed) % 400) as f64 / 100.0, n % 2 * 4))
+        .collect();
+    let cut = format!(r#"<path transform="scale(100)" d="M0 0{lines}z"/>"#);
+    let page = r#"<path d="M0 0h400v400H0z" clip-path="url(#c)"/>"#;
+    wrapped(&format!(r#"<clipPath id="c">{cut}</clipPath>{page}"#))
+}
+
+/// A path that crosses the page `times` over, given on its side and a hundredth
+/// of its height.
+fn turned_svg(times: usize, seed: usize) -> Vec<u8> {
+    let lines: String = (0..times)
+        .map(|n| format!("L{} {}", n % 2 * 4, (n + seed) as f64 / 100.0))
+        .collect();
+    let turn = r#"transform="matrix(0 100 -1 0 400 0)""#;
+    wrapped(&format!(r#"<path {turn} d="M0 0{lines}z"/>"#))
+}
+
+/// An SVG of `fills` of a small pattern, each over the whole page.
+fn pattern_svg(fills: usize, seed: usize) -> Vec<u8> {
+    let tile = format!(r#"<path d="M{seed} 0h3v3z"/>"#);
+    let tile = format!(
+        r#"<pattern id="p" width="7" height="7" patternUnits="userSpaceOnUse">{tile}</pattern>"#
+    );
+    let fill = r#"<path d="M0 0h400v400H0z" fill="url(#p)"/>"#;
+    wrapped(&(tile + &fill.repeat(fills)))
+}
+
+fn wrapped(body: &str) -> Vec<u8> {
+    format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400">{body}</svg>"#)
+        .into_bytes()
+}
+
+#[test]
+fn slow_svg_waits() {
+    type Svg = fn(usize, usize) -> Vec<u8>;
+    let paths: Svg = paths_svg;
+    for (n, svg, count, ahead) in [
+        (0, paths, 100, 1),
+        (1, paths, 6_000, 0),
+        (2, layers_svg, 4, 1),
+        (3, layers_svg, 40, 0),
+        (4, embed_svg, 400, 1),
+        (5, embed_svg, 3_000, 0),
+        (6, gradient_svg, 4, 1),
+        (7, gradient_svg, 80, 0),
+        (8, crossed_svg, 100, 1),
+        (9, crossed_svg, 8_000, 0),
+        (10, stamps_svg, 1, 1),
+        (11, stamps_svg, 9, 0),
+        (12, stops_svg, 9, 1),
+        (13, stops_svg, 9_000, 0),
+        (14, dashes_svg, 200, 1),
+        (15, dashes_svg, 40_000, 0),
+        (16, clipped_svg, 100, 1),
+        (17, clipped_svg, 8_000, 0),
+        (18, turned_svg, 100, 1),
+        (19, turned_svg, 8_000, 0),
+        (20, pattern_svg, 1, 1),
+        (21, pattern_svg, 9, 0),
+    ] {
+        let sides = [&svg(count, 0)[..], &svg(count, 1)];
+        let name = format!("ahead-svg-{n}");
+        let (scratch, mut pane) = near_pane(&name, "m.svg", sides, ProtocolType::Halfblocks);
+        let worktree = scratch.worktree();
+        let mut frame = worktree.frame();
+        frame.draw_svg(true);
+        frame.advance().expect("advance");
+        rest_above(&mut pane, &mut frame);
+        pane.build_all();
+        assert_eq!(pane.pictures.kept(), ahead, "{name}, before it shows");
+        step(&mut pane, &mut frame, Action::Page(1));
+        let view = pane.settled(&mut frame);
+        let (_, _, _, panels) = sized(&view).expect("a size line");
+        assert_eq!(panels, 3, "{name}, on screen");
+    }
 }
