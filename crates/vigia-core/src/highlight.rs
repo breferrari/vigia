@@ -176,11 +176,11 @@ pub const RETAINED_HUNKS: usize = 4;
 
 /// Lines above a row that a paint parses itself. Past this the row is drawn
 /// without them and [`Highlighter::parse_ahead`] parses them.
-pub const PAINTED_GAP: usize = CHECKPOINT_STRIDE;
+const PAINTED_GAP: usize = CHECKPOINT_STRIDE;
 
 /// Lines one run of [`Highlighter::parse_ahead`] parses at most, a whole number
 /// of strides.
-pub const RUN_LINES: usize = 32 * CHECKPOINT_STRIDE;
+const RUN_LINES: usize = 32 * CHECKPOINT_STRIDE;
 
 /// How long a run goes on, past which it stops at the next stride: about what a
 /// jump elsewhere waits for. Some grammars take six times as long a line as
