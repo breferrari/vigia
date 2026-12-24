@@ -655,6 +655,20 @@ struct ManyStart {
     lines: u32,
 }
 
+fn chrome_of(app: &App) -> vigia::Chrome {
+    app.chrome(
+        "fixture",
+        None,
+        vigia::Stood {
+            standing: &Standing::Current,
+            now: 0,
+        },
+        Pointing::default(),
+        Default::default(),
+        "",
+    )
+}
+
 /// One cold start over `scratch`, staged as [`cold_start`] stages it.
 fn many_start(scratch: &Scratch, renames: bool, staged: bool) -> ManyStart {
     let began = Instant::now();
@@ -673,17 +687,7 @@ fn many_start(scratch: &Scratch, renames: bool, staged: bool) -> ManyStart {
     let mut highlighter = Highlighter::eager();
     let mut app = App::new();
     let history = History::new();
-    let chrome = app.chrome(
-        "fixture",
-        None,
-        vigia::Stood {
-            standing: &Standing::Current,
-            now: 0,
-        },
-        Pointing::default(),
-        Default::default(),
-        "",
-    );
+    let chrome = chrome_of(&app);
     let theme = Theme::default();
     let mut buf = Buffer::empty(area());
     let mut paint = |frame: &mut Frame| {
@@ -811,5 +815,73 @@ fn ten_thousand_files() {
                 run.rows, run.renamed, run.lines, run.painted,
             );
         }
+    }
+}
+
+/// What an open pane pays when ten thousand files it has counted are written
+/// again, and when ten thousand it never counted land. `SPEC.md` §10 holds the
+/// numbers.
+#[test]
+#[ignore = "a measurement for the record, not a gate"]
+fn ten_thousand_landing() {
+    let _timed = exclusively_timed();
+    for (case, counted) in [("counted", MANY), ("new", 1)] {
+        let scratch = Scratch::new("first-paint-landing");
+        let write = |files: usize, lines: usize| {
+            for at in 0..files {
+                let body = support::generated(lines, &format!("mod_{at}"));
+                scratch.write(&format!("src/d{}/mod_{at}.rs", at % 100), body);
+            }
+        };
+        write(MANY, 50);
+        scratch.commit_all("baseline");
+        write(counted, 55);
+        scratch.wait_settled();
+        let worktree = Worktree::discover(scratch.root()).expect("discover");
+        let mut frame = worktree.frame();
+        vigia::arm_frame(&mut frame, &vigia::Config::default());
+        let (tx, wakes) = std::sync::mpsc::channel();
+        frame.hand_to(vigia::rediff_in(scratch.root().to_path_buf(), move || {
+            let _ = tx.send(());
+        }));
+        let mut highlighter = Highlighter::eager();
+        let mut app = App::new();
+        let history = History::new();
+        let mut paint = |frame: &mut Frame| {
+            let began = Instant::now();
+            let files = frame.files().len();
+            let body = body_layout(area(), &chrome_of(&app), files, files);
+            let view = app
+                .view(frame, &mut highlighter, &history, body)
+                .expect("view");
+            (began.elapsed(), view.churn.map(|churn| churn.added))
+        };
+        // Steady once the total has not changed and the worker has gone quiet.
+        let mut steady = |frame: &mut Frame, added: usize| {
+            let began = Instant::now();
+            frame.advance().expect("advance");
+            let walked = began.elapsed();
+            let (first, mut total) = paint(frame);
+            let (mut worst, mut paints) = (first, 1);
+            while total.map(|total| total as usize) != Some(added) {
+                let pause = frame.settles_in(std::time::SystemTime::now());
+                let pause = pause.unwrap_or(Duration::from_secs(60));
+                if wakes.recv_timeout(pause).is_err() {
+                    frame.advance().expect("advance");
+                }
+                let (cost, now) = paint(frame);
+                worst = worst.max(cost);
+                total = now;
+                paints += 1;
+                assert!(began.elapsed() < Duration::from_secs(120), "never steady");
+            }
+            (walked, first, worst, paints, began.elapsed())
+        };
+        steady(&mut frame, counted * 5);
+        write(MANY, 60);
+        let (walked, first, worst, paints, whole) = steady(&mut frame, MANY * 10);
+        eprintln!(
+            "note: {MANY} {case} files written: walk {walked:?}, first paint {first:?}, worst paint {worst:?}, {paints} paints, right total after {whole:?}"
+        );
     }
 }
