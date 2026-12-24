@@ -462,14 +462,19 @@ impl NoteBox {
     }
 
     /// The chosen agent `id` ended: aim at the one Auto picks, unless Tab has
-    /// moved the aim.
-    pub fn end_choice(&mut self, id: &str) {
+    /// moved the aim. `false` with text in the box, which stays aimed at `id`, so
+    /// Enter says that it ended before the note goes to another.
+    pub fn end_choice(&mut self, id: &str) -> bool {
         if self.recipient().is_some_and(|to| to.id == id) {
+            if !self.body().is_empty() {
+                return false;
+            }
             // The next read of the agents then orders and aims afresh.
             self.targets.clear();
             self.aimed = 0;
         }
         self.drop_target(id);
+        true
     }
 
     /// The id a new note gets.

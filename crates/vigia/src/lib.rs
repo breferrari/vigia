@@ -2136,8 +2136,8 @@ impl Shell {
         if let Some((was, now)) = heir {
             self.app.box_follow(&was, &now);
         }
-        if let Some(name) = self.app.settle_choice(next_heir, next_ended) {
-            self.say(notes::choice_ended_said(&name), Voice::Alert, now);
+        if let Some(said) = self.app.settle_choice(next_heir, next_ended) {
+            self.say(said, Voice::Alert, now);
         }
         match far {
             Some(session) => self.app.set_box_elsewhere(session),

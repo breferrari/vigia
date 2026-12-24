@@ -634,6 +634,7 @@ fn unwatched_store_said() {
     // Beside the open list the footer still says it.
     keys.write_all(b"N").expect("N");
     on_screen(&seen, "Show notes in the code");
+    std::thread::sleep(Duration::from_millis(500));
     on_screen(&seen, "not watching the notes");
     quit(&mut child, &mut keys);
 }
@@ -989,6 +990,25 @@ fn box_sends_to_one() {
     quit(&mut child, &mut keys);
 }
 
+/// Wait for a note to reach one of `agents`, which is to be `chosen` and no other.
+fn took(agents: &[Agent], chosen: usize, seen: &Arc<Mutex<Vec<u8>>>) {
+    let sent = || agents.iter().map(|agent| agent.messages().len()).collect();
+    let until = Instant::now() + support::ceiling(Duration::from_secs(10));
+    let mut had: Vec<usize> = sent();
+    while had.iter().sum::<usize>() == 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+        had = sent();
+    }
+    let wanted: Vec<usize> = (0..agents.len())
+        .map(|at| usize::from(at == chosen))
+        .collect();
+    let drawn = screen(seen).join("\n");
+    assert_eq!(
+        had, wanted,
+        "messages per agent, with {chosen} chosen, on:\n{drawn}"
+    );
+}
+
 /// Two sessions here, and the empty list with the one Auto does not take chosen
 /// and closed again. Which one that is comes back, as a place among the two.
 fn next_chosen(ids: [&str; 2], keys: &mut File, seen: &Arc<Mutex<Vec<u8>>>) -> usize {
@@ -1027,15 +1047,15 @@ fn chosen_for_next_note() {
     // Closing the box writes nothing, so the choice holds.
     open_box(&mut keys, &seen);
     on_screen(&seen, &format!("· to session {} ", ids[other]));
+    // Drawn whole first, or the wait for it to go ends before Esc is read, and
+    // the click after joins it as one key.
+    on_screen(&seen, "Esc cancels");
     keys.write_all(b"\x1b").expect("escape");
     off_screen(&seen, "Esc cancels");
     open_box(&mut keys, &seen);
     on_screen(&seen, &format!("· to session {} ", ids[other]));
     keys.write_all(b"alpha_note_body\r").expect("write");
-    support::wait_for("the chosen agent was not sent it", || {
-        agents[other].messages().len() == 1
-    });
-    assert_eq!(agents[1 - other].messages(), [""; 0]);
+    took(&agents, other, &seen);
     keys.write_all(b"N").expect("N");
     on_screen(&seen, &format!("auto: session {}", ids[1 - other]));
     quit(&mut child, &mut keys);
@@ -1065,6 +1085,70 @@ fn chosen_agent_ended() {
         agents[1 - other].messages().len() == 1
     });
     assert_eq!(agents[other].messages(), [""; 0]);
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn chosen_ends_mid_note() {
+    // It ends with text in the box: that text goes to nobody else until the
+    // reader has been told and presses Enter again.
+    let scratch = fixture("next-mid");
+    let home = TempDir::new("next-mid-home");
+    let state = home.path().join("state/vigia");
+    let registry = Registry::open(&state, scratch.root()).expect("registry");
+    let ids = ["ra", "rb"];
+    let agents = ids.map(|id| Agent::new(&state, scratch.root(), id));
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "alpha_edit");
+    let other = next_chosen(ids, &mut keys, &seen);
+    open_box(&mut keys, &seen);
+    on_screen(&seen, &format!("· to session {} ", ids[other]));
+    keys.write_all(b"alpha_note_body").expect("write");
+    on_screen(&seen, "alpha_note_body");
+    registry.remove(ids[other]).expect("end");
+    on_screen(&seen, &format!("session {} ended", ids[other]));
+    keys.write_all(b"\r").expect("enter");
+    std::thread::sleep(Duration::from_millis(1000));
+    let sent = agents.each_ref().map(|agent| agent.messages().len());
+    assert_eq!(sent, [0, 0], "sent to one the reader did not choose");
+    on_screen(&seen, "ended; note not sent");
+    keys.write_all(b"\r").expect("again");
+    took(&agents, 1 - other, &seen);
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn chosen_through_changes() {
+    // Between the choice and Enter another agent starts and comes first, the diff
+    // is drawn again, and the chosen one is missing from a read.
+    let scratch = fixture("next-changes");
+    let home = TempDir::new("next-changes-home");
+    let state = home.path().join("state/vigia");
+    let registry = Registry::open(&state, scratch.root()).expect("registry");
+    let ids = ["ta", "tb"];
+    let mut agents = Vec::from(ids.map(|id| Agent::new(&state, scratch.root(), id)));
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "alpha_edit");
+    let other = next_chosen(ids, &mut keys, &seen);
+    let listed = registry.list().expect("list");
+    let chosen = listed
+        .iter()
+        .find(|it| it.session == ids[other])
+        .expect("it");
+    agents.push(Agent::new(&state, scratch.root(), "tc"));
+    open_box(&mut keys, &seen);
+    on_screen(&seen, &format!("· to session {} ", ids[other]));
+    keys.write_all(b"alpha_note").expect("write");
+    on_screen(&seen, "alpha_note");
+    std::fs::write(scratch.root().join("b.txt"), "beta_edit\n").expect("edit");
+    on_screen(&seen, "b.txt");
+    registry.remove(ids[other]).expect("gone");
+    on_screen(&seen, &format!("session {} ended", ids[other]));
+    registry.put(chosen).expect("back");
+    std::thread::sleep(Duration::from_millis(1500));
+    on_screen(&seen, &format!("· to session {} ", ids[other]));
+    keys.write_all(b"_body\r").expect("enter");
+    took(&agents, other, &seen);
     quit(&mut child, &mut keys);
 }
 

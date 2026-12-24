@@ -549,6 +549,8 @@ impl NotesList {
             Event::Mouse(mouse) if mouse.kind == MouseEventKind::Moved => Routed::Through,
             Event::Mouse(mouse) => match cells {
                 Some(cells) if self.asking.is_some() => self.question_mouse(mouse, cells),
+                // Aimed at a question that has closed since the frame.
+                Some(cells) if cells.answers.is_some() => Routed::Taken,
                 Some(cells) if self.picking.is_some() => self.pick_mouse(mouse, cells, outbox, now),
                 Some(cells) => self.mouse(mouse, cells, outbox, now),
                 None => Routed::Through,

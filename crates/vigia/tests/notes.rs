@@ -8377,6 +8377,14 @@ fn edited_note_names_holder() {
         chosen.set_targets(vec![other.clone(), review.clone()]);
         assert_eq!(chosen.aim().map(|agent| agent.id.as_str()), Some(aimed));
     }
+    // With text in it the box stays on the one that ended.
+    let mut written = vigia::NoteBox::open(away.anchor().clone(), None);
+    written = written.with_choice(Some(mind.clone()));
+    written.set_targets(vec![mind, review.clone(), other.clone()]);
+    assert!(written.paste("a"));
+    assert!(!written.end_choice("id-0"));
+    written.set_targets(vec![other, review]);
+    assert_eq!(written.aim().map(|agent| agent.id.as_str()), Some("id-0"));
 
     // Its note moved to one that is not listed: named before the next read.
     alone.follow("id-0", sessions(&["mind", "review pass"])[1].clone());

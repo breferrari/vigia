@@ -841,8 +841,8 @@ impl App {
     }
 
     /// Follow the agent chosen for the next note after a read of the agents: to
-    /// `heir`, which it went on as, or back to Auto once it has `ended`. Its name is
-    /// handed back then, for the footer. A new note's box goes with it.
+    /// `heir`, which it went on as, or back to Auto once it has `ended`, with what
+    /// the footer says then. A new note's box goes with it while it is blank.
     pub fn settle_choice(&mut self, heir: Option<String>, ended: bool) -> Option<String> {
         use crate::outbox::To;
         let next = self.outbox.next_agent()?;
@@ -858,10 +858,13 @@ impl App {
             return None;
         }
         self.outbox.choose(To::Auto);
-        if let Some(open) = self.open_mut().filter(|open| open.over().is_none()) {
-            open.end_choice(&next.session);
-        }
-        Some(next.name)
+        let open = self.open_mut().filter(|open| open.over().is_none());
+        let moved = open.is_none_or(|open| open.end_choice(&next.session));
+        Some(if moved {
+            crate::notes::choice_ended_said(&next.name)
+        } else {
+            crate::notes::ended_said(&next.name)
+        })
     }
 
     /// Whether the reader's hand is in the box, so the keys are its and follow

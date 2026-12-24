@@ -1211,18 +1211,38 @@ fn first_note_under_press() {
     assert_eq!(pane.key(KeyCode::Char(' ')), asked(Wish::Send));
 }
 
-/// A press aimed at Clear as the last note goes changes no setting.
+/// A press aimed at what the last note took with it changes no setting and opens
+/// nothing.
 #[test]
 fn last_note_under_press() {
+    let gone = |pane: &mut Pane, aimed: &[(u16, u16)]| {
+        let cells = pane.laid.notes;
+        pane.app.outbox_mut().fill(Vec::new(), agents());
+        for (x, y) in aimed {
+            let click = mouse(MouseEventKind::Down(MouseButton::Left), *x, *y);
+            let routed = pane.app.notes_list_event(&click, cells.as_ref(), pane.now);
+            assert_eq!(routed, Routed::Taken, "at {x}, {y}");
+        }
+        assert!(!pane.paint().join("\n").contains("Elsewhere"), "it opened");
+    };
     pane!(pane, "notes-list-last", 80 x 16, four());
     pane.key(KeyCode::Up);
     pane.key(KeyCode::Up);
-    let cells = pane.laid.notes;
-    let (x, y) = pane.find("Clear 4 notes");
-    let click = mouse(MouseEventKind::Down(MouseButton::Left), x, y);
-    pane.app.outbox_mut().fill(Vec::new(), agents());
-    let routed = pane.app.notes_list_event(&click, cells.as_ref(), pane.now);
-    assert_eq!(routed, Routed::Taken);
+    let aimed = [pane.find("Clear 4 notes"), pane.find("auto: ")];
+    gone(&mut pane, &aimed);
+
+    for notes in 1..=4 {
+        let some = four().into_iter().take(notes).collect();
+        pane!(pane, "notes-list-last-asked", 80 x 16, some);
+        for _ in 0..notes + 2 {
+            pane.key(KeyCode::Up);
+        }
+        pane.key(KeyCode::Down);
+        assert!(pane.caret().contains("Clear"), "{}", pane.caret());
+        pane.key(KeyCode::Enter);
+        let aimed = [pane.find("Keep them"), pane.find("Clear them")];
+        gone(&mut pane, &aimed);
+    }
 }
 
 /// The question goes with the last note.
@@ -1285,7 +1305,7 @@ fn choice_kept_for_next() {
     );
     assert_eq!(
         pane.app.settle_choice(None, true).as_deref(),
-        Some("agent-2")
+        Some("agent-2 ended; back to Auto")
     );
     assert_eq!(pane.app.settle_choice(None, true), None, "said twice");
     assert_eq!(*pane.app.outbox().to(), To::Auto);
