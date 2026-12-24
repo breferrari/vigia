@@ -1300,6 +1300,7 @@ fn box_agent_ended() {
     keys.write_all(b"alpha_note_body\r").expect("write");
     on_screen(&seen, "ended; note not sent");
     assert!(store.list().expect("list").notes.is_empty(), "written");
+    on_screen(&seen, &format!("· to session {} ", ids[1 - first]));
 
     keys.write_all(b"\r").expect("again");
     support::wait_for("the other agent was not sent it", || {

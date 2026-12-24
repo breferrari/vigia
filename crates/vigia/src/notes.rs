@@ -211,6 +211,8 @@ pub struct NoteBox {
     elsewhere: Option<String>,
     /// The id of the one chosen in the notes list before the box opened.
     chosen: Option<String>,
+    /// One was taken out because it ended, so the one it is aimed at is named.
+    dropped: bool,
     /// The agents that have ended, as of that read.
     ended: HashSet<String>,
     /// Whether Enter keeps the note to send later.
@@ -301,6 +303,7 @@ impl NoteBox {
             away: false,
             elsewhere: None,
             chosen: None,
+            dropped: false,
             ended: HashSet::new(),
             keeps: false,
             read: false,
@@ -411,15 +414,16 @@ impl NoteBox {
     }
 
     /// [`NoteBox::recipient`] when the box names it: there is another to choose,
-    /// the reader chose it, or it is not the one agent here.
+    /// the reader chose it, it is not the one agent here, or another was taken out.
     #[must_use]
     pub fn aim(&self) -> Option<&Recipient> {
         let named = |to: &Recipient| {
             let id = Some(&to.id);
             self.elsewhere.as_ref() == id || self.chosen.as_ref() == id
         };
-        self.recipient()
-            .filter(|to| !self.saves() && (self.away || self.has_choice() || named(to)))
+        self.recipient().filter(|to| {
+            !self.saves() && (self.away || self.dropped || self.has_choice() || named(to))
+        })
     }
 
     /// Whether Tab has another agent to choose.
@@ -446,22 +450,20 @@ impl NoteBox {
             .filter(|_| self.is_aim_ended() && !self.body().is_empty())
     }
 
-    /// Take the agent `id` out of the cycle; the aim moves to the next. In place
-    /// of the one the reader chose it is named, also when it is the only one left.
+    /// Take the agent `id` out of the cycle; the aim moves to the next if it
+    /// was there. From then on the box names its agent, also when only one is left.
     pub fn drop_target(&mut self, id: &str) {
         let Some(at) = self.targets.iter().position(|target| target.id == id) else {
             return;
         };
         self.targets.remove(at);
         self.away = false;
+        self.dropped = true;
         if at < self.aimed {
             self.aimed -= 1;
         }
         if self.aimed == self.targets.len() {
             self.aimed = 0;
-        }
-        if self.chosen.as_deref() == Some(id) {
-            self.chosen = self.targets.get(self.aimed).map(|agent| agent.id.clone());
         }
     }
 

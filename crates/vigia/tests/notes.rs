@@ -8067,7 +8067,9 @@ fn box_aim_held() {
     rig.app.box_drop_target("id-1");
     assert_eq!(aimed(&rig).as_deref(), Some("third"));
     rig.app.box_drop_target("id-0");
-    assert_eq!(aimed(&rig), None, "one session left still offered a choice");
+    let choice = rig.app.note_box().is_some_and(vigia::NoteBox::has_choice);
+    assert!(!choice, "one session left still offered a choice");
+    assert_eq!(aimed(&rig).as_deref(), Some("third"), "not named");
     rig.app
         .set_box_sessions(sessions(&["mind", "review pass", "third"]));
     assert_eq!(
@@ -8357,7 +8359,11 @@ fn edited_note_names_holder() {
     alone.drop_target("id-1");
     assert_eq!(alone.aim().map(|agent| agent.id.as_str()), Some("id-0"));
     alone.set_targets(sessions(&["mind"]));
-    assert_eq!(alone.aim(), None, "it works here now");
+    assert_eq!(
+        alone.aim().map(|agent| agent.id.as_str()),
+        Some("id-0"),
+        "not named after the refusal"
+    );
 
     // Chosen before the box opened, and ended: the aim is on the one Auto now
     // picks, and stays where Tab moved it.
@@ -8376,6 +8382,11 @@ fn edited_note_names_holder() {
         chosen.end_choice("id-0");
         chosen.set_targets(vec![other.clone(), review.clone()]);
         assert_eq!(chosen.aim().map(|agent| agent.id.as_str()), Some(aimed));
+        if tabbed {
+            chosen.set_targets(vec![review.clone()]);
+            let named = chosen.aim().map(|agent| agent.id.as_str());
+            assert_eq!(named, Some(aimed), "the one left is not named");
+        }
     }
     // With text in it the box stays on the one that ended.
     let mut written = vigia::NoteBox::open(away.anchor().clone(), None);
