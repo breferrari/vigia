@@ -1826,8 +1826,9 @@ pub fn agent_registers(hook: &Value, env: &impl Fn(&str) -> Option<String>) -> O
         event @ "SubagentStop" => {
             let agents = Subagents::open(&root);
             let agent = agents.get(id).filter(Subagent::runs)?;
-            let said = ended_with_text(hook).then(|| handed(&root, &agent, event));
-            let said = said.flatten();
+            let said = ended_with_text(hook)
+                .then(|| handed(&root, &agent, event))
+                .flatten();
             if said.is_none() {
                 finish_agent(&root, id);
             }
@@ -1855,10 +1856,10 @@ fn ended_with_text(hook: &Value) -> bool {
     let mut records = transcript
         .rsplit(|byte| *byte == b'\n')
         .filter_map(|line| serde_json::from_slice::<Value>(line).ok());
-    let last = records.find(|record| record["type"] == "assistant");
-    let Some(message) = last.as_ref().and_then(|record| record.get("message")) else {
+    let Some(last) = records.find(|record| record["type"] == "assistant") else {
         return false;
     };
+    let message = &last["message"];
     let blocks = message["content"].as_array();
     let shown = blocks.and_then(|blocks| blocks.last()?.get("text")?.as_str());
     let said = said.trim();

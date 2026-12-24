@@ -5032,7 +5032,6 @@ fn unsure_stop_leaves_note() {
         ),
         ("nothing said", transcript(&[ended("")]), ""),
         ("no answer yet", transcript(&[]), "my report"),
-        ("empty", String::new(), "my report"),
         ("not JSON", "my report\n".to_owned(), "my report"),
         (
             "half a record",
