@@ -157,7 +157,7 @@ enum Wake {
     /// The watch stopped, so the shell is a still picture until another arms.
     WatchLost(String),
     /// The worktree's folder was removed or renamed away, and the watch ended
-    /// with it. Another can be there already.
+    /// with it, or could not arm on it. Another can be there already.
     FolderLost,
     /// A folder watched while the tree's watch is over came, went or changed.
     Folder,
@@ -3670,7 +3670,8 @@ impl Shell {
         {
             return Some(home);
         }
-        if open_tree(worktree.workdir()).is_err() {
+        let mut ready = open_tree(worktree.workdir()).is_ok();
+        if !ready {
             self.watch_folders(worktree, tx);
             // Either can be back before its watch stood.
             if self.gone(worktree)
@@ -3678,9 +3679,9 @@ impl Shell {
             {
                 return Some(home);
             }
+            ready = open_tree(worktree.workdir()).is_ok();
         }
-        if self.watch_over && open_tree(worktree.workdir()).is_ok() {
-            self.watch_over = false;
+        if ready && std::mem::take(&mut self.watch_over) {
             self.arm_watches(worktree, tx, now, true);
         }
         None
@@ -4345,12 +4346,10 @@ fn spawn_watch(
 ) {
     std::thread::spawn(move || {
         // A folder inside a repository, as while git makes it, is not the tree.
-        let worktree = match open_tree(&path) {
-            Ok(worktree) => worktree,
-            Err(e) => {
-                tx.send(Wake::WatchLost(format!("not watching: {e}")));
-                return;
-            }
+        let Ok(worktree) = open_tree(&path) else {
+            // Looked at again by the shell, which says why.
+            tx.send(Wake::FolderLost);
+            return;
         };
         let mut watcher = match worktree.watch(WatchOptions::default()) {
             Ok(watcher) => watcher,
