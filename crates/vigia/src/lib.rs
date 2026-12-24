@@ -648,7 +648,6 @@ pub fn run(path: &Path) -> Result<(), Failure> {
         effects_ran: false,
         visit: 0,
         home: vigia_core::worktree_key(worktree.workdir()),
-        home_failed: None,
         carried: Vec::new(),
         watch_stop: None,
         kept: std::collections::HashMap::new(),
@@ -796,7 +795,6 @@ pub fn run(path: &Path) -> Result<(), Failure> {
             .app
             .set_previous(worktrees::previous_after(previous, here, &to, removed));
         here = to;
-        shell.home_failed = None;
         shell.draw(&mut frame, &worktree, Instant::now())?;
         leave = visit(&mut shell, &worktree, &mut frame, &tx, &rx, &mut batch)?;
         shell.opening(&leave, &mut frame, &worktree)?;
@@ -1217,7 +1215,6 @@ fn visit<'w>(
                         if let Some(said) = arrival_line(paths.len()) {
                             shell.say(said, Voice::Arrived, began);
                         }
-                        // No walk here to fail, so the folder is looked at.
                         if let Some(home) = shell.gone(worktree) {
                             shell.carried.extend(wakes);
                             break 'awake Leave::Removed(Box::new(home));
@@ -1238,13 +1235,13 @@ fn visit<'w>(
                                 shell.app.follow(path, frame);
                             }
                         }
-                        Err(e) => {
-                            shell.walk_failed(frame, &e);
-                            if let Some(home) = shell.gone(worktree) {
-                                shell.carried.extend(wakes);
-                                break 'awake Leave::Removed(Box::new(home));
-                            }
-                        }
+                        Err(e) => shell.walk_failed(frame, &e),
+                    }
+                    // After a walk that passed too: git still knows a worktree
+                    // whose folder was only deleted, and finds every file gone.
+                    if let Some(home) = shell.gone(worktree) {
+                        shell.carried.extend(wakes);
+                        break 'awake Leave::Removed(Box::new(home));
                     }
                 }
                 // Both halves, and they are not the same half twice. The mode is
@@ -1886,8 +1883,6 @@ struct Shell {
     visit: u64,
     /// The worktree the pane was launched in, where it goes back to.
     home: PathBuf,
-    /// Why `home` could not be opened, since the pane's worktree went.
-    home_failed: Option<String>,
     /// The wakes of a batch still untaken when the pane opened another worktree.
     carried: Vec<Wake>,
     /// Ends the tree watch's thread when the pane leaves the worktree.
@@ -3582,26 +3577,22 @@ impl Shell {
         Ok(())
     }
 
-    /// Home, opened, when the worktree the pane opened is gone. Asked after a
-    /// walk fails, the watch ends, or a tick reaches a pane at a commit. Home
-    /// that cannot be opened is tried once, and the pane stays, saying why in
-    /// place of whatever error brought it here.
+    /// Home, opened, when the worktree the pane opened is gone. Asked on
+    /// each tick, after its walk, and when the watch ends. Home that cannot be
+    /// opened is said in place of a walk's error, and the pane stays.
     fn gone(&mut self, worktree: &Worktree) -> Option<Worktree> {
         if worktree.workdir().exists() || vigia_core::worktree_key(worktree.workdir()) == self.home
         {
             return None;
         }
-        let failed = match self.home_failed.take() {
-            Some(failed) => failed,
-            None => match open_tree(&self.home) {
-                Ok(home) => return Some(home),
-                Err(e) => e,
-            },
-        };
-        let home = self.home.clone();
-        self.cannot_open(&home, &failed);
-        self.home_failed = Some(failed);
-        None
+        match open_tree(&self.home) {
+            Ok(home) => Some(home),
+            Err(e) => {
+                let home = self.home.clone();
+                self.cannot_open(&home, &e);
+                None
+            }
+        }
     }
 
     /// Say that the worktree at `to` could not be opened, and why.

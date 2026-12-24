@@ -209,11 +209,33 @@ fn removed_returns() {
     open_other(&mut keys, &seen);
     shown_after(&seen, from, "beta_edit");
 
-    // A removal before the watch arms is not heard of.
+    // A removal while the watch arms can go unheard.
     watched(&seen, &scratch.root().join("b/a.txt"));
 
     let from = written(&seen);
     scratch.git(&["worktree", "remove", "--force", "b"]);
+    shown_after(&seen, from, "b was removed; back in");
+    shown_after(&seen, from, "alpha_edit");
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn deleted_folder_returns() {
+    // The folder goes without git being told, so a walk still succeeds and
+    // finds every file deleted.
+    let scratch = fixture("switch-deleted");
+    let home = TempDir::new("switch-deleted-home");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    shown_after(&seen, 0, "alpha_edit");
+
+    let from = written(&seen);
+    open_other(&mut keys, &seen);
+    shown_after(&seen, from, "beta_edit");
+    let other = scratch.root().join("b");
+    watched(&seen, &other.join("a.txt"));
+
+    let from = written(&seen);
+    std::fs::remove_dir_all(&other).expect("remove b");
     shown_after(&seen, from, "b was removed; back in");
     shown_after(&seen, from, "alpha_edit");
     quit(&mut child, &mut keys);
@@ -255,14 +277,24 @@ fn home_unreachable() {
     std::fs::create_dir(&other).expect("make b again");
     std::thread::sleep(Duration::from_millis(300));
     std::fs::remove_dir(&other).expect("remove b again");
-    std::fs::write(moved.join(".git/refs/heads/new"), "").expect("branch");
+    std::fs::copy(
+        moved.join(".git/refs/heads/b"),
+        moved.join(".git/refs/heads/new"),
+    )
+    .expect("branch");
     let stayed = child.exited_unread(Duration::from_millis(1000)).is_none();
     on_screen(&seen, &why);
-    std::fs::rename(&moved, scratch.root()).expect("move home back");
     assert!(
         stayed,
         "the pane ended when neither worktree could be opened"
     );
+
+    // Home is back: the next change takes the pane there.
+    std::fs::rename(&moved, scratch.root()).expect("move home back");
+    let from = written(&seen);
+    scratch.git(&["branch", "newer"]);
+    shown_after(&seen, from, &format!("back in {name}"));
+    shown_after(&seen, from, "alpha_edit");
     quit(&mut child, &mut keys);
 }
 
