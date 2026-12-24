@@ -339,13 +339,38 @@ fn naming(text: &str, follows: &HashSet<&str>) -> Naming {
     });
     Naming {
         named: true,
-        inherited: kept.map(count).sum::<usize>() < all,
+        inherited: !plain(text) || kept.map(count).sum::<usize>() < all,
     }
 }
 
+/// Whether the braces and semicolons in `text` are where a style sheet's rules
+/// and declarations end: it has no comment, no `!important` and nothing else
+/// that hides one, and in quotes only names.
+fn plain(text: &str) -> bool {
+    let mut quote = None;
+    let known = text.chars().all(|c| match quote {
+        Some(open) if c == open => {
+            quote = None;
+            true
+        }
+        Some(_) => c.is_alphanumeric() || " -_#,.".contains(c),
+        None if matches!(c, '"' | '\'') => {
+            quote = Some(c);
+            true
+        }
+        None => {
+            c.is_ascii_alphanumeric() || c.is_ascii_whitespace() || ".-_#(){}:;,%/+".contains(c)
+        }
+    });
+    known && quote.is_none() && !text.contains("/*")
+}
+
 /// The classes `sheet` styles, each with its declarations, when it has no other
-/// rule, as drawing programs write one. `None` at a comment or anything else.
+/// rule, as drawing programs write one. `None` at anything else.
 fn rules(sheet: &str) -> Option<Vec<(&str, &str)>> {
+    if !plain(sheet) {
+        return None;
+    }
     let mut rules = Vec::new();
     for rule in sheet.split('}').filter(|rule| !rule.trim().is_empty()) {
         let (selectors, body) = rule.split_once('{')?;
@@ -588,7 +613,14 @@ mod tests {
             .is_some()
         };
         assert!(clipped("fill:#fff;clip-path:url(#p0)"));
-        assert!(!clipped("fill:url(#p0)"), "a paint is inherited");
+        assert!(clipped("clip-path:url('#p0');font-family:'My Font, Bold'"));
+        for paint in [
+            "fill:url(#p0)",
+            "/*;mask:*/fill:url(#p0)",
+            "mask:url(#p0)!important fill:url(#p0)",
+        ] {
+            assert!(!clipped(paint), "{paint} is inherited");
+        }
     }
 
     #[test]
@@ -606,6 +638,11 @@ mod tests {
         // Together they read as a rule for a class.
         let tag = "<style>.</style><style>circle{fill:url(#q)}</style>";
         assert!(!chain(tag), "a rule for a tag was missed");
+        for hidden in ["/*}.z{*/", "x:'}.z{';", r#"x:"}.z{";"#] {
+            let sheet = format!("<style>.a{{{hidden}fill:url(#q)}}</style>");
+            let classed = chain(&sheet.replace(".a", ".b"));
+            assert!(!classed, "{hidden} hid whose rule it is");
+        }
     }
 
     #[test]
