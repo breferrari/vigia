@@ -1,13 +1,14 @@
 //! The worker that diffs the files a paint has no time for.
 
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::breadth::{Breadths, Gauge};
 use crate::change::{FileChange, Origin, PathKey};
+use crate::compared::{Compared, Unread};
 use crate::error::Result;
 use crate::frame::{Cache, Fingerprint, fingerprint};
 use crate::hunk::{FileDiff, Outline};
@@ -197,8 +198,8 @@ impl Queue {
         self.run(ask.want).insert(turn, ask);
     }
 
-    fn pop(&mut self) -> Option<Ask> {
-        let (_, ask) = self.diffs.pop_first().or_else(|| self.counts.pop_first())?;
+    fn pop(&mut self, want: Want) -> Option<Ask> {
+        let (_, ask) = self.run(want).pop_first()?;
         self.places.remove(&ask.change);
         Some(ask)
     }
@@ -242,6 +243,17 @@ struct State {
     asks: Queue,
     running: Option<(FileId, Want)>,
     answers: Vec<Answer>,
+    /// The files the last walk left unread. Read last, since one written all the
+    /// time is never done.
+    unread: VecDeque<Unread>,
+    /// The last file read of those. The next is the one after it by path, so one
+    /// written all the time does not keep the others waiting.
+    unread_last: Option<PathKey>,
+    /// As [`Ask::walk`].
+    unread_walk: u64,
+    /// The one being read, while the last walk still asks for it.
+    comparing: Option<Unread>,
+    compared: Vec<Compared>,
     /// The files being counted for the first time, or counted and not taken yet.
     counts: Option<Counts>,
     /// Goes up when [`Self::counts`] are stopped, so a file read meanwhile is not
@@ -310,12 +322,24 @@ impl State {
         Some((change, images.svg, images.gauge, images.walk))
     }
 
-    /// The next file to read: one the window draws before one it only counts.
-    fn next(&mut self) -> Option<Ask> {
+    /// The next file to read for `want`.
+    fn next(&mut self, want: Want) -> Option<Ask> {
         if self.held {
             return None;
         }
-        self.asks.pop()
+        self.asks.pop(want)
+    }
+
+    /// The next file a walk left unread.
+    fn next_unread(&mut self) -> Option<(Unread, u64)> {
+        if self.held {
+            return None;
+        }
+        self.comparing = self.unread.pop_front();
+        if let Some(now) = &self.comparing {
+            self.unread_last = Some(now.key.clone());
+        }
+        Some((self.comparing.clone()?, self.unread_walk))
     }
 }
 
@@ -357,6 +381,8 @@ impl Rediff {
                 state.dead = true;
                 state.running = None;
                 state.asks.clear();
+                state.unread.clear();
+                state.comparing = None;
                 state.counts = None;
                 state.images = None;
                 let closed = state.closed;
@@ -460,6 +486,34 @@ impl Rediff {
         let mut state = self.shared.lock();
         state.counts_round += 1;
         state.counts.take()
+    }
+
+    /// Read what walk `walk` left `unread`, in place of what an earlier one did.
+    /// One read already, or being read, is not read again.
+    pub(crate) fn compare(&self, mut unread: Vec<Unread>, walk: u64) {
+        let mut state = self.shared.lock();
+        if state.dead {
+            return;
+        }
+        // With the newer `listed`.
+        let mut held = |now: &mut Unread| {
+            let at = unread.iter().position(|new| new.same_version(now));
+            at.map(|at| *now = unread.swap_remove(at)).is_some()
+        };
+        state.compared.retain_mut(|read| held(&mut read.unread));
+        state.comparing.take_if(|now| !held(now));
+        unread.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+        let done = unread.partition_point(|new| Some(&new.key) <= state.unread_last.as_ref());
+        unread.rotate_left(done);
+        state.unread = unread.into();
+        state.unread_walk = walk;
+        drop(state);
+        self.shared.ready.notify_all();
+    }
+
+    /// The files read for a walk so far.
+    pub(crate) fn take_compared(&self) -> Vec<Compared> {
+        std::mem::take(&mut self.shared.lock().compared)
     }
 
     /// Size `images` once every file asked for is read, in place of any asked
@@ -577,21 +631,24 @@ fn serve(shared: &Shared, workdir: &std::path::Path, derive: Derive, wake: &dyn 
     // An answer landed with no wake, because more were queued behind it.
     let mut owed = false;
     loop {
-        let (ask, count, image, spent) = {
+        let (ask, unread, count, image, spent) = {
             let mut state = shared.lock();
             loop {
                 if state.closed {
                     return;
                 }
                 let spent = std::mem::take(&mut state.spent);
-                let ask = state.next();
+                let ask = state.next(Want::Diff);
+                let ask = ask.or_else(|| state.next(Want::Span));
                 state.running = ask.as_ref().map(|ask| (FileId::of(&ask.change), ask.want));
                 let free = ask.is_none();
                 let count = free.then(|| state.next_count()).flatten();
                 let free = free && count.is_none();
                 let image = free.then(|| state.next_image()).flatten();
-                if !free || image.is_some() || !spent.is_empty() {
-                    break (ask, count, image, spent);
+                let free = free && image.is_none();
+                let unread = free.then(|| state.next_unread()).flatten();
+                if !free || unread.is_some() || !spent.is_empty() {
+                    break (ask, unread, count, image, spent);
                 }
                 if std::mem::take(&mut owed) && !state.answers.is_empty() {
                     drop(state);
@@ -609,6 +666,7 @@ fn serve(shared: &Shared, workdir: &std::path::Path, derive: Derive, wake: &dyn 
             .as_ref()
             .or(count.as_ref().map(|(ask, _)| ask))
             .map(|ask| ask.walk)
+            .or(unread.as_ref().map(|(_, walk)| *walk))
             .or(image.as_ref().map(|image| image.3));
         if let Some(asked) = asked {
             if opened.is_none() {
@@ -618,6 +676,25 @@ fn serve(shared: &Shared, workdir: &std::path::Path, derive: Derive, wake: &dyn 
             if walk != Some(asked) {
                 walk = Some(asked);
                 worktree.follow_sources();
+            }
+        }
+        if let Some((unread, _)) = unread {
+            let Some(worktree) = &opened else { return };
+            let verdict = crate::caught(|| {
+                crate::armed(crate::Stage::Rediff);
+                worktree.compare(&unread)
+            });
+            let Some(verdict) = verdict else { return };
+            let mut state = shared.lock();
+            let read = state
+                .comparing
+                .take()
+                .map(|unread| Compared { unread, verdict });
+            let due = read.as_ref().is_some_and(Compared::walk_due);
+            state.compared.extend(read);
+            drop(state);
+            if due {
+                wake();
             }
         }
         if let Some((change, svg, gauge, _)) = image {
@@ -730,6 +807,8 @@ fn read(worktree: &Worktree, ask: Ask, derive: Derive) -> Answer {
 mod tests {
     use super::*;
     use crate::change::{ChangeKind, Side};
+    use crate::compared::Version;
+    use crate::frame::WalkStat;
 
     fn ask(path: &str, want: Want) -> Ask {
         Ask {
@@ -774,10 +853,37 @@ mod tests {
             worker.ask(ask(path, want));
         }
         let mut state = worker.shared.lock();
-        let order: Vec<_> = std::iter::from_fn(|| state.next())
-            .map(|ask| ask.change.path)
-            .collect();
+        let order: Vec<_> =
+            std::iter::from_fn(|| state.next(Want::Diff).or_else(|| state.next(Want::Span)))
+                .map(|ask| ask.change.path)
+                .collect();
         assert_eq!(order, ["diff_1", "diff_2", "diff_3", "count_1", "count_2"]);
+    }
+
+    /// A file written again before every read leaves the others their turn.
+    #[test]
+    fn unread_turns() {
+        let worker = Rediff {
+            shared: Arc::default(),
+        };
+        let at = SystemTime::now();
+        let unread = |name: &str, len| Unread {
+            key: Box::from(name.as_bytes()),
+            version: Version {
+                print: WalkStat::new(len, at, at).print(),
+                id: gix::ObjectId::null(gix::hash::Kind::Sha1),
+                stored: 0,
+                config: 0,
+            },
+            listed: true,
+        };
+        let mut read = Vec::new();
+        for walk in 0..4 {
+            worker.compare(vec![unread("b", 0), unread("c", 0), unread("a", walk)], 0);
+            let (next, _) = worker.shared.lock().next_unread().expect("one left");
+            read.push(next.key[0]);
+        }
+        assert_eq!(read, *b"abca");
     }
 
     /// A file keeps its turn as its ask goes from a count to a diff and back, and

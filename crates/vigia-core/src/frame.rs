@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::breadth::{Breadths, Gauge};
 use crate::change::{ChangeKind, FileChange, Origin, PathKey, Side};
+use crate::compared::Compared;
 use crate::error::Result;
 use crate::hidden::Hidden;
 use crate::hunk::{FileDiff, FileSpan, Freshness, Outline};
@@ -26,6 +27,8 @@ pub struct FrameStats {
     pub reused: u64,
     /// Files counted by [`Frame::height`] without their text being built.
     pub measured: u64,
+    /// Large files the worker read to say whether they changed.
+    pub compared: u64,
     /// Bytes compared by computed diffs.
     pub bytes: u64,
     /// Bytes read by [`Frame::height`] to count files it did not diff.
@@ -88,7 +91,7 @@ impl WalkStat {
     }
 
     /// The file's fingerprint, where `ctime` is its change time.
-    fn print(self) -> Fingerprint {
+    pub(crate) fn print(self) -> Fingerprint {
         Fingerprint {
             len: self.len,
             mtime: self.mtime,
@@ -738,6 +741,10 @@ pub struct Frame<'w> {
     /// The moment the last height kept waiting inside the settle margin settles,
     /// for a wake at that moment rather than at the next event.
     settles_at: Option<SystemTime>,
+    /// Whether the list is known to be wrong, so the pane should walk at once.
+    walk_due: bool,
+    /// Whether the last walk left the worker files to read.
+    unread: bool,
     /// The worker files are diffed on, or `None` to diff every file here.
     rediff: Option<Rediff>,
     /// Which comparison the caches describe, for telling an answer to an older
@@ -819,6 +826,8 @@ impl<'w> Frame<'w> {
             stats: FrameStats::default(),
             ahead: 0,
             settles_at: None,
+            walk_due: false,
+            unread: false,
             rediff: None,
             epoch: 0,
             named: None,
@@ -905,7 +914,23 @@ impl<'w> Frame<'w> {
         if (self.sizing || self.pictures_due) && !self.sizes_aside() {
             self.recount_unsized();
         }
+        self.land_compared();
         Ok(())
+    }
+
+    /// Take the files read for the last walk. One that is not what the walk
+    /// listed it as, or left unread by a worker that ended, is due another walk.
+    fn land_compared(&mut self) {
+        let Some(worker) = &self.rediff else {
+            return;
+        };
+        // Asked first, or the last answer could land between the two.
+        let dead = worker.dead();
+        let found = worker.take_compared();
+        self.stats.compared += found.len() as u64;
+        self.walk_due |= found.iter().any(Compared::walk_due);
+        self.walk_due |= dead && std::mem::take(&mut self.unread);
+        self.worktree.learn_compared(found);
     }
 
     /// Hold the pictures the worker read. One the paint has read since stands,
@@ -1449,6 +1474,8 @@ impl<'w> Frame<'w> {
         // as it kept failing. A clock that cannot do its work stops, and the next
         // event brings the walk back.
         self.settles_at = None;
+        self.land_compared();
+        self.walk_due = false;
         self.walk_began = Instant::now();
 
         // Before the walks, which read the config too. No settle check here: a new
@@ -1471,9 +1498,20 @@ impl<'w> Frame<'w> {
         let paired_before = self.worktree.pair_bytes();
         let pairs_before = self.worktree.pairs_scored();
         let reads_before = self.worktree.side_reads();
-        let mut walk = self.worktree.walk_at(&self.standing, options)?;
-        for change in &mut walk {
-            files.push(change?);
+        self.worktree.compare_aside(self.sizes_aside());
+        let walked = self.worktree.walk_at(&self.standing, options);
+        let walked = walked.and_then(|mut walk| {
+            for change in &mut walk {
+                files.push(change?);
+            }
+            Ok(walk)
+        });
+        // No other walk hands its unread files to the worker.
+        self.worktree.compare_aside(false);
+        let walk = walked?;
+        let (unread, compared_settle) = self.worktree.take_met();
+        if let Some(until) = compared_settle {
+            no_earlier(&mut self.settles_at, until);
         }
         // An LFS file the walk could not decide yet is asked again when it can be.
         if let Some(until) = self.worktree.lfs_wait() {
@@ -1583,6 +1621,11 @@ impl<'w> Frame<'w> {
             // The next paint counts a file that failed again, and says so.
             let _ = self.land_counts(counted);
         }
+        self.unread = !unread.is_empty();
+        if let Some(worker) = &self.rediff {
+            worker.compare(unread, self.stats.walks);
+        }
+        self.land_compared();
         Ok(())
     }
 
@@ -1836,6 +1879,9 @@ impl<'w> Frame<'w> {
     /// Decided by each tick's walk, so a diff taken between two ticks can leave it
     /// one wake early, and a wake that finds nothing waiting costs a walk and no read.
     pub fn settles_in(&self, now: SystemTime) -> Option<Duration> {
+        if self.walk_due {
+            return Some(Duration::ZERO);
+        }
         self.settles_at
             .map(|at| at.duration_since(now).unwrap_or(Duration::ZERO))
     }
@@ -1849,7 +1895,7 @@ impl<'w> Frame<'w> {
     ///
     /// The status walk fails, as [`Frame::advance`]'s does.
     pub fn advance_if_settled(&mut self, now: SystemTime) -> Result<()> {
-        if self.settles_at.is_some_and(|at| at <= now) {
+        if self.settles_in(now) == Some(Duration::ZERO) {
             self.advance()?;
         }
         Ok(())

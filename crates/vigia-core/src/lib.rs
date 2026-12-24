@@ -29,6 +29,7 @@
 mod breadth;
 mod catch;
 mod change;
+mod compared;
 mod drift;
 mod emphasis;
 mod error;
