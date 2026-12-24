@@ -446,7 +446,8 @@ impl NoteBox {
             .filter(|_| self.is_aim_ended() && !self.body().is_empty())
     }
 
-    /// Take the agent `id` out of the cycle; the aim moves to the next.
+    /// Take the agent `id` out of the cycle; the aim moves to the next. In place
+    /// of the one the reader chose it is named, also when it is the only one left.
     pub fn drop_target(&mut self, id: &str) {
         let Some(at) = self.targets.iter().position(|target| target.id == id) else {
             return;
@@ -458,6 +459,9 @@ impl NoteBox {
         }
         if self.aimed == self.targets.len() {
             self.aimed = 0;
+        }
+        if self.chosen.as_deref() == Some(id) {
+            self.chosen = self.targets.get(self.aimed).map(|agent| agent.id.clone());
         }
     }
 

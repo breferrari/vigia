@@ -309,6 +309,10 @@ impl Outbox {
     pub fn show(&mut self, open: bool) {
         self.open = open;
         self.read &= !open;
+        if let Some(to) = self.waiting.as_ref().filter(|_| open) {
+            // The send under way, which is what the list is to show.
+            self.to = to.clone();
+        }
         if !open && !self.entries.is_empty() {
             self.to = To::Auto;
         }
@@ -1028,6 +1032,13 @@ mod tests {
             next,
             Some((two.clone(), two)),
             "the send used up the choice"
+        );
+        assert_eq!(outbox.press(), Press::Waits);
+        outbox.show(true);
+        assert_eq!(
+            *outbox.to(),
+            To::Auto,
+            "the list names another than the send"
         );
     }
 

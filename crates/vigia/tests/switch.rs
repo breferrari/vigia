@@ -1111,7 +1111,7 @@ fn chosen_ends_mid_note() {
     std::thread::sleep(Duration::from_millis(1000));
     let sent = agents.each_ref().map(|agent| agent.messages().len());
     assert_eq!(sent, [0, 0], "sent to one the reader did not choose");
-    on_screen(&seen, "ended; note not sent");
+    on_screen(&seen, &format!("· to session {} ", ids[1 - other]));
     keys.write_all(b"\r").expect("again");
     took(&agents, 1 - other, &seen);
     quit(&mut child, &mut keys);
@@ -1144,11 +1144,82 @@ fn chosen_through_changes() {
     on_screen(&seen, "b.txt");
     registry.remove(ids[other]).expect("gone");
     on_screen(&seen, &format!("session {} ended", ids[other]));
+    // Named anew, so the screen shows that this read has landed.
+    registry
+        .put_title(ids[other], Some("resumed"))
+        .expect("title");
     registry.put(chosen).expect("back");
-    std::thread::sleep(Duration::from_millis(1500));
-    on_screen(&seen, &format!("· to session {} ", ids[other]));
+    on_screen(&seen, "· to resumed ");
     keys.write_all(b"_body\r").expect("enter");
     took(&agents, other, &seen);
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn chosen_back_after_told() {
+    // Enter said that it ended, and then it is back: the note goes to the one the
+    // box names.
+    let scratch = fixture("next-back");
+    let home = TempDir::new("next-back-home");
+    let state = home.path().join("state/vigia");
+    let registry = Registry::open(&state, scratch.root()).expect("registry");
+    let ids = ["ua", "ub"];
+    let agents = ids.map(|id| Agent::new(&state, scratch.root(), id));
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "alpha_edit");
+    let other = next_chosen(ids, &mut keys, &seen);
+    let listed = registry.list().expect("list");
+    let chosen = listed
+        .iter()
+        .find(|it| it.session == ids[other])
+        .expect("it");
+    open_box(&mut keys, &seen);
+    on_screen(&seen, &format!("· to session {} ", ids[other]));
+    keys.write_all(b"alpha_note_body").expect("write");
+    on_screen(&seen, "alpha_note_body");
+    registry.remove(ids[other]).expect("end");
+    on_screen(&seen, &format!("session {} ended", ids[other]));
+    keys.write_all(b"\r").expect("enter");
+    on_screen(&seen, &format!("· to session {} ", ids[1 - other]));
+    registry.put(chosen).expect("back");
+    // There is another to choose again.
+    on_screen(&seen, "Tab changes who");
+    on_screen(&seen, &format!("· to session {} ", ids[1 - other]));
+    keys.write_all(b"\r").expect("again");
+    took(&agents, 1 - other, &seen);
+    quit(&mut child, &mut keys);
+}
+
+#[test]
+fn only_chosen_ends() {
+    // Nobody is left: the box names no agent, and Enter saves the note.
+    let scratch = fixture("next-only");
+    let home = TempDir::new("next-only-home");
+    let state = home.path().join("state/vigia");
+    let registry = Registry::open(&state, scratch.root()).expect("registry");
+    let agent = Agent::new(&state, scratch.root(), "va");
+    let (mut child, mut keys, seen) = launched(&scratch, &home);
+    on_screen(&seen, "alpha_edit");
+    keys.write_all(b"N").expect("N");
+    on_screen(&seen, "auto: session va");
+    keys.write_all(b"\t").expect("tab");
+    on_screen(&seen, "Space pick");
+    keys.write_all(b"\x1b[B ").expect("pick");
+    on_screen(&seen, "to session va ▾");
+    keys.write_all(b"N").expect("N");
+    off_screen(&seen, "Click a line number");
+    open_box(&mut keys, &seen);
+    on_screen(&seen, "· to session va ");
+    keys.write_all(b"alpha_note_body").expect("write");
+    on_screen(&seen, "alpha_note_body");
+    registry.remove("va").expect("end");
+    on_screen(&seen, "session va ended; note not sent");
+    on_screen(&seen, "Enter saves");
+    off_screen(&seen, "· to session");
+    keys.write_all(b"\r").expect("enter");
+    on_screen(&seen, "1 note ▾");
+    off_screen(&seen, "Enter saves");
+    assert_eq!(agent.messages(), [""; 0]);
     quit(&mut child, &mut keys);
 }
 
