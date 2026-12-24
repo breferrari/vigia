@@ -2,9 +2,8 @@
 
 use vigia_core::{Frame, Result};
 
-use super::{
-    BoxPin, FileEntry, Measure, Pin, Room, added, block_rows, gap_rows, pictured, span_in, wrapped,
-};
+use super::blocks::{Measure, Room, added, block_rows, gap_rows, pictured, span_in, wrapped};
+use super::{BoxPin, FileEntry, Pin};
 
 /// Where the top of the viewport sits.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
