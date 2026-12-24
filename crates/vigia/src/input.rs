@@ -584,6 +584,23 @@ impl Selection {
         (self.anchor.min(self.head), self.anchor.max(self.head))
     }
 
+    /// The same span once the diff moved from `was` to `now`, over the rows it
+    /// was over. `None` where the columns changed, which wraps the rows afresh,
+    /// or where the span has no row left.
+    #[must_use]
+    pub fn moved_with(self, was: Region, now: Region) -> Option<Self> {
+        let last = now.rows.checked_sub(1)?;
+        if (was.left, was.width) != (now.left, now.width) {
+            return None;
+        }
+        let (from, _) = self.offsets(was.top);
+        let place = |row: u16| now.top + row.saturating_sub(was.top).min(last);
+        (from <= usize::from(last)).then(|| Self {
+            anchor: place(self.anchor),
+            head: place(self.head),
+        })
+    }
+
     /// The same span as offsets from `top`, which the collected rows are indexed by.
     pub fn offsets(self, top: u16) -> (usize, usize) {
         let (from, to) = self.rows();

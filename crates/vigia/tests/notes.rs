@@ -2310,6 +2310,54 @@ fn a_drag_follows_its_line_when_a_write_moves_the_diff_under_it() {
 }
 
 #[test]
+fn click_holds_its_line() {
+    // The pressed text stands twice, and the agent writes above both under a
+    // pointer that has not moved: still one line, and the one that was pressed.
+    let scratch = Scratch::new("notes-click-moved");
+    scratch.write(PATH, "one\ntwo\nthree\n");
+    scratch.commit_all("baseline");
+    scratch.write(PATH, "twin\none\ntwin\ntwo\nthree\n");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let mut rig = Rig::open(&scratch);
+    let before = rig.paint(&mut frame, TALL, Pointing::default());
+    let (left, _, _) = before.gutter();
+    let second = before.row_of("one") + 1;
+    let (held, _) = drag_after(&before.view, before.laid, &press(left + 1, second), None);
+    let held = held.expect("the press began no drag");
+    assert_eq!(held.press().line, 3);
+
+    scratch.write(PATH, "new\ntwin\none\ntwin\ntwo\nthree\n");
+    frame.advance().expect("advance after the write");
+    let after = rig.paint(&mut frame, TALL, Pointing::default());
+    let line = rig.app.line_now(&held, &mut frame).expect("read");
+    assert_eq!(line, Some(4), "the other line with that text");
+    let held = held.at_line(4);
+    assert!(held.is_click() && held.is_drawn(&after.view));
+    let top = after.laid.diff.top;
+    let row = usize::from(after.row_of("one") + 1 - top);
+    assert_eq!(held.offsets(&after.view, top), Some((row, row)));
+
+    // One that moved to another row and back covers that row alone too.
+    let drag = |row| at(MouseEventKind::Drag(MouseButton::Left), left + 1, row);
+    let (held, _) = drag_after(&after.view, after.laid, &drag(second), Some(held));
+    assert!(
+        held.as_ref().is_some_and(|held| held.is_click()),
+        "a twitch"
+    );
+    let (held, _) = drag_after(&after.view, after.laid, &drag(second + 2), held);
+    let (held, _) = drag_after(&after.view, after.laid, &drag(second), held);
+    assert!(!held.expect("standing").is_click());
+
+    scratch.write(PATH, "one\ntwo\nthree\nfour\n");
+    frame.advance().expect("advance");
+    let (again, _) = drag_after(&before.view, before.laid, &press(left + 1, second), None);
+    let gone = rig.app.line_now(&again.expect("no drag"), &mut frame);
+    assert_eq!(gone.expect("read"), None);
+}
+
+#[test]
 fn a_press_and_release_on_one_row_is_a_note_on_one_line_as_before() {
     let scratch = fixture("notes-range-one");
     let worktree = scratch.worktree();

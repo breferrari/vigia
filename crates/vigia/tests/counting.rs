@@ -55,6 +55,7 @@ struct Shot {
     view: View,
     rows: Vec<String>,
     bar: Option<u16>,
+    laid: vigia::Regions,
 }
 
 impl Shot {
@@ -125,9 +126,11 @@ impl Pane {
             &chrome,
         );
         let row = |y| (0..self.area.width).map(|x| buf[(x, y)].symbol()).collect();
+        let laid = regions(self.area, &chrome, &view);
         Shot {
             rows: (0..self.area.height).map(row).collect(),
-            bar: regions(self.area, &chrome, &view).diff.bar,
+            bar: laid.diff.bar,
+            laid,
             view,
         }
     }
@@ -159,6 +162,44 @@ fn hire(frame: &mut Frame) -> Receiver<()> {
     frame.count_for(Duration::ZERO);
     frame.advance().expect("advance");
     wakes
+}
+
+/// A press outlives the count landing, which changes the header and the bar.
+#[test]
+fn press_outlives_count() {
+    let scratch = changed("counting-press");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let wakes = hire(&mut frame);
+    let mut pane = Pane::new(80);
+    let before = pane.shot(&mut frame);
+    assert!(before.view.counting, "counted already");
+    let was = before.laid;
+    let row = (was.diff.top..was.diff.top + was.diff.rows)
+        .find(|row| before.rows[usize::from(*row)].contains("+ new words"))
+        .expect("a changed line");
+    let press = |column| {
+        Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    let (held, _) = vigia::drag_after(&before.view, was, &press(was.diff.gutter.0), None);
+    let (copied, _) = vigia::selection_after(&press(20), was, None);
+    let (held, copied) = (held.expect("no drag"), copied.expect("no copy"));
+
+    let after = pane.counted(&mut frame, &wakes);
+    assert_ne!(was, after.laid, "the count changed nothing");
+    let line = pane.app.line_now(&held, &mut frame).expect("read");
+    assert_eq!(line, Some(held.press().line));
+    assert!(held.is_drawn(&after.view));
+    assert_eq!(
+        held.rows(&after.view, after.laid.diff.top),
+        Some((row, row))
+    );
+    assert_eq!(copied.moved_with(was.diff, after.laid.diff), Some(copied));
 }
 
 /// When the count lands, the total and the scrollbar come and nothing moves.

@@ -2947,32 +2947,164 @@ fn resumed_agent_keeps_note() {
     quit(&mut child, &mut keys);
 }
 
-#[test]
-fn press_outlives_header() {
-    // Another worktree is found while the button is down, which gives the
-    // header's name its `▾`. The release still opens the box.
-    let scratch = Scratch::new("press-header");
+/// A pane on one changed line of `a.txt`, its watch armed, with the button held
+/// at `column` of that line.
+struct Pressed {
+    scratch: Scratch,
+    _home: TempDir,
+    child: pty::Reaped,
+    keys: File,
+    seen: Arc<Mutex<Vec<u8>>>,
+    release: String,
+}
+
+/// The line that is pressed.
+const HELD: &str = "watched_0";
+
+fn pressed(name: &str, column: u16) -> Pressed {
+    let scratch = Scratch::new(name);
     scratch.write(".gitignore", "b/\n");
     scratch.write("a.txt", "first\n");
     scratch.commit_all("first");
     scratch.write("a.txt", "alpha_edit\n");
     let scratch = scratch.settled();
-    let home = TempDir::new("press-header-home");
-    let (mut child, mut keys, seen) = launched(&scratch, &home);
-    let row = on_screen(&seen, "alpha_edit");
+    let home = TempDir::new(&format!("{name}-home"));
+    let mut command = pane(&scratch, &home);
+    // Over ssh a copy is an escape on the terminal, not the machine's clipboard.
+    command.env("SSH_CONNECTION", "far");
+    let (child, mut keys, seen) = started(command);
+    on_screen(&seen, "alpha_edit");
     watched(&seen, &scratch.root().join("a.txt"));
-    let named = |seen: &_| screen(seen)[0].matches('▾').count();
-    let before = named(&seen);
-
-    keys.write_all(format!("\x1b[<0;3;{row}M").as_bytes())
+    // Every write it made is drawn, so nothing else moves the line.
+    std::fs::write(scratch.root().join("a.txt"), format!("{HELD}\n")).expect("write");
+    let row = on_screen(&seen, HELD);
+    std::thread::sleep(Duration::from_millis(500));
+    keys.write_all(format!("\x1b[<0;{column};{row}M").as_bytes())
         .expect("press");
-    on_screen(&seen, "✎");
-    scratch.git(&["worktree", "add", "-q", "-b", "b", "b"]);
-    support::wait_for("the header never changed", || named(&seen) > before);
-    keys.write_all(format!("\x1b[<0;3;{row}m").as_bytes())
-        .expect("release");
-    on_screen(&seen, "Enter saves");
-    keys.write_all(b"\x1b").expect("close");
-    off_screen(&seen, "Enter saves");
-    quit(&mut child, &mut keys);
+    Pressed {
+        scratch,
+        _home: home,
+        child,
+        keys,
+        seen,
+        release: format!("\x1b[<0;{column};{row}m"),
+    }
+}
+
+impl Pressed {
+    fn on_number(name: &str) -> Self {
+        let pressed = pressed(name, 3);
+        on_screen(&pressed.seen, "✎");
+        pressed
+    }
+
+    fn release(&mut self) {
+        self.keys
+            .write_all(self.release.as_bytes())
+            .expect("release");
+    }
+
+    /// Release, and the box opens on the line that was pressed, now line `at`.
+    fn opens_at(mut self, at: u32) {
+        self.release();
+        let top = on_screen(&self.seen, &format!("note · a.txt:{at} "));
+        let above = &screen(&self.seen)[top - 2];
+        assert!(above.contains(HELD), "the box is under {above:?}");
+        // Its last row, so the box is whole before it is closed.
+        on_screen(&self.seen, "Enter saves");
+        self.keys.write_all(b"\x1b").expect("close");
+        off_screen(&self.seen, "Enter saves");
+        self.quit();
+    }
+
+    fn quit(mut self) {
+        quit(&mut self.child, &mut self.keys);
+    }
+}
+
+#[test]
+fn press_outlives_header() {
+    // Another worktree is found while the button is down, which gives the
+    // header's name its `▾`.
+    let held = Pressed::on_number("press-header");
+    let marks = |held: &Pressed| screen(&held.seen)[0].matches('▾').count();
+    let before = marks(&held);
+    held.scratch.git(&["worktree", "add", "-q", "-b", "b", "b"]);
+    support::wait_for("the name never got its mark", || marks(&held) > before);
+    held.opens_at(1);
+}
+
+#[test]
+fn press_outlives_branch() {
+    // The header's text changes, which moves what stands after it.
+    let held = Pressed::on_number("press-branch");
+    held.scratch.git(&["branch", "-m", "longer-than-before"]);
+    on_screen(&held.seen, "longer-than-before");
+    held.opens_at(1);
+}
+
+#[test]
+fn press_outlives_new_file() {
+    // The file list grows by a file above, and following does not leave the line.
+    let held = Pressed::on_number("press-file");
+    held.scratch.write("0.txt", "zero\n");
+    on_screen(&held.seen, "2 changed");
+    held.opens_at(1);
+}
+
+#[test]
+fn press_follows_moved_line() {
+    let held = Pressed::on_number("press-moved");
+    held.scratch
+        .write("a.txt", format!("new_one\nnew_two\n{HELD}\n"));
+    on_screen(&held.seen, "new_two");
+    held.opens_at(3);
+}
+
+#[test]
+fn press_finds_line_off_screen() {
+    // Sixty lines above push the line off the screen, and still it is in the diff.
+    let held = Pressed::on_number("press-far");
+    let above: String = (0..60).map(|at| format!("new_{at}\n")).collect();
+    held.scratch.write("a.txt", format!("{above}{HELD}\n"));
+    on_screen(&held.seen, "+61");
+    off_screen(&held.seen, HELD);
+    held.opens_at(61);
+}
+
+#[test]
+fn press_on_removed_line() {
+    // The line is gone at the release, so nothing opens and the keys stay the
+    // pane's.
+    let mut held = Pressed::on_number("press-removed");
+    held.scratch.write("a.txt", "other_line\n");
+    on_screen(&held.seen, "other_line");
+    held.release();
+    on_screen(&held.seen, "follow ▶");
+    held.keys.write_all(b"f").expect("f");
+    off_screen(&held.seen, "follow ▶");
+    assert!(!screen(&held.seen).concat().contains("note · a.txt"));
+    held.quit();
+}
+
+#[test]
+fn copy_outlives_layout() {
+    // The copy sends the pressed line, whether the header or the file list moved.
+    let sent = "\x1b]52;c;d2F0Y2hlZF8w\x1b\\";
+    for listed in [false, true] {
+        let mut held = pressed(&format!("copy-held-{listed}"), 12);
+        std::thread::sleep(Duration::from_millis(100));
+        if listed {
+            held.scratch.write("z.txt", "last\n");
+            on_screen(&held.seen, "2 changed");
+        } else {
+            held.scratch.git(&["branch", "-m", "longer-than-before"]);
+            on_screen(&held.seen, "longer-than-before");
+        }
+        held.release();
+        support::wait_for(&format!("listed {listed}: not copied"), || {
+            String::from_utf8_lossy(&held.seen.lock().expect("seen")).contains(sent)
+        });
+        held.quit();
+    }
 }

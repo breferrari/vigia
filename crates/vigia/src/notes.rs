@@ -2,7 +2,8 @@
 //! it, and what the pane keeps of the store between wakes (`SPEC.md` §11.2
 //! B21).
 
-use std::collections::HashSet;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -71,23 +72,82 @@ pub fn has_room(regions: Regions) -> bool {
 }
 
 /// A drag from a gutter under way: the line it was pressed on, and the screen
-/// row the pointer is on. Held by the line rather than its row, because the
-/// agent can write while the button is down and move every row under it.
+/// row the pointer has moved to. Held by the line rather than its row, because
+/// the agent can write while the button is down and move every row under it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoteDrag {
     press: Anchor,
-    head: u16,
+    /// The lines of its side that were on screen with it, by number.
+    around: HashMap<u32, String>,
+    /// The screen row it was pressed on.
+    row: u16,
+    /// `None` until the pointer leaves that row, so a click stays on its line
+    /// wherever a repaint puts it.
+    head: Option<u16>,
 }
 
 impl NoteDrag {
+    /// The line it was pressed on.
+    #[must_use]
+    pub const fn press(&self) -> &Anchor {
+        &self.press
+    }
+
+    /// The number the pressed line has among `rows`, each a number and a text on
+    /// its side. Of several with its text, the one with the most of the lines
+    /// it was pressed among still around it, then the nearest.
+    #[must_use]
+    pub fn line_in(&self, rows: &[(u32, &str)]) -> Option<u32> {
+        let texts: HashMap<u32, &str> = rows.iter().copied().collect();
+        let kept = |at: u32| {
+            let same = |by: &i64| {
+                let there = |number: u32| u32::try_from(i64::from(number) + by).ok();
+                let was = there(self.press.line).and_then(|number| self.around.get(&number));
+                let now = there(at).and_then(|number| texts.get(&number));
+                was.is_some() && was.map(String::as_str) == now.copied()
+            };
+            let below = (1..).take_while(same).count();
+            below + (1..).map(|by: i64| -by).take_while(same).count()
+        };
+        rows.iter()
+            .filter(|(_, text)| *text == self.press.text)
+            .map(|(number, _)| *number)
+            .max_by_key(|&at| (kept(at), Reverse(at.abs_diff(self.press.line))))
+    }
+
+    /// The same drag from `line`, where the pressed line stands now.
+    #[must_use]
+    pub fn at_line(mut self, line: u32) -> Self {
+        self.press.line = line;
+        self
+    }
+
+    /// Whether the pointer has not left the row it was pressed on.
+    #[must_use]
+    pub const fn is_click(&self) -> bool {
+        self.head.is_none()
+    }
+
+    /// Whether `view` draws the pressed line at its own number, not only one
+    /// with the same text.
+    #[must_use]
+    pub fn is_drawn(&self, view: &View) -> bool {
+        view.offset_of(&self.press)
+            .and_then(|at| view.anchor_at(at))
+            .is_some_and(|at| at.line == self.press.line)
+    }
+
     /// The rows of `view` it covers, as offsets from the diff's `top`: from the
     /// pressed line, wherever it stands now, to the pointer, inside that line's
     /// hunk. `None` once the pressed line is off this screen.
     #[must_use]
     pub fn offsets(&self, view: &View, top: u16) -> Option<(usize, usize)> {
         let at = view.offset_of(&self.press)?;
+        let Some(head) = self.head else {
+            return Some((at, at));
+        };
         let (first, last) = view.hunk_rows(at).unwrap_or((at, at));
-        let head = usize::from(self.head.saturating_sub(top)).clamp(first, last);
+        let head = usize::from(head.saturating_sub(top)).clamp(first, last);
         Some((at.min(head), at.max(head)))
     }
 
@@ -98,6 +158,15 @@ impl NoteDrag {
         let row = |offset: usize| top.saturating_add(u16::try_from(offset).unwrap_or(u16::MAX));
         Some((row(from), row(to)))
     }
+}
+
+/// The lines of `view` in `press`'s file and run and on its side, by number.
+fn beside(view: &View, press: &Anchor) -> HashMap<u32, String> {
+    (0..view.rows.len())
+        .filter_map(|offset| view.anchor_at(offset))
+        .filter(|at| (&at.path, at.origin, at.side) == (&press.path, press.origin, press.side))
+        .map(|at| (at.line, at.text))
+        .collect()
 }
 
 /// The drag from a gutter this event leaves standing, and the one it ended,
@@ -120,15 +189,17 @@ pub fn drag_after(
             let press = press_at(view, regions, event).and_then(|offset| view.anchor_at(offset));
             (
                 press.map(|press| NoteDrag {
+                    around: beside(view, &press),
                     press,
-                    head: mouse.row,
+                    row: mouse.row,
+                    head: None,
                 }),
                 None,
             )
         }
         (MouseEventKind::Drag(MouseButton::Left), Some(drag)) => (
             Some(NoteDrag {
-                head: mouse.row,
+                head: (drag.head.is_some() || mouse.row != drag.row).then_some(mouse.row),
                 ..drag
             }),
             None,
@@ -559,18 +630,7 @@ impl NoteBox {
     pub fn stand_in(&self) -> Standing<'_> {
         Standing {
             origin: self.anchor.origin,
-            note: Note {
-                id: String::new(),
-                path: self.anchor.path.clone(),
-                side: self.anchor.side,
-                line: self.anchor.line,
-                text: self.anchor.text.clone(),
-                first: self.anchor.first.clone(),
-                body: String::new(),
-                status: Status::Open,
-                reply: None,
-                written: SystemTime::UNIX_EPOCH,
-            },
+            note: pinned(&self.anchor),
             over: self.over.as_deref(),
             lines: self.editor.lines(),
             cursor: self.cursor(),
@@ -578,6 +638,22 @@ impl NoteBox {
             choice: self.has_choice(),
             enter: self.enter(),
         }
+    }
+}
+
+/// `anchor` in a note's shape, with nothing written in it.
+pub(crate) fn pinned(anchor: &Anchor) -> Note {
+    Note {
+        id: String::new(),
+        path: anchor.path.clone(),
+        side: anchor.side,
+        line: anchor.line,
+        text: anchor.text.clone(),
+        first: anchor.first.clone(),
+        body: String::new(),
+        status: Status::Open,
+        reply: None,
+        written: SystemTime::UNIX_EPOCH,
     }
 }
 
