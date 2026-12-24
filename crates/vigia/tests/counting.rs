@@ -7,6 +7,9 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use ratatui::buffer::Buffer;
+use ratatui::crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::layout::Rect;
 use vigia::{
     Action, App, Glyphs, Pointing, Position, Theme, View, body_layout, rediff_in, regions, render,
@@ -246,6 +249,138 @@ fn moves_before_the_count() {
     assert_eq!(pane.counted(&mut frame, &wakes).view.top, up.top);
     pane.act(&mut frame, Action::DiffTo(0));
     assert_eq!(pane.shot(&mut frame).view.top, Position::default());
+}
+
+/// The keys, a click on the list and one on the empty bar column all answer
+/// while no file is counted, and read only what they pass.
+#[test]
+fn gestures_before_the_count() {
+    let scratch = changed("counting-gestures");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let _wakes = hire(&mut frame);
+    // Nothing the worker owes can arrive, so a gesture that waited would hang.
+    frame.worker().expect("a worker").hold(true);
+    let mut pane = Pane::new(80);
+    let first = pane.shot(&mut frame);
+    let press = |column, row| {
+        Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    let key = |code| Event::Key(KeyEvent::from(code));
+    let mut answer = |pane: &mut Pane, event| {
+        let shot = pane.shot(&mut frame);
+        let at = regions(pane.area, &pane.chrome(), &shot.view);
+        if let Some(action) = vigia::action_for(&event, at) {
+            pane.act(&mut frame, action);
+        }
+        let shot = pane.shot(&mut frame);
+        assert!(shot.view.counting, "{event:?} counted every file");
+        shot.view.top
+    };
+    let stepped = answer(&mut pane, key(KeyCode::Char('j')));
+    assert_eq!((stepped.file, stepped.row), (0, 1));
+    let paged = answer(&mut pane, key(KeyCode::PageDown));
+    assert!((paged.file, paged.row) > (0, 1), "{paged:?}");
+    // The empty column, at its top, its middle and its end.
+    let rows = first.view.region as u16;
+    let top = pane.area.height - 2 - rows;
+    for row in [top, top + rows / 2, top + rows - 1] {
+        assert_eq!(answer(&mut pane, press(79, row)), paged, "row {row}");
+    }
+    let clicked = answer(&mut pane, press(5, 4));
+    assert_eq!((clicked.file, clicked.row), (2, 0));
+    let last = answer(&mut pane, key(KeyCode::Char('G')));
+    assert_eq!(last.file, FILES - 1);
+    let read = frame.stats().computed + frame.stats().measured;
+    assert!(read < FILES as u64 / 2, "{read} files read");
+}
+
+/// A file saved while the rest are counted is on the screen in the next frame.
+#[test]
+fn follow_during_the_count() {
+    let scratch = changed("counting-follow");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let _wakes = hire(&mut frame);
+    frame.worker().expect("a worker").hold(true);
+    let mut pane = Pane::new(80);
+    pane.app = App::new();
+    pane.shot(&mut frame);
+    let path = "src/f25.txt";
+    let text = std::fs::read_to_string(scratch.root().join(path)).expect("read");
+    scratch.write(path, format!("saved just now\n{text}"));
+    frame.advance().expect("advance");
+    pane.app.follow(path, &frame);
+    let shot = pane.shot(&mut frame);
+    assert!(shot.view.counting);
+    assert_eq!(shot.view.top.file, 25);
+    let drawn = shot.rows.iter().any(|row| row.contains("saved just now"));
+    assert!(drawn, "{:#?}", shot.rows);
+}
+
+/// A count that ends at once draws no word for it: an opening pane leaves the
+/// place empty.
+#[test]
+fn short_count_opening() {
+    let scratch = changed("counting-short");
+    let worktree = scratch.worktree();
+    for width in [80, 40] {
+        let mut frame = worktree.frame();
+        frame.count_briefly(PATIENCE);
+        let wakes = hire(&mut frame);
+        let mut pane = Pane::new(width);
+        let before = pane.shot(&mut frame);
+        assert!(before.view.counting);
+        assert_eq!(before.bar, None);
+        let right = before.rows[0].trim_end();
+        assert!(right.ends_with("40 changed"), "{right}");
+        let after = pane.counted(&mut frame, &wakes);
+        assert_eq!(after.body(), before.body());
+    }
+}
+
+/// An open pane keeps its total and its bar through a short count, and moves
+/// neither.
+#[test]
+fn short_count_later() {
+    let scratch = changed("counting-kept");
+    scratch.git(&["checkout", "-q", "-b", "side"]);
+    scratch.git(&["commit", "-q", "--allow-empty", "-m", "a branch point"]);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let wakes = hire(&mut frame);
+    let mut pane = Pane::new(80);
+    pane.act(&mut frame, Action::Scroll(100));
+    let whole = pane.counted(&mut frame, &wakes);
+    (0..50).for_each(|at| scratch.write(&format!("src/new{at}.txt"), "one\n"));
+    frame.count_briefly(PATIENCE);
+    frame.worker().expect("a worker").hold(true);
+    frame.advance().expect("advance");
+    let shot = pane.shot(&mut frame);
+    assert!(shot.view.counting);
+    let bar = |shot: &Shot| {
+        let ends = |row: &String| row.chars().last();
+        shot.rows[10..].iter().map(ends).collect::<Vec<_>>()
+    };
+    assert_eq!(bar(&shot), bar(&whole));
+    assert!(shot.rows[0].contains("+41   -41"), "{}", shot.rows[0]);
+    frame.worker().expect("a worker").hold(false);
+    let after = pane.counted(&mut frame, &wakes);
+    assert!(after.rows[0].contains("+91   -41"), "{}", after.rows[0]);
+
+    // Another comparison has none to keep.
+    let (at, named) = worktree.branch_point().expect("a branch point");
+    frame.stand(Standing::Since { at, named });
+    frame.worker().expect("a worker").hold(true);
+    frame.advance().expect("advance");
+    let shot = pane.shot(&mut frame);
+    assert!(shot.view.counting && shot.view.churn.is_none());
+    assert_eq!(shot.bar, None);
 }
 
 /// A pinned file's bar measures that file, which is on the screen.

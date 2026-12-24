@@ -61,7 +61,6 @@ fn paint(frame: &mut Frame, drawn: usize) -> Option<Churn> {
         frame.diff(at).expect("diff");
     }
     let total = frame.churn().expect("churn");
-    assert_eq!(frame.counting(), total.is_none());
     frame.close_window();
     total
 }
@@ -127,6 +126,40 @@ fn one_wake() {
         "a timer was left"
     );
     assert_eq!(wakes.recv_timeout(QUIET), Err(RecvTimeoutError::Timeout));
+}
+
+/// A count that goes on for longer than it should wakes the pane once to say so.
+#[test]
+fn slow_count_told() {
+    let scratch = changed("counts-told", 600);
+    scratch.wait_settled();
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = frame(&worktree);
+    frame.count_briefly(Duration::from_millis(1));
+    hold(&frame, true);
+    assert_eq!(paint(&mut frame, 0), None);
+    std::thread::sleep(Duration::from_millis(2));
+    assert!(!frame.count_short());
+    hold(&frame, false);
+    wakes.recv_timeout(PATIENCE).expect("the pane is not told");
+    wakes.recv_timeout(PATIENCE).expect("the count");
+    assert!(paint(&mut frame, 0).is_some());
+    assert_eq!(wakes.recv_timeout(QUIET), Err(RecvTimeoutError::Timeout));
+}
+
+/// A count known to end soon is a short one, and one nothing is known of is not.
+#[test]
+fn short_count() {
+    let scratch = changed("counts-short", 30);
+    let worktree = scratch.worktree();
+    let (mut frame, _wakes) = frame(&worktree);
+    hold(&frame, true);
+    paint(&mut frame, 0);
+    assert!(!frame.count_short() && !frame.count_known());
+    frame.count_briefly(PATIENCE);
+    frame.advance().expect("advance");
+    paint(&mut frame, 0);
+    assert!(frame.count_short());
 }
 
 /// The count lands with no `stat` of its own where the walk's can say.
@@ -281,12 +314,7 @@ fn named_until_looked_at() {
     let path = scratch.root().join(name(20));
     let old = std::fs::metadata(&path).and_then(|meta| meta.modified());
     let text = std::fs::read_to_string(&path).expect("read");
-    std::fs::write(&path, text.replacen('\n', " ", 2)).expect("write");
-    std::fs::File::options()
-        .write(true)
-        .open(&path)
-        .and_then(|file| file.set_modified(old?))
-        .expect("set the time back");
+    scratch.write_at(&name(20), text.replacen('\n', " ", 2), old.expect("a time"));
     frame.watcher_named(Named::of(&[&name(20)]));
     frame.advance().expect("advance");
     let total = counted(&mut frame, &wakes);

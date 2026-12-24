@@ -748,25 +748,42 @@ fn many_files_budget() {
     }
     let _timed = exclusively_timed();
     let scratch = many_files("first-paint-gate", MANY, 0);
-    let runs: Vec<ManyStart> = (0..ROUNDS)
+    let mut runs: Vec<ManyStart> = (0..ROUNDS)
         .map(|_| many_start(&scratch, true, false))
         .collect();
-    let best = runs
-        .iter()
-        .min_by_key(|run| run.painted)
-        .expect("at least one run");
+    runs.sort_by_key(|run| run.painted);
+    let median = &runs[ROUNDS / 2];
     eprintln!(
-        "note: {MANY} files: first paint {:?} (walk {:?}), the total after {:?}, on a paint of {:?}",
-        best.painted, best.walked, best.counted, best.landing
+        "note: {MANY} files: first paint {:?} in the median (walk {:?}), the total after {:?}, on a paint of {:?}",
+        median.painted, median.walked, median.counted, median.landing
     );
-    assert_eq!(best.lines as usize, MANY * EDITED * 2);
+    assert_eq!(median.lines as usize, MANY * EDITED * 2);
     assert!(
-        best.painted <= budget(I7_STARTUP),
+        median.painted <= budget(I7_STARTUP),
         "I7: {MANY} changed files: the first paint took {:?}, over {:?}, of which the walk is {:?}",
-        best.painted,
+        median.painted,
         budget(I7_STARTUP),
-        best.walked
+        median.walked
     );
+}
+
+/// How many changed files a first paint still counts itself, so the pane opens
+/// with its total: the gate holds a hundred, and the rest is for the record.
+#[test]
+fn whole_opening() {
+    if !absolute_gates_apply("cargo test --release -p vigia --test first_paint") {
+        return;
+    }
+    let _timed = exclusively_timed();
+    for files in [100, 150, 200, 250, 300, 400] {
+        let scratch = many_files("first-paint-whole", files, 0);
+        let whole = (0..ROUNDS)
+            .map(|_| many_start(&scratch, true, false))
+            .filter(|run| run.landing == run.painted)
+            .count();
+        eprintln!("note: {files} files: {whole} of {ROUNDS} opened with the total");
+        assert!(files > 100 || whole > 0, "a hundred files were put off");
+    }
 }
 
 /// First paint at ten thousand changed files, with rename tracking and the
@@ -825,7 +842,7 @@ fn ten_thousand_files() {
 #[ignore = "a measurement for the record, not a gate"]
 fn ten_thousand_landing() {
     let _timed = exclusively_timed();
-    for (case, counted) in [("counted", MANY), ("new", 1)] {
+    for (case, counted) in [("counted", MANY), ("new", 1), ("untracked", 1)] {
         let scratch = Scratch::new("first-paint-landing");
         let write = |files: usize, lines: usize| {
             for at in 0..files {
@@ -833,7 +850,7 @@ fn ten_thousand_landing() {
                 scratch.write(&format!("src/d{}/mod_{at}.rs", at % 100), body);
             }
         };
-        write(MANY, 50);
+        write(if case == "untracked" { 1 } else { MANY }, 50);
         scratch.commit_all("baseline");
         write(counted, 55);
         scratch.wait_settled();
@@ -879,7 +896,12 @@ fn ten_thousand_landing() {
         };
         steady(&mut frame, counted * 5);
         write(MANY, 60);
-        let (walked, first, worst, paints, whole) = steady(&mut frame, MANY * 10);
+        let added = if case == "untracked" {
+            MANY * 60 - 50
+        } else {
+            MANY * 10
+        };
+        let (walked, first, worst, paints, whole) = steady(&mut frame, added);
         eprintln!(
             "note: {MANY} {case} files written: walk {walked:?}, first paint {first:?}, worst paint {worst:?}, {paints} paints, right total after {whole:?}"
         );

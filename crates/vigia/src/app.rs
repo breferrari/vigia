@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use ratatui_textarea::Input;
-use vigia_core::{Counted, Frame, Highlighter, History, Note, Reading, Result, Samples};
+use vigia_core::{Churn, Counted, Frame, Highlighter, History, Note, Reading, Result, Samples};
 
 use crate::input::{Action, Pointing};
 use crate::memory;
@@ -324,6 +324,9 @@ pub struct App {
     /// The place on screen since files were being counted, and the largest line
     /// number its line-number column was made for.
     numbered: Option<(Position, u32)>,
+    /// The last whole count's total, and its bar where the diff had one to
+    /// measure.
+    whole: Option<(Churn, Option<(usize, usize)>)>,
     /// Where the last scroll step put the top, which later frames keep rather
     /// than trim back to the end of the diff, until one draws that end.
     kept: Option<Position>,
@@ -453,6 +456,7 @@ impl Default for App {
             owed: None,
             cut: None,
             numbered: None,
+            whole: None,
             kept: None,
             icons: false,
             // OSC 8 degrades silently, so it costs nothing where unsupported.
@@ -553,6 +557,7 @@ impl App {
             owed: None,
             cut: None,
             numbered: None,
+            whole: None,
             kept: None,
             staged: config.staged,
             following: config.follow,
@@ -1342,6 +1347,7 @@ impl App {
         self.unstep();
         self.cut = None;
         self.numbered = None;
+        self.whole = None;
     }
 
     /// Put back where the reader stood and read in the worktree the pane is
@@ -2499,7 +2505,7 @@ impl App {
         let single = self.pinned_file(frame);
         let total = crate::view::extent(frame, single, self.measure)?;
         // A bar held since before the count, with no total to place the pointer in.
-        if single.is_none() && frame.counting() {
+        if single.is_none() && frame.churn()?.is_none() {
             return Ok(());
         }
         self.unstep();
@@ -2604,7 +2610,7 @@ impl App {
             .filter(|entry| !crate::outbox::is_resolved(&entry.note))
             .map(|entry| (entry.note.id.clone(), entry.word(auto)))
             .collect();
-        let view = View::collect_noted(
+        let mut view = View::collect_noted(
             frame,
             highlighter,
             history,
@@ -2670,6 +2676,17 @@ impl App {
             Paint::Plain | Paint::Coloured => Paint::Coloured,
         };
         self.position = view.top;
+        // A short count changes nothing on the screen until it ends.
+        let own_bar = view.total_rows > 0;
+        if let Some(churn) = view.churn {
+            let bar = (view.bar_above(), view.bar_total());
+            let bar = self.pinned_file(frame).is_none().then_some(bar);
+            self.whole = Some((churn, bar));
+        } else if view.brief && frame.count_known() {
+            let (churn, bar) = self.whole.unzip();
+            view.churn = churn;
+            view.held_bar = bar.flatten().filter(|_| !own_bar);
+        }
         // The count ends with nothing pressed, so text already on the screen does
         // not move for it. The next move takes the column the whole diff needs.
         self.numbered = view

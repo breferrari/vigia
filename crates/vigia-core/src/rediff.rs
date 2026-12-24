@@ -85,6 +85,8 @@ pub(crate) struct Counts {
     pub(crate) walk: u64,
     /// As [`Ask::epoch`].
     pub(crate) epoch: u64,
+    /// When the pane is woken before the end, once, where they are not done.
+    pub(crate) tell_at: Option<Instant>,
 }
 
 impl Counts {
@@ -104,15 +106,7 @@ impl Counts {
     fn done(&self) -> bool {
         self.found.len() == self.total
     }
-
-    /// Whether `ask` is of these counts. The gauge is set once and never changed.
-    fn asked(&self, ask: &Asker) -> bool {
-        (self.walk, self.epoch, self.svg, self.gauge.is_some()) == *ask
-    }
 }
-
-/// The walk, epoch, SVG setting and gauge a first count was asked under.
-type Asker = (u64, u64, bool, bool);
 
 /// What a read found.
 pub(crate) enum Found {
@@ -167,6 +161,9 @@ struct State {
     answers: Vec<Answer>,
     /// The files being counted for the first time, or counted and not taken yet.
     counts: Option<Counts>,
+    /// Goes up when [`Self::counts`] are stopped, so a file read meanwhile is not
+    /// taken for one of the next.
+    counts_round: u64,
     /// The images being sized, or sized and not taken yet.
     images: Option<Images>,
     /// Old diffs, freed on the worker: a million lines take tens of
@@ -213,11 +210,12 @@ impl State {
 
     /// The next file to count for the first time, once no file asked for on its
     /// own is left.
-    fn next_count(&mut self) -> Option<Ask> {
+    fn next_count(&mut self) -> Option<(Ask, u64)> {
         if self.held {
             return None;
         }
-        self.counts.as_mut()?.next()
+        let round = self.counts_round;
+        Some((self.counts.as_mut()?.next()?, round))
     }
 
     /// The next image to size, once no file is left to read.
@@ -369,17 +367,12 @@ impl Rediff {
     }
 
     /// Count `counts` once every file asked for on its own is read, and after
-    /// them what is left of any asked for before in the same way.
+    /// them what is left of any not stopped before.
     pub(crate) fn count(&self, mut counts: Counts) {
         let mut state = self.shared.lock();
         // Under one lock, or the file being read now would be in neither.
-        let asker = (
-            counts.walk,
-            counts.epoch,
-            counts.svg,
-            counts.gauge.is_some(),
-        );
-        if let Some(before) = state.counts.take_if(|before| before.asked(&asker)) {
+        if let Some(before) = state.counts.take() {
+            counts.tell_at = before.tell_at;
             counts.total += before.total;
             counts.found = before.found;
             counts.left.splice(0..0, before.left);
@@ -396,7 +389,9 @@ impl Rediff {
 
     /// The files counted so far, with those left forgotten.
     pub(crate) fn stop_counts(&self) -> Option<Counts> {
-        self.shared.lock().counts.take()
+        let mut state = self.shared.lock();
+        state.counts_round += 1;
+        state.counts.take()
     }
 
     /// Size `images` once every file asked for is read, in place of any asked
@@ -553,7 +548,7 @@ fn serve(shared: &Shared, workdir: &std::path::Path, derive: Derive, wake: &dyn 
         };
         let asked = ask
             .as_ref()
-            .or(count.as_ref())
+            .or(count.as_ref().map(|(ask, _)| ask))
             .map(|ask| ask.walk)
             .or(image.as_ref().map(|image| image.3));
         if let Some(asked) = asked {
@@ -590,21 +585,21 @@ fn serve(shared: &Shared, workdir: &std::path::Path, derive: Derive, wake: &dyn 
                 read(worktree, ask, derive)
             })
         };
-        if let Some(ask) = count {
-            let asker = (ask.walk, ask.epoch, ask.svg, ask.gauge.is_some());
+        if let Some((ask, round)) = count {
             let Some(answer) = answer_to(ask) else { return };
             let mut state = shared.lock();
-            // A walk may have stopped these counts and asked for others.
-            let done = state
+            let stopped = state.counts_round != round;
+            let tell = state
                 .counts
                 .as_mut()
-                .filter(|counts| counts.asked(&asker))
+                .filter(|_| !stopped)
                 .is_some_and(|counts| {
                     counts.found.push(answer);
-                    counts.done()
+                    let now = Instant::now();
+                    counts.tell_at.take_if(|at| now >= *at).is_some() || counts.done()
                 });
             drop(state);
-            if done {
+            if tell {
                 wake();
             }
         }

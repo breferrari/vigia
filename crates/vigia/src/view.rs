@@ -1494,6 +1494,11 @@ pub struct View {
     pub churn: Option<Churn>,
     /// Whether changed files are still being counted, so there is no total.
     pub counting: bool,
+    /// Whether a short count is under way, which the header does not name.
+    pub(crate) brief: bool,
+    /// The bar the last whole count gave, its rows above and its total, while a
+    /// short one is under way.
+    pub(crate) held_bar: Option<(usize, usize)>,
     /// The largest line number the line-number column was made for, where wrapped
     /// text depends on it.
     pub(crate) numbered: Option<u32>,
@@ -2247,6 +2252,8 @@ impl View {
             total_rows: 0,
             churn: None,
             counting: false,
+            brief: false,
+            held_bar: None,
             numbered: None,
             rows_above: 0,
             added_total: 0,
@@ -2365,8 +2372,7 @@ impl View {
         if height == 0 {
             // The list still resolves, and the tie above it already has.
             view.take_list(frame, history, list_rows, list_follows, &[], &pinned)?;
-            view.churn = frame.churn()?;
-            view.counting = view.churn.is_none();
+            view.sum(frame)?;
             return Ok(view);
         }
 
@@ -2640,8 +2646,7 @@ impl View {
         // After the diffs, whose files it then need not ask, and before the bar, so
         // the total and the bar come in one frame.
         if drawn {
-            view.churn = frame.churn()?;
-            view.counting = view.churn.is_none();
+            view.sum(frame)?;
         }
         view.count(frame, measured_bar, single, opens)?;
         // Not on the first frame, whose reads are all the reader waits for.
@@ -3412,15 +3417,23 @@ impl View {
         opens
     }
 
+    /// Take the run's total, or that it is still being counted.
+    fn sum(&mut self, frame: &mut Frame) -> Result<()> {
+        self.churn = frame.churn()?;
+        self.counting = self.churn.is_none();
+        self.brief = self.counting && frame.count_short();
+        Ok(())
+    }
+
     /// The rows of the screen the whole diff takes, which the scrollbar measures:
     /// its own, those its wrapped lines add and its pictures'. The rows of a note
     /// are not counted, so where only they push the diff past the screen, the
     /// total is the region plus one.
     ///
-    /// Zero, which draws no bar, while there is no total.
+    /// Zero, which draws no bar, while there is no total and none held.
     pub fn bar_total(&self) -> usize {
         if self.counting && self.total_rows == 0 {
-            return 0;
+            return self.held_bar.map_or(0, |(_, total)| total);
         }
         let rows = self.total_rows + self.added_total;
         if self.fits {
@@ -3433,6 +3446,9 @@ impl View {
     /// [`Self::bar_total`]'s rows above the screen. The bar reaches its end only
     /// where the diff does.
     pub fn bar_above(&self) -> usize {
+        if let Some((above, _)) = self.held_bar {
+            return above;
+        }
         let travel = self.bar_total().saturating_sub(self.region);
         if self.ended {
             return travel;

@@ -193,6 +193,8 @@ enum Right {
     Word,
     /// That the total is still being counted.
     Counting,
+    /// The place kept for a total that comes at once.
+    Nothing,
     /// The run's total, which only fits where it fits.
     Total {
         /// Lines the run adds.
@@ -208,8 +210,11 @@ impl Right {
         if chrome.mode == Mode::Lost {
             return Self::Word;
         }
-        if view.counting {
+        if view.counting && !view.brief {
             return Self::Counting;
+        }
+        if view.counting && view.churn.is_none() {
+            return Self::Nothing;
         }
         let Some(Churn { added, removed, .. }) =
             view.churn.filter(|run| run.added > 0 || run.removed > 0)
@@ -227,7 +232,7 @@ impl Right {
     fn width(self, chrome: &Chrome, edge: usize) -> usize {
         match self {
             Self::Word => width_of(chrome.mode.word()),
-            Self::Counting => width_of(COUNTING),
+            Self::Counting | Self::Nothing => width_of(COUNTING),
             Self::Total { added, removed } => {
                 width_of(&total_cells(added, removed).concat()) + edge
             }
@@ -245,6 +250,7 @@ impl Right {
                 };
                 vec![(chrome.mode.word().to_owned(), ink)]
             }
+            Self::Nothing => vec![(" ".repeat(width_of(COUNTING)), theme.chrome_dim)],
             Self::Counting => vec![(COUNTING.to_owned(), theme.chrome_dim)],
             // Each half on the anchor the rows' counts cell gives its half: two
             // numbers are read against each other by their sigils, not by their last
