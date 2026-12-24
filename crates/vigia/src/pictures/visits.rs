@@ -774,7 +774,7 @@ mod tests {
 
     /// Ways to meet the next element twice: what each step adds, `#` its number
     /// and `~` the next one's, and what draws the first.
-    const DOUBLED: [(&str, &str, &str); 18] = [
+    const DOUBLED: [(&str, &str, &str); 19] = [
         (
             "patterns",
             r##"<pattern id="p#" patternUnits="userSpaceOnUse" BOX><rect BOX fill="url(#p~)"/><rect BOX stroke="url(#p~)"/></pattern>"##,
@@ -851,6 +851,12 @@ mod tests {
         (
             "referenced text",
             r##"<desc id="t#">a</desc><pattern id="p#" patternUnits="userSpaceOnUse" BOX><text><tref xlink:href="#t#" fill="url(#p~)"/></text></pattern>"##,
+            r##"<rect BOX fill="url(#p0)"/>"##,
+        ),
+        (
+            // `usvg` reads only the elements of SVG, so not the last one here.
+            "decoy patterns",
+            r##"<pattern id="p#" BOX><rect BOX fill="url(#p~)"/><rect BOX stroke="url(#p~)"/></pattern><x:pattern xmlns:x="x" id="p#"/>"##,
             r##"<rect BOX fill="url(#p0)"/>"##,
         ),
         (
