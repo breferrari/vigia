@@ -362,7 +362,7 @@ fn plain(text: &str) -> bool {
             c.is_ascii_alphanumeric() || c.is_ascii_whitespace() || ".-_#(){}:;,%/+".contains(c)
         }
     });
-    known && quote.is_none() && !text.contains("/*")
+    known && quote.is_none()
 }
 
 /// The classes `sheet` styles, each with its declarations, when it has no other
@@ -607,10 +607,12 @@ mod tests {
             .collect::<String>();
         // All of it inside one clipped group, which the clips do not inherit.
         let clipped = |style: &str| {
-            document(&format!(
-                "{ROOT}<style>.top{{{style}}}</style><g class='top'>{body}</g></svg>"
-            ))
-            .is_some()
+            let sheet = format!("<style>.top{{{style}}}</style><g class='top'>");
+            let plain = format!(r#"<g style="{style}">"#);
+            let drawn = [sheet, plain]
+                .map(|top| document(&format!("{ROOT}{top}{body}</g></svg>")).is_some());
+            assert_eq!(drawn[0], drawn[1], "{style} read two ways");
+            drawn[0]
         };
         assert!(clipped("fill:#fff;clip-path:url(#p0)"));
         assert!(clipped("clip-path:url('#p0');font-family:'My Font, Bold'"));
