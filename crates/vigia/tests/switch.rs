@@ -299,6 +299,46 @@ fn home_unreachable() {
 }
 
 #[test]
+fn both_folders_moved() {
+    // Two worktrees of a repository kept elsewhere, both moved: a walk would
+    // pass and find every file gone, so the last diff has to stay.
+    let source = Scratch::new("switch-both");
+    source.write("a.txt", "first\n");
+    source.commit_all("first");
+    let beside = TempDir::new("switch-both-trees");
+    let bare = beside.path().join("bare").to_string_lossy().into_owned();
+    source.git(&["clone", "-q", "--bare", ".", &bare]);
+    let [here, other] = ["a", "b"].map(|name| {
+        let tree = beside.path().join(name);
+        let path = tree.to_string_lossy();
+        source.git(&["-C", &bare, "worktree", "add", "-q", "-b", name, &path]);
+        std::fs::write(tree.join("a.txt"), format!("edit_{name}\n")).expect("write");
+        tree
+    });
+    let home = TempDir::new("switch-both-home");
+    let (mut child, mut keys, seen) = started(pane_at(&here, &home));
+    shown_after(&seen, 0, "edit_a");
+
+    let from = written(&seen);
+    open_other(&mut keys, &seen);
+    shown_after(&seen, from, "edit_b");
+    watched(&seen, &other.join("a.txt"));
+
+    let from = written(&seen);
+    // Moved rather than deleted, so no walk runs with half of it gone.
+    for tree in [&here, &other] {
+        std::fs::rename(tree, tree.with_extension("moved")).expect("move");
+    }
+    shown_after(&seen, from, "open a");
+    let drawn = screen(&seen).join("\n");
+    assert!(
+        drawn.contains("M a.txt") && !drawn.contains("D a.txt"),
+        "the last diff did not stay:\n{drawn}"
+    );
+    quit(&mut child, &mut keys);
+}
+
+#[test]
 fn notes_stay_home() {
     // A note in the worktree the pane leaves is not drawn in the one it opens.
     let scratch = fixture("switch-notes");

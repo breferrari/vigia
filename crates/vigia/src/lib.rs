@@ -1207,6 +1207,15 @@ fn visit<'w>(
                     shell
                         .history
                         .record_sized(sized(worktree.workdir(), &paths), began);
+                    // Before the walk, which can pass on a deleted folder and find
+                    // every file gone. One deleted during it sends another tick.
+                    if shell.gone(worktree) {
+                        if let Some(home) = shell.open_home() {
+                            shell.carried.extend(wakes);
+                            break 'awake Leave::Removed(Box::new(home));
+                        }
+                        continue;
+                    }
                     // Standing at one commit the body is two trees, so nothing below
                     // could move it. I5 says correct with zero interaction, so what the
                     // reader is owed is that it happened, in the unasked-for-news voice.
@@ -1214,10 +1223,6 @@ fn visit<'w>(
                     if !frame.is_live() {
                         if let Some(said) = arrival_line(paths.len()) {
                             shell.say(said, Voice::Arrived, began);
-                        }
-                        if let Some(home) = shell.gone(worktree) {
-                            shell.carried.extend(wakes);
-                            break 'awake Leave::Removed(Box::new(home));
                         }
                         continue;
                     }
@@ -1237,12 +1242,6 @@ fn visit<'w>(
                         }
                         Err(e) => shell.walk_failed(frame, &e),
                     }
-                    // After a walk that passed too: git still knows a worktree
-                    // whose folder was only deleted, and finds every file gone.
-                    if let Some(home) = shell.gone(worktree) {
-                        shell.carried.extend(wakes);
-                        break 'awake Leave::Removed(Box::new(home));
-                    }
                 }
                 // Both halves, and they are not the same half twice. The mode is
                 // durable and goes to the header; the message says which failure it was
@@ -1251,7 +1250,9 @@ fn visit<'w>(
                     shell.app.watch_lost();
                     frame.watch_lost();
                     shell.app.warn(message);
-                    if let Some(home) = shell.gone(worktree) {
+                    if shell.gone(worktree)
+                        && let Some(home) = shell.open_home()
+                    {
                         shell.carried.extend(wakes);
                         break 'awake Leave::Removed(Box::new(home));
                     }
@@ -3577,14 +3578,14 @@ impl Shell {
         Ok(())
     }
 
-    /// Home, opened, when the worktree the pane opened is gone. Asked on
-    /// each tick, after its walk, and when the watch ends. Home that cannot be
-    /// opened is said in place of a walk's error, and the pane stays.
-    fn gone(&mut self, worktree: &Worktree) -> Option<Worktree> {
-        if worktree.workdir().exists() || vigia_core::worktree_key(worktree.workdir()) == self.home
-        {
-            return None;
-        }
+    /// Whether the folder of the worktree the pane opened is gone.
+    fn gone(&self, worktree: &Worktree) -> bool {
+        matches!(worktree.workdir().try_exists(), Ok(false))
+            && vigia_core::worktree_key(worktree.workdir()) != self.home
+    }
+
+    /// Home, opened. One that cannot be is said, and the pane stays.
+    fn open_home(&mut self) -> Option<Worktree> {
         match open_tree(&self.home) {
             Ok(home) => Some(home),
             Err(e) => {
