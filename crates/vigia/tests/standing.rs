@@ -1105,6 +1105,21 @@ fn list_keys() {
     );
 }
 
+#[test]
+fn shift_esc() {
+    let scratch = deep("standing-shift-esc", 3);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let mut app = App::new();
+    let _ = drawn(&mut frame, Standing::Current);
+    opened(&worktree, &mut frame, &mut app, 8);
+
+    let event = Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::SHIFT));
+    let action = vigia::action_for(&event, vigia::Regions::default()).expect("no action");
+    app.apply(action, &mut frame, 20).expect("apply");
+    assert!(!app.positions_open(), "Shift+Esc left the history list up");
+}
+
 /// The wheel over the history menu moves its caret as the arrows do.
 #[test]
 fn wheel_moves_history() {
