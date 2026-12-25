@@ -4,6 +4,7 @@
 #[path = "../../vigia-core/tests/support/mod.rs"]
 mod support;
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -134,19 +135,8 @@ fn pairs_sent_again() {
         Picker::halfblocks(),
         Box::new(|| {}),
     );
-    let answers = |pictures: &mut Pictures| {
-        let began = Instant::now();
-        loop {
-            let found = pictures.found_pairs();
-            if !found.is_empty() {
-                return found.len();
-            }
-            assert!(began.elapsed() < Duration::from_secs(30), "no answer");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    };
     pictures.score_pairs(&frame);
-    assert_eq!(answers(&mut pictures), 1);
+    assert_eq!(answers(&mut pictures).len(), 1);
     // A full record drops scores no walk asked for, and the pair, unscored
     // once more, is sent again.
     for n in 0..4096u64 {
@@ -155,7 +145,203 @@ fn pairs_sent_again() {
     frame.advance().expect("advance");
     frame.advance().expect("advance");
     pictures.score_pairs(&frame);
-    assert_eq!(answers(&mut pictures), 1, "the pair was not sent again");
+    assert_eq!(
+        answers(&mut pictures).len(),
+        1,
+        "the pair was not sent again"
+    );
+}
+
+/// Take every answer, filing none; how many times each pair was answered.
+fn answers(pictures: &mut Pictures) -> HashMap<vigia_core::PairKey, usize> {
+    let ceiling = support::ceiling(support::budget(Duration::from_secs(60)));
+    let (began, mut answered) = (Instant::now(), HashMap::new());
+    while pictures.pairs_waiting() > 0 {
+        assert!(
+            began.elapsed() < ceiling,
+            "{} pairs still waiting after {ceiling:?}",
+            pictures.pairs_waiting()
+        );
+        for (key, _) in pictures.found_pairs() {
+            *answered.entry(key).or_default() += 1;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    answered
+}
+
+/// `side` binaries removed and as many unrelated added, each too large for a
+/// frame to score.
+fn unaffordable(name: &str, side: u64) -> Scratch {
+    let scratch = Scratch::new(name);
+    for n in 0..side {
+        scratch.write(&format!("old/{n:02}.bin"), noise(1_000 + n, 300_000));
+    }
+    scratch.commit_all("initial");
+    for n in 0..side {
+        scratch.remove(&format!("old/{n:02}.bin"));
+        scratch.write(&format!("new/{n:02}.bin"), noise(2_000 + n, 300_000));
+    }
+    scratch
+}
+
+#[test]
+fn churn_sends_once() {
+    const SIDE: u64 = 4;
+    const KEPT: usize = 64;
+    let scratch = unaffordable("rename-churn", SIDE);
+    let worktree = scratch.worktree();
+    worktree.keep_pairs(KEPT);
+    let mut frame = worktree.frame();
+    let mut pictures = pictures();
+    frame.advance().expect("advance");
+    pictures.score_pairs(&frame);
+    let mut sent = pictures.pairs_waiting();
+    assert_eq!(sent as u64, SIDE * SIDE, "the fixture is wrong");
+    for round in 0..SIDE {
+        let epoch = frame.pair_epoch();
+        for n in 0..KEPT as u64 {
+            frame.learn_pair((round, n), 0);
+        }
+        scratch.write(
+            &format!("new/{round:02}.bin"),
+            noise(3_000 + round, 300_000),
+        );
+        // The first walk still keeps the scores just filed, the second drops them.
+        frame.advance().expect("advance");
+        frame.advance().expect("advance");
+        assert!(frame.pair_epoch() > epoch, "the record dropped no score");
+        pictures.score_pairs(&frame);
+        let waiting = pictures.pairs_waiting();
+        assert_eq!(
+            (waiting - sent) as u64,
+            SIDE,
+            "one file rewritten in round {round} sent more than its own pairs"
+        );
+        sent = waiting;
+    }
+}
+
+#[test]
+fn answered_not_resent() {
+    const KEPT: u64 = 64;
+    let scratch = unaffordable("rename-answered", 1);
+    let worktree = scratch.worktree();
+    worktree.keep_pairs(KEPT as usize);
+    let mut frame = worktree.frame();
+    for n in 0..KEPT - 1 {
+        frame.learn_pair((n, n), 0);
+    }
+    frame.advance().expect("advance");
+    let mut pictures = pictures();
+    pictures.score_pairs(&frame);
+    assert_eq!(pictures.pairs_waiting(), 1, "the fixture is wrong");
+    let key = *answers(&mut pictures).keys().next().expect("an answer");
+    frame.learn_pair(key, 0);
+    let epoch = frame.pair_epoch();
+    frame.learn_pair((u64::MAX, 0), 0);
+    assert!(frame.pair_epoch() > epoch, "the record dropped no score");
+    pictures.score_pairs(&frame);
+    assert_eq!(
+        pictures.pairs_waiting(),
+        0,
+        "a paint with no walk sent an answered pair again"
+    );
+}
+
+#[test]
+fn revisited_tree_pairs() {
+    let old = noise(5, 400_000);
+    let scratch = Scratch::new("rename-revisited");
+    scratch.write("a.bin", &old);
+    scratch.commit_all("initial");
+    scratch.remove("a.bin");
+    scratch.write("b.bin", tail_changed(&old, 0.1));
+    let mut pictures = pictures();
+    for visit in ["first", "second"] {
+        let worktree = scratch.worktree();
+        let mut frame = worktree.frame();
+        frame.hand_sides(true);
+        frame.advance().expect("advance");
+        settle(&mut frame, &mut pictures, Duration::from_secs(60));
+        let kinds: Vec<_> = frame.files().iter().map(|change| &change.kind).collect();
+        assert_eq!(
+            kinds,
+            [&ChangeKind::Renamed {
+                from: "a.bin".to_owned()
+            }],
+            "the {visit} visit did not pair the move"
+        );
+    }
+}
+
+#[test]
+fn rest_skips_sent() {
+    // Smaller files, added while the listed pairs are out, take their places
+    // in the next walk's list and push them into its batch.
+    let scratch = unrelated("rename-rest-skips", 20);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    settle_sides(&mut frame);
+    let listed: HashSet<_> = frame.unscored_pairs().iter().map(|c| c.key).collect();
+    assert_eq!(listed.len(), 256, "the walk listed too few pairs");
+    let mut pictures = pictures();
+    pictures.score_pairs(&frame);
+    for n in 0..10 {
+        scratch.write(
+            &format!("small/{n:02}.txt"),
+            format!("{n:03} a smaller file\n").repeat(75),
+        );
+    }
+    frame.advance().expect("advance");
+    settle_sides(&mut frame);
+    let again: HashSet<_> = frame.unscored_pairs().iter().map(|c| c.key).collect();
+    assert!(
+        !listed.is_subset(&again),
+        "no listed pair moved to the batch"
+    );
+    pictures.score_pairs(&frame);
+    let answered = answers(&mut pictures);
+    let twice = listed.iter().filter(|key| answered[*key] > 1).count();
+    assert_eq!(
+        twice, 0,
+        "pairs sent once by the list and once by the batch"
+    );
+}
+
+#[test]
+fn skipped_batch_walks() {
+    // The thread's last word can be a batch it only skipped, with no score in
+    // it, and the pairs that had no room still need their walk.
+    let scratch = unrelated("rename-skipped-batch", 20);
+    let worktree = scratch.worktree();
+    worktree.keep_pairs(300);
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    settle_sides(&mut frame);
+    assert!(frame.pairs_unlisted(), "every pair had room");
+    let mut pictures = pictures();
+    pictures.score_pairs(&frame);
+    answers(&mut pictures);
+    assert!(
+        pictures.pair(&mut frame, Vec::new()).expect("pair"),
+        "no walk followed the thread's last pairs"
+    );
+    assert!(
+        !pictures.pair(&mut frame, Vec::new()).expect("pair"),
+        "a walk followed with nothing back from the thread"
+    );
+}
+
+/// Walk until every side is sized, with no worker to size them.
+fn settle_sides(frame: &mut vigia_core::Frame<'_>) {
+    while let Some(wait) = frame.settles_in(std::time::SystemTime::now()) {
+        std::thread::sleep(wait);
+        frame
+            .advance_if_settled(std::time::SystemTime::now())
+            .expect("advance");
+    }
 }
 
 #[test]
@@ -627,18 +813,7 @@ fn pictures_waking(wake: impl Fn() + Send + 'static) -> Pictures {
 
 /// Take scores until none is waiting, with no walk and no event; how many.
 fn drain(pictures: &mut Pictures) -> usize {
-    let ceiling = support::ceiling(support::budget(Duration::from_secs(60)));
-    let (began, mut answered) = (Instant::now(), 0);
-    while pictures.pairs_waiting() > 0 {
-        assert!(
-            began.elapsed() < ceiling,
-            "{} pairs still waiting after {ceiling:?}",
-            pictures.pairs_waiting()
-        );
-        answered += pictures.found_pairs().len();
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    answered
+    answers(pictures).values().sum()
 }
 
 /// [`pictures`], its rename thread stopped at each wake: the wake is received,

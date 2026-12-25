@@ -1956,6 +1956,13 @@ impl Worktree {
         self.walked.unscored.borrow().clone()
     }
 
+    pub(crate) fn take_unscored(&self) -> Vec<rename::Candidate> {
+        let mut listed = self.walked.unscored.take();
+        let scores = self.pair_scores.borrow();
+        listed.retain(|candidate| !scores.contains_key(&candidate.key));
+        listed
+    }
+
     pub(crate) fn take_rest(&self) -> Option<rename::Rest> {
         self.walked.rest.take()
     }
@@ -2044,7 +2051,6 @@ impl Worktree {
                 return;
             };
             scores.remove(&stale);
-            // The worker asks again for the pair it dropped, should it return.
             self.pair_epoch.update(|v| v + 1);
         }
         let known = scores.insert(key, DatedScore { score, frame });

@@ -1740,8 +1740,15 @@ impl<'w> Frame<'w> {
         self.worktree.whole(|| self.advance())
     }
 
-    /// The pairs of a removal and an addition this frame could not afford to
-    /// score as a rename, for the picture worker.
+    /// The pairs of a removal and an addition the last walk could not afford to
+    /// score as a rename, for the picture worker: once per walk, without those
+    /// scored since.
+    pub fn take_unscored(&self) -> Vec<crate::Candidate> {
+        self.worktree.take_unscored()
+    }
+
+    /// The same pairs, left for [`Frame::take_unscored`]. A test seam.
+    #[doc(hidden)]
     pub fn unscored_pairs(&self) -> Vec<crate::Candidate> {
         self.worktree.unscored_pairs()
     }
@@ -1770,14 +1777,14 @@ impl<'w> Frame<'w> {
         self.worktree.pairs_unlisted()
     }
 
-    /// How many times the rename record dropped scores, after which a pair
-    /// sent to the worker before is sent again.
+    /// How many times the rename record dropped scores. A test seam.
+    #[doc(hidden)]
     pub fn pair_epoch(&self) -> u64 {
         self.worktree.pair_epoch()
     }
 
     /// The most rename scores the record holds, and so the most pairs the
-    /// worker need remember as sent.
+    /// worker holds at once.
     pub fn pairs_kept(&self) -> usize {
         self.worktree.pairs_kept()
     }
