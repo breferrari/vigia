@@ -1056,11 +1056,38 @@ fn observe(tree: &Path, window: Duration) -> Report {
     report
 }
 
+fn lasting(first: Vec<String>, again: &[String]) -> Vec<String> {
+    let path = |line: &str| line.split(": ").next().map(str::to_owned);
+    let still: BTreeSet<_> = again.iter().map(|line| path(line)).collect();
+    first
+        .into_iter()
+        .filter(|line| still.contains(&path(line)))
+        .collect()
+}
+
+fn longer(ours: &[Row], least: &[Row]) -> Vec<String> {
+    let least: BTreeMap<&str, &Row> = least.iter().map(|row| (row.path.as_str(), row)).collect();
+    ours.iter()
+        .filter_map(|row| {
+            let other = least.get(row.path.as_str())?;
+            (same_change(row, other) && row.added > other.added).then(|| {
+                format!(
+                    "{}: vigia +{}, git's shortest +{}",
+                    row.path,
+                    count(row.added),
+                    count(other.added)
+                )
+            })
+        })
+        .collect()
+}
+
 struct Sweep {
     listed: usize,
     compared: usize,
     untracked: usize,
     undiffable: Vec<String>,
+    longer: Vec<String>,
     disagreements: Vec<String>,
 }
 
@@ -1096,7 +1123,13 @@ fn sweep(tree: &Path) -> Sweep {
 
     let numstat = parse_numstat(&git(
         tree,
-        &["diff", "--no-renames", "--minimal", "--numstat", "-z"],
+        &[
+            "diff",
+            "--no-renames",
+            "--diff-algorithm=minimal",
+            "--numstat",
+            "-z",
+        ],
     ));
     let status = git(
         tree,
@@ -1129,6 +1162,7 @@ fn sweep(tree: &Path) -> Sweep {
         compared: mine.len(),
         untracked: untracked.len(),
         undiffable,
+        longer: longer(&mine, &theirs),
         disagreements: found,
     }
 }
@@ -1140,7 +1174,7 @@ fn observe_the_diff_against_git() {
     if !found.disagreements.is_empty() {
         // The tree can move between vigia's reading and git's.
         let again = sweep(&tree()).disagreements;
-        found.disagreements.retain(|line| again.contains(line));
+        found.disagreements = lasting(found.disagreements, &again);
     }
     let sweep = found;
     println!(
@@ -1153,6 +1187,9 @@ fn observe_the_diff_against_git() {
     );
     if !sweep.undiffable.is_empty() {
         println!("oracle: not line-diffable: {}", sweep.undiffable.join(", "));
+    }
+    for line in &sweep.longer {
+        println!("oracle: longer than git's shortest: {line}");
     }
     for line in &sweep.disagreements {
         println!("oracle: DISAGREEMENT {line}");
@@ -1396,6 +1433,7 @@ mod wiring {
         scratch.write("a.txt", "one\n");
         scratch.commit_all("base");
         scratch.git(&["init", "-q", "lib"]);
+        scratch.configure("lib");
         scratch.git(&["-C", "lib", "commit", "-q", "--allow-empty", "-m", "one"]);
         scratch.git(&["add", "lib"]);
         scratch.git(&["commit", "-q", "-m", "submodule"]);
@@ -1687,6 +1725,31 @@ mod statistic {
         ] {
             assert_eq!(same_change(&ours, &least), agrees, "{why}");
         }
+    }
+
+    #[test]
+    fn longer_diff_shown() {
+        let row = |added, removed| Row {
+            path: "a".to_owned(),
+            added: Some(added),
+            removed: Some(removed),
+        };
+        let least = [row(1, 1)];
+        assert_eq!(
+            longer(&[row(1_000, 1_000)], &least),
+            ["a: vigia +1000, git's shortest +1"]
+        );
+        assert!(longer(&least, &least).is_empty(), "an equal diff was shown");
+    }
+
+    #[test]
+    fn moving_disagreement_kept() {
+        let first = vec![
+            "a: vigia +1 -0, git at least +2 -0".to_owned(),
+            "b: vigia has it, git does not".to_owned(),
+        ];
+        let again = ["a: vigia +3 -0, git at least +4 -0".to_owned()];
+        assert_eq!(lasting(first.clone(), &again), first[..1]);
     }
 
     #[test]

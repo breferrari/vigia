@@ -5,11 +5,11 @@ status: In Progress
 assignee:
   - '@breferrari'
 created_date: '2026-12-24T17:13:51Z'
-updated_date: '2026-12-25T07:26:55Z'
+updated_date: '2026-12-25T07:57:28Z'
 field_updated_at:
   status: '2026-12-25T06:57:41.613Z'
   assignee: '2026-12-25T06:57:41.613Z'
-  content: '2026-12-25T07:26:55.313Z'
+  content: '2026-12-25T07:57:28.057Z'
 labels:
   - process
 milestone: m-0
@@ -24,6 +24,8 @@ workflow_history:
   - at: '2026-12-25T06:57:41Z'
     from: To Do
     status: In Progress
+  - at: '2026-12-25T07:57:28Z'
+    checked: {ac: [1, 2]}
 ---
 
 ## Description
@@ -286,8 +288,8 @@ Third CI timing observation in one day, and the macOS one has now repeated: crat
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The instrument's loop runs the diff worker, the background parse, grammar warming and the settle wake, each held by a test that failed before
-- [ ] #2 The git check agrees on untracked folders, staged files and moved files, each held by a test that failed before
+- [x] #1 The instrument's loop runs the diff worker, the background parse, grammar warming and the settle wake, each held by a test that failed before
+- [x] #2 The git check agrees on untracked folders, staged files and moved files, each held by a test that failed before
 - [ ] #3 Spec §10 has an agent window on another repository with items 1 to 4, and the window, tree size and agent
 - [ ] #4 Spec §10 has a window across a reset, a rebase and a formatter sweep
 - [ ] #5 Each breach has a task, or §10 says that nothing breached
@@ -316,4 +318,8 @@ Out of scope: product code, new budgets, fixing a breach, and entries from a sec
 The entries from a second reader are VIGIA-87, since they need a person. Ruled 2026-12-25, session.
 
 Added past the plan, found in review: the loop also scores large renames with `Pictures`, because without it a bulk delete walks status again and again, which the pane does not do. It counts the staged run of a clean tree. More tests: `clean_tree_warms`, `deep_rows_colour`, `large_rename_pairs`, `clean_tree_counts_staged`, `burst_draws_once` and `svg_counts_agree`. The parsing of renamed rows is gone, since the git check asks for none.
+
+The review added more: line counts are held to the git oracle's rule and not to an exact match, a path is reported only when two sweeps disagree on it, a nested repository compares by name, and a submodule has no line count.
+
+Waiting on a quiet machine for the measurement windows, which are the second pull request. The instrument repair is done. Criteria 3 to 5 are open.
 <!-- SECTION:NOTES:END -->
