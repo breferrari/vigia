@@ -9,7 +9,7 @@ CI green is necessary and not sufficient. A sibling project shipped two consecut
 
 **Dispatching `bump and release` is the irreversible event, and everything hangs off it.** You choose *patch*, *minor* or *major* from the Actions tab. The workflow raises the version, commits it, builds the four target artifacts, creates the GitHub release, publishes the Homebrew formula to the tap, and runs `cargo publish --workspace`. A crates.io publish is permanent: `cargo yank` hides a version, it does not delete it, and the name stays taken. So §0 to §4 below run **before** the dispatch, against `dist build` output and not against a published artifact, and §5 makes sure that what landed is correct after it.
 
-**`git tag && git push --tags` no longer releases anything.** `dispatch-releases` removed that trigger, for the reason spec §9 records: it is what lets the bump *start* the release without a second permanent token. Starting the release and committing the bump are different questions, and that section answers only the first. The bump's own commit to a protected `main` does need a token of its own, which is the third secret in §0.
+**`git tag && git push --tags` no longer releases anything.** `dispatch-releases` removed that trigger, for the reason spec §9 records: it is what lets the bump *start* the release without a second permanent token. Starting the release and committing the bump are different questions, and that section answers only the first. The bump's own commit to a protected `main` does need a token of its own, which is the secret in §0.
 
 The gate moved twice, and both moves were the same correction. This file first said "before the first `publish`". That was true while a person typed the publish. The publish became a CI job on 2026-08-08, so the last human decision point moved to the tag. It moved again on 2026-08-09 when the tag became a button. **Rehearse the release and do not trust this paragraph**: the bump's `rehearse` option, or the dispatch of `release.yml` itself with the tag left at `dry-run`, runs the whole path and publishes nothing.
 
@@ -17,13 +17,12 @@ Every box carries evidence in the release notes: the command you ran and what it
 
 ## 0. Prerequisites, once, before the first release ever
 
-Five boxes. The first is that the tap repository exists at all. Two are secrets, and only a person who holds a token can set them. A release dispatched without either secret fails, with the binaries built, the announcement missing and the crate name still unclaimed. The last two are not secrets. One is a repository setting that the release depends on and deliberately does not check. One is a claim that nobody has yet been able to prove.
+Five boxes. The first is that the tap repository exists at all. The second is a setting on crates.io, which only an owner of the crates can make. The third is the one secret, and only a person who holds a token can set it. A release dispatched without the crates.io setting fails at the registry job, with the binaries public and the new version missing from crates.io. One dispatched without the secret stops before the version moves. The last two are not secrets. One is a repository setting that the release depends on and deliberately does not check. One is a claim that nobody has yet been able to prove.
 
-**Two secrets, three jobs, because one token does two of them.** `HOMEBREW_TAP_TOKEN` carries Contents read and write on *both* `breferrari/homebrew-tap` and `breferrari/vigia`. So it is the credential that pushes the formula to the tap **and** the credential that moves the version on `main`. `bump.yml` reads it into a variable named for the second role, because that is what the step reasons about. The name on the secret is older than the second use. The team leaves it alone instead of changing it. To rename a secret you must regenerate the token. You can separate the two uses whenever you want: mint a token scoped to this repository alone and point the bump at it.
+**One secret, two jobs.** `HOMEBREW_TAP_TOKEN` carries Contents read and write on *both* `breferrari/homebrew-tap` and `breferrari/vigia`. So it is the credential that pushes the formula to the tap **and** the credential that moves the version on `main`. `bump.yml` reads it into a variable named for the second role, because that is what the step reasons about. The name on the secret is older than the second use. The team leaves it alone instead of changing it. To rename a secret you must regenerate the token. You can separate the two uses whenever you want: mint a token scoped to this repository alone and point the bump at it.
 
 - [x] `breferrari/homebrew-tap` exists and is public. *(Created 2026-08-08.)*
-- [x] `gh secret set CARGO_REGISTRY_TOKEN` on `breferrari/vigia`, from a
-crates.io token scoped to `publish-new` and `publish-update` on `vigia` and `vigia-core`. *(Set 2026-08-09.)* `.github/workflows/publish-crates-io.yml` checks for it before it packages anything, so a missing token fails in seconds and not several minutes in.
+- [ ] On crates.io, `vigia` **and** `vigia-core` each have a GitHub trusted publisher, under Settings, Trusted Publishing: owner `breferrari`, repository `vigia`, workflow `release.yml`, environment empty. The workflow is `release.yml` and not `publish-crates-io.yml`, because crates.io compares the workflow that was dispatched and not the one it calls. With only `vigia-core` set, a release publishes it and is then refused for `vigia`. Nothing in the release can check this first: crates.io shows the setting only to an owner.
 - [x] `gh secret set HOMEBREW_TAP_TOKEN` on `breferrari/vigia`, from a
 fine-grained token with **Contents: Read and write** on **both** `breferrari/homebrew-tap` and `breferrari/vigia`, **owned by an account that is an admin of `breferrari/vigia`**. *(Set 2026-08-09; the vigia grant recorded here 2026-08-12.)* The guide for dist asks for a classic token with `repo`, which is wider than either job needs.
 
@@ -110,13 +109,14 @@ The publish is a CI job now, so these steps make sure that the publish is correc
 
 - [ ] The `Release` workflow is green end to end, including
 `custom-publish-crates-io`. **Read that job specifically and not the overall tick.** The GitHub release is created in `host`, before the registry job runs and with no `--draft`, so public binaries prove nothing about crates.io. A green `announce` does not prove it either: that job is a checkout.
+- [ ] Both crates went out by trusted publishing: `curl -s -A vigia-release-check https://crates.io/api/v1/crates/<crate>/<version> | jq .version.trustpub_data` names this repository for `vigia` and for `vigia-core`, and is not `null`.
 - [ ] `cargo install vigia` from crates.io, on one machine that has never built
 this repo, and a changed PDF draws pictures in it. This is the true cold path.
 - [ ] If the registry job failed while the release went public, that is the
 documented half-failure. **The recovery depends on how far the job got, and a re-run of the job is right for only one of the two cases**, because publishing a version that is already published is an error and not a silent no-op:
-      - Nothing was accepted: re-run the job.
+      - Nothing was accepted: correct the trusted publisher setting in §0 if the job failed to sign in, then re-run the job.
       - `vigia-core` was accepted and `vigia` was not: a plain re-run fails on
-`vigia-core` and never reaches `vigia`. Publish the second by hand, `cargo publish -p vigia --locked`, from the tagged commit.
+`vigia-core` and never reaches `vigia`. Publish the second by hand, `cargo publish -p vigia --locked`, from the tagged commit, signed in as an owner with `cargo login`.
 
 Either way `vigia-core` 0.1.0 is spent permanently once the registry accepts it, so the fix is never to bump one crate and not the other.
 - [ ] `brew install breferrari/tap/vigia`, and the formula in the tap names the

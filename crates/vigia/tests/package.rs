@@ -1071,20 +1071,14 @@ fn the_release_button_reaches_the_release() {
          rehearsal in bump.yml may now publish"
     );
 
-    // All three tokens are checked before the version moves, and the two that must
-    // write are checked for `push`.
+    // Both roles of the release token are checked before the version moves.
     let preflight = commands
         .iter()
-        .find(|command| command.contains(r#"-z "${CARGO_REGISTRY_TOKEN"#))
+        .find(|command| command.contains(r#"-z "${HOMEBREW_TAP_TOKEN"#))
         .expect(
-            "bump.yml must guard on the registry token being empty before it              bumps anything. Finding the *name* is not enough: it appears in              this step's own error message and in its `env:` block, so a              search for it passes against a check that has been disabled",
+            "bump.yml must guard on the tap token being empty before it bumps \
+             anything, in the form only the check has",
         );
-    // Each assertion names a form only the *check* has, never one an error message or
-    // an `env:` entry also carries.
-    assert!(
-        preflight.contains(r#"-z "${HOMEBREW_TAP_TOKEN"#),
-        "the pre-flight does not check the tap token is set, and that is the one that failed a release: {preflight}"
-    );
     // An actual write, not a report about one.
     assert_write_probe(preflight, "probe", "${tap}");
 
@@ -1092,10 +1086,53 @@ fn the_release_button_reaches_the_release() {
     // has already moved past.
     assert_precedes(
         &bump,
-        r#"-z "${CARGO_REGISTRY_TOKEN"#,
+        r#"-z "${HOMEBREW_TAP_TOKEN"#,
         "git commit",
         "the token pre-flight runs after the commit, so a bad token would be \
          found only once main already carries the new version",
+    );
+
+    assert!(
+        !bump.contains("CARGO_REGISTRY_TOKEN"),
+        "bump.yml reads a registry token. The registry job signs in by OIDC, so \
+         there is no such secret and the check would stop every release"
+    );
+}
+
+/// The registry job signs in by OIDC and holds no stored credential.
+#[test]
+fn registry_sign_in() {
+    let job = without_comments(&repo_file(".github/workflows/publish-crates-io.yml"));
+    assert!(
+        !job.contains("secrets."),
+        "the registry job reads a repository secret; its token comes from the \
+         sign-in step and lasts thirty minutes"
+    );
+    assert!(
+        keys_at_indent(&job, 6).contains(&"id-token".to_owned())
+            && job.contains("      id-token: write"),
+        "the registry job does not ask for `id-token: write`. Its own \
+         `permissions:` replaces what release.yml grants, so the sign-in fails \
+         once the binaries are public"
+    );
+
+    let sign_in = step_block(&job, "sign in to crates.io");
+    assert!(
+        sign_in.contains("id: auth") && sign_in.contains("rust-lang/crates-io-auth-action@"),
+        "the sign-in step does not run the crates.io action as `auth`: {sign_in}"
+    );
+    assert_step_always_runs(&job, "sign in to crates.io");
+    assert_step_always_runs(&job, "publish");
+    assert!(
+        step_block(&job, "publish")
+            .contains("CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}"),
+        "the publish step does not take its token from the sign-in step"
+    );
+    assert_precedes(
+        &job,
+        "- name: sign in to crates.io",
+        "- name: publish",
+        "the publish runs before the sign-in, so it has no token",
     );
 }
 

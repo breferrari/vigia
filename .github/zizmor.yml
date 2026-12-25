@@ -17,6 +17,3 @@ rules:
     ignore: ["release.yml"]
   self-repository:
     ignore: ["release.yml"]
-  # Trusted publishing is its own change on the roadmap.
-  use-trusted-publishing:
-    ignore: ["publish-crates-io.yml:122"]

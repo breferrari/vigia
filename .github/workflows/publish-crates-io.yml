@@ -2,8 +2,11 @@
 #
 # dist's built-in `publish-jobs` are `homebrew` and `npm`; everything else is a
 # custom reusable workflow named in `[workspace.metadata.dist]` with a `./`
-# prefix. dist wires this in `needs: [plan, host]` and ahead of `announce`, and
-# it passes `secrets: inherit`, which is how `CARGO_REGISTRY_TOKEN` reaches here.
+# prefix. dist wires this in `needs: [plan, host]` and ahead of `announce`.
+#
+# It signs in to crates.io by trusted publishing and reads no secret. Each crate
+# must name `release.yml` there, not this file: crates.io compares the workflow
+# that was dispatched.
 #
 # **Placement is the point, and the first version of this comment had the
 # reason backwards.** It claimed that because `announce` waits on this job, a
@@ -52,10 +55,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write  # signs in to crates.io
     timeout-minutes: 15
     env:
       PLAN: ${{ inputs.plan }}
-      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -63,21 +66,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: stable
-
-      # A missing secret otherwise surfaces as `cargo publish` failing after it
-      # has already packaged both crates, several minutes in and one screen down
-      # in a log. It is also the single likeliest way this release goes wrong,
-      # because the token is set by hand, once, on a repository that has never
-      # needed one.
-      - name: the registry token is present
-        run: |
-          set -euo pipefail
-          if [ -z "${CARGO_REGISTRY_TOKEN:-}" ]; then
-            echo "::error::CARGO_REGISTRY_TOKEN is not set on this repository."
-            echo "::error::Set it (gh secret set CARGO_REGISTRY_TOKEN) and re-run this job."
-            exit 1
-          fi
-          echo "token present"
 
       # dist already refuses to plan a tag that names no version it can find, so
       # this is the belt to that braces. It is worth the eight lines anyway,
@@ -111,6 +99,11 @@ jobs:
             echo "$crate $manifest matches the announced $announced"
           done
 
+      # The token lasts thirty minutes and the action revokes it when the job ends.
+      - name: sign in to crates.io
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
       # One command, not two. `vigia` declares `vigia-core` by path *and*
       # version, so the registry refuses `vigia` until `vigia-core` resolves on
       # it; `--workspace` orders the two and waits for the index itself, where
@@ -119,4 +112,6 @@ jobs:
       # `--locked` so the published crates are built against the resolution this
       # repository tested, rather than whatever the registry offers on the day.
       - name: publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: cargo publish --workspace --locked

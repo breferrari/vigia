@@ -115,7 +115,7 @@ jobs:
       - name: the forks are on crates.io
         run: sh .github/scripts/forks-published.sh
 
-      # **All three tokens, checked here, before the version moves.**
+      # **The release token in both its roles, checked here, before the version moves.**
       #
       # v0.1.0 is why this step exists. `HOMEBREW_TAP_TOKEN` could read the tap
       # and not write to it, and nothing found out until the release was already
@@ -128,17 +128,11 @@ jobs:
       # Reading a *public* repository needs no grant, so a token scoped to
       # entirely the wrong repository still reads this one successfully.
       #
-      # The registry token is only checked for presence, which is all that can be
-      # checked without spending a publish. `publish-crates-io.yml` checks the
-      # same thing again at its own start, and that is not redundant: this job
-      # can be skipped, and that one is the last line before the permanent step.
+      # Nothing here covers crates.io. `publish-crates-io.yml` signs in by OIDC,
+      # and only an owner of the crates can read whether that is set up.
       - name: the tokens can do what the release will ask of them
         run: |
           set -euo pipefail
-          if [ -z "${CARGO_REGISTRY_TOKEN:-}" ]; then
-            echo "::error::CARGO_REGISTRY_TOKEN is not set; the release would build everything and never claim the version"
-            exit 1
-          fi
           if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
             echo "::error::HOMEBREW_TAP_TOKEN is not set; the formula would never reach the tap"
             exit 1
@@ -317,9 +311,8 @@ jobs:
           # actually removed is the business of the two checks above, which warn
           # by name when one survives; claiming it here as well would contradict
           # them in the one case anybody needs to read.
-          echo "::notice::three tokens present; real writes to ${tap} and ${GITHUB_REPOSITORY} both succeeded"
+          echo "::notice::the release token is present; real writes to ${tap} and ${GITHUB_REPOSITORY} both succeeded"
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           # **One fine-grained token fills both roles, and the secret's name is
           # older than the second one.** `HOMEBREW_TAP_TOKEN` carries Contents
