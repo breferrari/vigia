@@ -1,6 +1,7 @@
 //! The pane, driven over a real worktree while an agent works in it. Spec §7.
-//! `Pane` copies the loop in `vigia::run`. It leaves out pictures, other worktrees, sessions,
-//! notes, the upstream count, alerts on unreadable files, the config file and the terminal.
+//! `Pane` copies the loop in `vigia::run`. It does not draw pictures, and leaves out other
+//! worktrees, sessions, notes, the upstream count, the update check, alerts on unreadable files,
+//! the config file and the terminal.
 
 #[path = "../../vigia-core/tests/support/mod.rs"]
 mod support;
@@ -228,10 +229,28 @@ fn parse_porcelain(raw: &str) -> Vec<(String, String)> {
     let mut entries: Vec<(String, String)> = raw
         .split('\0')
         .filter(|entry| entry.len() > 3)
-        .map(|entry| (entry[..2].to_owned(), entry[3..].to_owned()))
+        // A nested repository is listed as a folder even under `-uall`.
+        .map(|entry| {
+            (
+                entry[..2].to_owned(),
+                entry[3..].trim_end_matches('/').to_owned(),
+            )
+        })
         .collect();
     entries.sort_by(|a, b| a.1.cmp(&b.1));
     entries
+}
+
+/// Two correct diffs of one edit can differ in length, so `least` is git's shortest.
+fn same_change(ours: &Row, least: &Row) -> bool {
+    let net = |added: u32, removed: u32| i64::from(added) - i64::from(removed);
+    match (ours.added, ours.removed, least.added, least.removed) {
+        (Some(added), Some(removed), Some(least_added), Some(least_removed)) => {
+            net(added, removed) == net(least_added, least_removed) && added >= least_added
+        }
+        (None, None, None, None) => true,
+        _ => false,
+    }
 }
 
 fn disagreements(ours: &[Row], theirs: &[Row]) -> Vec<String> {
@@ -241,15 +260,13 @@ fn disagreements(ours: &[Row], theirs: &[Row]) -> Vec<String> {
     for (path, row) in &mine {
         match yours.get(path) {
             None => out.push(format!("{path}: vigia has it, git does not")),
-            Some(other) if other.added != row.added || other.removed != row.removed => {
-                out.push(format!(
-                    "{path}: vigia +{} -{}, git +{} -{}",
-                    count(row.added),
-                    count(row.removed),
-                    count(other.added),
-                    count(other.removed)
-                ))
-            }
+            Some(other) if !same_change(row, other) => out.push(format!(
+                "{path}: vigia +{} -{}, git at least +{} -{}",
+                count(row.added),
+                count(row.removed),
+                count(other.added),
+                count(other.removed)
+            )),
             Some(_) => {}
         }
     }
@@ -600,6 +617,7 @@ struct Pane<'w> {
     view: View,
     body: Body,
     name: String,
+    root: String,
     branch: Option<String>,
     tx: mpsc::Sender<Wake>,
     warming: Option<JoinHandle<WarmReport>>,
@@ -623,7 +641,7 @@ impl Pane<'_> {
             },
             Pointing::default(),
             self.staged,
-            "",
+            &self.root,
         )
     }
 
@@ -723,8 +741,14 @@ impl Pane<'_> {
         }
         for wake in batch.drain(..) {
             match wake {
-                Wake::Moved => self.worktree.retry_untracked(),
-                Wake::Named(named) => self.frame.watcher_named(named),
+                Wake::Moved => {
+                    cause = Cause::Tick;
+                    self.worktree.retry_untracked();
+                }
+                Wake::Named(named) => {
+                    cause = Cause::Tick;
+                    self.frame.watcher_named(named);
+                }
                 Wake::Tick(written) => {
                     cause = Cause::Tick;
                     ticks += 1;
@@ -857,6 +881,7 @@ impl<'w> Pane<'w> {
             view: View::default(),
             body: Body::default(),
             name,
+            root: worktree.workdir().to_string_lossy().into_owned(),
             branch: None,
             tx,
             warming: None,
@@ -937,6 +962,7 @@ fn drive(
                 continue;
             }
             Step::WatchLost => {
+                stopped_early = true;
                 pane.last_error = Some("the watch ended before the window did".to_owned());
                 break;
             }
@@ -1067,7 +1093,10 @@ fn sweep(tree: &Path) -> Sweep {
         });
     }
 
-    let numstat = parse_numstat(&git(tree, &["diff", "--no-renames", "--numstat", "-z"]));
+    let numstat = parse_numstat(&git(
+        tree,
+        &["diff", "--no-renames", "--minimal", "--numstat", "-z"],
+    ));
     let status = git(
         tree,
         &["status", "--porcelain", "-z", "-uall", "--no-renames"],
@@ -1106,9 +1135,15 @@ fn sweep(tree: &Path) -> Sweep {
 #[test]
 #[ignore = "an instrument: it sweeps a real worktree against git"]
 fn observe_the_diff_against_git() {
-    let sweep = sweep(&tree());
+    let mut found = sweep(&tree());
+    if !found.disagreements.is_empty() {
+        // The tree can move between vigia's reading and git's.
+        let again = sweep(&tree()).disagreements;
+        found.disagreements.retain(|line| again.contains(line));
+    }
+    let sweep = found;
     println!(
-        "oracle: {} changed paths, {} compared against numstat, {} untracked, \
+        "oracle: {} changed paths, {} compared against numstat, {} untracked and listed only, \
          {} not line-diffable",
         sweep.listed,
         sweep.compared,
@@ -1140,24 +1175,24 @@ mod wiring {
         (pane, rx)
     }
 
-    const PATIENCE: Duration = Duration::from_secs(60);
+    const TEST_LIMIT: Duration = Duration::from_secs(60);
 
     fn added(pane: &Pane<'_>) -> Option<u32> {
         pane.view.churn.map(|churn| churn.added)
     }
 
     /// Names no file, so the churn window arms no clock that could stand in for another.
-    fn ticked() -> Wake {
+    fn empty_tick() -> Wake {
         Wake::Tick(Vec::new())
     }
 
-    fn steps(
+    fn step_until(
         pane: &mut Pane<'_>,
         rx: &mpsc::Receiver<Wake>,
         what: &str,
         done: impl Fn(&Pane<'_>) -> bool,
     ) {
-        let until = Instant::now() + support::ceiling(PATIENCE);
+        let until = Instant::now() + support::ceiling(TEST_LIMIT);
         while !done(pane) {
             assert!(
                 matches!(pane.step(rx, until), Step::Drew(_)),
@@ -1177,11 +1212,11 @@ mod wiring {
         pane.start();
 
         scratch.write("late.py", "def late():\n    return 1\n");
-        pane.tx.send(ticked()).expect("send");
-        steps(&mut pane, &rx, "the tick drew nothing", |pane| {
+        pane.tx.send(empty_tick()).expect("send");
+        step_until(&mut pane, &rx, "the tick drew nothing", |pane| {
             pane.view.files == 1
         });
-        steps(&mut pane, &rx, "the new grammar never compiled", |pane| {
+        step_until(&mut pane, &rx, "the new grammar never compiled", |pane| {
             pane.highlighter.wanted().is_empty() && pane.highlighter.stats().lines > 0
         });
     }
@@ -1196,7 +1231,7 @@ mod wiring {
         pane.start();
         assert!(
             matches!(
-                rx.recv_timeout(support::ceiling(PATIENCE)),
+                rx.recv_timeout(support::ceiling(TEST_LIMIT)),
                 Ok(Wake::Worker)
             ),
             "the repository's own grammars were not compiled"
@@ -1206,24 +1241,24 @@ mod wiring {
     #[test]
     fn settle_wakes_loop() {
         let scratch = Scratch::new("observe-settle");
-        // The first file fills the pane, so the second is counted and not drawn.
         scratch.write("a.txt", "");
-        scratch.write("z.txt", "");
         scratch.commit_all("base");
-        scratch.write("a.txt", support::numbered_lines(100));
-        scratch.write("z.txt", support::numbered_lines(1));
-        scratch.wait_settled();
         let worktree = scratch.worktree();
         let (mut pane, rx) = opened(&worktree);
-        pane.start();
-        steps(&mut pane, &rx, "the first count never came", |pane| {
-            added(pane) == Some(101)
-        });
+        pane.draw(Instant::now());
 
-        scratch.write("z.txt", support::numbered_lines(5));
-        pane.tx.send(ticked()).expect("send");
-        steps(&mut pane, &rx, "no wake at the margin's end", |pane| {
-            added(pane) == Some(105)
+        scratch.write("a.txt", "a line of text\n".repeat(4_000));
+        pane.tx.send(empty_tick()).expect("send");
+        step_until(&mut pane, &rx, "the file was never counted", |pane| {
+            added(pane) == Some(4_000)
+        });
+        let settles = |pane: &Pane<'_>| pane.frame.settles_in(SystemTime::now());
+        assert!(
+            settles(&pane).is_some(),
+            "the worker read a young file and armed no clock"
+        );
+        step_until(&mut pane, &rx, "no wake at the margin's end", |pane| {
+            settles(pane).is_none()
         });
     }
 
@@ -1236,14 +1271,15 @@ mod wiring {
         let worktree = scratch.worktree();
         let (mut pane, rx) = opened(&worktree);
         pane.frame.worker().expect("a worker").hold(true);
-        pane.start();
+        pane.draw(Instant::now());
         assert!(
             pane.frame.stats().handed > 0 && pane.frame.stats().computed == 0,
             "the frame diffed the large file itself"
         );
 
+        while rx.try_recv().is_ok() {}
         pane.frame.worker().expect("a worker").hold(false);
-        steps(&mut pane, &rx, "the worker's diff was not drawn", |pane| {
+        step_until(&mut pane, &rx, "the worker's diff was not drawn", |pane| {
             added(pane) == Some(4_000)
         });
     }
@@ -1257,7 +1293,7 @@ mod wiring {
         let worktree = scratch.worktree();
         let (mut pane, rx) = opened(&worktree);
         pane.start();
-        steps(&mut pane, &rx, "the file was never counted", |pane| {
+        step_until(&mut pane, &rx, "the file was never counted", |pane| {
             added(pane) == Some(4_000)
         });
 
@@ -1265,7 +1301,7 @@ mod wiring {
         let jump = Action::DiffTo(TRACK_SCALE / 100 * 90);
         pane.app.apply(jump, &mut pane.frame, height).expect("jump");
         pane.turn(None, &rx);
-        steps(&mut pane, &rx, "the rows there stayed plain", |pane| {
+        step_until(&mut pane, &rx, "the rows there stayed plain", |pane| {
             pane.highlighter.stats().lines > 3_000
         });
     }
@@ -1290,7 +1326,7 @@ mod wiring {
         let worktree = scratch.worktree();
         let (mut pane, rx) = opened(&worktree);
         pane.start();
-        steps(&mut pane, &rx, "the move was never paired", |pane| {
+        step_until(&mut pane, &rx, "the move was never paired", |pane| {
             pane.frame.files().len() == 1
         });
     }
@@ -1317,9 +1353,10 @@ mod wiring {
         let (mut pane, rx) = opened(&worktree);
         scratch.write("a.txt", "two\n");
         for _ in 0..3 {
-            pane.tx.send(ticked()).expect("send");
+            pane.tx.send(empty_tick()).expect("send");
         }
-        let Step::Drew(drawn) = pane.step(&rx, Instant::now() + support::ceiling(PATIENCE)) else {
+        let Step::Drew(drawn) = pane.step(&rx, Instant::now() + support::ceiling(TEST_LIMIT))
+        else {
             panic!("three ticks drew nothing");
         };
         assert_eq!((drawn.cause, drawn.ticks), (Cause::Tick, 3));
@@ -1340,6 +1377,16 @@ mod wiring {
         scratch.write("new/b.txt", "b\n");
         scratch.write("new/deep/c.txt", "c\n");
         agrees(&scratch, 2);
+    }
+
+    #[test]
+    fn nested_repository_agrees() {
+        let scratch = Scratch::new("observe-nested");
+        scratch.write("a.txt", "one\n");
+        scratch.commit_all("base");
+        scratch.write("inner/b.txt", "b\n");
+        scratch.git(&["init", "-q", "inner"]);
+        agrees(&scratch, 1);
     }
 
     #[test]
@@ -1607,6 +1654,28 @@ mod statistic {
     }
 
     #[test]
+    fn longer_diff_agrees() {
+        let row = |added, removed| Row {
+            path: "a".to_owned(),
+            added,
+            removed,
+        };
+        let least = row(Some(3), Some(1));
+        for (ours, agrees, why) in [
+            (
+                row(Some(5), Some(3)),
+                true,
+                "a longer diff of the same edit",
+            ),
+            (row(Some(2), Some(0)), false, "shorter than the shortest"),
+            (row(Some(5), Some(1)), false, "another net"),
+            (row(None, None), false, "binary on one side"),
+        ] {
+            assert_eq!(same_change(&ours, &least), agrees, "{why}");
+        }
+    }
+
+    #[test]
     fn a_disagreement_is_reported_in_both_directions() {
         let ours = vec![
             Row {
@@ -1634,7 +1703,11 @@ mod statistic {
         ];
         let found = disagreements(&ours, &theirs);
         assert_eq!(found.len(), 3, "one count and one path each way: {found:?}");
-        assert!(found.iter().any(|line| line == "a: vigia +1 -0, git +9 -0"));
+        assert!(
+            found
+                .iter()
+                .any(|line| line == "a: vigia +1 -0, git at least +9 -0")
+        );
         assert!(
             found
                 .iter()
