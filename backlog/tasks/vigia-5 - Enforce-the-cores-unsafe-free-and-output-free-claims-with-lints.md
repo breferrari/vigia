@@ -1,15 +1,15 @@
 ---
 id: VIGIA-5
 title: Enforce the core's unsafe-free and output-free claims with lints
-status: In Progress
+status: Done
 assignee:
   - '@breferrari'
 created_date: '2026-12-24T17:13:44Z'
-updated_date: '2026-12-25T07:42:26Z'
+updated_date: '2026-12-25T08:34:47Z'
 field_updated_at:
-  status: '2026-12-25T07:10:45.496Z'
+  status: '2026-12-25T08:34:47.875Z'
   assignee: '2026-12-25T07:23:16.522Z'
-  content: '2026-12-25T07:42:26.415Z'
+  content: '2026-12-25T08:34:47.875Z'
 labels:
   - process
 milestone: m-2
@@ -24,6 +24,10 @@ workflow_history:
   - at: '2026-12-25T07:10:45Z'
     from: To Do
     status: In Progress
+  - at: '2026-12-25T08:34:47Z'
+    from: In Progress
+    status: Done
+    checked: {ac: [1, 2, 3, 4]}
 ---
 
 ## Description
@@ -76,10 +80,10 @@ So the core takes `unsafe_code = "deny"`, not `#![forbid(unsafe_code)]`: `forbid
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A print, dbg!, todo!, unimplemented! or unwrap in the core's shipped code fails clippy under denied warnings
-- [ ] #2 Clippy passes under denied warnings on macOS, Linux and Windows
-- [ ] #3 The measured counts and the rejected lints are recorded in backlog/decisions
-- [ ] #4 An unsafe block in either crate's src outside the seven named files fails the build
+- [x] #1 A print, dbg!, todo!, unimplemented! or unwrap in the core's shipped code fails clippy under denied warnings
+- [x] #2 Clippy passes under denied warnings on macOS, Linux and Windows
+- [x] #3 The measured counts and the rejected lints are recorded in backlog/decisions
+- [x] #4 An unsafe block in either crate's src outside the seven named files fails the build
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -156,3 +160,9 @@ Deviation: the counts and rejections are in backlog/decisions, not in Cargo.toml
 
 Deviation: unsafe_sites is in register.rs, not package.rs, because the source walk it needs is there. lead_words tests for Lead::Connect in place of a named arm, because the arm could not run.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+PR 1174, code at a6777af6. unsafe_code is denied in vigia-core and vigia, with 13 functions in 7 files exempt; the core's shipped code cannot use the print macros; unwrap is refused in the shipped code of both; dbg, todo, unimplemented and match_wildcard_for_single_variants are in both lint tables. Evidence: register.rs::unsafe_sites seen red then green. CI run 51752131005 green on Linux, macOS and Windows, clippy on all targets included. Locally 3521 of 3522 tests passed; vigia-core::fork timed out under load and passed alone in 113 s. Doctests green. Mutation: 10 of 10 caught, 2 of them as compile errors. Known limit: a direct write to std::io::stdout() in the core is not seen; there are none today.
+<!-- SECTION:FINAL_SUMMARY:END -->
