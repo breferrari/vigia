@@ -5,11 +5,11 @@ status: In Progress
 assignee:
   - '@breferrari'
 created_date: '2026-12-24T17:14:00Z'
-updated_date: '2026-12-25T09:22:24Z'
+updated_date: '2026-12-25T11:47:02Z'
 field_updated_at:
   status: '2026-12-25T09:22:24.218Z'
   assignee: '2026-12-25T09:22:24.218Z'
-  content: '2026-12-25T09:22:24.218Z'
+  content: '2026-12-25T11:47:02.843Z'
 labels:
   - performance
 milestone: m-0
@@ -76,3 +76,22 @@ Core tests: list_rows_handed, queued_row_read_in_body, handed_row_ends_counts, c
 
 Out of scope: reserved rows for body files unless first_body_budget misses 16ms, files over 16 KiB, the 10,000-file landing, one repaint per landed answer.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Stopped 2026-12-25 with the code and tests pushed. Not ready to merge. The next session starts here.
+
+State. `frame.rs`, `list.rs` and the spec rule are written, clippy and fmt are clean. Of the core suites, the vigia lib and 13 vigia suites, 1990 tests passed and 2 failed. The eight behaviour tests failed before the change and pass now. The full workspace suite and the doctests were not run.
+
+Left, in order:
+
+1. The diff body has no bound, and it needs one. `first_body_budget` fails: a screen of files that each change one 8 KB line took 155ms at the median, and it was CPU time, so not load. The plan said the body bounds itself because a dear diff takes many rows. That is false for this shape. Not known yet: whether the time is the diff, the word emphasis or the highlighting, and whether `main` takes the same. Measure those apart first. This is the point where the plan says to stop and ask before building reserved rows.
+2. `counting.rs::landing_moves_nothing` and `short_count_opening` fail. Both set the count clock to zero, and the list now follows that clock on the opening paint, so its rows show `…`. The first also expects the word `counting`, and the new estimate calls that count short. Decide whether the tests or the opening rule change.
+3. M1: `cargo test --release -p vigia --test budgets first_diffs_budget -- --nocapture --test-threads 1`, on this branch and with `list.rs` calling `diff_with`. A rough run on a loaded machine, first paint p99: ordinary 8 to 10ms, untracked 10 to 12ms, worst 18 to 20ms (median 13 to 15ms). Worst landing paints on the 200x40 pane had a median of 18 to 19ms, over 16ms. The gate let the worst case through as time off the CPU, so its pass is not proof.
+4. M2: `cargo test --release -p vigia --test budgets first_body_budget -- --nocapture`, after item 1.
+5. M3: `cargo test --release -p vigia --test first_paint -- --nocapture`. Not run in release.
+6. If the case with wrap on misses 16ms on a quiet machine, ask before `COUNT_SHARE` is lowered.
+7. Put the measured numbers in the spec rule.
+8. All of step 6: `/simplify`, `/two-axis-review`, `/code-review high`, the mutation check. None was run.
+<!-- SECTION:NOTES:END -->
