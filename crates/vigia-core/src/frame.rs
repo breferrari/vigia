@@ -335,6 +335,27 @@ enum Going {
     Long,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// As its rows, so a file drawn before its diff would move what is under it.
+    Body,
+    /// As one row, whatever the diff says.
+    List,
+}
+
+/// What a paint reads itself of files it never read before.
+#[derive(Default)]
+struct FirstReads {
+    /// When it stops, from the first of them on.
+    until: Option<Instant>,
+    /// The diffs it read, those read again included, and the time they took.
+    made: u32,
+    spent: Duration,
+    /// First diffs it left the worker, after which it counts nothing new: with
+    /// a drawn file uncounted there is no total to show.
+    handed: u32,
+}
+
 /// Whether `left` more first counts end within [`SHORT_COUNT`], when `made` of
 /// them took `spent`.
 fn ends_soon(left: usize, made: u32, spent: Duration) -> bool {
@@ -779,15 +800,13 @@ pub struct Frame<'w> {
     share_left: Duration,
     /// When the last walk began.
     walk_began: Instant,
-    /// When this paint stops counting files never counted before, from the first
-    /// of them on.
-    count_until: Option<Instant>,
+    first: FirstReads,
     /// When this paint stops asking for counts to be made again, from the first
     /// one asked for on.
     ask_until: Option<Instant>,
     /// [`ASK_SHARE`], or another length in a test.
     ask_share: Duration,
-    /// What [`Self::count_until`] is worked out from, in a test.
+    /// What [`FirstReads::until`] is worked out from, in a test.
     count_share: Option<Duration>,
     /// How long a short count is, in a test, where every one is short.
     short_count: Option<Duration>,
@@ -853,7 +872,7 @@ impl<'w> Frame<'w> {
             wait_left: Duration::ZERO,
             share_left: Duration::ZERO,
             walk_began: Instant::now(),
-            count_until: None,
+            first: FirstReads::default(),
             ask_until: None,
             ask_share: ASK_SHARE,
             count_share: None,
@@ -913,7 +932,7 @@ impl<'w> Frame<'w> {
             self.window += 1;
             self.wait_left = HANDED_WAIT;
             self.share_left = DRAWN_SHARE;
-            self.count_until = None;
+            self.first = FirstReads::default();
             self.ask_until = None;
         }
         let (answers, sized) = (worker.take(), worker.take_sized());
@@ -1124,9 +1143,24 @@ impl<'w> Frame<'w> {
     }
 
     /// Ask the worker for the file at `index`, or `None` where it is read here.
-    fn hand(&mut self, index: usize, want: Want) -> Option<Asked> {
+    fn hand(&mut self, index: usize, want: Want, place: Place) -> Option<Asked> {
+        self.rediff.as_ref()?;
+        let unread = want == Want::Diff && self.cached.get(&self.files[index]).is_none();
+        let first_row = unread && place == Place::List;
+        let out_of_time = first_row && self.open && self.first_reads_spent();
+        if out_of_time {
+            self.wait_left = Duration::ZERO;
+        }
         let worker = self.rediff.as_ref()?;
         let change = &self.files[index];
+        if unread && !first_row {
+            // Even one the list queued: as its heading alone it would move the
+            // screen under the reader.
+            self.stats.probes += 1;
+            if !self.worktree.reads_past(change, HANDED_BYTES) {
+                return None;
+            }
+        }
         // Asked for by an earlier call, so the file is not looked at again.
         if worker.keep_queued(change, want, self.window) {
             return Some(Asked::Held);
@@ -1136,9 +1170,12 @@ impl<'w> Frame<'w> {
             // Nothing is opened to decide, for there can be thousands.
             Want::Span if spent && self.counted(change) => change.is_diffable(),
             _ => {
-                // A small file with no diff to draw meanwhile is read here: as
-                // two rows it would move the screen under the reader.
-                let rest = spent && want == Want::Diff && self.cached.get(change).is_some();
+                let rest = match want {
+                    Want::Span => false,
+                    // An opening paint has longer than its share.
+                    Want::Diff if first_row => out_of_time || spent && !self.opening,
+                    Want::Diff => spent && !unread,
+                };
                 self.stats.probes += 1;
                 self.worktree
                     .reads_past(change, if rest { 0 } else { HANDED_BYTES })
@@ -1158,6 +1195,7 @@ impl<'w> Frame<'w> {
             counted: want == Want::Span,
         });
         self.stats.handed += u64::from(asked == Asked::New);
+        self.first.handed += u32::from(asked == Asked::New && first_row);
         if asked == Asked::New && want == Want::Span {
             let share = self.ask_share;
             self.ask_until.get_or_insert_with(|| Instant::now() + share);
@@ -1629,7 +1667,7 @@ impl<'w> Frame<'w> {
         self.staged_at = staged_at;
         self.files = files;
         self.hidden = hidden;
-        self.count_until = None;
+        self.first.until = None;
         self.ask_until = None;
         // Kept, or a tree written faster than it is counted has no total ever.
         if let Some(counted) = counted {
@@ -1958,12 +1996,17 @@ impl<'w> Frame<'w> {
         self.ask_share = share;
     }
 
-    /// Whether the time this paint has for first counts is spent.
     fn counts_spent(&mut self) -> bool {
+        self.first.handed > 0 || self.first_reads_spent()
+    }
+
+    /// Whether the time this paint has for files never read before is spent.
+    fn first_reads_spent(&mut self) -> bool {
         let now = Instant::now();
         let until =
             *self
-                .count_until
+                .first
+                .until
                 .get_or_insert_with(|| match (self.count_share, self.opening) {
                     (Some(share), _) => now + share,
                     (None, true) => (self.walk_began + OPENING_COUNT).max(now + OPENING_LEAST),
@@ -2074,7 +2117,7 @@ impl<'w> Frame<'w> {
         // Its worker may have ended with counts in hand.
         let aside = self.sizes_aside();
         let mut left = Vec::new();
-        let (mut first, mut made, mut pending, mut slow) = (None, 0, false, false);
+        let (mut first, mut made, mut pending, mut slow) = (None, self.first.made, false, false);
         // Whether the counts to be made again are asked for over many paints.
         let mut spread = false;
         for index in 0..self.files.len() {
@@ -2119,8 +2162,9 @@ impl<'w> Frame<'w> {
             }
         }
         if self.going == Going::No && (pending || !left.is_empty()) {
-            let spent = first.map_or(Duration::ZERO, |first| first.elapsed());
-            let soon = !slow && ends_soon(left.len(), made, spent);
+            let spent = first.map_or(Duration::ZERO, |first| first.elapsed()) + self.first.spent;
+            let ahead = left.len() + self.first.handed as usize;
+            let soon = !slow && ends_soon(ahead, made, spent);
             let short = soon.then_some(SHORT_COUNT);
             let short = self.short_count.or(short);
             self.going = short.map_or(Going::Long, |time| Going::Short(Instant::now() + time));
@@ -2247,7 +2291,7 @@ impl<'w> Frame<'w> {
         // (2) A read, on the worker for a large file or a paint whose share is
         // spent. The height it had stands until the answer lands, as one inside
         // the settle margin does.
-        if let Some(asked) = self.hand(index, Want::Span) {
+        if let Some(asked) = self.hand(index, Want::Span, Place::Body) {
             self.spans_asked |= asked == Asked::New;
             self.spans.get_or_put(&self.files[index]).answered = true;
             return Ok(());
@@ -2331,6 +2375,10 @@ impl<'w> Frame<'w> {
     ///
     /// [`Error::of_one_file`]: crate::Error::of_one_file
     pub fn diff(&mut self, index: usize) -> Result<(&FileChange, &FileDiff)> {
+        self.diff_at(index, Place::Body)
+    }
+
+    fn diff_at(&mut self, index: usize, place: Place) -> Result<(&FileChange, &FileDiff)> {
         let change = &self.files[index];
         let path = change.disk_path(self.worktree.workdir());
 
@@ -2375,8 +2423,12 @@ impl<'w> Frame<'w> {
             return Ok((change, &held.diff));
         }
 
-        if let Some(asked) = self.hand(index, Want::Diff) {
+        if let Some(asked) = self.hand(index, Want::Diff, place) {
             return self.handed(index, asked);
+        }
+        // One clock with the counts, which the paint may make after this.
+        if self.open && !self.opening && self.cached.get(&self.files[index]).is_none() {
+            self.first_reads_spent();
         }
         let change = &self.files[index];
 
@@ -2389,7 +2441,10 @@ impl<'w> Frame<'w> {
         let mut probes = 0;
         let computed = self.worktree.diff_counted(change, self.svg, &mut probes);
         self.stats.probes += probes;
-        self.share_left = self.share_left.saturating_sub(began.elapsed());
+        let took = began.elapsed();
+        self.share_left = self.share_left.saturating_sub(took);
+        self.first.made += 1;
+        self.first.spent += took;
         let diff = match computed {
             Ok(diff) => diff,
             // One path's own failure costs that path a note and nothing else: held
@@ -2447,6 +2502,34 @@ impl<'w> Frame<'w> {
         derive: impl FnOnce(&FileDiff) -> T,
     ) -> Result<(&FileChange, &FileDiff, T)> {
         self.diff(index)?;
+        self.derived(index, derive)
+    }
+
+    /// [`Self::diff_with`], for a caller that draws one row of a file whatever its
+    /// diff says. A paint out of time leaves a file never read to the worker, and
+    /// its diff is [`Freshness::Pending`] until the answer lands.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::diff`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::diff`].
+    pub fn row_diff_with<T: Any + Clone + Send + Sync>(
+        &mut self,
+        index: usize,
+        derive: impl FnOnce(&FileDiff) -> T,
+    ) -> Result<(&FileChange, &FileDiff, T)> {
+        self.diff_at(index, Place::List)?;
+        self.derived(index, derive)
+    }
+
+    fn derived<T: Any + Clone + Send + Sync>(
+        &mut self,
+        index: usize,
+        derive: impl FnOnce(&FileDiff) -> T,
+    ) -> Result<(&FileChange, &FileDiff, T)> {
         let change = &self.files[index];
         // A failed read is not cached, so its hunkless diff derives on every
         // call, uncounted: the counter says once per diff, and nothing keeps this.

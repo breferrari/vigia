@@ -895,3 +895,131 @@ fn behind_after_worker() {
         assert_eq!((cost.probes, cost.measured), (17, 0));
     }
 }
+
+/// `DEAR` files at the threshold and `small.txt`, committed, then changed under a
+/// pane that has painted without them.
+fn burst<'w>(scratch: &Scratch, worktree: &'w Worktree) -> (Frame<'w>, Receiver<()>) {
+    let (mut frame, wakes) = handing(worktree);
+    assert!(paint_rows(&mut frame).1.is_some(), "the opening paint");
+    rewrite(scratch, 1, "two\n");
+    frame.advance().expect("advance");
+    (frame, wakes)
+}
+
+fn unchanged(name: &str) -> Scratch {
+    let scratch = Scratch::new(name);
+    rewrite(&scratch, 0, "one\n");
+    scratch.commit_all("base");
+    scratch
+}
+
+/// One paint of every file as a row of the list.
+fn paint_rows(frame: &mut Frame) -> (Vec<Freshness>, Option<Churn>) {
+    frame.open_window().expect("open");
+    let drawn = (0..frame.files().len())
+        .map(|at| {
+            let row = frame.row_diff_with(at, |diff| diff.added);
+            row.expect("row").1.freshness
+        })
+        .collect();
+    let total = frame.churn().expect("churn");
+    frame.close_window();
+    (drawn, total)
+}
+
+#[test]
+fn list_rows_handed() {
+    let scratch = unchanged("rediff-rows");
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = burst(&scratch, &worktree);
+    hold(&frame, true);
+    let (drawn, total) = paint_rows(&mut frame);
+    assert_eq!(drawn[0], Freshness::Current, "the share is there to use");
+    assert_eq!(drawn[DEAR], Freshness::Pending, "read past the share");
+    assert_eq!(total, None, "a total without a drawn file");
+    hold(&frame, false);
+    all_landed(&mut frame, &wakes);
+    assert_eq!(paint(&mut frame, "small.txt").1, ["two"]);
+}
+
+#[test]
+fn queued_row_read_in_body() {
+    let scratch = unchanged("rediff-row-body");
+    let worktree = scratch.worktree();
+    let (mut frame, _wakes) = burst(&scratch, &worktree);
+    hold(&frame, true);
+    assert_eq!(paint_rows(&mut frame).0[DEAR], Freshness::Pending);
+    let (freshness, added) = paint(&mut frame, "small.txt");
+    assert_eq!(freshness, Freshness::Current, "a heading with no rows");
+    assert_eq!(added, ["two"]);
+}
+
+/// The paint has no total to show, so a count would be time for nothing.
+#[test]
+fn handed_row_ends_counts() {
+    let scratch = unchanged("rediff-row-counts");
+    let worktree = scratch.worktree();
+    let (mut frame, wakes) = burst(&scratch, &worktree);
+    scratch.write("undrawn.txt", "new\n");
+    frame.advance().expect("advance");
+    hold(&frame, true);
+    let measured = frame.stats().measured;
+    frame.open_window().expect("open");
+    for at in 0..=DEAR {
+        frame.row_diff_with(at, |diff| diff.added).expect("row");
+    }
+    let total = frame.churn().expect("churn");
+    frame.close_window();
+    assert_eq!(total, None);
+    assert_eq!(frame.stats().measured, measured, "counted on the paint");
+    hold(&frame, false);
+    all_landed(&mut frame, &wakes);
+    assert!(paint_rows(&mut frame).1.is_some(), "the total never came");
+}
+
+#[test]
+fn counted_row_keeps_total() {
+    let scratch = unchanged("rediff-row-total");
+    let worktree = scratch.worktree();
+    let (mut frame, _wakes) = burst(&scratch, &worktree);
+    hold(&frame, true);
+    frame.open_window().expect("open");
+    let before = frame.churn().expect("churn");
+    frame.close_window();
+    assert!(before.is_some());
+    let (drawn, total) = paint_rows(&mut frame);
+    assert_eq!(drawn[DEAR], Freshness::Pending);
+    assert_eq!(total, before);
+}
+
+/// With wrap on the counts come first, and may have spent the time for both.
+#[test]
+fn counts_then_list() {
+    let scratch = unchanged("rediff-counts-rows");
+    let worktree = scratch.worktree();
+    let (mut frame, _wakes) = burst(&scratch, &worktree);
+    frame.count_for(Duration::ZERO);
+    frame.open_window().expect("open");
+    assert_eq!(frame.churn().expect("churn"), None);
+    for at in 0..=DEAR {
+        // The worker is not held, so a row that waited would be current.
+        let (_, diff, _) = frame.row_diff_with(at, |diff| diff.added).expect("row");
+        assert_eq!(diff.freshness, Freshness::Pending, "row {at}");
+    }
+}
+
+#[test]
+fn opening_rows_stay_here() {
+    let scratch = dear("rediff-row-opening");
+    let worktree = scratch.worktree();
+    let (mut frame, _wakes) = handing(&worktree);
+    hold(&frame, true);
+    let (drawn, total) = paint_rows(&mut frame);
+    assert_eq!(drawn, [Freshness::Current; DEAR + 1]);
+    assert!(total.is_some());
+
+    let (mut late, _wakes) = handing(&worktree);
+    late.count_for(Duration::ZERO);
+    hold(&late, true);
+    assert_eq!(paint_rows(&mut late).0, [Freshness::Pending; DEAR + 1]);
+}
