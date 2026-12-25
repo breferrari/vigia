@@ -5,11 +5,11 @@ status: In Progress
 assignee:
   - '@breferrari'
 created_date: '2026-12-24T17:13:42Z'
-updated_date: '2026-12-25T08:36:31Z'
+updated_date: '2026-12-25T08:45:15Z'
 field_updated_at:
   status: '2026-12-25T08:36:31.778Z'
   assignee: '2026-12-25T08:36:31.778Z'
-  content: '2026-12-25T08:36:31.779Z'
+  content: '2026-12-25T08:45:15.274Z'
 labels:
   - process
 milestone: m-2
@@ -100,4 +100,6 @@ Out of scope: the other source-text tests, a harness clock, resize.
 Deviation: the harness is shell/tests/drive.rs, not drive.rs in the crate root. VIGIA-1 made the fields of Shell private to shell, so a child of shell sees them with no visibility change.
 
 Deviation: "noted" in Done when reads as "saved", the word the footer uses today. Ruled 2026-12-25, session. User-facing: none.
+
+Deviation: the Shelf row stays. That file says its tables are a record of why each item waited, so a row is history and not a claim about now.
 <!-- SECTION:NOTES:END -->

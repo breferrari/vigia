@@ -207,7 +207,7 @@ pub struct Session {
     writer: crate::writer::Writer,
     /// Last, so the terminal goes back after the screen is gone and the
     /// writer has stopped. Never read; its whole job is its `Drop`.
-    _takeover: Takeover<Crossterm<crate::writer::Restore>>,
+    _takeover: Option<Takeover<Crossterm<crate::writer::Restore>>>,
 }
 
 impl Session {
@@ -235,7 +235,7 @@ impl Session {
             screen,
             sends: writer.sink(),
             writer,
-            _takeover: takeover,
+            _takeover: Some(takeover),
         })
     }
 
@@ -940,6 +940,31 @@ mod tests {
     /// an error the code invented.
     const INJECTED: &str = "injected by the recorder";
 
+    impl Session {
+        /// A session that writes to `out` and takes no terminal. It has no size to
+        /// ask for, so [`Session::clear`] fails.
+        pub(crate) fn over(
+            out: impl crate::writer::Out + Send + 'static,
+            area: ratatui::layout::Rect,
+            wakes: crate::writer::Wakes,
+        ) -> io::Result<Self> {
+            // Without a console crossterm writes no escapes on Windows.
+            #[cfg(windows)]
+            ensure_console();
+            let writer = crate::writer::Writer::start(out, wakes);
+            let options = ratatui::TerminalOptions {
+                viewport: ratatui::Viewport::Fixed(area),
+            };
+            let screen = Terminal::with_options(CrosstermBackend::new(writer.sink()), options)?;
+            Ok(Self {
+                screen,
+                sends: writer.sink(),
+                writer,
+                _takeover: None,
+            })
+        }
+    }
+
     impl Console for Recorder {
         fn take(&mut self, step: Step) -> io::Result<()> {
             let at = self.attempts;
@@ -1454,6 +1479,7 @@ mod tests {
         ("shell/settings.rs", include_str!("shell/settings.rs")),
         ("shell/switch.rs", include_str!("shell/switch.rs")),
         ("shell/tests.rs", include_str!("shell/tests.rs")),
+        ("shell/tests/drive.rs", include_str!("shell/tests/drive.rs")),
         ("shell/visit.rs", include_str!("shell/visit.rs")),
         ("shell/wake.rs", include_str!("shell/wake.rs")),
         ("signal.rs", include_str!("signal.rs")),

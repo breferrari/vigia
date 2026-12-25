@@ -296,7 +296,7 @@ fn only_the_button_coming_up_ends_a_drag() {
 
 /// A span is screen rows and the resolver indexes collected ones, so the origin is
 /// the diff region's own first row. `Shell::send_wash` is the only place the two
-/// coordinate systems meet and no test can drive it, so the arithmetic is driven here.
+/// coordinate systems meet.
 #[test]
 fn a_span_resolves_from_the_diff_regions_first_row() {
     let regions = regions_at(2, 20);
