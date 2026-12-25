@@ -1,9 +1,15 @@
 ---
 id: VIGIA-3
 title: Hold the three overlays in one Option<Overlay>
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@breferrari'
 created_date: '2026-12-24T17:13:40Z'
+updated_date: '2026-12-25T07:01:39Z'
+field_updated_at:
+  status: '2026-12-25T07:01:39.703Z'
+  assignee: '2026-12-25T07:01:39.703Z'
+  content: '2026-12-25T07:01:39.703Z'
 labels:
   - process
 milestone: m-2
@@ -15,6 +21,9 @@ ordinal: 3000
 workflow_history:
   - at: '2026-12-24T17:13:42Z'
     status: To Do
+  - at: '2026-12-25T07:01:39Z'
+    from: To Do
+    status: In Progress
 ---
 
 ## Description
@@ -86,3 +95,160 @@ One thing #508 did share rather than copy, so the count is eight sites and not m
 
 Found again by the altitude reviewer on [#518](https://github.com/breferrari/vigia/pull/518), 2026-09-11. #519 was filed before this issue was found and is closed as its duplicate.
 <!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 App, Chrome and Regions each hold one Option of an enum with the five overlays, so two being up at once cannot be expressed
+- [ ] #2 menu.rs and positions.rs share one key route and one mouse route in bounded.rs
+- [ ] #3 render and regions plan the open overlay through one function
+- [ ] #4 Tests pin the seven close paths, both key tables and the drawn box, and each goes red under a mutant
+- [ ] #5 Every existing overlay test keeps its assertions, apart from the two the type replaces
+<!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+### The task text is out of date in three places
+
+1. **There are five overlays now, not three.** The worktree menu and the notes list were added after the task was written. Spec 011 §11.1 says "It is one overlay among five". The Done-when line "two overlays being up at once cannot be expressed" is only true if all five go in the enum, so all five do. This adds to the task; nothing is dropped.
+2. **One `Overlay` type cannot sit on all three structs.** `App` holds carets, `Chrome` holds what is drawn (the rows, the settings, the notes), `Regions` holds screen cells. The plan has one enum per struct, with the same five variants. The guarantee is the same on each.
+3. **The two key routes are no longer near-copies.** The reader made the config menu modal (§11.2 B22: "while it is open a key acts on the menu or does nothing"), and the history list still passes other keys through. The mouse routes are still copies. One shared key route is still possible, with a small function per box for the keys only it owns. Proven below.
+
+The line numbers in the task are also old. The current ones are used here.
+
+### What gets built
+
+**`App`** (`crates/vigia/src/app.rs`): the fields `sheet`, `menu`, `positions`, `worktrees`, `notes_list` become `overlay: Option<Open>`.
+
+```rust
+/// The overlay that is up, with what the pane remembers of it.
+enum Open {
+    Sheet(usize),
+    Menu(Caret),
+    Positions(positions::Caret),
+    Worktrees(positions::Caret),
+    Notes(NotesList),
+}
+```
+
+- `fn put_up(&mut self, next: Option<Open>)` is the only place that opens or closes one. It runs `outbox.show(false)` when a notes list goes, which today only `close_notes_list` does. Moving a caret inside the open overlay goes through private `menu_mut`, `positions_mut`, `worktrees_mut`.
+- `Escape` becomes one arm: `put_up(None)`.
+- The public readers keep their names and signatures: `sheet_page`, `menu_open`, `positions_open`, `worktrees_open`, `notes_list_open`, `notes_list`, `positions_caret`, `menu_row`, `close_notes_list`.
+
+**`Chrome`** (`render.rs`): five fields become `pub overlay: Option<Overlay>`, `Overlay::{Sheet(usize), Menu(Menu), Positions(Positions), Worktrees(WorktreeMenu), Notes(NotesMenu)}`, with readers `sheet()`, `menu()`, `positions()`, `worktrees()`, `notes_list()`, each an `Option`.
+
+**`Regions`** (`input.rs`): five fields become `pub overlay: Option<OverlayCells>`, `OverlayCells::{Sheet(Sheet), Menu(Sheet), Positions(Sheet), Worktrees(Sheet), Notes(NotesCells)}`, still `Copy`, with readers of the same names (`notes()` for the notes list) and `OverlayCells::covers`. `covered`, `selectable` and `hover_at` read it once.
+
+**`render` and `regions`**: one `Drawn` enum (a plan per overlay) from one function that both call. `render` paints it and takes `covered` from it; `regions` takes the cells from it. The two lists of plans that must agree today become one, and the paint order between overlays stops existing. The quit question is still painted after it.
+
+**The routes**: new `crates/vigia/src/bounded.rs` with one `Route<T>`, one key route and one mouse route. `menu_route` and `positions_route` keep their signatures and enums and map at the edge. The worktree menu already uses `positions_route`.
+
+**Not in the enum: the quit question and the note box.** §11.1 draws the question "over whatever is drawn", so it is up together with an overlay by rule. The note box is a mode inside the diff (B21), not a box over it.
+
+### What it rests on
+
+- Spec 011 §11.1: "Only one overlay is drawn at a time". §11.2 B22, reader, 2026-09-11 and 2026-12-12: "One overlay at a time, because both are the frontmost drawn thing."
+- §11.1 on `q`, reader, 2026-12-15: the question is drawn over whatever is drawn.
+- `backlog/docs/Shelf.md:186`: deferred because "Nothing is broken: B22 holds today, by hand". Still true. This is work for the next overlay and fixes no defect. The reader moved it to Phase 13 on 2026-10-19, so the deferral is over.
+- vigil: `projects/vigia/README.md` lists the task, `projects/vigia/decisions/b12-the-keymap-moves-to-a-sheet-over-the-pane-not-a-longer-h.md` rules the sheet an overlay, `projects/vigia/notes/vigia Ideas — Config Menu.md` repeats the one-overlay rule. Nothing recorded for or against this refactor. `recall` had no lesson about it.
+
+**Against:** no reader sees a change, and about 25 files move. It continues because the hand-kept list has grown from three to five since the task was filed: `close_overlays`, `worktrees_found`, `covered`, `selectable`, `hover_at`, `render` and `regions` each name all five.
+
+### Prior art
+
+**1. How do other terminal programs hold their overlays, and does one field have a precedent?**
+- `bottom` 0.16.0, `src/app.rs`: a separate state per dialog and an ordered `if` ladder, `is_in_dialog` being `command_dialog.is_open() || is_showing_help || process_kill_dialog.is_open()`. The same ladder is repeated in the key handlers. That is vigia's present shape and its cost.
+- `helix` 25.07.1, `helix-term/src/compositor.rs`: `layers: Vec<Box<dyn Component>>`, events from the front layer back.
+- `gitui` v0.28.1, `src/popup_stack.rs`: `stack: Vec<StackablePopupOpen>`, an enum of what to reopen.
+- No pinned project was found that holds exactly one optional enum. Only these three were read.
+- Changes the plan: a stack is the known alternative, so question 2 had to be asked.
+
+**2. What breaks a single slot?** A program that must return to the overlay underneath. gitui moved to a stack for that: PR #1124, merged 2022-02-06, "blame popup can be returned to" and four more. vigia's rule is the opposite, "`m` over the sheet replaces the sheet", and a stack would allow the state this task forbids. Confirms one slot. If the reader ever wants an overlay to return to the one before, this shape has to change.
+
+**3. Does an enum with uneven variants fail the lint CI denies?** `clippy::large_enum_variant` at 1.100.1 fires when the largest variant exceeds the second largest by more than `enum_variant_size_threshold`, and its docs say "Always measure the change this lint suggests". Measured: no warning on any of the three enums, so nothing is boxed.
+
+### Premises
+
+| Must be true | Answer | Source |
+|---|---|---|
+| One route can give both boxes exactly today's answers | Yes. The new route equals `menu_route` and `positions_route` on 130,828 events: 112 keys with all 64 modifier sets, 3 key kinds, 14 mouse kinds on a 40 by 20 grid, undrawn, and with no strip, a whole strip and a collapsed strip | measured, in a scratch probe |
+| The enums pass clippy unboxed | Yes. `Menu` 216 bytes, `Positions` 488, `WorktreeMenu` 88, `NotesMenu` 440; `Sheet` 46, `NotesCells` 152 | measured, in a scratch probe, with clippy 0.1.100 |
+| The structs do not grow | The one field is 488 bytes on `Chrome` (1680 today) and 152 on `Regions` (464 today), in place of five each | measured |
+| `hover_at` can ask for the overlay before the header tokens | Yes. Today the worktree menu and the sheet are asked after them. Both boxes start at `area.y + 1` or lower and the tokens are on the header row, so no cell is in both | read: `sheet_plan`, `worktrees_plan`, `name_token` |
+| `render` and `regions` can share the worktree plan | Yes. They pass a different notch, and the notch changes only the drawn edge, not the box, the lines or the cells | read: `worktrees_plan`, `WorktreesPlan::target` |
+| No test sets two overlays at once | None found among the direct assignments. The compiler refuses the rest | read, then settled by the build |
+| Changing public fields of `Chrome` and `Regions` is allowed | On this project a breaking public change goes in a minor release (AGENTS.md, Releasing). The coordinator needs this when picking the next bump | recorded |
+
+**Behaviour the collapse could change by accident.** This is the task's own warning, a recovery path that does less than the keyed path. Each stays as it is and gets a test where it has none:
+
+1. `CloseMenu`, `CloseSheet`, `ClosePositions` and `CloseWorktrees` close only their own overlay. A plain `overlay = None` would close another one.
+2. `set_listable(false)` closes only the worktree menu. It runs when the last other worktree goes, whatever is open.
+3. `-` (`WorktreesPrevious`) switches worktree and closes only the worktree menu, so an open history list or notes list stays up today.
+4. Every way out of the notes list ends the agent choice (`outbox.show(false)`).
+5. `ToggleMenu` uses up `claude_next` only when it opens, and `?` turns its page before it closes.
+6. `PositionsPick` closes the list before `stands`, so no caret is owed.
+7. `worktrees_found` opens nothing over another overlay or a note box.
+
+### Checks on the record
+
+- "Only one overlay is drawn at a time" applies word for word. It keeps its sentence; the spec's meaning does not change and no spec edit is planned.
+- I1, I2a, I2b and I4 are not touched: no new wake, diff, highlight or read. The frame path does fewer checks. AGENTS.md gives 2.4 ms p50 of 16 ms; I took no measurement in part 1.
+- For the coordinator to run alone in part 2: `cargo test --release --test budgets`. It decides whether the frame budget still holds after the change to `render` and `regions`.
+- Refusal cited: the Shelf row above, dated 2026-09-11, checked, its reason still true, overruled by the 2026-10-19 move.
+
+### Promises you can diff
+
+**Source files**
+
+| File | Change |
+|---|---|
+| `crates/vigia/src/app.rs` | one field, `put_up`, the arms, `chrome` |
+| `crates/vigia/src/input.rs` | `OverlayCells`, `Regions`, `mouse_action` |
+| `crates/vigia/src/render.rs`, `render/layout.rs`, `render/overlay.rs` | `Overlay`, `Drawn`, one plan for both callers |
+| `crates/vigia/src/render/header.rs`, `render/overlay/{menu,history,worktrees,notes_list}.rs` | read through the readers |
+| `crates/vigia/src/bounded.rs` | new, the shared routes |
+| `crates/vigia/src/{menu,positions}.rs` | own keys and the mapping; the four private routes and `OUTSIDE_CLOSES` go |
+| `crates/vigia/src/lib.rs` | exports, the reads of `regions.*` and `chrome.worktrees` |
+
+**Commits**, each green alone: the pinning tests, the routes, `Regions` with `Chrome` and `Drawn`, `App`, then the backlog file.
+
+**Tests written first, green on today's code.** A refactor has no red test for behaviour, so these pin what must not move. Each is then shown red by a mutant in step 6.
+
+- `menu.rs::close_is_its_own`: for every pair of the five overlays, the close action of one leaves the other up (hazard 1).
+- `menu.rs::unlisted_leaves_others`: `set_listable(false)` closes the worktree menu and leaves each other overlay up (2).
+- `menu.rs::previous_leaves_list`: `-` over the history list switches and leaves the list up (3).
+- `notes_list.rs::every_exit_forgets_choice`: `Esc`, `N`, each other overlay's key and `close_notes_list` all set the choice back to Auto (4).
+- `menu.rs::menu_keys` and `standing.rs::list_keys`: tables of key, modifier and drawn against the route, covering Shift and Ctrl with arrows, `Esc`, `Tab` and `BackTab`, and undrawn boxes.
+- `menu.rs::drawn_box_is_pointed_box`: for each of the five, the cells `render` paints are the cells `regions` reports, at three pane sizes.
+
+**Existing tests**
+
+- `the_menu_and_the_sheet_are_never_both_drawn` and `only_one_overlay_is_ever_up` are deleted: the type now carries what they assert.
+- `one_overlay_at_a_time` stays and gains the notes list. It still proves that each key opens its own overlay over another.
+- Every other test keeps its assertions. Literals become `overlay: None` and reads become calls, `laid.menu` to `laid.menu()`. Files: `render`, `sheet`, `menu`, `input`, `legibility`, `standing`, `notes_list`, `frames`, `palette`, `marks`, `list`, `rail`, `paint`, `select`, `pictures`, `config`, `quitting`, `notes`, `switch`, `budgets`, as the compiler asks.
+
+**Deviations from the task text**: five variants instead of three, three enums instead of one, both explained at the top. None from the spec.
+
+**Out of scope**
+
+- The notes list's own `route` and `quit_route`. The first is a state machine with a picker and a question inside it, and the task names neither.
+- `Shell::overlays` in `lib.rs`. It notices that a layout changed and keeps nothing exclusive.
+- The event ladder in `lib.rs::run`. Its arms call different `Shell` methods, and `sync_others` runs between two of them.
+- Any change in what the pane draws or what a key does.
+
+### Size, review, label
+
+- Estimate: about 450 changed lines in `src`, about 450 in tests, most of them one-word edits. One PR. Not two tasks: the routes are about 150 lines, and the Done-when lists them.
+- Review: the full sequence of step 6, because `render` and `regions` are the frame path. About 10 mutants on the seven hazards and the two routes.
+- `release`, because paths under `crates/vigia/src/` change. Title: `fix: hold the open overlay in one field`. Release note: `The menus, the lists and the keys sheet now share one way of opening and closing. Nothing changes on screen.`
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Deviation, 2026-12-25: five overlays go in the enum, not three. The worktree menu and the notes list were added after this task was written, and leaving them out would leave two overlays at once expressible.
+
+Deviation, 2026-12-25: one enum per struct, not one shared Overlay type. App holds carets, Chrome holds what is drawn, Regions holds cells. The five variants are the same.
+
+Deviation, 2026-12-25: the shared key route takes a small function per box for its own keys, because the config menu became modal (B22) and the history list still passes other keys through.
+<!-- SECTION:NOTES:END -->
