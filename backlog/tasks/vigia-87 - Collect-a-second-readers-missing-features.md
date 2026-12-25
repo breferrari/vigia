@@ -1,12 +1,12 @@
 ---
-id: VIGIA-86
+id: VIGIA-87
 title: Collect a second reader's missing features
 status: To Do
 assignee: []
-created_date: '2026-12-25T06:57:52Z'
-updated_date: '2026-12-25T06:58:04Z'
+created_date: '2026-12-25T07:04:20Z'
+updated_date: '2026-12-25T07:04:33Z'
 field_updated_at:
-  content: '2026-12-25T06:58:04.155Z'
+  content: '2026-12-25T07:04:33.312Z'
 labels:
   - process
 milestone: m-0
@@ -16,14 +16,14 @@ references:
   - https://github.com/breferrari/vigia/issues/50
 ordinal: 8500
 workflow_history:
-  - at: '2026-12-25T06:57:54Z'
+  - at: '2026-12-25T07:04:22Z'
     status: To Do
 ---
 
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-VIGIA-8 asked for entries from at least one more reader under "what was reached for and not found". No instrument and no agent can give one: it needs a person who used the pane beside their own agent. Moved out of VIGIA-8 on 2026-12-25 by the coordinator, delegated by the reader, so that the measurements do not wait for a person.
+VIGIA-8 asked for entries from at least one more reader under "what was reached for and not found". No instrument and no agent can give one: it needs a person who used the pane beside their own agent. It is apart from VIGIA-8 so that the measurements do not wait for a person. Ruled 2026-12-25, session.
 
 The column has two entries, both from one outside reader, reported second-hand on 2026-08-05: other worktrees, and committed work that read as missing.
 
@@ -41,7 +41,7 @@ An entry says who read the pane, for how long, beside which agent, whether that 
 <!-- SECTION:QUESTIONS:BEGIN -->
 ### Q1
 
-Asked 2026-12-25T06:58:04Z by @coordinator
+Asked 2026-12-25T07:04:33Z by @session
 
 > Which reader can give this, and when? It needs a person who has used the pane, so no agent can take it.
 <!-- SECTION:QUESTIONS:END -->

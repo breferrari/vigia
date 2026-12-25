@@ -5,11 +5,11 @@ status: In Progress
 assignee:
   - '@breferrari'
 created_date: '2026-12-24T17:13:51Z'
-updated_date: '2026-12-25T06:58:08Z'
+updated_date: '2026-12-25T07:04:37Z'
 field_updated_at:
   status: '2026-12-25T06:57:41.613Z'
   assignee: '2026-12-25T06:57:41.613Z'
-  content: '2026-12-25T06:58:08.630Z'
+  content: '2026-12-25T07:04:37.802Z'
 labels:
   - process
 milestone: m-0
@@ -296,16 +296,16 @@ Third CI timing observation in one day, and the macOS one has now repeated: crat
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Approved by the coordinator for the reader on 2026-12-25, in two PRs.
+Two PRs. Ruled 2026-12-25, session.
 
-**PR one: repair the instrument.** `crates/vigia/tests/observe.rs` no longer does what `Shell` does. It has no diff worker, no background parse, no re-warming of grammars and no wake for the settle margin, and its clock starts after the status walk. Its git check reports false disagreements for untracked folders, staged files and moved files. The hand copy stays, because running the real pane needs a new `probe::Mark` in product code and is Unix only.
+**Instrument repair.** `crates/vigia/tests/observe.rs` no longer does what `Shell` does. It has no diff worker, no background parse, no re-warming of grammars and no wake for the settle margin, and its clock starts after the status walk. Its git check reports false disagreements for untracked folders, staged files and moved files. The hand copy stays, because running the real pane needs a new `probe::Mark` in product code and is Unix only.
 
 - The loop calls `arm_frame`, `rediff_in`, `warm_repository`, `parse_ahead`, `worth_warming` and `patience`, all public. It drains a batch and paints once.
 - The git check uses `-uall --no-renames`, turns rename pairing off and skips rows that are only staged.
 - Tests: `late_grammar_colours`, `settle_wakes_loop`, `large_file_leaves_frame`, `untracked_folder_agrees`, `staged_file_skipped`, `moved_file_agrees`.
 - Spec §7 says which stages the instrument runs and which it leaves out.
 
-**PR two: the windows.** Run alone on a quiet machine. An agent works for 40 minutes in a scratch clone of `breferrari/shardmind`, nothing pushed. Then 15 minutes over a clone of `django/django`: a 300-commit reset, a rebase and a formatter sweep. The numbers go in §10 beside those of 2026-08-07, with the window, tree size and agent, and the statement that it was not the reader's own session. A breach becomes a task. No breach is recorded as the result.
+**Measurement windows.** Run alone on a quiet machine. An agent works for 40 minutes in a scratch clone of `breferrari/shardmind`, nothing pushed. Then 15 minutes over a clone of `django/django`: a 300-commit reset, a rebase and a formatter sweep. The numbers go in §10 beside those of 2026-08-07, with the window, tree size and agent, and the statement that it was not the reader's own session. A breach becomes a task. No breach is recorded as the result.
 
 Out of scope: product code, new budgets, fixing a breach, and entries from a second reader, which have their own task.
 <!-- SECTION:PLAN:END -->
@@ -313,5 +313,5 @@ Out of scope: product code, new budgets, fixing a breach, and entries from a sec
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-2026-12-25: the entries from a second reader moved to VIGIA-86, by the coordinator, delegated by the reader. They need a person.
+The entries from a second reader are VIGIA-87, since they need a person. Ruled 2026-12-25, session.
 <!-- SECTION:NOTES:END -->
