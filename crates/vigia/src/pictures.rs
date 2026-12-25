@@ -730,7 +730,10 @@ pub struct Pictures {
     asked: HashSet<vigia_core::PairKey>,
     /// Where they go: a thread beside the picture builders, which needs no picker
     /// and skips nothing scrolled away.
-    pairs: mpsc::Sender<Asked>,
+    /// Each goes with the answers collected when it was sent.
+    pairs: mpsc::Sender<(Asked, u64)>,
+    /// How many scores the pane has collected.
+    collected: Arc<AtomicU64>,
     /// Each pair's score, and the sizes of each walk's sides, as they land.
     scores: mpsc::Receiver<Scored>,
     /// Pairs with the worker, listed or in a rest.
@@ -788,9 +791,34 @@ static OFF_WORKER: AtomicU64 = AtomicU64::new(0);
 enum Asked {
     /// One pair a walk listed.
     Pair(vigia_core::Candidate),
-    /// What a walk had room for past those, in place of the last walk's, and
-    /// the pairs already asked for one at a time, which it can hold too.
-    Rest(vigia_core::Rest, HashSet<vigia_core::PairKey>),
+    /// What a walk had room for past those, in place of the last walk's.
+    Rest(vigia_core::Rest),
+}
+
+/// The rename thread's answers, numbered from 1 in the order it sends them, as
+/// the pane collects them. One past what the pane had collected when it sent a
+/// pair is on its way to it, so that pair is not scored again.
+#[derive(Default)]
+struct Answered {
+    count: u64,
+    last: HashMap<vigia_core::PairKey, u64>,
+}
+
+impl Answered {
+    fn push(&mut self, key: vigia_core::PairKey) {
+        self.count += 1;
+        self.last.insert(key, self.count);
+    }
+
+    fn past(&self, key: &vigia_core::PairKey, collected: u64) -> bool {
+        self.last.get(key).is_some_and(|&at| at > collected)
+    }
+
+    /// Keep only the answers past `collected`.
+    fn forget(&mut self, collected: u64) {
+        self.last.retain(|_, at| *at > collected);
+        self.last.shrink_to_fit();
+    }
 }
 
 /// What the rename thread sends back.
@@ -841,11 +869,13 @@ impl Pictures {
     /// to encode, so nothing is built twice.
     pub fn unpicked(inks: Inks, wake: Box<dyn Fn() + Send>) -> Self {
         let wake: Arc<Mutex<Box<dyn Fn() + Send>>> = Arc::new(Mutex::new(wake));
-        let (pairs, asked) = mpsc::channel::<Asked>();
+        let (pairs, asked) = mpsc::channel::<(Asked, u64)>();
         let (scored, scores) = mpsc::channel();
         let woken = Arc::clone(&wake);
         let dropped = Arc::new(AtomicUsize::new(0));
         let dropping = Arc::clone(&dropped);
+        let collected = Arc::new(AtomicU64::new(0));
+        let collecting = Arc::clone(&collected);
         let sides_read = Arc::new(AtomicU64::new(0));
         let reading = Arc::clone(&sides_read);
         #[cfg(test)]
@@ -855,7 +885,10 @@ impl Pictures {
         let _ = std::thread::Builder::new()
             .name(PAIRS.to_owned())
             .spawn(move || {
-                let score = |scorer: &mut vigia_core::Scorer, candidate: &vigia_core::Candidate| {
+                let score = |scorer: &mut vigia_core::Scorer,
+                             answered: &mut Answered,
+                             candidate: &vigia_core::Candidate| {
+                    answered.push(candidate.key);
                     let before = scorer.reads();
                     let score = vigia_core::caught(|| scorer.score(candidate));
                     reading.fetch_add(scorer.reads() - before, Ordering::Relaxed);
@@ -867,16 +900,22 @@ impl Pictures {
                     vigia_core::armed(Stage::Pairs);
                     scored.send(Scored::Pair(candidate.key, score)).is_ok()
                 };
-                // The rest in hand, the pairs of it to skip, and how far into it.
-                let mut rest: Option<(vigia_core::Rest, HashSet<_>, usize)> = None;
+                // The rest in hand, the answers collected when it was sent, and
+                // how far into it.
+                let mut rest: Option<(vigia_core::Rest, u64, usize)> = None;
+                let mut answered = Answered::default();
                 // What the pairs in hand share, kept only while there are some.
                 let mut scorer = vigia_core::Scorer::default();
                 loop {
+                    // Read before the queue is found empty: whatever comes after
+                    // was sent with these answers collected.
+                    let landed = collecting.load(Ordering::Acquire);
                     let first = match asked.try_recv() {
                         Ok(ask) => Some(ask),
                         Err(mpsc::TryRecvError::Empty) if rest.is_some() => None,
                         Err(mpsc::TryRecvError::Empty) => {
                             scorer = vigia_core::Scorer::default();
+                            answered.forget(landed);
                             #[cfg(test)]
                             idling.store(true, Ordering::Release);
                             let Ok(ask) = asked.recv() else { return };
@@ -891,16 +930,22 @@ impl Pictures {
                     // the rest, then one wake.
                     let mut sent = false;
                     let mut listed = Vec::new();
-                    let asks: Vec<Asked> = first.into_iter().chain(asked.try_iter()).collect();
+                    let asks: Vec<(Asked, u64)> =
+                        first.into_iter().chain(asked.try_iter()).collect();
                     // Only the newest walk's sides are read; an older one's
                     // are answered empty, so the pane counts them back.
                     let newest = asks
                         .iter()
-                        .rposition(|ask| matches!(ask, Asked::Rest(rest, _) if rest.has_sides()));
-                    for (at, ask) in asks.into_iter().enumerate() {
+                        .rposition(|ask| matches!(ask, (Asked::Rest(rest), _) if rest.has_sides()));
+                    for (at, (ask, collected)) in asks.into_iter().enumerate() {
                         match ask {
+                            Asked::Pair(candidate) if answered.past(&candidate.key, collected) => {
+                                dropping.fetch_add(1, Ordering::Relaxed);
+                                sent = true;
+                            }
                             Asked::Pair(candidate) => listed.push(candidate),
-                            Asked::Rest(newer, skipped) => {
+                            Asked::Rest(newer) => {
+                                answered.forget(collected);
                                 if let Some((older, _, at)) = rest.take() {
                                     dropping.fetch_add(older.len() - at, Ordering::Relaxed);
                                     // The pane counts them back on a wake.
@@ -923,26 +968,30 @@ impl Pictures {
                                         wake();
                                     }
                                 }
-                                rest = (!newer.is_empty()).then_some((newer, skipped, 0));
+                                rest = (!newer.is_empty()).then_some((newer, collected, 0));
                             }
                         }
                     }
                     for candidate in &listed {
-                        if !score(&mut scorer, candidate) {
+                        if !score(&mut scorer, &mut answered, candidate) {
                             return;
                         }
                         sent = true;
                     }
-                    if let Some((held, skipped, at)) = &mut rest {
+                    if let Some((held, collected, at)) = &mut rest {
                         let end = (*at + REST_BATCH).min(held.len());
+                        let mut skipped = end - *at;
                         for candidate in (*at..end).filter_map(|n| held.candidate(n)) {
-                            if skipped.contains(&candidate.key) {
-                                dropping.fetch_add(1, Ordering::Relaxed);
-                            } else if !score(&mut scorer, &candidate) {
+                            if answered.past(&candidate.key, *collected) {
+                                continue;
+                            }
+                            if !score(&mut scorer, &mut answered, &candidate) {
                                 return;
                             }
-                            sent = true;
+                            skipped -= 1;
                         }
+                        dropping.fetch_add(skipped, Ordering::Relaxed);
+                        sent = true;
                         *at = end;
                         if end == held.len() {
                             rest = None;
@@ -1008,6 +1057,7 @@ impl Pictures {
             found: Vec::new(),
             asked: HashSet::new(),
             pairs,
+            collected,
             scores,
             waiting: 0,
             sides_waiting: 0,
@@ -1038,12 +1088,7 @@ impl Pictures {
         // what it had room for past them, in place of the last walk's.
         if let Some(rest) = frame.take_rest() {
             let (len, sides) = (rest.len(), rest.has_sides());
-            let skipped = if rest.is_empty() {
-                HashSet::new()
-            } else {
-                self.asked.clone()
-            };
-            if self.pairs.send(Asked::Rest(rest, skipped)).is_ok() {
+            if self.ask(Asked::Rest(rest)) {
                 self.waiting += len;
                 self.sides_waiting += usize::from(sides);
             } else {
@@ -1055,12 +1100,22 @@ impl Pictures {
         self.send_held();
     }
 
+    /// Whether the rename thread is there to take `ask`.
+    fn ask(&self, ask: Asked) -> bool {
+        let collected = self.collected.load(Ordering::Relaxed);
+        self.pairs.send((ask, collected)).is_ok()
+    }
+
     /// Send the pairs held back, while the worker holds fewer than the record.
     fn send_held(&mut self) {
         while self.waiting < self.in_flight
             && let Some(candidate) = self.held.pop_front()
         {
-            if self.pairs.send(Asked::Pair(candidate)).is_err() {
+            // Answered in a rest while it was held.
+            if !self.asked.contains(&candidate.key) {
+                continue;
+            }
+            if !self.ask(Asked::Pair(candidate)) {
                 self.held.clear();
                 self.asked.clear();
                 return;
@@ -1118,6 +1173,8 @@ impl Pictures {
             }
         }
         let dropped = self.dropped.swap(0, Ordering::Relaxed);
+        self.collected
+            .fetch_add(found.len() as u64, Ordering::Release);
         let back = found.len() + dropped;
         self.landed |= back > 0;
         self.waiting = self.waiting.saturating_sub(back);

@@ -310,20 +310,71 @@ fn rest_skips_sent() {
     );
 }
 
-#[test]
-fn skipped_batch_walks() {
-    // The thread's last word can be a batch it only skipped, with no score in
-    // it, and the pairs that had no room still need their walk.
-    let scratch = unrelated("rename-skipped-batch", 20);
-    let worktree = scratch.worktree();
-    worktree.keep_pairs(300);
+/// The rename thread stopped at the first of its batches, the frame's sides
+/// all sized.
+fn stopped_in_batch<'w>(
+    worktree: &'w vigia_core::Worktree,
+) -> (vigia_core::Frame<'w>, Pictures, Sender<()>) {
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
     settle_sides(&mut frame);
-    assert!(frame.pairs_unlisted(), "every pair had room");
-    let mut pictures = pictures();
+    let (mut pictures, woken, go) = stepped();
     pictures.score_pairs(&frame);
-    answers(&mut pictures);
+    stopped(&woken);
+    (frame, pictures, go)
+}
+
+#[test]
+fn batch_scored_once() {
+    let scratch = unrelated("rename-batch-once", 40);
+    let worktree = scratch.worktree();
+    let (mut frame, mut pictures, go) = stopped_in_batch(&worktree);
+    frame.advance().expect("advance");
+    pictures.score_pairs(&frame);
+    drop(go);
+    let twice = answers(&mut pictures).values().filter(|&&n| n > 1).count();
+    assert_eq!(twice, 0, "pairs were scored again by the next walk's batch");
+}
+
+#[test]
+fn filed_left_out() {
+    let scratch = unrelated("rename-filed-left-out", 40);
+    let worktree = scratch.worktree();
+    let (mut frame, mut pictures, go) = stopped_in_batch(&worktree);
+    frame.advance().expect("advance");
+    let found = pictures.found_pairs();
+    let filed: Vec<_> = found.iter().map(|&(key, _)| key).collect();
+    assert!(filed.len() > 256, "no pair of the batch was answered");
+    assert!(
+        !pictures.pair(&mut frame, found).expect("pair"),
+        "the answers walked again"
+    );
+    pictures.score_pairs(&frame);
+    drop(go);
+    let answered = answers(&mut pictures);
+    let again = filed
+        .iter()
+        .filter(|key| answered.contains_key(key))
+        .count();
+    assert_eq!(again, 0, "pairs filed since the walk were scored again");
+}
+
+#[test]
+fn skipped_batch_walks() {
+    // The thread's last word is a batch it only skipped, with no score in it,
+    // and the pairs that had no room still need their walk.
+    let scratch = unrelated("rename-skipped-batch", 40);
+    let worktree = scratch.worktree();
+    worktree.keep_pairs(480);
+    let (mut frame, mut pictures, go) = stopped_in_batch(&worktree);
+    assert!(frame.pairs_unlisted(), "every pair had room");
+    frame.advance().expect("advance");
+    pictures.score_pairs(&frame);
+    let found = pictures.found_pairs();
+    assert!(pictures.pairs_waiting() > 0, "the walk handed on no batch");
+    assert!(!pictures.pair(&mut frame, found).expect("pair"));
+    drop(go);
+    assert_eq!(drain(&mut pictures), 0, "the batch was scored again");
     assert!(
         pictures.pair(&mut frame, Vec::new()).expect("pair"),
         "no walk followed the thread's last pairs"
