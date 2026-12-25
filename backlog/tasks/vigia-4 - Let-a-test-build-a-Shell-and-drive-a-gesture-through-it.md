@@ -1,9 +1,15 @@
 ---
 id: VIGIA-4
 title: Let a test build a Shell and drive a gesture through it
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@breferrari'
 created_date: '2026-12-24T17:13:42Z'
+updated_date: '2026-12-25T08:36:31Z'
+field_updated_at:
+  status: '2026-12-25T08:36:31.778Z'
+  assignee: '2026-12-25T08:36:31.778Z'
+  content: '2026-12-25T08:36:31.779Z'
 labels:
   - process
 milestone: m-2
@@ -15,6 +21,9 @@ ordinal: 4000
 workflow_history:
   - at: '2026-12-24T17:13:44Z'
     status: To Do
+  - at: '2026-12-25T08:36:31Z'
+    from: To Do
+    status: In Progress
 ---
 
 ## Description
@@ -56,3 +65,39 @@ The harness shape needs a ruling before it is built, because it changes how ever
 
 **From the roadmap** (Foundation, right after 1.2.0): Let a test build a Shell and drive a gesture through it **Moved from Phase 13** / No test can build a Shell, so a gesture's decisions must move out to be seen. **Moved to Phase 13, 2026-10-19**
 <!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 A test builds a Shell over a scratch worktree, applies a gesture and reads the next frame and the wake channel
+- [ ] #2 With a registered socket, a committed note is in the store before the post arrives, Wake::Posted arrives and the footer shows sent
+- [ ] #3 A refused store write keeps the box and posts nothing
+- [ ] #4 With no session registered, the note is stored and the footer starts with saved
+- [ ] #5 the_note_reaches_the_store_before_it_reaches_a_socket is gone, and its mutation fails the new tests
+- [ ] #6 Spec §7 says how a gesture inside Shell is tested
+<!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Harness shape, approved: a test-only module inside the crate that drives the real `visit`. One turn puts wakes in a new channel, drops its sender and calls `visit`, which handles them as one batch, paints and returns `Quit`. What a gesture sends goes to the pane's own channel, which the test reads. The next frame is read from the bytes the writer thread hands over, with a fixed viewport and no terminal.
+
+Rejected: a hidden public `Shell` (publishes 90 private fields for tests), a `TestBackend` under a cfg as Helix does (every call into the sink needs two versions), calling `commit_box` directly (skips the input arm), a pty child (Unix only, cannot read the wake channel).
+
+Prior art: Helix 25.07.1 calls its production `event_loop_until_idle` with queued events; gitui at 7c538e38 builds the real app in an in-crate test with the watcher off. charmbracelet/x teatest polls output from another thread, and x#212 records that such a wait cannot show the final state or an absence. So turns run on the test's thread, the writer is drained before a read, and "not posted" is proved by a later post arriving alone.
+
+Premises: ratatui-core 0.1.2 asks no size with `Viewport::Fixed` (read, and probed with no tty). `Terminal::resize` on it does, so the harness has no resize and no Ctrl+L. crossterm 0.29.0 on Windows writes escapes when the console takes them, so the test session makes sure of a console. The PR's Windows job checks that.
+
+Files: `Shell::new` takes the literal out of `run`; `Session` holds its takeover as an `Option`, with a test-only `Session::over`; the harness and its tests; `pager.rs`'s test `Scratch` shared; spec §7; the Shelf row removed; one follow-up task for the source-text tests that stay.
+
+Tests: `sent_note_order` and `refused_note_unsent` (Unix, a real socket), `unsent_note_saved` and `batch_paints_once` (every platform). `the_note_reaches_the_store_before_it_reaches_a_socket` goes once they catch its mutation.
+
+Out of scope: the other source-text tests, a harness clock, resize.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Deviation: the harness is shell/tests/drive.rs, not drive.rs in the crate root. VIGIA-1 made the fields of Shell private to shell, so a child of shell sees them with no visibility change.
+
+Deviation: "noted" in Done when reads as "saved", the word the footer uses today. Ruled 2026-12-25, session. User-facing: none.
+<!-- SECTION:NOTES:END -->
