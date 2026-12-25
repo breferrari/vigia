@@ -2594,6 +2594,17 @@ fn build(job: &Job, inks: Inks, encode: &Encode<'_>, leave: &Leave<'_>) -> Resul
 mod tests {
     use super::*;
 
+    #[test]
+    fn answers_on_their_way() {
+        let mut answered = Answered::default();
+        answered.push((1, 1));
+        assert!(answered.on_its_way(&(1, 1), 0));
+        assert!(
+            !answered.on_its_way(&(1, 1), 1),
+            "an answer the pane has collected is still awaited"
+        );
+    }
+
     /// Once every pair is scored the rename thread holds no side, so the next
     /// pair reads both of its own.
     #[test]
