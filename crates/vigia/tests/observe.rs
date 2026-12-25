@@ -1056,15 +1056,6 @@ fn observe(tree: &Path, window: Duration) -> Report {
     report
 }
 
-fn lasting(first: Vec<String>, again: &[String]) -> Vec<String> {
-    let path = |line: &str| line.split(": ").next().map(str::to_owned);
-    let still: BTreeSet<_> = again.iter().map(|line| path(line)).collect();
-    first
-        .into_iter()
-        .filter(|line| still.contains(&path(line)))
-        .collect()
-}
-
 fn longer(ours: &[Row], least: &[Row]) -> Vec<String> {
     let least: BTreeMap<&str, &Row> = least.iter().map(|row| (row.path.as_str(), row)).collect();
     ours.iter()
@@ -1170,13 +1161,12 @@ fn sweep(tree: &Path) -> Sweep {
 #[test]
 #[ignore = "an instrument: it sweeps a real worktree against git"]
 fn observe_the_diff_against_git() {
-    let mut found = sweep(&tree());
-    if !found.disagreements.is_empty() {
+    let mut sweep = sweep(&tree());
+    let mut first = Vec::new();
+    if !sweep.disagreements.is_empty() {
         // The tree can move between vigia's reading and git's.
-        let again = sweep(&tree()).disagreements;
-        found.disagreements = lasting(found.disagreements, &again);
+        first = std::mem::replace(&mut sweep, self::sweep(&tree())).disagreements;
     }
-    let sweep = found;
     println!(
         "oracle: {} changed paths, {} compared against numstat, {} untracked and listed only, \
          {} not line-diffable",
@@ -1192,7 +1182,12 @@ fn observe_the_diff_against_git() {
         println!("oracle: longer than git's shortest: {line}");
     }
     for line in &sweep.disagreements {
-        println!("oracle: DISAGREEMENT {line}");
+        let kind = if first.contains(line) {
+            "DISAGREEMENT"
+        } else {
+            "changing, not settled:"
+        };
+        println!("oracle: {kind} {line}");
     }
     if sweep.disagreements.is_empty() {
         println!("oracle: agrees with git on every changed path");
@@ -1740,16 +1735,6 @@ mod statistic {
             ["a: vigia +1000, git's shortest +1"]
         );
         assert!(longer(&least, &least).is_empty(), "an equal diff was shown");
-    }
-
-    #[test]
-    fn moving_disagreement_kept() {
-        let first = vec![
-            "a: vigia +1 -0, git at least +2 -0".to_owned(),
-            "b: vigia has it, git does not".to_owned(),
-        ];
-        let again = ["a: vigia +3 -0, git at least +4 -0".to_owned()];
-        assert_eq!(lasting(first.clone(), &again), first[..1]);
     }
 
     #[test]

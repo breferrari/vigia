@@ -5,11 +5,11 @@ status: In Progress
 assignee:
   - '@breferrari'
 created_date: '2026-12-24T17:13:51Z'
-updated_date: '2026-12-25T07:57:28Z'
+updated_date: '2026-12-25T08:03:06Z'
 field_updated_at:
   status: '2026-12-25T06:57:41.613Z'
   assignee: '2026-12-25T06:57:41.613Z'
-  content: '2026-12-25T07:57:28.057Z'
+  content: '2026-12-25T08:03:06.326Z'
 labels:
   - process
 milestone: m-0
@@ -317,9 +317,7 @@ Out of scope: product code, new budgets, fixing a breach, and entries from a sec
 <!-- SECTION:NOTES:BEGIN -->
 The entries from a second reader are VIGIA-87, since they need a person. Ruled 2026-12-25, session.
 
-Added past the plan, found in review: the loop also scores large renames with `Pictures`, because without it a bulk delete walks status again and again, which the pane does not do. It counts the staged run of a clean tree. More tests: `clean_tree_warms`, `deep_rows_colour`, `large_rename_pairs`, `clean_tree_counts_staged`, `burst_draws_once` and `svg_counts_agree`. The parsing of renamed rows is gone, since the git check asks for none.
-
-The review added more: line counts are held to the git oracle's rule and not to an exact match, a path is reported only when two sweeps disagree on it, a nested repository compares by name, and a submodule has no line count.
+Added past the plan, found in review: the loop also scores large renames with `Pictures`, because without it a bulk delete walks status again and again, which the pane does not do. It counts the staged run of a clean tree. The git check holds line counts to the git oracle's rule and not to an exact match, calls a line a disagreement when two sweeps give it alike, compares a nested repository by name, and skips the line count of a submodule. The parsing of renamed rows is gone, since the git check asks for none.
 
 Waiting on a quiet machine for the measurement windows, which are the second pull request. The instrument repair is done. Criteria 3 to 5 are open.
 <!-- SECTION:NOTES:END -->
