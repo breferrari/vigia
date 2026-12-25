@@ -2126,6 +2126,13 @@ fn read_counted(source: &Source) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// Whether both the pixels as stored and their RGBA copy are within a decode's
+/// limit. `ImageReader::into_decoder` checks neither.
+fn fits(decoder: &impl image::ImageDecoder) -> bool {
+    let (width, height) = decoder.dimensions();
+    decodable(width, height) && decoder.total_bytes() <= MAX_ALLOC
+}
+
 /// One side decoded, with its colour profile. The first frame only.
 fn decode(source: &Source, raster: ImageFormat) -> Option<Decoded> {
     use image::ImageDecoder;
@@ -2138,6 +2145,9 @@ fn decode(source: &Source, raster: ImageFormat) -> Option<Decoded> {
     limits.max_alloc = Some(MAX_ALLOC);
     reader.limits(limits);
     let mut decoder = reader.into_decoder().ok()?;
+    if !fits(&decoder) {
+        return None;
+    }
     let profile = decoder.icc_profile().ok().flatten();
     let image = DynamicImage::from_decoder(decoder).ok()?.into_rgba8();
     Some((image, profile))
@@ -3109,6 +3119,48 @@ mod tests {
         }
     }
     use image::Rgb;
+
+    #[test]
+    fn grey_over_limit_refused() {
+        let mut tga = vec![0, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        tga.extend([16384_u16, 8193].map(u16::to_le_bytes).concat());
+        tga.extend([8, 0]);
+        tga.extend([0xff, 0].repeat(16384 * 8193 / 128));
+        let path = std::env::temp_dir().join(format!("vigia-grey-{}.tga", std::process::id()));
+        std::fs::write(&path, tga).expect("write");
+        let decoded = decode(&Source::File(path.clone()), ImageFormat::Tga);
+        let _ = std::fs::remove_file(&path);
+        assert!(decoded.is_none(), "decoded past {MAX_ALLOC} bytes");
+    }
+
+    #[test]
+    fn wide_samples_refused() {
+        struct Claims(image::ColorType, u32);
+        impl image::ImageDecoder for Claims {
+            fn dimensions(&self) -> (u32, u32) {
+                (16384, self.1)
+            }
+            fn color_type(&self) -> image::ColorType {
+                self.0
+            }
+            fn read_image(self, _: &mut [u8]) -> image::ImageResult<()> {
+                unreachable!("only the header is asked")
+            }
+            fn read_image_boxed(self: Box<Self>, _: &mut [u8]) -> image::ImageResult<()> {
+                unreachable!("only the header is asked")
+            }
+        }
+        use image::ColorType::{L8, Rgba8, Rgba16};
+        for (colour, rows, fit) in [
+            (Rgba8, 8192, true),
+            (L8, 8192, true),
+            (L8, 8193, false),
+            (Rgba16, 4096, true),
+            (Rgba16, 4097, false),
+        ] {
+            assert_eq!(fits(&Claims(colour, rows)), fit, "{colour:?} by {rows}");
+        }
+    }
 
     #[test]
     fn gif_frame_read() {
