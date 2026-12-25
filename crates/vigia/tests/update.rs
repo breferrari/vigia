@@ -287,6 +287,7 @@ fn the_machine_running_this_can_run_the_provider() {
 fn shell_code() -> String {
     [
         include_str!("../src/shell.rs"),
+        include_str!("../src/shell/settings.rs"),
         include_str!("../src/shell/wake.rs"),
     ]
     .iter()
