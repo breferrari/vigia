@@ -93,6 +93,7 @@ ignore:
   - assets/
   - crates/
   - docs/
+  - fuzz/
   - xtask/
   - backlog/
   - specs/

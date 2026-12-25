@@ -1,0 +1,93 @@
+name: fuzz
+
+# Not part of `ci complete`: a run can find an old defect on an unrelated pull
+# request, so a red one is read on its own.
+
+on:
+  pull_request:
+    paths:
+      - .github/scripts/fuzz.sh
+      - .github/workflows/fuzz.yml
+      - Cargo.lock
+      - crates/vigia-core/src/catch.rs
+      - crates/vigia-core/src/fuzz.rs
+      - crates/vigia-core/src/notes.rs
+      - crates/vigia-core/src/picture.rs
+      - crates/vigia-core/src/worktree.rs
+      - crates/vigia-core/tests/support/assets.rs
+      - crates/vigia/src/mcp.rs
+      - crates/vigia/src/pictures.rs
+      - crates/vigia/src/pictures/**
+      - crates/vigia/src/terminal.rs
+      - crates/vigia/tests/support/fuzz.rs
+      - fuzz/**
+      - vendor/hayro*/**
+      - xtask/src/bin/seeds.rs
+      - xtask/src/scene.rs
+  schedule:
+    - cron: "41 5 * * 6"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: How long each target runs, at most 18000
+        default: "3600"
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_WARNINGS: deny
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+jobs:
+  fuzz:
+    name: fuzz
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 40 || 330 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          components: rustfmt
+      - run: rustup toolchain install "$(sed -n 's/^toolchain=//p' .github/scripts/fuzz.sh)" --profile minimal
+      - run: cargo fmt --manifest-path fuzz/Cargo.toml -- --check
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-fuzz@0.13.2
+      # The last run on main, so a pull request starts from what the long runs found.
+      - name: corpus
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=fuzz-corpus" --jq '[.artifacts[] | select(.expired | not) | .workflow_run | select(.head_branch == "main" and .head_repository_id == .repository_id)][0].id // empty')
+          if [ -n "$run" ]; then
+            gh run download "$run" --name fuzz-corpus --dir fuzz/corpus
+          else
+            echo "::notice::no corpus kept on main, starting from the seeds"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: fuzz
+        run: sh .github/scripts/fuzz.sh all "$SECONDS_EACH"
+        env:
+          SECONDS_EACH: ${{ github.event_name == 'pull_request' && '60' || inputs.seconds || '3600' }}
+          TMPDIR: /dev/shm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && github.ref == 'refs/heads/main'
+        with:
+          name: fuzz-corpus
+          path: fuzz/corpus
+          retention-days: 90
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: fuzz-crashes
+          path: fuzz/artifacts/
+          if-no-files-found: ignore

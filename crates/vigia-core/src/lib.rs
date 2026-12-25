@@ -31,6 +31,8 @@ mod emphasis;
 mod error;
 mod filewatch;
 mod frame;
+#[doc(hidden)]
+pub mod fuzz;
 mod git;
 mod hidden;
 mod highlight;

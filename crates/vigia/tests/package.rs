@@ -3170,6 +3170,32 @@ fn dependencies_in_spec() {
     );
 }
 
+/// The fuzz workflow's path filter names files that exist.
+#[test]
+fn fuzz_paths_exist() {
+    let workflow = repo_file(".github/workflows/fuzz.yml");
+    let filter = workflow
+        .split("paths:")
+        .nth(1)
+        .and_then(|rest| rest.split("schedule:").next())
+        .expect("a path filter");
+    let paths: Vec<&str> = filter
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("- "))
+        .collect();
+    assert!(paths.len() > 5, "found only {paths:?}");
+    for path in paths {
+        let fixed = path.split('*').next().expect("a first part");
+        let (folder, start) = fixed.rsplit_once('/').unwrap_or(("", fixed));
+        let found = std::fs::read_dir(repo_root().join(folder)).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|entry| entry.file_name().to_string_lossy().starts_with(start))
+        });
+        assert!(found, "fuzz.yml filters on {path}, which is gone");
+    }
+}
+
 /// The packages in `lock` that could run a picture's decode on a thread of
 /// their own, or in C: a thread pool, or a codec built on a native library.
 fn threaded_codecs(lock: &str) -> Vec<String> {
