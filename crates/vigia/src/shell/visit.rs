@@ -193,10 +193,8 @@ pub(super) fn visit<'w>(
                             BoxRoute::Through => {}
                         }
                     }
-                    // The third bounded mode, four keys wide for the menu's reason:
-                    // `r` still flips the rail from inside the list. §11.1.
                     if shell.app.positions_open() {
-                        match positions::positions_route(&event, regions.positions) {
+                        match positions::positions_route(&event, regions.positions()) {
                             PositionsRoute::Move(rows) => {
                                 shell.move_positions(rows, frame, worktree);
                                 continue;
@@ -229,7 +227,7 @@ pub(super) fn visit<'w>(
                     shell.sync_others();
                     if shell.app.worktrees_open() {
                         let mut through = false;
-                        match positions_route(&event, regions.worktrees) {
+                        match positions_route(&event, regions.worktrees()) {
                             PositionsRoute::Move(rows) => {
                                 shell.apply_menu(Action::WorktreesMove(rows), frame, worktree);
                                 continue;
@@ -258,7 +256,7 @@ pub(super) fn visit<'w>(
                         }
                     }
                     if shell.app.notes_list_open() {
-                        let cells = regions.notes.as_ref();
+                        let cells = regions.notes();
                         match shell.app.notes_list_event(&event, cells, Instant::now()) {
                             Routed::Wish(wish) => {
                                 shell.grant(wish, tx, frame, worktree);
@@ -268,11 +266,8 @@ pub(super) fn visit<'w>(
                             Routed::Through => {}
                         }
                     }
-                    // The pane's second bounded mode, and a narrow one: four keys are
-                    // the menu's while it is up and every other one reaches the map
-                    // below, so `r` still flips the rail from inside it. B22.
                     if shell.app.menu_open() {
-                        match menu::menu_route(&event, regions.menu) {
+                        match menu::menu_route(&event, regions.menu()) {
                             MenuRoute::Move(rows) => {
                                 shell.apply_menu(Action::MenuMove(rows), frame, worktree);
                                 continue;

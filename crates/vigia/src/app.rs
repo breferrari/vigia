@@ -9,10 +9,10 @@ use crate::input::{Action, Pointing};
 use crate::memory;
 use crate::menu::{Caret, Claude, Menu, PROTOCOLS, Row, Settings, TABS};
 use crate::notes::{NoteBox, NoteDrag};
-use crate::notes_list::Lead;
+use crate::notes_list::{Lead, NotesList};
 use crate::positions::{self, Places, Positions};
 use crate::post::Advice;
-use crate::render::{Body, Chrome, Mode, NoteCount};
+use crate::render::{Body, Chrome, Mode, NoteCount, Overlay};
 use crate::view::{Anchor, Position, View, Viewport, rows_in};
 
 /// Completed frames the status bar's p99 is taken over.
@@ -238,6 +238,15 @@ struct Owed {
     at: Position,
 }
 
+#[derive(Debug, Clone)]
+enum Open {
+    Sheet(usize),
+    Menu(Caret),
+    Positions(positions::Caret),
+    Worktrees(positions::Caret),
+    Notes(NotesList),
+}
+
 /// The shell's state.
 #[derive(Debug, Clone)]
 pub struct App {
@@ -314,8 +323,7 @@ pub struct App {
     /// The box the reader is typing a note into, or one still drawn while it
     /// leaves; `None` when the pane has no mode.
     note_box: Option<NoteBox>,
-    /// The notes list, when it is open.
-    notes_list: Option<crate::notes_list::NotesList>,
+    overlay: Option<Open>,
     /// Whether the diff last drawn takes notes, which a past commit does not.
     takes_notes: bool,
     /// The caret of the question before quitting, while it is asked.
@@ -349,22 +357,12 @@ pub struct App {
     asked: Asked,
     /// How many files the staged run held on the last collect.
     staged_files: usize,
-    /// Which page of the gestures sheet is drawn, and `None` when it is not.
-    /// Retained between frames, or an agent's write dismisses it.
-    sheet: Option<usize>,
-    /// Where the reader is inside the config menu, or `None` while it is away.
-    /// Spec §11.2 B22.
-    menu: Option<Caret>,
     /// Rows the config menu's window has on this pane, from [`Body::menu_rows`].
     menu_rows: usize,
-    /// Where the reader is inside the position list, or `None` while it is away.
-    positions: Option<positions::Caret>,
     /// Rows that list's window has on this pane, from [`Body::positions_rows`].
     positions_rows: usize,
     /// The reading `Tab` chose in the open list, over the pane's own.
     positions_reading: Option<Reading>,
-    /// Where the reader is inside the worktree menu, or `None` while it is away.
-    worktrees: Option<positions::Caret>,
     /// Whether there is another worktree for the menu to list. Without one `W`
     /// opens nothing, and an open menu closes.
     listable: bool,
@@ -457,7 +455,7 @@ impl Default for App {
             notes_shown: true,
             auto_send: true,
             note_box: None,
-            notes_list: None,
+            overlay: None,
             takes_notes: true,
             quitting: None,
             outbox: crate::outbox::Outbox::default(),
@@ -486,12 +484,8 @@ impl Default for App {
             claude_asked: 0,
             claude_next: false,
             staged_files: 0,
-            sheet: None,
             sheet_pages: 1,
-            menu: None,
             menu_rows: 0,
-            positions: None,
-            worktrees: None,
             listable: false,
             worktrees_asked: false,
             worktree_rows: (std::sync::Arc::new([]), std::time::Instant::now()),
@@ -785,7 +779,7 @@ impl App {
     /// row.
     pub fn stands(&mut self, asked: Asked) {
         self.asked = asked;
-        self.caret_owed = self.positions.is_some();
+        self.caret_owed = self.positions_open();
     }
 
     /// Owe the caret its row, for a caller that moved the rows rather than the standing.
@@ -1064,47 +1058,13 @@ impl App {
             icons: self.icons,
             links: self.links,
             root: root.to_owned(),
-            sheet: self.sheet,
+            overlay: self.drawn_overlay(),
             now,
-            positions: self.positions.map(|caret| Positions {
-                caret,
-                places: self.places.clone(),
-                reading: self.list_reading(),
-                before: self.places.before(caret.at),
-            }),
-            menu: self.menu.map(|caret| Menu {
-                caret,
-                settings: self.settings(),
-                refused: self.unused.as_ref().err().cloned(),
-                claude: self.claude.clone(),
-            }),
-            worktrees: self.worktrees.map(|caret| crate::worktrees::WorktreeMenu {
-                caret,
-                rows: std::sync::Arc::clone(&self.worktree_rows.0),
-                now: self.worktree_rows.1,
-                files: self.worktree_files.clone(),
-                folded: self.worktree_folded.len(),
-                previous: self.previous.clone(),
-            }),
             tray: crate::notes_list::Tray {
                 held: self.outbox.held(),
                 total: self.outbox.entries().len(),
-                offered: live && (self.notes_shown || self.notes_list.is_some()),
+                offered: live && (self.notes_shown || self.notes_list_open()),
             },
-            notes_list: self
-                .notes_list
-                .as_ref()
-                .map(|list| crate::notes_list::NotesMenu {
-                    list: {
-                        // The agents can have been read since it was settled.
-                        let mut list = list.clone();
-                        list.lead = self.lead();
-                        list
-                    },
-                    outbox: self.outbox.clone(),
-                    shown: self.notes_shown,
-                    auto_send: self.auto_send,
-                }),
             quitting: self.quitting,
             frame: self.frames.percentile(0.99),
             memory: self.memory,
@@ -1207,17 +1167,102 @@ impl App {
         std::mem::replace(&mut self.claude_pressed, false)
     }
 
+    fn drawn_overlay(&self) -> Option<Overlay> {
+        Some(match self.overlay.as_ref()? {
+            Open::Sheet(page) => Overlay::Sheet(*page),
+            Open::Menu(caret) => Overlay::Menu(Menu {
+                caret: *caret,
+                settings: self.settings(),
+                refused: self.unused.as_ref().err().cloned(),
+                claude: self.claude.clone(),
+            }),
+            Open::Positions(caret) => Overlay::Positions(Positions {
+                caret: *caret,
+                places: self.places.clone(),
+                reading: self.list_reading(),
+                before: self.places.before(caret.at),
+            }),
+            Open::Worktrees(caret) => Overlay::Worktrees(crate::worktrees::WorktreeMenu {
+                caret: *caret,
+                rows: std::sync::Arc::clone(&self.worktree_rows.0),
+                now: self.worktree_rows.1,
+                files: self.worktree_files.clone(),
+                folded: self.worktree_folded.len(),
+                previous: self.previous.clone(),
+            }),
+            Open::Notes(list) => Overlay::Notes(crate::notes_list::NotesMenu {
+                list: {
+                    // The agents can have been read since it was settled.
+                    let mut list = list.clone();
+                    list.lead = self.lead();
+                    list
+                },
+                outbox: self.outbox.clone(),
+                shown: self.notes_shown,
+                auto_send: self.auto_send,
+            }),
+        })
+    }
+
+    fn put_up(&mut self, next: Option<Open>) {
+        if self.notes_list_open() {
+            self.outbox.show(false);
+        }
+        self.overlay = next;
+    }
+
+    fn close_if(&mut self, up: impl FnOnce(&Self) -> bool) {
+        if up(self) {
+            self.put_up(None);
+        }
+    }
+
+    const fn menu_caret(&self) -> Option<Caret> {
+        match self.overlay {
+            Some(Open::Menu(caret)) => Some(caret),
+            _ => None,
+        }
+    }
+
+    const fn menu_mut(&mut self) -> Option<&mut Caret> {
+        match &mut self.overlay {
+            Some(Open::Menu(caret)) => Some(caret),
+            _ => None,
+        }
+    }
+
+    const fn positions_mut(&mut self) -> Option<&mut positions::Caret> {
+        match &mut self.overlay {
+            Some(Open::Positions(caret)) => Some(caret),
+            _ => None,
+        }
+    }
+
+    const fn worktrees_caret(&self) -> Option<positions::Caret> {
+        match self.overlay {
+            Some(Open::Worktrees(caret)) => Some(caret),
+            _ => None,
+        }
+    }
+
+    const fn worktrees_mut(&mut self) -> Option<&mut positions::Caret> {
+        match &mut self.overlay {
+            Some(Open::Worktrees(caret)) => Some(caret),
+            _ => None,
+        }
+    }
+
     /// The menu row the caret is on, while the menu is open.
     #[must_use]
     pub fn menu_row(&self) -> Option<Row> {
-        let caret = self.menu?;
+        let caret = self.menu_caret()?;
         crate::menu::rows(caret.tab).get(caret.at).copied()
     }
 
     /// Put the window where the caret is, which is what a pane too short needs.
     fn settle_menu(&mut self) {
         let rows = self.menu_rows;
-        if let Some(caret) = self.menu.as_mut() {
+        if let Some(caret) = self.menu_mut() {
             caret.top = caret.window(rows);
         }
     }
@@ -1225,17 +1270,19 @@ impl App {
     /// The same, for the position list, whose row count is its own.
     fn settle_positions(&mut self) {
         let (rows, of) = (self.positions_rows, self.places.rows());
-        let mut open = None;
-        if let Some(mut caret) = self.positions {
-            caret.at = caret.at.min(of.saturating_sub(1));
-            if let Some(positions::Row::Commit(nth)) = self.places.row_at(caret.at) {
-                open = Some(nth);
-            }
-            self.places.open_on(open);
-            caret.top = self.places.window(caret, rows);
-            self.positions = Some(caret);
-        } else {
-            self.places.open_on(open);
+        let Some(mut caret) = self.positions_caret() else {
+            self.places.open_on(None);
+            return;
+        };
+        caret.at = caret.at.min(of.saturating_sub(1));
+        let open = match self.places.row_at(caret.at) {
+            Some(positions::Row::Commit(nth)) => Some(nth),
+            _ => None,
+        };
+        self.places.open_on(open);
+        caret.top = self.places.window(caret, rows);
+        if let Some(held) = self.positions_mut() {
+            *held = caret;
         }
     }
 
@@ -1253,7 +1300,7 @@ impl App {
     #[must_use]
     pub fn uncounted(&self) -> Vec<vigia_core::Landmark> {
         let fit = self.positions_rows;
-        let Some(caret) = self.positions else {
+        let Some(caret) = self.positions_caret() else {
             return Vec::new();
         };
         let places = &self.places;
@@ -1280,33 +1327,36 @@ impl App {
     /// The page of the gestures sheet, when it is drawn.
     #[must_use]
     pub const fn sheet_page(&self) -> Option<usize> {
-        self.sheet
+        match self.overlay {
+            Some(Open::Sheet(page)) => Some(page),
+            _ => None,
+        }
     }
 
     /// Whether the position list is drawn.
     #[must_use]
     pub const fn positions_open(&self) -> bool {
-        self.positions.is_some()
+        matches!(self.overlay, Some(Open::Positions(_)))
     }
 
     /// Whether the worktree menu is drawn.
     #[must_use]
     pub const fn worktrees_open(&self) -> bool {
-        self.worktrees.is_some()
+        matches!(self.overlay, Some(Open::Worktrees(_)))
     }
 
     /// Say whether there is another worktree for the menu to list.
     pub fn set_listable(&mut self, any: bool) {
         self.listable = any;
         if !any {
-            self.worktrees = None;
+            self.close_if(Self::worktrees_open);
         }
     }
 
     /// The worktree under the menu's cursor, while it is open.
     #[must_use]
     pub fn worktree_at(&self) -> Option<&std::path::Path> {
-        let caret = self.worktrees?;
+        let caret = self.worktrees_caret()?;
         self.worktree_rows
             .0
             .get(caret.at)
@@ -1322,7 +1372,8 @@ impl App {
             .as_deref()
             .filter(|files| Some(files.key.as_path()) == self.worktree_at())
             .map_or(0, |files| files.rows.len() + usize::from(files.more > 0));
-        self.worktrees.map(|_| (self.worktree_stops(), files))
+        self.worktrees_open()
+            .then(|| (self.worktree_stops(), files))
     }
 
     /// The changed files of the worktree under the menu's cursor.
@@ -1349,7 +1400,7 @@ impl App {
                 .0
                 .iter()
                 .position(|row| row.opens() && row.live(now));
-            if let Some(caret) = self.worktrees.as_mut() {
+            if let Some(caret) = self.worktrees_mut() {
                 caret.at = written.unwrap_or(0);
             }
         }
@@ -1389,7 +1440,7 @@ impl App {
         self.claude = Claude::default();
         self.claude_pressed = false;
         self.claude_next = false;
-        self.close_overlays();
+        self.put_up(None);
         self.worktrees_asked = false;
         self.mode = Mode::default();
         self.clear_notice();
@@ -1464,7 +1515,7 @@ impl App {
     fn fold_worktrees(&mut self, rows: Vec<crate::worktrees::MenuRow>) {
         let now = self.worktree_rows.1;
         let held = self
-            .worktrees
+            .worktrees_caret()
             .and_then(|caret| self.worktree_rows.0.get(caret.at))
             .map(|row| row.key.clone());
         let unfolded = self.worktree_unfolded;
@@ -1474,7 +1525,7 @@ impl App {
         if unfolded {
             shown.append(&mut folded);
         }
-        if let Some(caret) = self.worktrees.as_mut() {
+        if let Some(caret) = self.worktrees_mut() {
             caret.at = match held.and_then(|held| shown.iter().position(|row| row.key == held)) {
                 Some(at) => at,
                 None if !folded.is_empty() => shown.len(),
@@ -1494,8 +1545,7 @@ impl App {
 
     /// Open the worktree menu over nothing else, its caret to be placed.
     fn open_worktrees(&mut self) {
-        self.close_overlays();
-        self.worktrees = Some(positions::Caret::default());
+        self.put_up(Some(Open::Worktrees(positions::Caret::default())));
         self.worktree_unfolded = false;
         self.caret_unplaced = true;
         let rows = self.worktree_all();
@@ -1510,23 +1560,9 @@ impl App {
     /// Open the worktree menu `W` asked for once the listing found one, unless
     /// another overlay or a note box opened meanwhile.
     pub fn worktrees_found(&mut self) {
-        let free = self.sheet.is_none()
-            && self.menu.is_none()
-            && self.positions.is_none()
-            && self.notes_list.is_none()
-            && self.note_box.is_none();
-        if self.listable && free && self.worktrees.is_none() {
+        if self.listable && self.overlay.is_none() && self.note_box.is_none() {
             self.open_worktrees();
         }
-    }
-
-    /// Put every overlay away, since one is up at a time.
-    fn close_overlays(&mut self) {
-        self.sheet = None;
-        self.menu = None;
-        self.positions = None;
-        self.worktrees = None;
-        self.close_notes_list();
     }
 
     /// The caret of the question before quitting, while it is asked: whether it is
@@ -1544,21 +1580,22 @@ impl App {
     /// Whether the notes list is open.
     #[must_use]
     pub const fn notes_list_open(&self) -> bool {
-        self.notes_list.is_some()
+        matches!(self.overlay, Some(Open::Notes(_)))
     }
 
     /// The open list's caret and what is open over it, for a layout to notice a
     /// change.
     #[must_use]
-    pub const fn notes_list(&self) -> Option<&crate::notes_list::NotesList> {
-        self.notes_list.as_ref()
+    pub const fn notes_list(&self) -> Option<&NotesList> {
+        match &self.overlay {
+            Some(Open::Notes(list)) => Some(list),
+            _ => None,
+        }
     }
 
     /// Put the notes list away.
     pub fn close_notes_list(&mut self) {
-        if self.notes_list.take().is_some() {
-            self.outbox.show(false);
-        }
+        self.close_if(Self::notes_list_open);
     }
 
     /// What `event` means to the open notes list, last drawn at `cells`.
@@ -1569,19 +1606,19 @@ impl App {
         now: std::time::Instant,
     ) -> crate::notes_list::Routed {
         let lead = self.lead();
-        match self.notes_list.as_mut() {
-            Some(list) => {
+        match &mut self.overlay {
+            Some(Open::Notes(list)) => {
                 list.lead = lead;
                 list.route(event, cells, &mut self.outbox, now)
             }
-            None => crate::notes_list::Routed::Through,
+            _ => crate::notes_list::Routed::Through,
         }
     }
 
     /// What the first line of the notes list does with no notes in it.
     fn lead(&self) -> Lead {
         // The agents stay while the reader is choosing among them.
-        let picking = self.notes_list.as_ref();
+        let picking = self.notes_list();
         if picking.is_some_and(|list| list.picking(&self.outbox).is_some()) {
             return Lead::Agents;
         }
@@ -1609,7 +1646,7 @@ impl App {
             self.close_notes_list();
         }
         let lead = self.lead();
-        if let Some(list) = self.notes_list.as_mut() {
+        if let Some(Open::Notes(list)) = &mut self.overlay {
             list.lead = lead;
             list.settle(&self.outbox);
         }
@@ -1617,7 +1654,7 @@ impl App {
 
     /// Keep what the last frame drew the list with.
     pub fn notes_list_drawn(&mut self, cells: &crate::input::NotesCells) {
-        if let Some(list) = self.notes_list.as_mut() {
+        if let Some(Open::Notes(list)) = &mut self.overlay {
             list.drew(cells, &self.outbox);
         }
     }
@@ -1744,8 +1781,11 @@ impl App {
 
     /// Where its caret is, for the shell to resolve a pick against.
     #[must_use]
-    pub fn positions_caret(&self) -> Option<positions::Caret> {
-        self.positions
+    pub const fn positions_caret(&self) -> Option<positions::Caret> {
+        match self.overlay {
+            Some(Open::Positions(caret)) => Some(caret),
+            _ => None,
+        }
     }
     /// Put the places the list draws where the shell walked them.
     ///
@@ -1759,11 +1799,14 @@ impl App {
     pub fn edit_places(&mut self, edit: impl FnOnce(&mut Places)) {
         // The branch point row is last, so new rows above it move its index.
         let on_point = self
-            .positions
+            .positions_caret()
             .is_some_and(|caret| self.places.row_at(caret.at) == Some(positions::Row::Point));
         edit(&mut self.places);
-        if on_point && let Some(caret) = self.positions.as_mut() {
-            caret.at = self.places.rows() - 1;
+        if on_point {
+            let last = self.places.rows() - 1;
+            if let Some(caret) = self.positions_mut() {
+                caret.at = last;
+            }
         }
         // Only where the list holds the row: a checkout takes the pane's commit off
         // the branch the list walks without taking the pane off it, and a caret sent
@@ -1771,7 +1814,7 @@ impl App {
         // Owed until then: the row can arrive in a later answer.
         if self.caret_owed
             && let Some(at) = self.standing_row()
-            && let Some(caret) = self.positions.as_mut()
+            && let Some(caret) = self.positions_mut()
         {
             caret.at = at;
             self.caret_owed = false;
@@ -1901,12 +1944,12 @@ impl App {
     /// Whether the config menu is drawn.
     #[must_use]
     pub const fn menu_open(&self) -> bool {
-        self.menu.is_some()
+        matches!(self.overlay, Some(Open::Menu(_)))
     }
 
     /// The row a click `offset` rows down the drawn window landed on.
     fn menu_at(&self, offset: usize) -> Option<usize> {
-        let caret = self.menu?;
+        let caret = self.menu_caret()?;
         // A line under the `Claude Code` row that reads `no` is that row.
         if let Some(line) = crate::menu::claude_line(caret.tab, self.menu_rows, offset) {
             let broken = self.claude.lines().is_some_and(|lines| !lines[line].1);
@@ -1920,7 +1963,7 @@ impl App {
 
     /// Change the caret's row: a value steps `by`, a toggle flips either way.
     fn change_menu(&mut self, by: isize, frame: &mut Frame, height: usize) -> Result<bool> {
-        let Some(caret) = self.menu else {
+        let Some(caret) = self.menu_caret() else {
             return Ok(true);
         };
         let Some(row) = crate::menu::rows(caret.tab).get(caret.at).copied() else {
@@ -1998,7 +2041,9 @@ impl App {
 
     /// The same for the position list, where every row is selectable.
     fn positions_at(&self, offset: usize) -> Option<usize> {
-        let top = self.places.window(self.positions?, self.positions_rows);
+        let top = self
+            .places
+            .window(self.positions_caret()?, self.positions_rows);
         (offset < self.positions_rows)
             .then(|| self.places.row_of_line(top + offset))
             .flatten()
@@ -2080,11 +2125,8 @@ impl App {
             Action::Quit => return Ok(false),
             Action::AskQuit => self.quitting = Some(false),
             // `Esc` leaves the frontmost thing and never the program.
-            Action::Escape if self.menu.is_some() => self.menu = None,
-            Action::Escape if self.worktrees.is_some() => self.worktrees = None,
-            Action::Escape if self.sheet.is_some() => self.sheet = None,
-            Action::Escape if self.notes_list.is_some() => self.close_notes_list(),
-            Action::Escape | Action::Redraw | Action::Refresh => {}
+            Action::Escape => self.put_up(None),
+            Action::Redraw | Action::Refresh => {}
             // Re-engaging jumps rather than arming: `less +F` goes to the end when you
             // ask it to follow, and a reader who presses `f` is asking to see what
             // changed, not to wait for the next thing that does.
@@ -2163,18 +2205,16 @@ impl App {
             // No jump and no move at all, and unlike the toggles above it does not
             // even resize a region: it draws over rows the diff keeps.
             Action::ToggleSheet => {
-                // One overlay at a time, from this side too. B22.
-                let sheet = self.sheet;
-                self.close_overlays();
-                self.sheet = match sheet {
+                let page = match self.sheet_page() {
                     None => Some(0),
                     Some(page) if page + 1 < self.sheet_pages => Some(page + 1),
                     Some(_) => None,
                 };
+                self.put_up(page.map(Open::Sheet));
             }
             // The control means close, where `?` means the sheet, which is why B13
             // needs a second variant.
-            Action::CloseSheet => self.sheet = None,
+            Action::CloseSheet => self.close_if(|app| app.sheet_page().is_some()),
             // Neither reaches a key. The menu is the only gesture that flips them, which
             // is what B22 gives B18's two config-only settings.
             Action::ToggleIcons => self.icons = !self.icons,
@@ -2185,20 +2225,20 @@ impl App {
                 self.reset = true;
                 return self.adopt(&crate::Config::default(), |_| true, frame, height);
             }
-            // One overlay at a time, so opening either puts the other away. B22.
             Action::ToggleMenu => {
-                let menu = self.menu;
-                self.close_overlays();
-                self.menu = match menu {
-                    None if std::mem::take(&mut self.claude_next) => Some(Caret::on(Row::Claude)),
-                    None => Some(Caret::default()),
-                    Some(_) => None,
+                let caret = if self.menu_open() {
+                    None
+                } else if std::mem::take(&mut self.claude_next) {
+                    Some(Caret::on(Row::Claude))
+                } else {
+                    Some(Caret::default())
                 };
+                self.put_up(caret.map(Open::Menu));
                 self.claude.fixed = None;
             }
-            Action::CloseMenu => self.menu = None,
+            Action::CloseMenu => self.close_if(Self::menu_open),
             Action::MenuMove(rows) => {
-                if let Some(caret) = self.menu.as_mut() {
+                if let Some(caret) = self.menu_mut() {
                     caret.at = caret.stepped(rows);
                 }
                 // Resolved here so the state and the screen agree about which rows are
@@ -2216,42 +2256,34 @@ impl App {
                 }
             }
             Action::MenuTab(by) => {
-                if let Some(caret) = self.menu {
+                if let Some(caret) = self.menu_mut() {
                     let to =
                         caret.tab.wrapping_add_signed(by).wrapping_add(TABS.len()) % TABS.len();
-                    self.menu = Some(caret.tabbed(to));
+                    *caret = caret.tabbed(to);
                 }
             }
             Action::MenuTabTo(to) => {
-                if let Some(caret) = self.menu {
-                    self.menu = Some(caret.tabbed(to));
+                if let Some(caret) = self.menu_mut() {
+                    *caret = caret.tabbed(to);
                 }
             }
-            // One overlay at a time, which is B22's rule, so opening this puts the
-            // other two away.
             Action::TogglePositions => {
-                let positions = self.positions;
-                self.close_overlays();
-                self.positions = match positions {
-                    // Opened on the row the pane is standing on, so a list of
-                    // destinations says where you are in no ink at all.
-                    None => Some(positions::Caret {
-                        at: self.standing_row().unwrap_or(0),
-                        top: 0,
-                    }),
-                    Some(_) => None,
-                };
+                let caret = (!self.positions_open()).then(|| positions::Caret {
+                    at: self.standing_row().unwrap_or(0),
+                    top: 0,
+                });
+                self.put_up(caret.map(Open::Positions));
                 // And asked again once the rows arrive: pressing `b` then `B` opens the
                 // list on a pane whose branch point row has not been walked yet, so the
                 // row the pane stands on does not exist to land on.
-                self.caret_owed = self.positions.is_some();
+                self.caret_owed = self.positions_open();
                 self.positions_reading = None;
                 self.settle_positions();
             }
-            Action::ClosePositions => self.positions = None,
+            Action::ClosePositions => self.close_if(Self::positions_open),
             // Only a commit has two readings.
             Action::PositionsReading(reading) => {
-                let on_commit = self.positions.is_some_and(|caret| {
+                let on_commit = self.positions_caret().is_some_and(|caret| {
                     matches!(
                         self.places.row_at(caret.at),
                         Some(positions::Row::Commit(_))
@@ -2266,37 +2298,33 @@ impl App {
                 }
             }
             Action::ToggleWorktrees if self.listable => {
-                if self.worktrees.is_some() {
-                    self.worktrees = None;
+                if self.worktrees_open() {
+                    self.put_up(None);
                 } else {
                     self.open_worktrees();
                 }
             }
             Action::ToggleNotesList => {
-                let open = self.notes_list.is_some();
-                if !open && !self.opens_notes(frame.is_live()) {
-                    return Ok(true);
-                }
-                self.close_overlays();
-                if !open {
+                if self.notes_list_open() {
+                    self.put_up(None);
+                } else if self.opens_notes(frame.is_live()) {
                     self.outbox.show(true);
-                    let lead = self.lead();
-                    let list = crate::notes_list::NotesList::opened(&self.outbox, lead);
-                    self.notes_list = Some(list);
+                    let list = NotesList::opened(&self.outbox, self.lead());
+                    self.put_up(Some(Open::Notes(list)));
                 }
             }
             // The shell's, which holds the store and the agents.
             Action::SendNotes => {}
             Action::ToggleWorktrees => self.worktrees_asked = true,
-            Action::CloseWorktrees => self.worktrees = None,
+            Action::CloseWorktrees => self.close_if(Self::worktrees_open),
             Action::WorktreesMove(rows) => {
                 let stops = self.worktree_stops();
-                if let Some(caret) = self.worktrees.as_mut() {
+                if let Some(caret) = self.worktrees_mut() {
                     caret.at = caret.stepped(rows, stops);
                 }
             }
             Action::WorktreesAt(stop) => {
-                if let Some(caret) = self.worktrees.as_mut() {
+                if let Some(caret) = self.worktrees_mut() {
                     caret.at = stop;
                 }
                 self.apply(Action::WorktreesPick, frame, height)?;
@@ -2305,21 +2333,20 @@ impl App {
             // is a mode the key would leave without being asked to.
             Action::WorktreesPrevious => {
                 if self.note_box.is_none()
-                    && self.menu.is_none()
-                    && self.sheet.is_none()
+                    && !matches!(self.overlay, Some(Open::Menu(_) | Open::Sheet(_)))
                     && let Some(previous) = self.previous.clone()
                 {
                     self.switch = Some(previous);
-                    self.worktrees = None;
+                    self.close_if(Self::worktrees_open);
                 }
             }
             Action::WorktreesPick => {
                 let fold = self.worktree_rows.0.len();
-                let at = self.worktrees.map(|caret| caret.at);
+                let at = self.worktrees_caret().map(|caret| caret.at);
                 let row = at.and_then(|at| self.worktree_rows.0.get(at));
                 if let Some(row) = row.filter(|row| row.opens()) {
                     self.switch = Some(row.key.clone());
-                    self.worktrees = None;
+                    self.put_up(None);
                 } else if at == Some(fold) && !self.worktree_folded.is_empty() {
                     // Opened in place: the caret stays where the line was, on
                     // the first worktree it held.
@@ -2332,7 +2359,7 @@ impl App {
                 // The reader has moved it, so it is no longer owed a row: landing it
                 // again when the next page arrives would drag them back up.
                 self.caret_owed = false;
-                if let Some(caret) = self.positions.as_mut() {
+                if let Some(caret) = self.positions_mut() {
                     caret.at = caret.stepped(rows, of);
                 }
                 // Resolved here for `MenuMove`'s reason: the state and the screen
@@ -2340,12 +2367,13 @@ impl App {
                 self.settle_positions();
             }
             Action::PositionsPick => {
-                if let Some(asked) = self.positions.and_then(|caret| self.asked_at(caret.at)) {
+                let caret = self.positions_caret();
+                if let Some(asked) = caret.and_then(|caret| self.asked_at(caret.at)) {
                     // Closed before the standing moves, which is where this parts from
                     // the menu: a flip is one of several a reader makes and a place is
                     // the whole gesture, so leaving the box up would cover the body they
                     // just asked to look at, and a closed box owes its caret nothing.
-                    self.positions = None;
+                    self.put_up(None);
                     self.stands(asked);
                 }
             }
@@ -2353,7 +2381,7 @@ impl App {
                 if let Some(at) = self.positions_at(usize::from(offset)) {
                     // The caret follows the pointer, so the mouse and the keyboard
                     // cannot disagree about which row is live.
-                    if let Some(caret) = self.positions.as_mut() {
+                    if let Some(caret) = self.positions_mut() {
                         caret.at = at;
                     }
                     self.settle_positions();
@@ -2364,7 +2392,7 @@ impl App {
                 if let Some(at) = self.menu_at(usize::from(offset)) {
                     // The caret follows the pointer, so the mouse and the keyboard
                     // cannot disagree about which row is live.
-                    if let Some(caret) = self.menu.as_mut() {
+                    if let Some(caret) = self.menu_mut() {
                         caret.at = at;
                     }
                     // The click landed on a drawn row, so the window already holds
@@ -2737,8 +2765,10 @@ impl App {
             self.sheet_pages = pages;
             // And the page is clamped to what this pane has, so the state and the
             // screen agree about which page is up.
-            if let (true, Some(page)) = (pages > 0, self.sheet) {
-                self.sheet = Some(page.min(pages - 1));
+            if pages > 0
+                && let Some(Open::Sheet(page)) = &mut self.overlay
+            {
+                *page = (*page).min(pages - 1);
             }
         }
         let steps = self.take_owed();

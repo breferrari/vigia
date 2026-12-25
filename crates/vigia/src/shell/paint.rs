@@ -139,7 +139,7 @@ impl Shell {
         // The rows wake the pane only while they are drawn, and before `beat`
         // reads when the pane is next due.
         if let Some(others) = &self.others {
-            others.show(chrome.worktrees.is_some());
+            others.show(chrome.worktrees().is_some());
         }
         chrome.pulse = self.beat();
         chrome.drift.clone_from(&self.drift);
@@ -735,7 +735,7 @@ impl Shell {
         if chrome.selected.is_none() {
             self.deselect();
         }
-        if let Some(notes) = &regions.notes {
+        if let Some(notes) = regions.notes() {
             self.app.notes_list_drawn(notes);
         }
         self.regions = regions;

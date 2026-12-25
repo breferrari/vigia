@@ -34,8 +34,7 @@ fn spark_stops(theme: &Theme) -> [(&'static str, Style); 3] {
 
 fn chrome() -> Chrome {
     Chrome {
-        menu: None,
-        positions: None,
+        overlay: None,
         now: 0,
         position: "current".to_owned(),
         reading: Reading::Since,
@@ -57,16 +56,13 @@ fn chrome() -> Chrome {
         voice: None,
         following: false,
         rail: false,
-        sheet: None,
         icons: false,
         links: false,
         root: String::new(),
         frame: None,
         memory: None,
         pulse: None,
-        worktrees: None,
         tray: Default::default(),
-        notes_list: None,
         quitting: None,
         notes: Default::default(),
     }

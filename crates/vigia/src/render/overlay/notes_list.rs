@@ -292,14 +292,13 @@ pub(in crate::render) fn list_plan(
     Some(plan)
 }
 
-/// The plan for this chrome, with the header's count it opens under.
 pub(in crate::render) fn list_drawn(
     area: Rect,
     footer_rows: u16,
     chrome: &Chrome,
     view: &View,
+    menu: &NotesMenu,
 ) -> Option<ListPlan> {
-    let menu = chrome.notes_list.as_ref()?;
     let margins = margins_of(area.width);
     let notch = tray_token(area, chrome, view, margins);
     list_plan(area, footer_rows, margins, notch, menu)
@@ -309,9 +308,9 @@ pub(in crate::render) fn list_drawn(
 /// the first row, or the setting's own.
 #[must_use]
 pub fn notes_list_cell(area: Rect, chrome: &Chrome, view: &View) -> Option<Rect> {
-    let menu = chrome.notes_list.as_ref()?;
+    let menu = chrome.notes_list()?;
     let footer = Footer::plan(area, chrome, view.files).height();
-    let plan = list_drawn(area, footer, chrome, view)?;
+    let plan = list_drawn(area, footer, chrome, view, menu)?;
     match menu.list.line(&menu.outbox) {
         Line::Send | Line::Empty => {
             let who = plan.who();

@@ -1,11 +1,10 @@
 //! The places the pane can stand, drawn as a list behind the header's token.
 
-use ratatui::crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
-};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use vigia_core::{Landmark, Reading};
 
-use crate::input::Sheet;
+use crate::bounded::{Route, route};
+use crate::input::{Sheet, StripHit};
 
 /// One drawn row of the list.
 ///
@@ -453,10 +452,6 @@ impl Positions {
 }
 
 /// What one terminal event means while the list is open.
-///
-/// The config menu's shape, and deliberately as narrow: four keys change meaning
-/// and every other one reaches the map underneath, so a reader who knows the
-/// letters keeps them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PositionsRoute {
     /// Move the caret by this many rows, negative for up.
@@ -483,76 +478,29 @@ pub enum PositionsRoute {
 /// holds anything a reader could lose by clicking away.
 #[must_use]
 pub fn positions_route(event: &Event, over: Option<Sheet>) -> PositionsRoute {
-    match event {
-        Event::Key(key) => key_route(key, over.is_some()),
-        Event::Mouse(mouse) => mouse_route(mouse, over),
-        _ => PositionsRoute::Through,
+    let reading = |hit| match hit {
+        StripHit::Tab(0) => Some(PositionsRoute::Reading(Some(Reading::Since))),
+        StripHit::Tab(_) => Some(PositionsRoute::Reading(Some(Reading::Only))),
+        StripHit::Step(_) => None,
+    };
+    match route(event, over, own_key, reading, Route::Through) {
+        Route::Move(rows) => PositionsRoute::Move(rows),
+        Route::Pick => PositionsRoute::Pick,
+        Route::Row(offset) => PositionsRoute::Row(offset),
+        Route::Own(own) => own,
+        Route::Close => PositionsRoute::Close,
+        Route::Inert => PositionsRoute::Inert,
+        Route::Through => PositionsRoute::Through,
     }
 }
 
-/// The four keys the mode owns, and everything else passing through.
-///
-/// `drawn` is what makes this a mode rather than a state, for the config menu's
-/// reason: a pane too short for the box keeps the request, and a request that is
-/// not on screen may not take the arrows, or a reader presses `B`, sees nothing,
-/// and loses scrolling with no way to know why. `Esc` closes either way, so the
-/// state cannot be stuck.
-fn key_route(key: &KeyEvent, drawn: bool) -> PositionsRoute {
-    if key.kind == KeyEventKind::Release {
-        return PositionsRoute::Inert;
-    }
-    // Shift-arrows scroll the pinned list, and that keeps working: the mode owns
-    // the bare arrows and not the modified ones.
+fn own_key(key: &KeyEvent, drawn: bool) -> Option<PositionsRoute> {
+    // Shift-arrows scroll the pinned list while this one is open.
     if key
         .modifiers
         .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL)
     {
-        return PositionsRoute::Through;
+        return Some(PositionsRoute::Through);
     }
-    match key.code {
-        KeyCode::Esc => PositionsRoute::Close,
-        _ if !drawn => PositionsRoute::Through,
-        KeyCode::Down => PositionsRoute::Move(1),
-        KeyCode::Up => PositionsRoute::Move(-1),
-        // The menu's pair, for the menu's reason: `Space` chooses a list row in
-        // every toolkit there is, and `Enter` is universal for the same act.
-        KeyCode::Char(' ') | KeyCode::Enter => PositionsRoute::Pick,
-        KeyCode::Tab => PositionsRoute::Reading(None),
-        // `j` and `k` are not the caret's. They scroll the diff behind the list,
-        // which is what every other letter does, and taking them would make the
-        // mode wider than its own edge says it is.
-        _ => PositionsRoute::Through,
-    }
-}
-
-/// A press inside the box is the box's; anywhere else closes it.
-fn mouse_route(mouse: &MouseEvent, over: Option<Sheet>) -> PositionsRoute {
-    let Some(over) = over else {
-        return PositionsRoute::Through;
-    };
-    let inside = over.covers(mouse.column, mouse.row);
-    match mouse.kind {
-        MouseEventKind::Down(MouseButton::Left) if inside => {
-            if (mouse.column, mouse.row) == over.close {
-                return PositionsRoute::Close;
-            }
-            // The `show` line's two readings, `since` first.
-            if let Some(crate::input::StripHit::Tab(tab)) = over.strip.hit(mouse.column, mouse.row)
-            {
-                let reading = if tab == 0 {
-                    Reading::Since
-                } else {
-                    Reading::Only
-                };
-                return PositionsRoute::Reading(Some(reading));
-            }
-            over.row_at(mouse.row)
-                .map_or(PositionsRoute::Inert, PositionsRoute::Row)
-        }
-        MouseEventKind::Down(_) if !inside => PositionsRoute::Close,
-        MouseEventKind::ScrollDown if inside => PositionsRoute::Move(1),
-        MouseEventKind::ScrollUp if inside => PositionsRoute::Move(-1),
-        // Outside the box the wheel scrolls the diff behind.
-        _ => PositionsRoute::Through,
-    }
+    (drawn && key.code == KeyCode::Tab).then_some(PositionsRoute::Reading(None))
 }

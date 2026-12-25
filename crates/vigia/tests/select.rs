@@ -40,7 +40,7 @@ const DEEP: &str = "crates/vigia-core/src/very/deeply/nested/module/frame.rs";
 /// A diff region with no bar, so a press anywhere in it opens a selection.
 fn regions_at(top: u16, rows: u16) -> Regions {
     Regions {
-        menu: None,
+        overlay: None,
         diff: Region::bare(top, rows, 0, PANE.width, None),
         ..Regions::default()
     }
@@ -822,14 +822,14 @@ fn losing_focus_does_not_clear_the_wash() {
 #[test]
 fn a_press_while_the_sheet_is_up_opens_nothing() {
     let mut regions = regions_at(2, 20);
-    regions.sheet = Some(vigia::Sheet {
+    regions.overlay = Some(vigia::OverlayCells::Sheet(vigia::Sheet {
         left: 30,
         top: 4,
         width: 20,
         height: 10,
         close: (48, 4),
         ..vigia::Sheet::default()
-    });
+    }));
     assert!(
         standing(&press(2, 12), regions, None).is_none(),
         "a press on the diff beside the sheet opened a wash, so `Esc` would clear it \

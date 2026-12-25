@@ -354,7 +354,7 @@ fn a_tab_stop_after_the_bound_still_counts_from_the_line_start() {
         view
     };
     let chrome = Chrome {
-        menu: None,
+        overlay: None,
         pressed: None,
         gripped: None,
         scrolling: None,

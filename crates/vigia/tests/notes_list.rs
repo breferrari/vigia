@@ -165,7 +165,7 @@ impl<'w> Pane<'w> {
         let mut buf = Buffer::empty(self.at);
         render(&mut buf, self.at, &view, theme, Glyphs::default(), &chrome);
         self.laid = regions(self.at, &chrome, &view);
-        if let Some(cells) = &self.laid.notes {
+        if let Some(cells) = self.laid.notes() {
             self.app.notes_list_drawn(cells);
         }
         let rows = (0..self.at.height)
@@ -180,8 +180,8 @@ impl<'w> Pane<'w> {
     /// One event, then the frame after it.
     fn send(&mut self, event: &Event) -> Routed {
         self.hovered = vigia::hover_after(event, self.laid, self.hovered);
-        let cells = self.laid.notes;
-        let routed = self.app.notes_list_event(event, cells.as_ref(), self.now);
+        let cells = self.laid.notes();
+        let routed = self.app.notes_list_event(event, cells, self.now);
         self.paint();
         routed
     }
@@ -221,7 +221,7 @@ impl<'w> Pane<'w> {
 
     /// The row the list's caret is on.
     fn caret(&mut self) -> String {
-        let left = self.laid.notes.expect("the list is drawn").list.left;
+        let left = self.laid.notes().expect("the list is drawn").list.left;
         let rows = self.paint();
         rows.into_iter()
             .map(|row| row.chars().skip(usize::from(left)).collect::<String>())
@@ -671,10 +671,10 @@ fn caret_follows() {
     pane.key(KeyCode::Up);
     assert!(pane.caret().contains("about a5"));
     // The shell sends before it draws again, so no frame falls between.
-    let cells = pane.laid.notes;
+    let cells = pane.laid.notes();
     let press = Event::Key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
     assert_eq!(
-        pane.app.notes_list_event(&press, cells.as_ref(), pane.now),
+        pane.app.notes_list_event(&press, cells, pane.now),
         asked(Wish::SendOne("a5".into()))
     );
     let mut sent = more.remove(0);
@@ -713,25 +713,36 @@ fn note_reached() {
 }
 
 #[test]
-fn one_overlay() {
-    pane!(pane, "notes-list-overlay");
+fn exits_reset_agent() {
+    pane!(pane, "notes-list-exits");
+    pane.app.set_listable(true);
+    for exit in [
+        Action::Escape,
+        Action::ToggleNotesList,
+        Action::ToggleMenu,
+        Action::ToggleSheet,
+        Action::TogglePositions,
+        Action::ToggleWorktrees,
+    ] {
+        pane.app.outbox_mut().choose(To::Named("2".into()));
+        pane.app.apply(exit, &mut pane.frame, 0).expect("exit");
+        assert!(!pane.app.notes_list_open(), "{exit:?} left the list up");
+        assert_eq!(*pane.app.outbox().to(), To::Auto, "{exit:?} kept the agent");
+        pane.app
+            .apply(Action::Escape, &mut pane.frame, 0)
+            .expect("escape");
+        pane.open();
+    }
     pane.app.outbox_mut().choose(To::Named("2".into()));
-    pane.app
-        .apply(Action::ToggleMenu, &mut pane.frame, 0)
-        .expect("menu");
-    assert!(!pane.app.notes_list_open());
-    assert_eq!(
-        *pane.app.outbox().to(),
-        To::Auto,
-        "a closed list kept the agent chosen in it"
-    );
+    pane.app.close_notes_list();
+    assert_eq!(*pane.app.outbox().to(), To::Auto, "closing kept the agent");
 }
 
 /// A pane too small to draw the list gives it no key but `Esc`.
 #[test]
 fn undrawn_is_inert() {
     pane!(pane, "notes-list-short", 80 x 7, four());
-    assert!(pane.laid.notes.is_none());
+    assert!(pane.laid.notes().is_none());
     assert_eq!(pane.key(KeyCode::Down), Routed::Through);
     assert_eq!(pane.key(KeyCode::Char(' ')), Routed::Through);
     assert_eq!(pane.key(KeyCode::Esc), asked(Wish::Close));
@@ -753,7 +764,7 @@ fn sizes_hold() {
                 }
             }
             let drawn = pane.paint().join("\n");
-            let Some(cells) = pane.laid.notes else {
+            let Some(cells) = pane.laid.notes() else {
                 assert!(width < 30 || height < 13, "{width}x{height} drew no list");
                 continue;
             };
@@ -1015,7 +1026,10 @@ fn entry_not_on_commit() {
         pane.app.apply(action, &mut pane.frame, 0).expect("apply");
     }
     assert!(!pane.app.opens_notes(pane.frame.is_live()));
-    assert!(pane.chrome().menu.is_some(), "the menu closed for nothing");
+    assert!(
+        pane.chrome().menu().is_some(),
+        "the menu closed for nothing"
+    );
 
     // One opened there with notes goes with the last of them.
     pane.app.outbox_mut().fill(four(), agents());
@@ -1162,7 +1176,7 @@ fn unconnected_points_at_menu() {
         pane.app.set_claude(asks, setup(true), None);
         assert!(pane.paint().join("\n").contains("agent-1"), "one is there");
         pane.app.outbox_mut().set_agents(Vec::new());
-        let lead = pane.chrome().notes_list.map(|menu| menu.list.lead);
+        let lead = pane.chrome().notes_list().map(|menu| menu.list.lead);
         assert_eq!(lead, Some(Lead::Connect), "drawn a frame late");
         pane.find(said);
         let hint = pane.paint().join("\n");
@@ -1201,7 +1215,6 @@ fn no_agent_still_opens() {
 #[test]
 fn first_note_under_press() {
     pane!(pane, "notes-list-first", 80 x 16, Vec::new());
-    let cells = pane.laid.notes;
     let (x, y) = pane.find("No notes yet");
     let click = mouse(MouseEventKind::Down(MouseButton::Left), x, y);
     let (x, y) = pane.find("auto: ");
@@ -1209,7 +1222,9 @@ fn first_note_under_press() {
     let space = Event::Key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
     pane.app.outbox_mut().fill(four(), agents());
     for event in [click, agent, space] {
-        let routed = pane.app.notes_list_event(&event, cells.as_ref(), pane.now);
+        let routed = pane
+            .app
+            .notes_list_event(&event, pane.laid.notes(), pane.now);
         assert_eq!(routed, Routed::Taken, "{event:?}");
     }
     assert!(!pane.paint().join("\n").contains("Elsewhere"), "it opened");
@@ -1221,11 +1236,11 @@ fn first_note_under_press() {
 #[test]
 fn last_note_under_press() {
     let gone = |pane: &mut Pane, aimed: &[(u16, u16)]| {
-        let cells = pane.laid.notes;
+        let cells = pane.laid.notes();
         pane.app.outbox_mut().fill(Vec::new(), agents());
         for (x, y) in aimed {
             let click = mouse(MouseEventKind::Down(MouseButton::Left), *x, *y);
-            let routed = pane.app.notes_list_event(&click, cells.as_ref(), pane.now);
+            let routed = pane.app.notes_list_event(&click, cells, pane.now);
             assert_eq!(routed, Routed::Taken, "at {x}, {y}");
         }
         assert!(!pane.paint().join("\n").contains("Elsewhere"), "it opened");
@@ -1324,7 +1339,7 @@ fn press_after_scroll() {
         .collect();
     pane!(pane, "notes-list-press", 80 x 24, many);
     let (x, y) = pane.find("about n5 ");
-    let mut cells = pane.laid.notes.expect("the list is drawn");
+    let mut cells = *pane.laid.notes().expect("the list is drawn");
     cells.layout.top += 2;
     let press = mouse(MouseEventKind::Down(MouseButton::Left), x, y);
     assert_eq!(

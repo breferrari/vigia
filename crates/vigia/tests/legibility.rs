@@ -317,7 +317,7 @@ fn line(kind: LineKind, number: u32, text: &str) -> Row {
 /// The base fixture, and its worktree name is load bearing.
 fn chrome() -> Chrome {
     Chrome {
-        menu: None,
+        overlay: None,
         position: "current".to_owned(),
         reading: Reading::Since,
         pressed: None,
@@ -343,17 +343,13 @@ fn chrome() -> Chrome {
         voice: None,
         following: false,
         rail: false,
-        sheet: None,
-        positions: None,
         now: 0,
         // Absent in the base fixture, so every sweep that inherits it keeps measuring
         // the chrome it measured before the status readouts existed.
         frame: None,
         memory: None,
         pulse: None,
-        worktrees: None,
         tray: Default::default(),
-        notes_list: None,
         quitting: None,
         notes: Default::default(),
     }
@@ -362,16 +358,14 @@ fn chrome() -> Chrome {
 /// The status bar with both readouts on it, which is every frame after the first.
 fn diagnostics() -> Chrome {
     Chrome {
-        menu: None,
+        overlay: None,
         pressed: None,
         gripped: None,
         scrolling: None,
         frame: Some(Duration::from_millis(999)),
         memory: Some(999 * 1024 * 1024),
         pulse: None,
-        worktrees: None,
         tray: Default::default(),
-        notes_list: None,
         quitting: None,
         notes: Default::default(),
         ..following()
@@ -380,7 +374,7 @@ fn diagnostics() -> Chrome {
 
 fn following() -> Chrome {
     Chrome {
-        menu: None,
+        overlay: None,
         pressed: None,
         gripped: None,
         scrolling: None,
@@ -392,7 +386,7 @@ fn following() -> Chrome {
 /// A watch that has stopped, which widens the mode word from 8 columns to 12.
 fn lost() -> Chrome {
     Chrome {
-        menu: None,
+        overlay: None,
         pressed: None,
         gripped: None,
         scrolling: None,
@@ -404,7 +398,7 @@ fn lost() -> Chrome {
 /// A worktree with nothing in it, on a branch.
 fn on_a_branch() -> Chrome {
     Chrome {
-        menu: None,
+        overlay: None,
         pressed: None,
         gripped: None,
         scrolling: None,
@@ -417,7 +411,7 @@ fn on_a_branch() -> Chrome {
 
 fn with_notice() -> Chrome {
     Chrome {
-        menu: None,
+        overlay: None,
         pressed: None,
         gripped: None,
         scrolling: None,
@@ -845,7 +839,7 @@ fn cases() -> Vec<(&'static str, View, Chrome)> {
             "clean worktree on a branch, following",
             empty(),
             Chrome {
-                menu: None,
+                overlay: None,
                 pressed: None,
                 gripped: None,
                 scrolling: None,
@@ -867,7 +861,7 @@ fn cases() -> Vec<(&'static str, View, Chrome)> {
             "both runs, following",
             both_runs_pinned(),
             Chrome {
-                menu: None,
+                overlay: None,
                 staged: Some(2),
                 ..following()
             },
@@ -876,7 +870,7 @@ fn cases() -> Vec<(&'static str, View, Chrome)> {
             "both runs, idle",
             both_runs_pinned(),
             Chrome {
-                menu: None,
+                overlay: None,
                 staged: Some(2),
                 ..chrome()
             },
@@ -887,7 +881,7 @@ fn cases() -> Vec<(&'static str, View, Chrome)> {
             "a wide worktree name, following",
             every_row_kind(),
             Chrome {
-                menu: None,
+                overlay: None,
                 pressed: None,
                 gripped: None,
                 scrolling: None,
@@ -899,7 +893,7 @@ fn cases() -> Vec<(&'static str, View, Chrome)> {
             "clean worktree, watch lost",
             empty(),
             Chrome {
-                menu: None,
+                overlay: None,
                 pressed: None,
                 gripped: None,
                 scrolling: None,
@@ -918,7 +912,7 @@ fn cases() -> Vec<(&'static str, View, Chrome)> {
             "readouts and a notice",
             every_row_kind(),
             Chrome {
-                menu: None,
+                overlay: None,
                 pressed: None,
                 gripped: None,
                 scrolling: None,
@@ -1373,7 +1367,7 @@ fn the_header_facts_degrade_through_one_recorded_sequence() {
         // name's own width and pinning one fixture's walk pins a coincidence.
         for name in [fixture_name.clone(), "v".to_owned(), "a".repeat(64)] {
             let chrome = Chrome {
-                menu: None,
+                overlay: None,
                 pressed: None,
                 gripped: None,
                 hovered: None,
@@ -1454,7 +1448,7 @@ fn the_body_tiles_the_pane_with_no_gap_and_no_overlap() {
     // Railed, because this gate is about tiling and the rail is one of the two shapes
     // the body tiles in.
     let chrome = Chrome {
-        menu: None,
+        overlay: None,
         rail: true,
         ..chrome()
     };
@@ -1872,7 +1866,7 @@ fn a_worktree_name_too_long_for_its_room_is_marked_rather_than_cut_silently() {
         ("wide", "読み方リポジトリテスト"),
     ] {
         let chrome = Chrome {
-            menu: None,
+            overlay: None,
             pressed: None,
             gripped: None,
             scrolling: None,
@@ -2475,7 +2469,7 @@ fn a_label_cut_at_the_right_edge_says_so() {
         view
     };
     let long_name = Chrome {
-        menu: None,
+        overlay: None,
         pressed: None,
         gripped: None,
         scrolling: None,
@@ -4812,7 +4806,7 @@ fn drawing_both_runs_costs_the_path_no_column_at_any_width() {
         view
     };
     let chrome = Chrome {
-        menu: None,
+        overlay: None,
         staged: Some(2),
         ..following()
     };

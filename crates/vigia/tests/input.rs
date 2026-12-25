@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 use ratatui::layout::Rect;
 use vigia::{
     ARRIVING_FRAME, Action, BOX_ARRIVING, BoxRoute, Deadlines, Grabbed, Held, Hovered, LEAVING,
-    LIST_SETTLED, NOTICE_LINGER, Region, Regions, SCROLL_LINGER, STEP_DELAY, STEP_REPEAT, Sheet,
-    TRACK_SCALE, WHEEL_ROWS, action_for, box_route, drag_action, hover_after, patience, repainted,
-    scroll_mark, settled,
+    LIST_SETTLED, NOTICE_LINGER, OverlayCells, Region, Regions, SCROLL_LINGER, STEP_DELAY,
+    STEP_REPEAT, Sheet, TRACK_SCALE, WHEEL_ROWS, action_for, box_route, drag_action, hover_after,
+    patience, repainted, scroll_mark, settled,
 };
 use vigia_core::{HISTORY_SAMPLE, HISTORY_WINDOW, History};
 
@@ -602,7 +602,7 @@ fn scrolling_the_list_is_not_a_manual_scroll() {
 /// A screen with a pinned list on rows 1..4, a diff on 5..20, and bars at 79.
 fn bars_at(regions: Regions, column: u16) -> Regions {
     Regions {
-        menu: None,
+        overlay: None,
         list: Region {
             bar: Some(column),
             ..regions.list
@@ -618,7 +618,7 @@ fn bars_at(regions: Regions, column: u16) -> Regions {
 /// The same screen with no bar drawn in either region.
 fn without_bars(regions: Regions) -> Regions {
     Regions {
-        menu: None,
+        overlay: None,
         list: Region {
             bar: None,
             ..regions.list
@@ -633,7 +633,7 @@ fn without_bars(regions: Regions) -> Regions {
 
 fn two_regions() -> Regions {
     Regions {
-        menu: None,
+        overlay: None,
         list: Region::bare(1, 3, 0, 80, Some(79)),
         diff: Region {
             top: 5,
@@ -645,11 +645,7 @@ fn two_regions() -> Regions {
             gutter: (0, 0),
             text: 0,
         },
-        sheet: None,
-        positions: None,
         position: None,
-        worktrees: None,
-        notes: None,
         quit: None,
         tray: None,
         name: None,
@@ -660,14 +656,10 @@ fn two_regions() -> Regions {
 /// by their columns alone.
 fn beside() -> Regions {
     Regions {
-        menu: None,
+        overlay: None,
         list: Region::bare(1, 18, 0, 30, Some(29)),
         diff: Region::bare(1, 18, 30, 70, Some(99)),
-        sheet: None,
-        positions: None,
         position: None,
-        worktrees: None,
-        notes: None,
         quit: None,
         tray: None,
         name: None,
@@ -724,16 +716,12 @@ fn the_wheel_scrolls_whichever_region_it_is_over() {
 #[test]
 fn a_bar_in_one_region_leaves_the_others_rows_clickable() {
     let scrolling_diff = Regions {
-        menu: None,
+        overlay: None,
         // No bar: three files fit, so there is nothing to scroll.
         list: Region::bare(1, 3, 0, 80, None),
         // A bar: the diff runs past the pane.
         diff: Region::bare(5, 15, 0, 80, Some(79)),
-        sheet: None,
-        positions: None,
         position: None,
-        worktrees: None,
-        notes: None,
         quit: None,
         tray: None,
         name: None,
@@ -971,7 +959,7 @@ fn a_press_on_a_step_button_steps_one_row_in_the_region_it_is_in() {
 fn a_stepped_list_bar_steps_the_map_and_not_the_diff() {
     // The list's own buttons, on a fixture tall enough to have them.
     let regions = Regions {
-        menu: None,
+        overlay: None,
         list: Region {
             top: 1,
             rows: 6,
@@ -992,11 +980,7 @@ fn a_stepped_list_bar_steps_the_map_and_not_the_diff() {
             gutter: (0, 0),
             text: 0,
         },
-        sheet: None,
-        positions: None,
         position: None,
-        worktrees: None,
-        notes: None,
         quit: None,
         tray: None,
         name: None,
@@ -1249,8 +1233,7 @@ fn a_step_button_the_sheet_covers_arms_nothing() {
     // Covering the top button and not the bottom one, so the two assertions
     // below are the same bar at two rows rather than a bar and something else.
     let covered = Regions {
-        menu: None,
-        sheet: Some(Sheet {
+        overlay: Some(OverlayCells::Sheet(Sheet {
             left: 70,
             top: 2,
             width: 10,
@@ -1260,11 +1243,11 @@ fn a_step_button_the_sheet_covers_arms_nothing() {
             // for every cell of the sheet including that one.
             close: (78, 2),
             ..Sheet::default()
-        }),
+        })),
         ..bare
     };
     assert!(
-        covered.sheet.expect("a sheet").covers(79, 5),
+        covered.sheet().expect("a sheet").covers(79, 5),
         "the fixture's sheet does not cover the button, so this proves nothing"
     );
     assert_eq!(
@@ -1287,7 +1270,7 @@ fn a_step_button_the_sheet_covers_arms_nothing() {
     // And the bar's other button still answers, which is what makes the guard bounded
     // by the sheet rather than switched on by its presence.
     assert!(
-        !covered.sheet.expect("a sheet").covers(79, 19),
+        !covered.sheet().expect("a sheet").covers(79, 19),
         "the fixture's sheet reaches the lower button, so the case below proves \
          nothing"
     );
@@ -1308,19 +1291,18 @@ fn a_track_the_sheet_covers_grabs_nothing() {
     assert_eq!(bare.grab_at(79, 12), Some(Grabbed::Diff));
 
     let covered = Regions {
-        menu: None,
-        sheet: Some(Sheet {
+        overlay: Some(OverlayCells::Sheet(Sheet {
             left: 70,
             top: 10,
             width: 10,
             height: 4,
             close: (78, 10),
             ..Sheet::default()
-        }),
+        })),
         ..bare
     };
     assert!(
-        covered.sheet.expect("a sheet").covers(79, 12),
+        covered.sheet().expect("a sheet").covers(79, 12),
         "the fixture's sheet does not cover the track, so this proves nothing"
     );
     assert_eq!(
@@ -1331,7 +1313,7 @@ fn a_track_the_sheet_covers_grabs_nothing() {
     );
 
     // The rectangle's own edges, which nothing else probes.
-    let box_of = covered.sheet.expect("a sheet");
+    let box_of = covered.sheet().expect("a sheet");
     assert!(box_of.covers(70, 10), "the first cell the sheet occupies");
     assert!(box_of.covers(79, 13), "the last cell the sheet occupies");
     assert!(
@@ -1354,7 +1336,7 @@ fn a_track_the_sheet_covers_grabs_nothing() {
     // And a track row the sheet does not reach still answers, so the guard is
     // bounded by the sheet rather than switched on by its presence.
     assert!(
-        !covered.sheet.expect("a sheet").covers(79, 16),
+        !covered.sheet().expect("a sheet").covers(79, 16),
         "the fixture's sheet reaches row 16, so the case below proves nothing"
     );
     assert_eq!(
@@ -1368,15 +1350,14 @@ fn a_track_the_sheet_covers_grabs_nothing() {
     // because it is the one cell of the sheet a click acts on, so a reader of the
     // guard will ask.
     let over_close = Regions {
-        menu: None,
-        sheet: Some(Sheet {
+        overlay: Some(OverlayCells::Sheet(Sheet {
             left: 70,
             top: 10,
             width: 10,
             height: 4,
             close: (79, 12),
             ..Sheet::default()
-        }),
+        })),
         ..bare
     };
     assert_eq!(
@@ -1444,7 +1425,7 @@ fn a_step_button_inherits_the_follow_rule_of_the_region_it_is_on() {
     // mode the same way: moving the map expresses no intent about the diff, and
     // moving the diff is a manual scroll.
     let regions = Regions {
-        menu: None,
+        overlay: None,
         list: Region {
             top: 1,
             rows: 6,
@@ -1465,11 +1446,7 @@ fn a_step_button_inherits_the_follow_rule_of_the_region_it_is_on() {
             gutter: (0, 0),
             text: 0,
         },
-        sheet: None,
-        positions: None,
         position: None,
-        worktrees: None,
-        notes: None,
         quit: None,
         tray: None,
         name: None,
@@ -1581,7 +1558,7 @@ fn a_repaint_that_moves_the_bars_retires_the_hover_mark() {
     // Any change at all retires it, and the rule deliberately does not try to tell one
     // button from another.
     let grown = Regions {
-        menu: None,
+        overlay: None,
         list: Region::bare(1, 5, 0, 80, Some(79)),
         ..before
     };
@@ -2152,14 +2129,10 @@ fn a_region_with_no_rows_lights_nothing() {
     // A mark nobody can see still costs a wake, which is what this guard is
     // for now and is not what it was for.
     let regions = Regions {
-        menu: None,
+        overlay: None,
         list: Region::bare(1, 0, 0, 80, Some(79)),
         diff: Region::bare(1, 20, 0, 80, Some(79)),
-        sheet: None,
-        positions: None,
         position: None,
-        worktrees: None,
-        notes: None,
         quit: None,
         tray: None,
         name: None,
@@ -2411,7 +2384,7 @@ fn the_note_edge_is_one_column_at_the_content_origin_and_the_sheet_swallows_it()
     // and the drawn cell cannot drift.
     let gutter = (2u16, 5u16);
     let regions = Regions {
-        menu: None,
+        overlay: None,
         diff: Region {
             gutter,
             text: 40,
@@ -2443,15 +2416,14 @@ fn the_note_edge_is_one_column_at_the_content_origin_and_the_sheet_swallows_it()
 
     // And the sheet swallows what lands on it, as it does for every other target.
     let covered = Regions {
-        menu: None,
-        sheet: Some(Sheet {
+        overlay: Some(OverlayCells::Sheet(Sheet {
             left: 0,
             top: 0,
             width: 80,
             height: 20,
             close: (78, 0),
             ..Sheet::default()
-        }),
+        })),
         ..regions
     };
     assert_eq!(covered.note_edge_at(origin, 9), None);

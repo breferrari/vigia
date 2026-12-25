@@ -21,7 +21,7 @@ use vigia_core::{Counted, Reading};
 use self::footer::Footer;
 pub use self::footer::{HINT_SEPARATOR, voice_style};
 pub use self::header::Beat;
-use self::header::{empty_state_with, header_left, hidden_of, name_token};
+use self::header::{empty_state_with, header_left, hidden_of};
 pub use self::layout::{
     Areas, Body, LIST_SETTLED, NoteCells, body_layout, box_cells, diff_height, note_cells,
     notice_area, regions,
@@ -30,17 +30,13 @@ use self::layout::{content_span, flush_right, margins_of, text_within};
 pub use self::list::{Band, COUNT_CELL, Heat};
 pub use self::notes::{NoteCount, WORD_INSET, count_cell};
 pub(crate) use self::notes::{edge_width, elide_middle};
+use self::overlay::Drawn;
 pub use self::overlay::age_due;
-use self::overlay::history::positions_drawn;
-use self::overlay::menu::menu_plan;
 pub use self::overlay::menu::{MENU_SPLICE, menu_cell};
-use self::overlay::notes_list::list_drawn;
 pub use self::overlay::notes_list::notes_list_cell;
 use self::overlay::question::quit_area;
-use self::overlay::sheet::sheet_plan;
 pub use self::overlay::sheet::{SHEET_PURPOSE, SHEET_SPLICE};
 pub use self::overlay::worktrees::worktree_stop;
-use self::overlay::worktrees::worktrees_plan;
 use self::text::{CONTINUES, widest_fitting_or_last};
 pub(crate) use self::text::{
     breadth_of, breaks_of, clipped, content_width, detabbed, digits_for, indent_of, largest_in,
@@ -138,18 +134,14 @@ pub struct Chrome {
     pub rail: bool,
     /// What `o` asked for; [`Body::overview`] is what the pane can give.
     pub overview: bool,
-    /// Whether the gestures sheet is drawn over the pane, which `?` toggles.
-    pub sheet: Option<usize>,
-    /// The position list, when `B` or a click on the token has drawn it. §11.1.
-    pub positions: Option<Positions>,
+    /// The open overlay, also on a pane too small to draw it.
+    pub overlay: Option<Overlay>,
     /// Now, in seconds since the epoch, for the ages the list spells.
     ///
     /// Passed in rather than read where it is drawn: a clock read once per row would
     /// let two rows of one frame disagree about the present, and a frame is one
     /// answer about one moment.
     pub now: i64,
-    /// The config menu, when `m` has drawn it. Spec §11.2 B22.
-    pub menu: Option<Menu>,
     /// Whether listed paths carry a file-type icon, from the config file's
     /// `icons` key.
     pub icons: bool,
@@ -164,15 +156,73 @@ pub struct Chrome {
     pub memory: Option<u64>,
     /// What is being written in the repository's other worktrees, when it has any.
     pub pulse: Option<Beat>,
-    /// The worktree menu, when `W` or a click on the name has drawn it.
-    pub worktrees: Option<WorktreeMenu>,
     /// What the header counts of the notes.
     pub tray: Tray,
-    /// The notes list, when `N` or a click on that count has drawn it.
-    pub notes_list: Option<NotesMenu>,
     /// The caret of the question before quitting, while `q` has drawn it: whether
     /// it is on the answer that quits.
     pub quitting: Option<bool>,
+}
+
+/// Each overlay, with what it draws.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Overlay {
+    /// The gestures sheet, `?`, at this page.
+    Sheet(usize),
+    /// The config menu, `m`.
+    Menu(Menu),
+    /// The history list, `B`.
+    Positions(Positions),
+    /// The worktree menu, `W`.
+    Worktrees(WorktreeMenu),
+    /// The notes list, `N`.
+    Notes(NotesMenu),
+}
+
+impl Chrome {
+    /// The gestures sheet's page, while it is open.
+    #[must_use]
+    pub const fn sheet(&self) -> Option<usize> {
+        match self.overlay {
+            Some(Overlay::Sheet(page)) => Some(page),
+            _ => None,
+        }
+    }
+
+    /// The config menu, while it is open.
+    #[must_use]
+    pub const fn menu(&self) -> Option<&Menu> {
+        match &self.overlay {
+            Some(Overlay::Menu(menu)) => Some(menu),
+            _ => None,
+        }
+    }
+
+    /// The history list, while it is open.
+    #[must_use]
+    pub const fn positions(&self) -> Option<&Positions> {
+        match &self.overlay {
+            Some(Overlay::Positions(list)) => Some(list),
+            _ => None,
+        }
+    }
+
+    /// The worktree menu, while it is open.
+    #[must_use]
+    pub const fn worktrees(&self) -> Option<&WorktreeMenu> {
+        match &self.overlay {
+            Some(Overlay::Worktrees(menu)) => Some(menu),
+            _ => None,
+        }
+    }
+
+    /// The notes list, while it is open.
+    #[must_use]
+    pub const fn notes_list(&self) -> Option<&NotesMenu> {
+        match &self.overlay {
+            Some(Overlay::Notes(menu)) => Some(menu),
+            _ => None,
+        }
+    }
 }
 
 /// What one paint cost, in the term that decides whether it followed the pane.
@@ -218,30 +268,9 @@ pub fn render(
     let body = Body::split(area, footer.height(), view.files, view.list.len(), chrome)
         .clamped_to(view.list.len());
     let margins = margins_of(area.width);
+    let rungs = header_left(area, chrome, view, margins);
     // Planned before anything is painted, and painted last.
-    let sheet = chrome
-        .sheet
-        .and_then(|page| sheet_plan(area, footer.height(), margins, page));
-    let drawn_menu = chrome
-        .menu
-        .as_ref()
-        .and_then(|menu| menu_plan(area, footer.height(), margins, menu).map(|plan| (plan, menu)));
-    let drawn_list = chrome.positions.as_ref().and_then(|list| {
-        positions_drawn(area, footer.height(), margins, chrome, view).map(|plan| (plan, list))
-    });
-    let drawn_worktrees = chrome.worktrees.as_ref().and_then(|menu| {
-        let notch = name_token(
-            area,
-            chrome,
-            view,
-            margins,
-            &header_left(area, chrome, view, margins),
-            true,
-        );
-        worktrees_plan(area, footer.height(), margins, notch, menu).map(|plan| (plan, menu))
-    });
-    let drawn_notes =
-        list_drawn(area, footer.height(), chrome, view).zip(chrome.notes_list.as_ref());
+    let overlay = Drawn::plan(area, footer.height(), chrome, view, &rungs);
     let drawn_quit = quit_area(area, footer.height(), margins).zip(chrome.quitting);
 
     let mut painter = Painter {
@@ -264,15 +293,10 @@ pub fn render(
         noting: chrome.noting,
         scrolling: chrome.scrolling,
         spark_ramp: theme.spark_ramp(),
-        // Whichever overlay is up, and never both: an effect must not run over
-        // cells an overlay is drawn on.
-        covered: drawn_menu
+        // An effect must not run over cells an overlay is drawn on.
+        covered: overlay
             .as_ref()
-            .map(|(plan, _)| plan.area)
-            .or_else(|| drawn_list.as_ref().map(|(plan, _)| plan.area))
-            .or_else(|| drawn_worktrees.as_ref().map(|(plan, _)| plan.area))
-            .or_else(|| drawn_notes.as_ref().map(|(plan, _)| plan.covers()))
-            .or_else(|| sheet.as_ref().map(|plan| plan.area))
+            .map(Drawn::covers)
             .into_iter()
             .chain(drawn_quit.map(|(area, _)| area))
             .reduce(Rect::union),
@@ -280,7 +304,7 @@ pub fn render(
         link_root: (chrome.links && !chrome.root.is_empty()).then(|| chrome.root.clone()),
     };
 
-    painter.header(Rect { height: 1, ..area }, view, chrome);
+    painter.header(Rect { height: 1, ..area }, view, chrome, &rungs);
 
     if footer.rows > 0 {
         painter.footer(area, view, chrome, &footer);
@@ -336,20 +360,8 @@ pub fn render(
     }
 
     // Last, over everything, and only if a reader asked.
-    if let Some((plan, list)) = drawn_list {
-        painter.positions(&plan, list, chrome.now);
-    }
-    if let Some((plan, menu)) = drawn_menu {
-        painter.menu(&plan, menu);
-    }
-    if let Some((plan, menu)) = drawn_worktrees {
-        painter.worktrees(&plan, menu);
-    }
-    if let Some((plan, menu)) = drawn_notes {
-        painter.notes_list(&plan, menu);
-    }
-    if let Some(plan) = sheet {
-        painter.sheet(&plan);
+    if let Some(overlay) = &overlay {
+        painter.overlay(overlay, chrome.now);
     }
     if let Some((area, leaves)) = drawn_quit {
         painter.quit_question(area, leaves);

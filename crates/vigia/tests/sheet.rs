@@ -203,20 +203,20 @@ fn the_shell_starts_with_no_sheet_and_question_mark_is_what_opens_one() {
     let mut highlighter = Highlighter::eager();
     let history = History::new();
 
-    assert!(chrome(&app).sheet.is_none(), "a fresh shell drew a sheet");
+    assert!(chrome(&app).sheet().is_none(), "a fresh shell drew a sheet");
     let (closed, laid) = paint(&mut app, &mut frame, &mut highlighter, &history, area());
     assert!(
         !text_of(&closed, area()).contains(TITLE),
         "the sheet was drawn before anybody asked for it"
     );
     assert!(
-        laid.sheet.is_none(),
+        laid.sheet().is_none(),
         "a sheet nobody opened is already eating gestures"
     );
 
     toggle(&mut app, &mut frame);
     assert_eq!(
-        chrome(&app).sheet,
+        chrome(&app).sheet(),
         Some(0),
         "`?` did not open the sheet at its first page"
     );
@@ -226,13 +226,13 @@ fn the_shell_starts_with_no_sheet_and_question_mark_is_what_opens_one() {
         "the sheet is on in the state and absent from the screen"
     );
     assert!(
-        laid.sheet.is_some(),
+        laid.sheet().is_some(),
         "the sheet is drawn and the pointer was not told"
     );
 
     toggle(&mut app, &mut frame);
     assert!(
-        chrome(&app).sheet.is_none(),
+        chrome(&app).sheet().is_none(),
         "`?` did not close the sheet again, so an eighty by twenty-four pane, whose \
          sheet is one page, has stopped being a toggle"
     );
@@ -261,7 +261,7 @@ fn the_sheet_moves_no_content() {
         toggle(&mut app, &mut frame);
         let (after, laid) = paint(&mut app, &mut frame, &mut highlighter, &history, at);
         let sheet = laid
-            .sheet
+            .sheet()
             .expect("the sheet was not published to the pointer");
 
         // Non-vacuity: without this the two passes could draw the same rung and
@@ -344,7 +344,7 @@ fn the_sheet_is_opaque() {
             at,
             &washed_theme,
         );
-        let sheet = laid.sheet.expect("no sheet published");
+        let sheet = laid.sheet().expect("no sheet published");
         let drawn = text_of(
             &open,
             Rect::new(sheet.left, sheet.top, sheet.width, sheet.height),
@@ -433,7 +433,7 @@ fn the_close_control_brightens_under_the_pointer() {
 
     toggle(&mut app, &mut frame);
     let (_, laid) = paint(&mut app, &mut frame, &mut highlighter, &history, area());
-    let sheet = laid.sheet.expect("no sheet published");
+    let sheet = laid.sheet().expect("no sheet published");
     let (cx, cy) = sheet.close;
 
     // The pointer's own answer first: resting on the control marks it, and resting
@@ -511,7 +511,7 @@ fn over_sheets(
             let (_, laid) = paint(&mut app, &mut frame, &mut highlighter, &history, at);
             // A pane below the sheet's own floor draws none, which is B13's ruling
             // rather than a gap: `?` still toggles and nothing is drawn.
-            let Some(sheet) = laid.sheet else { continue };
+            let Some(sheet) = laid.sheet() else { continue };
             drew += 1;
             check(width, height, laid, sheet);
         }
@@ -547,9 +547,7 @@ fn a_press_under_the_sheet_arms_no_step() {
             // The same regions with the sheet taken out, which is the only way to
             // ask what a cell would have answered without it.
             let bare = Regions {
-                menu: None,
-                sheet: None,
-                positions: None,
+                overlay: None,
                 position: None,
                 ..laid
             };
@@ -633,9 +631,7 @@ fn a_press_on_a_track_under_the_sheet_grabs_nothing() {
         &heights,
         |width, height, laid, sheet| {
             let bare = Regions {
-                menu: None,
-                sheet: None,
-                positions: None,
+                overlay: None,
                 position: None,
                 ..laid
             };
@@ -707,7 +703,7 @@ fn drawn_close(
         &chrome,
     );
     let sheet = regions(area(), &chrome, &view)
-        .sheet
+        .sheet()
         .expect("no sheet published");
     let cell = &buf[sheet.close];
     (cell.symbol().chars().next().expect("a glyph"), cell.style())
@@ -738,7 +734,10 @@ fn a_write_under_the_sheet_does_not_dismiss_it() {
     frame.advance().expect("advance");
     materialise(&mut frame);
 
-    assert!(chrome(&app).sheet.is_some(), "a write turned the sheet off");
+    assert!(
+        chrome(&app).sheet().is_some(),
+        "a write turned the sheet off"
+    );
     let (after, _) = paint(&mut app, &mut frame, &mut highlighter, &history, area());
     assert!(
         text_of(&after, area()).contains(TITLE),
@@ -758,7 +757,7 @@ fn the_close_control_dismisses_and_the_sheet_swallows_the_rest() {
 
     toggle(&mut app, &mut frame);
     let (_, laid) = paint(&mut app, &mut frame, &mut highlighter, &history, area());
-    let sheet = laid.sheet.expect("no sheet published");
+    let sheet = laid.sheet().expect("no sheet published");
 
     assert_eq!(
         action_for(&click(sheet.close.0, sheet.close.1), laid),
@@ -854,11 +853,11 @@ fn the_sheet_degrades_on_both_axes_and_has_a_floor() {
         "a pane too small for the sheet drew one anyway"
     );
     assert!(
-        chrome(&app).sheet.is_some(),
+        chrome(&app).sheet().is_some(),
         "the state stopped being true because the pane was small"
     );
     assert!(
-        laid.sheet.is_none(),
+        laid.sheet().is_none(),
         "a sheet nobody can see is still eating gestures"
     );
 }
@@ -1700,7 +1699,7 @@ fn arrival_height_of(
 
 /// How many of [`GESTURES`] the sheet draws, and the sheet's own rows.
 fn read_sheet(buf: &Buffer, laid: &Regions) -> (usize, String) {
-    let sheet = laid.sheet.map_or_else(String::new, |s| {
+    let sheet = laid.sheet().map_or_else(String::new, |s| {
         text_of(buf, Rect::new(s.left, s.top, s.width, s.height))
     });
     let count = if sheet.contains(TITLE) {
@@ -1769,7 +1768,7 @@ fn the_widening_ladder_is_monotone_and_never_leaves_the_body() {
 
         // B12's box rule, at every rung rather than at one: the sheet is centred
         // in the body, so a reader can still see the tool is alive behind it.
-        if let Some(sheet) = laid.sheet {
+        if let Some(sheet) = laid.sheet() {
             assert!(sheet.top > at.y, "the sheet reached the header at {w}x{h}");
             assert!(
                 sheet.top + sheet.height < at.y + at.height,
@@ -1821,7 +1820,7 @@ fn one_column_wins_wherever_one_column_fits() {
         let (count, sheet) = read_sheet(buf, laid);
         let i = usize::from(w - widths[0]);
         let j = usize::from(h - heights[0]);
-        cells[i][j] = laid.sheet.map(|_| (sheet.contains("keyboard"), count));
+        cells[i][j] = laid.sheet().map(|_| (sheet.contains("keyboard"), count));
     });
 
     let mut seen = 0;
@@ -1873,7 +1872,7 @@ fn the_sheet_is_a_closed_box_at_every_rung() {
     let mut roomy_seen = 0;
 
     walk_the_ladder("sheet-frame", |w, h, _at, buf, laid| {
-        let Some(sheet) = laid.sheet else { return };
+        let Some(sheet) = laid.sheet() else { return };
         let rect = Rect::new(sheet.left, sheet.top, sheet.width, sheet.height);
         let drawn = text_of(buf, rect);
         let rows: Vec<&str> = drawn.lines().collect();
@@ -2028,7 +2027,7 @@ fn the_roomy_rung_is_the_size_the_ruling_states() {
     sweep!("sheet-roomy-size", |paint| {
         let at = ROOMY_PANE;
         let (buf, laid) = paint(at);
-        let sheet = laid.sheet.expect("the pane draws no sheet at all");
+        let sheet = laid.sheet().expect("the pane draws no sheet at all");
         let (count, drawn) = read_sheet(&buf, &laid);
         assert!(
             drawn.contains("moving"),
@@ -2206,7 +2205,7 @@ fn the_roomy_rung_is_additive_and_costs_no_pane_a_gesture() {
         let (count, sheet) = read_sheet(buf, laid);
         let i = usize::from(w - widths[0]);
         let j = usize::from(h - heights[0]);
-        cells[i][j] = laid.sheet.map(|_| (sheet.contains("moving"), count));
+        cells[i][j] = laid.sheet().map(|_| (sheet.contains("moving"), count));
         if let Some((true, count)) = cells[i][j] {
             assert_eq!(
                 count,
@@ -2216,7 +2215,7 @@ fn the_roomy_rung_is_additive_and_costs_no_pane_a_gesture() {
             );
             // The rung is the wide spelling's, and nothing else could see that.
             assert_eq!(
-                laid.sheet.map(|s| s.width),
+                laid.sheet().map(|s| s.width),
                 Some(68),
                 "a {w}x{h} pane drew a roomy rung that is not the wide \
                  spelling's sixty-eight columns:\n{sheet}"
@@ -2393,7 +2392,7 @@ fn the_two_column_rung_is_the_size_the_ruling_states() {
     sweep!("sheet-dimensions", |paint| {
         for (at, want, spelling) in [(wide, (104u16, 22u16), "wide"), (tight, (71, 22), "tight")] {
             let (buf, laid) = paint(at);
-            let sheet = laid.sheet.expect("the pane draws no sheet at all");
+            let sheet = laid.sheet().expect("the pane draws no sheet at all");
             let (_, drawn) = read_sheet(&buf, &laid);
             assert!(
                 drawn.contains("keyboard"),
@@ -2438,7 +2437,7 @@ fn the_sheet_is_centred_and_clears_the_footer_at_every_rung() {
             for h in LADDER_HEIGHTS {
                 let at = Rect::new(0, 0, w, h);
                 let (buf, laid) = paint(at);
-                let Some(sheet) = laid.sheet else { continue };
+                let Some(sheet) = laid.sheet() else { continue };
                 seen += 1;
                 assert!(sheet.top > at.y, "the sheet reached the header at {w}x{h}");
 
@@ -2508,7 +2507,7 @@ fn the_sheet_is_centred_and_clears_the_footer_at_every_rung() {
         ] {
             let at = Rect::new(0, 0, w, h);
             let (_, laid) = paint(at);
-            let sheet = laid.sheet.expect("a pane that draws no sheet at all");
+            let sheet = laid.sheet().expect("a pane that draws no sheet at all");
             assert_eq!(
                 (sheet.left, sheet.top, sheet.width, sheet.height),
                 want,
@@ -2719,7 +2718,7 @@ fn the_keys_cell_is_lit_and_the_verb_is_dim() {
     ] {
         let at = Rect::new(0, 0, w, h);
         let (buf, laid) = paint(&mut app, &mut frame, &mut highlighter, &history, at);
-        let sheet = laid.sheet.expect("a pane that draws no sheet");
+        let sheet = laid.sheet().expect("a pane that draws no sheet");
         // Non-vacuity below asserts the rung this case is named for.
         let row = sheet.top + lead;
         let (count, drawn) = read_sheet(&buf, &laid);
@@ -2799,7 +2798,7 @@ fn the_keys_cell_is_lit_and_the_verb_is_dim() {
     // The roomy rung's five headings, which are plain text rather than rules and so are
     // the one heading shape no rule-reading gate reaches.
     let (buf, laid) = paint(&mut app, &mut frame, &mut highlighter, &history, ROOMY_PANE);
-    let sheet = laid.sheet.expect("the roomy pane draws no sheet");
+    let sheet = laid.sheet().expect("the roomy pane draws no sheet");
     let dim = theme
         .chrome_dim
         .fg
@@ -2843,7 +2842,7 @@ fn the_keys_cell_is_lit_and_the_verb_is_dim() {
     // pane is sits above them only while the table still fits beside it.
     let at = Rect::new(0, 0, 120, 25);
     let (buf, laid) = paint(&mut app, &mut frame, &mut highlighter, &history, at);
-    let sheet = laid.sheet.expect("a pane that draws no sheet");
+    let sheet = laid.sheet().expect("a pane that draws no sheet");
     let (_, headings) = read_sheet(&buf, &laid);
     let at_heading = u16::try_from(
         headings
@@ -2966,7 +2965,7 @@ fn the_two_column_rung_swallows_what_lands_on_it() {
     );
 
     let (_, laid) = paint(&mut app, &mut frame, &mut highlighter, &history, at);
-    let sheet = laid.sheet.expect("a 120 by 24 pane draws no sheet");
+    let sheet = laid.sheet().expect("a 120 by 24 pane draws no sheet");
     assert_eq!(
         sheet.width, 104,
         "this gate is not looking at the two-column rung"
@@ -3016,7 +3015,7 @@ fn the_roomy_rung_swallows_what_lands_on_it() {
     );
 
     let (_, laid) = paint(&mut app, &mut frame, &mut highlighter, &history, ROOMY_PANE);
-    let sheet = laid.sheet.expect("the roomy pane draws no sheet");
+    let sheet = laid.sheet().expect("the roomy pane draws no sheet");
     assert_eq!(
         (sheet.width, sheet.height),
         (68, 47),
@@ -3075,7 +3074,7 @@ fn the_floor_is_a_rung_now_and_the_narrowest_sheets_are_the_sizes_the_ruling_sta
             for h in LADDER_HEIGHTS {
                 let at = Rect::new(0, 0, w, h);
                 let (buf, laid) = paint(at);
-                let Some(sheet) = laid.sheet else { continue };
+                let Some(sheet) = laid.sheet() else { continue };
                 let (_, drawn) = read_sheet(&buf, &laid);
                 narrowest = narrowest.min(sheet.width);
                 if w >= *LADDER_WIDTHS.start() {
@@ -3167,7 +3166,7 @@ fn walk_the_pages(
     loop {
         toggle_at(&mut app, frame, at);
         let (buf, laid) = paint(&mut app, frame, highlighter, history, at);
-        let Some(sheet) = laid.sheet else { break };
+        let Some(sheet) = laid.sheet() else { break };
         let (count, text) = read_sheet(&buf, &laid);
         pages.push(Page {
             count,
@@ -3227,7 +3226,7 @@ fn paging_closes_after_the_last_page_and_never_before() {
         let mut app = App::new();
         let _ = paint(&mut app, &mut frame, &mut highlighter, &history, at);
         assert!(
-            chrome(&app).sheet.is_none(),
+            chrome(&app).sheet().is_none(),
             "a fresh shell has a sheet up at {}x{}",
             at.width,
             at.height
@@ -3237,7 +3236,7 @@ fn paging_closes_after_the_last_page_and_never_before() {
             toggle_at(&mut app, &mut frame, at);
             let (_, laid) = paint(&mut app, &mut frame, &mut highlighter, &history, at);
             assert_eq!(
-                chrome(&app).sheet,
+                chrome(&app).sheet(),
                 Some(page),
                 "`?` did not advance to page {} at {}x{}",
                 page + 1,
@@ -3245,7 +3244,7 @@ fn paging_closes_after_the_last_page_and_never_before() {
                 at.height
             );
             assert!(
-                laid.sheet.is_some(),
+                laid.sheet().is_some(),
                 "page {} is in the state and absent from the screen at {}x{}",
                 page + 1,
                 at.width,
@@ -3256,7 +3255,7 @@ fn paging_closes_after_the_last_page_and_never_before() {
         toggle_at(&mut app, &mut frame, at);
         let (buf, laid) = paint(&mut app, &mut frame, &mut highlighter, &history, at);
         assert!(
-            chrome(&app).sheet.is_none() && laid.sheet.is_none(),
+            chrome(&app).sheet().is_none() && laid.sheet().is_none(),
             "`?` past the last of {pages} pages did not close the sheet at {}x{}",
             at.width,
             at.height
@@ -3426,7 +3425,7 @@ fn a_write_under_a_paged_sheet_does_not_move_the_page() {
     press_pages(&mut app, &mut frame, &mut highlighter, &history, at, 3);
     let (before, _) = paint(&mut app, &mut frame, &mut highlighter, &history, at);
     assert_eq!(
-        chrome(&app).sheet,
+        chrome(&app).sheet(),
         Some(2),
         "three presses is not page three"
     );
@@ -3437,11 +3436,11 @@ fn a_write_under_a_paged_sheet_does_not_move_the_page() {
 
     let (after, laid) = paint(&mut app, &mut frame, &mut highlighter, &history, at);
     assert_eq!(
-        chrome(&app).sheet,
+        chrome(&app).sheet(),
         Some(2),
         "a write under the sheet sent the reader back a page"
     );
-    let sheet = laid.sheet.expect("a write dismissed the sheet");
+    let sheet = laid.sheet().expect("a write dismissed the sheet");
     let rect = Rect::new(sheet.left, sheet.top, sheet.width, sheet.height);
     assert_eq!(
         text_of(&after, rect),
@@ -3465,7 +3464,7 @@ fn a_resize_clamps_the_page_rather_than_closing_the_sheet() {
     let small = Rect::new(0, 0, 50, 8);
     press_pages(&mut app, &mut frame, &mut highlighter, &history, small, 7);
     assert_eq!(
-        chrome(&app).sheet,
+        chrome(&app).sheet(),
         Some(6),
         "seven presses is not page seven"
     );
@@ -3475,7 +3474,7 @@ fn a_resize_clamps_the_page_rather_than_closing_the_sheet() {
     let larger = Rect::new(0, 0, 50, 14);
     let (buf, laid) = paint(&mut app, &mut frame, &mut highlighter, &history, larger);
     let sheet = laid
-        .sheet
+        .sheet()
         .expect("a resize past the last page closed a sheet nobody dismissed");
     let (count, drawn) = read_sheet(&buf, &laid);
     assert_eq!(
@@ -3493,7 +3492,7 @@ fn a_resize_clamps_the_page_rather_than_closing_the_sheet() {
     toggle_at(&mut app, &mut frame, larger);
     let (_, laid) = paint(&mut app, &mut frame, &mut highlighter, &history, larger);
     assert!(
-        laid.sheet.is_none(),
+        laid.sheet().is_none(),
         "`?` on the clamped last page did not close the sheet"
     );
 }
@@ -3520,7 +3519,7 @@ fn two_presses_in_one_wake_reach_page_two() {
     toggle_at(&mut app, &mut frame, at);
     toggle_at(&mut app, &mut frame, at);
     assert_eq!(
-        chrome(&app).sheet,
+        chrome(&app).sheet(),
         Some(1),
         "two `?` events in one wake opened the sheet and closed it again, so a \
          held key or two quick taps show the reader nothing"
@@ -3528,7 +3527,7 @@ fn two_presses_in_one_wake_reach_page_two() {
 
     let (buf, laid) = paint(&mut app, &mut frame, &mut highlighter, &history, at);
     assert!(
-        laid.sheet.is_some(),
+        laid.sheet().is_some(),
         "the batched second press lost the sheet"
     );
     let (_, sheet) = read_sheet(&buf, &laid);
@@ -3553,9 +3552,9 @@ fn the_close_control_closes_from_any_page() {
     let at = Rect::new(0, 0, 50, 8);
     press_pages(&mut app, &mut frame, &mut highlighter, &history, at, 3);
     let (_, laid) = paint(&mut app, &mut frame, &mut highlighter, &history, at);
-    let sheet = laid.sheet.expect("no sheet published on page three");
+    let sheet = laid.sheet().expect("no sheet published on page three");
     assert_eq!(
-        chrome(&app).sheet,
+        chrome(&app).sheet(),
         Some(2),
         "the fixture is not on page three"
     );
@@ -3565,13 +3564,13 @@ fn the_close_control_closes_from_any_page() {
     let height = body_layout(at, &chrome(&app), FILES, FILES).diff;
     app.apply(close, &mut frame, height).expect("close");
     assert_eq!(
-        chrome(&app).sheet,
+        chrome(&app).sheet(),
         None,
         "the close control on page three did not close the sheet"
     );
     let (buf, laid) = paint(&mut app, &mut frame, &mut highlighter, &history, at);
     assert!(
-        laid.sheet.is_none() && !text_of(&buf, at).contains(TITLE),
+        laid.sheet().is_none() && !text_of(&buf, at).contains(TITLE),
         "the closed sheet is still drawn"
     );
 }
@@ -3645,14 +3644,18 @@ fn a_resize_clamps_rather_than_wrapping() {
 
     let six = Rect::new(0, 0, 50, 8);
     press_pages(&mut app, &mut frame, &mut highlighter, &history, six, 5);
-    assert_eq!(chrome(&app).sheet, Some(4), "five presses is not page five");
+    assert_eq!(
+        chrome(&app).sheet(),
+        Some(4),
+        "five presses is not page five"
+    );
 
     // Fifty by eleven is five pages. Page six clamps to page five and would wrap
     // to page one, which is what separates a clamp from a wrap: `5 % 5` is zero and
     // `5.min(4)` is four.
     let three = Rect::new(0, 0, 50, 11);
     let (buf, laid) = paint(&mut app, &mut frame, &mut highlighter, &history, three);
-    assert!(laid.sheet.is_some(), "the resize closed the sheet");
+    assert!(laid.sheet().is_some(), "the resize closed the sheet");
     let (_, sheet) = read_sheet(&buf, &laid);
     assert_eq!(
         counter_of(&sheet).unwrap_or_default().trim(),
@@ -3660,7 +3663,7 @@ fn a_resize_clamps_rather_than_wrapping() {
         "the resize wrapped the page instead of clamping it:\n{sheet}"
     );
     assert_eq!(
-        chrome(&app).sheet,
+        chrome(&app).sheet(),
         Some(4),
         "the state kept a page the pane no longer has, so the screen and the state \
          disagree about which page is up"
@@ -3742,7 +3745,11 @@ fn a_pane_dragged_below_the_floor_and_back_keeps_its_page() {
 
     let at = Rect::new(0, 0, 50, 8);
     press_pages(&mut app, &mut frame, &mut highlighter, &history, at, 4);
-    assert_eq!(chrome(&app).sheet, Some(3), "four presses is not page four");
+    assert_eq!(
+        chrome(&app).sheet(),
+        Some(3),
+        "four presses is not page four"
+    );
 
     // Twenty-eight columns: under the floor, so nothing is drawn and the state
     // stays true, which is §11.1's own ruling and is what `r` does on a pane too
@@ -3750,13 +3757,13 @@ fn a_pane_dragged_below_the_floor_and_back_keeps_its_page() {
     let narrow = Rect::new(0, 0, 28, 8);
     let (buf, laid) = paint(&mut app, &mut frame, &mut highlighter, &history, narrow);
     assert!(
-        laid.sheet.is_none() && !text_of(&buf, narrow).contains(TITLE),
+        laid.sheet().is_none() && !text_of(&buf, narrow).contains(TITLE),
         "a twenty-eight column pane drew a sheet"
     );
 
     let (buf, laid) = paint(&mut app, &mut frame, &mut highlighter, &history, at);
     assert_eq!(
-        chrome(&app).sheet,
+        chrome(&app).sheet(),
         Some(3),
         "a pane dragged below the sheet's floor and back moved the reader's page"
     );
@@ -3826,7 +3833,10 @@ fn esc_closes_only_the_sheet() {
 
     app.apply(Action::ToggleSheet, &mut frame, height)
         .expect("open the sheet");
-    assert!(chrome(&app).sheet.is_some(), "the fixture opened no sheet");
+    assert!(
+        chrome(&app).sheet().is_some(),
+        "the fixture opened no sheet"
+    );
 
     // With a sheet up, `Esc` takes the sheet and leaves the program running.
     let running = app
@@ -3837,7 +3847,7 @@ fn esc_closes_only_the_sheet() {
         "`Esc` ended the program while the gestures sheet was open"
     );
     assert!(
-        chrome(&app).sheet.is_none(),
+        chrome(&app).sheet().is_none(),
         "`Esc` left the sheet up, so it dismissed nothing"
     );
 

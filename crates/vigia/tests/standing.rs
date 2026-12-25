@@ -10,7 +10,7 @@ mod support;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use std::assert_matches;
 use support::Scratch;
@@ -147,7 +147,7 @@ fn header_at(view: &View, standing: &Standing, app: &App, width: u16) -> String 
 /// range, which is the disagreement these gates exist to catch.
 fn drawn_row(view: &View, standing: &Standing, app: &App, y: u16, width: u16) -> String {
     let chrome = Chrome {
-        menu: None,
+        overlay: None,
         ..app.chrome(
             "fixture",
             Some("work"),
@@ -1041,7 +1041,7 @@ fn the_list_closes_the_way_the_sheet_closes() {
         &chrome_of(&app),
         &view,
     );
-    let over = regions.positions.expect("the pane drew no box");
+    let over = regions.positions().expect("the pane drew no box");
     assert_eq!(
         vigia::positions_route(&key(KeyCode::Esc), Some(over)),
         vigia::PositionsRoute::Close,
@@ -1065,6 +1065,46 @@ fn the_list_closes_the_way_the_sheet_closes() {
     );
 }
 
+#[test]
+fn list_keys() {
+    use vigia::PositionsRoute as Route;
+    let over = Some(vigia::Sheet::default());
+    let cases = [
+        (KeyCode::Down, Route::Move(1), Route::Through),
+        (KeyCode::Up, Route::Move(-1), Route::Through),
+        (KeyCode::Enter, Route::Pick, Route::Through),
+        (KeyCode::Char(' '), Route::Pick, Route::Through),
+        (KeyCode::Tab, Route::Reading(None), Route::Through),
+        (KeyCode::BackTab, Route::Through, Route::Through),
+        (KeyCode::Char('j'), Route::Through, Route::Through),
+        (KeyCode::Esc, Route::Close, Route::Close),
+    ];
+    for (code, drawn, undrawn) in cases {
+        assert_eq!(vigia::positions_route(&key(code), over), drawn, "{code:?}");
+        assert_eq!(
+            vigia::positions_route(&key(code), None),
+            undrawn,
+            "{code:?} with no box"
+        );
+        for held in [KeyModifiers::SHIFT, KeyModifiers::CONTROL] {
+            let event = Event::Key(KeyEvent::new(code, held));
+            for over in [over, None] {
+                assert_eq!(
+                    vigia::positions_route(&event, over),
+                    Route::Through,
+                    "{held:?} {code:?}"
+                );
+            }
+        }
+    }
+    let mut release = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
+    release.kind = KeyEventKind::Release;
+    assert_eq!(
+        vigia::positions_route(&Event::Key(release), over),
+        Route::Inert
+    );
+}
+
 /// The wheel over the history menu moves its caret as the arrows do.
 #[test]
 fn wheel_moves_history() {
@@ -1080,7 +1120,7 @@ fn wheel_moves_history() {
         &chrome_of(&app),
         &view,
     );
-    let over = regions.positions.expect("the pane drew no box");
+    let over = regions.positions().expect("the pane drew no box");
     let wheel = |kind, column, row| {
         Event::Mouse(MouseEvent {
             kind,
@@ -1116,39 +1156,6 @@ fn wheel_moves_history() {
             "{kind:?} outside the box did not reach the diff"
         );
     }
-}
-
-/// One overlay at a time, whichever one the reader asks for.
-#[test]
-fn only_one_overlay_is_ever_up() {
-    let scratch = deep("standing-one-overlay", 2);
-    let worktree = scratch.worktree();
-    let mut frame = worktree.frame();
-    let mut app = App::new();
-    let _ = drawn(&mut frame, Standing::Current);
-
-    app.apply(Action::ToggleMenu, &mut frame, 20).expect("menu");
-    app.apply(Action::TogglePositions, &mut frame, 20)
-        .expect("list");
-    assert!(
-        app.positions_open() && !app.menu_open(),
-        "opening the list left the config menu up beside it, which B22 refuses"
-    );
-
-    app.apply(Action::ToggleMenu, &mut frame, 20).expect("menu");
-    assert!(
-        app.menu_open() && !app.positions_open(),
-        "opening the menu left the list up beside it"
-    );
-
-    app.apply(Action::TogglePositions, &mut frame, 20)
-        .expect("list");
-    app.apply(Action::ToggleSheet, &mut frame, 20)
-        .expect("sheet");
-    assert!(
-        !app.positions_open(),
-        "opening the gestures sheet left the list up beside it"
-    );
 }
 
 /// The walk extends one page before the caret runs out of rows.
@@ -1348,7 +1355,7 @@ fn the_list_never_leaves_the_pane_at_any_size_a_terminal_can_be() {
         for h in SWEEP_HEIGHTS {
             let at = ratatui::layout::Rect::new(0, 0, w, h);
             let laid = vigia::regions(at, &chrome, &view);
-            let Some(box_at) = laid.positions else {
+            let Some(box_at) = laid.positions() else {
                 declined += 1;
                 continue;
             };
@@ -2644,7 +2651,7 @@ fn tab_flips_reading() {
         &chrome_of(&app),
         &view,
     );
-    let over = regions.positions.expect("the pane drew no box");
+    let over = regions.positions().expect("the pane drew no box");
     assert_eq!(
         vigia::positions_route(&key(KeyCode::Tab), Some(over)),
         vigia::PositionsRoute::Reading(None),
@@ -2684,7 +2691,7 @@ fn click_reading() {
         &chrome_of(&app),
         &view,
     );
-    let over = regions.positions.expect("the pane drew no box");
+    let over = regions.positions().expect("the pane drew no box");
     let (only, _) = over.strip.spans[1];
     let since = over.strip.spans[0].0;
     let row = over.strip.row;
@@ -2774,7 +2781,8 @@ fn rail_lit_merge() {
     assert_eq!(subjects[..4], ["merged", "mine", "side", "step 0"]);
     app.apply(Action::PositionsMove(1), &mut frame, 20)
         .expect("move");
-    let list = chrome_of(&app).positions.expect("a list");
+    let chrome = chrome_of(&app);
+    let list = chrome.positions().expect("a list");
     let lit: Vec<bool> = (0..list.places.rows()).map(|at| list.lit(at)).collect();
     assert_eq!(
         lit,

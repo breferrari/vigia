@@ -11,8 +11,8 @@ use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use vigia::setup::{Fixed, Hook, Setup};
 use vigia::{
-    Action, App, Chrome, Glyphs, Hovered, MenuRoute, Pointing, PositionsRoute, RESET, Regions,
-    SETTINGS, Setting, Sheet, TABS, Theme, action_for, body_layout, menu::Row, menu_cell,
+    Action, App, Chrome, Glyphs, Hovered, MenuRoute, OverlayCells, Pointing, PositionsRoute, RESET,
+    Regions, SETTINGS, Setting, Sheet, TABS, Theme, action_for, body_layout, menu::Row, menu_cell,
     menu_route, positions_route, regions, render, scroll_mark,
 };
 use vigia_core::{Frame, Highlighter, History, Standing};
@@ -224,7 +224,7 @@ fn drawn(buf: &Buffer, laid: &Regions) -> (String, Rect) {
     let at = Rect::new(left, top, width, height);
 
     let menu = laid
-        .menu
+        .menu()
         .expect("the menu was painted and published no region");
     assert_eq!(
         (menu.left, menu.top, menu.width, menu.height),
@@ -246,7 +246,7 @@ fn m_is_what_opens_the_config_menu() {
     pane.with(|app, frame, highlighter, history| {
         let (_, laid) = paint(app, frame, highlighter, history, area());
         assert!(
-            laid.menu.is_none(),
+            laid.menu().is_none(),
             "the pane opened with a menu already up"
         );
 
@@ -261,7 +261,7 @@ fn m_is_what_opens_the_config_menu() {
 
         apply(app, frame, area(), Action::ToggleMenu);
         let (_, laid) = paint(app, frame, highlighter, history, area());
-        assert!(laid.menu.is_none(), "`m` a second time left the menu up");
+        assert!(laid.menu().is_none(), "`m` a second time left the menu up");
     });
 }
 
@@ -454,6 +454,16 @@ fn menu_keys() {
         MenuRoute::Tab(-1),
         "Shift-Tab"
     );
+    for (code, held, route) in [
+        (KeyCode::Down, KeyModifiers::SHIFT, MenuRoute::Move(1)),
+        (KeyCode::Esc, KeyModifiers::SHIFT, MenuRoute::Close),
+        (KeyCode::Down, KeyModifiers::CONTROL, MenuRoute::Inert),
+        (KeyCode::Esc, KeyModifiers::CONTROL, MenuRoute::Inert),
+        (KeyCode::Tab, KeyModifiers::CONTROL, MenuRoute::Tab(1)),
+    ] {
+        let event = Event::Key(KeyEvent::new(code, held));
+        assert_eq!(menu_route(&event, over), route, "{held:?} {code:?}");
+    }
     for (letter, route) in [
         ('c', MenuRoute::Through),
         ('d', MenuRoute::Through),
@@ -476,7 +486,7 @@ fn esc_closes_the_menu_and_not_the_program() {
             "Esc over the menu asked the shell to quit"
         );
         let (_, laid) = paint(app, frame, highlighter, history, area());
-        assert!(laid.menu.is_none(), "Esc left the menu up");
+        assert!(laid.menu().is_none(), "Esc left the menu up");
 
         assert!(
             app.apply(Action::Escape, frame, height).expect("escape"),
@@ -486,32 +496,12 @@ fn esc_closes_the_menu_and_not_the_program() {
 }
 
 #[test]
-fn the_menu_and_the_sheet_are_never_both_drawn() {
-    let mut pane = Pane::open("menu-sheet");
-    pane.with(|app, frame, highlighter, history| {
-        apply(app, frame, area(), Action::ToggleSheet);
-        apply(app, frame, area(), Action::ToggleMenu);
-        let (_, laid) = paint(app, frame, highlighter, history, area());
-        assert!(laid.menu.is_some(), "`m` under the sheet drew no menu");
-        assert!(
-            laid.sheet.is_none(),
-            "`m` under the sheet left the sheet up"
-        );
-
-        apply(app, frame, area(), Action::ToggleSheet);
-        let (_, laid) = paint(app, frame, highlighter, history, area());
-        assert!(laid.sheet.is_some(), "`?` under the menu drew no sheet");
-        assert!(laid.menu.is_none(), "`?` under the menu left the menu up");
-    });
-}
-
-#[test]
 fn a_click_anywhere_on_a_row_flips_that_row() {
     let mut pane = Pane::open("menu-click");
     pane.with(|app, frame, highlighter, history| {
         apply(app, frame, area(), Action::ToggleMenu);
         let (_, laid) = paint(app, frame, highlighter, history, area());
-        let menu = laid.menu.expect("a menu region");
+        let menu = laid.menu().expect("a menu region");
 
         // The second drawn row is staged. The name is the target, not the state
         // cell: three columns is a hostile thing to aim at.
@@ -538,12 +528,12 @@ fn a_pointer_marks_the_row_it_rests_on_and_leaves_the_caret_where_it_was() {
     pane.with(|app, frame, highlighter, history| {
         apply(app, frame, area(), Action::ToggleMenu);
         let (_, laid) = paint(app, frame, highlighter, history, area());
-        let menu = laid.menu.expect("a menu region");
+        let menu = laid.menu().expect("a menu region");
 
         // The third drawn row, which the caret is not on.
         let row = menu.first + 2;
         let over = Regions {
-            menu: Some(menu),
+            overlay: Some(OverlayCells::Menu(menu)),
             ..Regions::default()
         };
         assert_eq!(
@@ -602,14 +592,13 @@ fn a_press_outside_closes_it_and_the_control_closes_it() {
     pane.with(|app, frame, highlighter, history| {
         apply(app, frame, area(), Action::ToggleMenu);
         let (_, laid) = paint(app, frame, highlighter, history, area());
-        let menu = laid.menu.expect("a menu region");
+        let menu = laid.menu().expect("a menu region");
 
         assert_eq!(
             menu_route(&click(menu.close.0, menu.close.1), Some(menu)),
             MenuRoute::Close,
             "the close control does not close it"
         );
-        // `menu::OUTSIDE_CLOSES` is the switch; reversing it flips this.
         assert_eq!(
             menu_route(&click(0, 0), Some(menu)),
             MenuRoute::Close,
@@ -699,7 +688,7 @@ fn wheel_moves_caret() {
     pane.with(|app, frame, highlighter, history| {
         apply(app, frame, area(), Action::ToggleMenu);
         let (_, laid) = paint(app, frame, highlighter, history, area());
-        let over = laid.menu.expect("the menu is drawn");
+        let over = laid.menu().expect("the menu is drawn");
         assert!(!over.overflow, "the rows do not fit, so this tests nothing");
         let last = TABS[0].1.len() - 1;
         let mut turn = |kind, steps: usize| {
@@ -709,7 +698,7 @@ fn wheel_moves_caret() {
                     other => panic!("{kind:?} over the box is {other:?}"),
                 }
             }
-            chrome(app).menu.expect("the menu is open").caret.at
+            chrome(app).menu().expect("the menu is open").caret.at
         };
         assert_eq!(turn(MouseEventKind::ScrollDown, 1), 1, "one step down");
         assert_eq!(turn(MouseEventKind::ScrollUp, 1), 0, "one step up");
@@ -780,7 +769,7 @@ fn the_box_never_leaves_the_pane_at_any_size_a_terminal_can_be() {
             for h in SWEEP_HEIGHTS {
                 let at = Rect::new(0, 0, w, h);
                 let (buf, laid) = paint(app, frame, highlighter, history, at);
-                let Some(menu) = laid.menu else {
+                let Some(menu) = laid.menu() else {
                     declined += 1;
                     continue;
                 };
@@ -828,7 +817,7 @@ fn a_menu_with_no_room_to_draw_takes_no_keys_but_still_closes() {
         apply(app, frame, cramped, Action::ToggleMenu);
         let (_, laid) = paint(app, frame, highlighter, history, cramped);
         assert!(
-            laid.menu.is_none(),
+            laid.menu().is_none(),
             "this pane is not short enough to refuse the box, so the assertions \n             below are about a pane that draws one"
         );
         assert!(app.menu_open(), "the request did not survive the short pane");
@@ -840,23 +829,23 @@ fn a_menu_with_no_room_to_draw_takes_no_keys_but_still_closes() {
             KeyCode::Enter,
         ] {
             assert_eq!(
-                menu_route(&press(code), laid.menu),
+                menu_route(&press(code), laid.menu()),
                 MenuRoute::Through,
                 "{code:?} was taken by a menu that is not on screen"
             );
         }
         // And the state is still reachable, or a reader would be holding a mode
         // they can neither see nor put down.
-        assert_eq!(menu_route(&press(KeyCode::Esc), laid.menu), MenuRoute::Close);
+        assert_eq!(menu_route(&press(KeyCode::Esc), laid.menu()), MenuRoute::Close);
 
         // The same keys are the menu's again the moment there is room for it.
         let (_, laid) = paint(app, frame, highlighter, history, area());
         assert!(
-            laid.menu.is_some(),
+            laid.menu().is_some(),
             "the request did not come back with the room"
         );
         assert_eq!(
-            menu_route(&press(KeyCode::Down), laid.menu),
+            menu_route(&press(KeyCode::Down), laid.menu()),
             MenuRoute::Move(1)
         );
     });
@@ -975,7 +964,7 @@ fn an_overlay_swallows_the_bars_and_the_gutter_under_it() {
         let (_, bare) = paint(app, frame, highlighter, history, narrow);
         apply(app, frame, narrow, Action::ToggleMenu);
         let (_, laid) = paint(app, frame, highlighter, history, narrow);
-        let menu = laid.menu.expect("a menu region");
+        let menu = laid.menu().expect("a menu region");
 
         let answers: [(&str, Answers); 4] = [
             ("a step button", |r, x, y| r.step_at(x, y).is_some()),
@@ -1079,7 +1068,7 @@ fn press_off_rows() {
     pane.with(|app, frame, highlighter, history| {
         apply(app, frame, area(), Action::ToggleMenu);
         let (_, laid) = paint(app, frame, highlighter, history, area());
-        let menu = laid.menu.expect("a menu region");
+        let menu = laid.menu().expect("a menu region");
         let rows = u16::try_from(TABS[0].1.len()).expect("a short tab");
 
         let before = app.settings();
@@ -1177,35 +1166,14 @@ fn refresh_over_overlays() {
     let mut pane = Pane::open("menu-refresh");
     pane.with(|app, frame, _, _| {
         app.set_listable(true);
-        for (open, shown, close) in [
-            (
-                Action::ToggleMenu,
-                (|c: &Chrome| c.menu.is_some()) as fn(&Chrome) -> bool,
-                Action::CloseMenu,
-            ),
-            (
-                Action::ToggleSheet,
-                |c: &Chrome| c.sheet.is_some(),
-                Action::CloseSheet,
-            ),
-            (
-                Action::TogglePositions,
-                |c: &Chrome| c.positions.is_some(),
-                Action::ClosePositions,
-            ),
-            (
-                Action::ToggleWorktrees,
-                |c: &Chrome| c.worktrees.is_some(),
-                Action::CloseWorktrees,
-            ),
-        ] {
+        for (open, shown, _) in OVERLAYS {
             apply(app, frame, area(), open);
-            assert!(shown(&chrome(app)), "{open:?} opened nothing");
+            assert!(shown(app), "{open:?} opened nothing");
             let walks = frame.stats().walks;
             apply(app, frame, area(), Action::Refresh);
-            assert!(shown(&chrome(app)), "Ctrl-L closed what {open:?} opened");
+            assert!(shown(app), "Ctrl-L closed what {open:?} opened");
             assert_eq!(frame.stats().walks, walks, "Ctrl-L walked");
-            apply(app, frame, area(), close);
+            apply(app, frame, area(), Action::Escape);
         }
     });
 }
@@ -1237,7 +1205,7 @@ fn collapsed_arrows_hold() {
         for tab in 0..TABS.len() {
             apply(app, frame, narrow, Action::MenuTabTo(tab));
             let (_, laid) = paint(app, frame, highlighter, history, narrow);
-            steps.push(laid.menu.expect("a menu region").strip.steps);
+            steps.push(laid.menu().expect("a menu region").strip.steps);
         }
         assert!(
             steps[0].is_some(),
@@ -1800,7 +1768,7 @@ fn claude_press() {
             let (text, at) = drawn(&buf, &laid);
             let y = text.lines().position(|line| line.contains(label));
             let y = at.y + u16::try_from(y.expect("the line")).expect("a row");
-            let MenuRoute::Row(offset) = menu_route(&click(at.x + 8, y), laid.menu) else {
+            let MenuRoute::Row(offset) = menu_route(&click(at.x + 8, y), laid.menu()) else {
                 panic!("{label:?} is not a row to the pointer");
             };
             apply(app, frame, area(), Action::MenuRow(offset));
@@ -1903,7 +1871,7 @@ fn claude_room() {
         for height in (4..=TALL).rev() {
             let at = Rect::new(0, 0, WIDE, height);
             let (buf, laid) = paint(app, frame, highlighter, history, at);
-            if laid.menu.is_none() {
+            if laid.menu().is_none() {
                 continue;
             }
             let (text, _) = drawn(&buf, &laid);
@@ -1946,7 +1914,7 @@ fn claude_room() {
         for width in 24..=WIDE {
             let at = Rect::new(0, 0, width, TALL);
             let (buf, laid) = paint(app, frame, highlighter, history, at);
-            if laid.menu.is_none() {
+            if laid.menu().is_none() {
                 continue;
             }
             let (text, _) = drawn(&buf, &laid);
@@ -1969,55 +1937,185 @@ fn claude_room() {
     });
 }
 
-/// An overlay's opening action, whether it is drawn, and its closing action.
-type Overlay = (Action, fn(&Chrome) -> bool, Action);
+type Opened = (Action, fn(&App) -> bool, Option<Action>);
+
+const OVERLAYS: [Opened; 5] = [
+    (Action::ToggleMenu, App::menu_open, Some(Action::CloseMenu)),
+    (
+        Action::ToggleSheet,
+        |app| app.sheet_page().is_some(),
+        Some(Action::CloseSheet),
+    ),
+    (
+        Action::TogglePositions,
+        App::positions_open,
+        Some(Action::ClosePositions),
+    ),
+    (
+        Action::ToggleWorktrees,
+        App::worktrees_open,
+        Some(Action::CloseWorktrees),
+    ),
+    (Action::ToggleNotesList, App::notes_list_open, None),
+];
+
+#[test]
+fn own_close() {
+    let mut pane = Pane::open("menu-close-own");
+    pane.with(|app, frame, _, _| {
+        app.set_listable(true);
+        for (open, up, own) in OVERLAYS {
+            apply(app, frame, area(), open);
+            assert!(up(app), "{open:?} opened nothing");
+            for close in OVERLAYS.into_iter().filter_map(|(_, _, close)| close) {
+                if Some(close) != own {
+                    apply(app, frame, area(), close);
+                    assert!(up(app), "{close:?} closed what {open:?} opened");
+                }
+            }
+            apply(app, frame, area(), Action::Escape);
+            assert!(!up(app), "Esc left what {open:?} opened");
+        }
+    });
+}
+
+#[test]
+fn unlisted_overlays() {
+    let mut pane = Pane::open("menu-unlisted");
+    pane.with(|app, frame, _, _| {
+        for (open, up, _) in OVERLAYS {
+            app.set_listable(true);
+            apply(app, frame, area(), open);
+            app.set_listable(false);
+            assert_eq!(
+                up(app),
+                open != Action::ToggleWorktrees,
+                "{open:?}: only the worktree menu closes"
+            );
+            apply(app, frame, area(), Action::Escape);
+        }
+    });
+}
+
+#[test]
+fn found_over_overlay() {
+    let mut pane = Pane::open("menu-found-late");
+    pane.with(|app, frame, _, _| {
+        app.set_listable(true);
+        for (open, up, _) in OVERLAYS {
+            apply(app, frame, area(), open);
+            app.worktrees_found();
+            assert!(up(app), "the found menu closed what {open:?} opened");
+            apply(app, frame, area(), Action::Escape);
+        }
+    });
+}
+
+#[test]
+fn previous_over_overlay() {
+    let mut pane = Pane::open("menu-previous-list");
+    pane.with(|app, frame, _, _| {
+        app.set_listable(true);
+        app.set_previous(Some("a".into()));
+        for (open, up, _) in OVERLAYS {
+            if matches!(open, Action::ToggleMenu | Action::ToggleSheet) {
+                continue;
+            }
+            apply(app, frame, area(), open);
+            apply(app, frame, area(), Action::WorktreesPrevious);
+            assert!(app.take_switch().is_some(), "`-` did nothing over {open:?}");
+            assert_eq!(
+                up(app),
+                open != Action::ToggleWorktrees,
+                "{open:?}: only the worktree menu closes"
+            );
+            apply(app, frame, area(), Action::Escape);
+        }
+    });
+}
+
+#[test]
+fn pointed_box() {
+    type Boxed = fn(&Regions) -> Option<Sheet>;
+    let boxes: [(Action, Boxed); 5] = [
+        (Action::ToggleMenu, |laid| laid.menu()),
+        (Action::ToggleSheet, |laid| laid.sheet()),
+        (Action::TogglePositions, |laid| laid.positions()),
+        (Action::ToggleWorktrees, |laid| laid.worktrees()),
+        (Action::ToggleNotesList, |laid| {
+            laid.notes().map(|notes| notes.list)
+        }),
+    ];
+    let mut pane = Pane::open("menu-pointed-box");
+    pane.with(|app, frame, highlighter, history| {
+        app.set_listable(true);
+        for at in [(80, 24), (100, 40), (44, 30)].map(|(w, h)| Rect::new(0, 0, w, h)) {
+            for (open, boxed) in boxes {
+                let (bare, _) = paint(app, frame, highlighter, history, at);
+                apply(app, frame, at, open);
+                let (buf, laid) = paint(app, frame, highlighter, history, at);
+                let over = boxed(&laid).unwrap_or_else(|| panic!("{open:?} at {at}: no box"));
+                // Under the header, whose token changes too, and over the footer.
+                let changed = (1..at.height - 2)
+                    .flat_map(|y| (0..at.width).map(move |x| (x, y)))
+                    .filter(|&cell| buf[cell].symbol() != bare[cell].symbol())
+                    .map(|(x, y)| Rect::new(x, y, 1, 1))
+                    .reduce(Rect::union)
+                    .expect("the overlay changed no cell");
+                assert_eq!(
+                    changed,
+                    Rect::new(over.left, over.top, over.width, over.height),
+                    "{open:?} at {at}: the box drawn is not the box pointed at\n{}\n{}",
+                    text_of(&bare, at),
+                    text_of(&buf, at)
+                );
+                apply(app, frame, at, Action::Escape);
+            }
+        }
+    });
+}
+
+#[test]
+fn undrawn_menu_keys() {
+    for code in [
+        KeyCode::Down,
+        KeyCode::Tab,
+        KeyCode::BackTab,
+        KeyCode::Char('m'),
+    ] {
+        assert_eq!(
+            menu_route(&press(code), None),
+            MenuRoute::Through,
+            "{code:?}"
+        );
+    }
+    assert_eq!(menu_route(&press(KeyCode::Esc), None), MenuRoute::Close);
+    let control = Event::Key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    assert_eq!(menu_route(&control, None), MenuRoute::Through, "Ctrl-u");
+}
 
 #[test]
 fn one_overlay_at_a_time() {
-    // Opening any of the four closes the other three.
     let mut pane = Pane::open("menu-one-overlay");
     pane.with(|app, frame, _, _| {
         app.set_listable(true);
-        let overlays: [Overlay; 4] = [
-            (Action::ToggleMenu, |c| c.menu.is_some(), Action::CloseMenu),
-            (
-                Action::ToggleSheet,
-                |c| c.sheet.is_some(),
-                Action::CloseSheet,
-            ),
-            (
-                Action::TogglePositions,
-                |c| c.positions.is_some(),
-                Action::ClosePositions,
-            ),
-            (
-                Action::ToggleWorktrees,
-                |c| c.worktrees.is_some(),
-                Action::CloseWorktrees,
-            ),
-        ];
-        for (first, _, _) in overlays {
-            for (second, shown, close) in overlays {
+        for (first, _, _) in OVERLAYS {
+            for (second, shown, close) in OVERLAYS {
                 if first == second {
                     continue;
                 }
                 apply(app, frame, area(), first);
                 apply(app, frame, area(), second);
-                let open = overlays
-                    .iter()
-                    .filter(|(_, shown, _)| shown(&chrome(app)))
-                    .count();
-                assert!(
-                    shown(&chrome(app)),
-                    "{second:?} after {first:?} opened nothing"
-                );
+                let open = OVERLAYS.iter().filter(|(_, shown, _)| shown(app)).count();
+                assert!(shown(app), "{second:?} after {first:?} opened nothing");
                 assert_eq!(
                     open, 1,
                     "{second:?} after {first:?} left {open} overlays open"
                 );
+                let close = close.unwrap_or(Action::Escape);
                 apply(app, frame, area(), close);
                 assert!(
-                    overlays.iter().all(|(_, shown, _)| !shown(&chrome(app))),
+                    OVERLAYS.iter().all(|(_, shown, _)| !shown(app)),
                     "{close:?} left an overlay open"
                 );
             }
@@ -2035,21 +2133,21 @@ fn worktrees_need_another() {
         apply(app, frame, area(), Action::ToggleWorktrees);
         let shown = chrome(app);
         assert!(
-            shown.worktrees.is_none(),
+            shown.worktrees().is_none(),
             "W opened a menu with nothing to list"
         );
         assert!(
-            shown.menu.is_some(),
+            shown.menu().is_some(),
             "W with nothing to list closed the config menu"
         );
         apply(app, frame, area(), Action::CloseMenu);
 
         app.set_listable(true);
         apply(app, frame, area(), Action::ToggleWorktrees);
-        assert!(chrome(app).worktrees.is_some(), "W did not open the menu");
+        assert!(chrome(app).worktrees().is_some(), "W did not open the menu");
         app.set_listable(false);
         assert!(
-            chrome(app).worktrees.is_none(),
+            chrome(app).worktrees().is_none(),
             "the menu stayed open with nothing to list"
         );
     });
@@ -2082,7 +2180,7 @@ fn cursor_held() {
         app.set_worktree_rows(keys(&["main", "a", "b", "c"]), now);
         apply(app, frame, area(), Action::ToggleWorktrees);
         apply(app, frame, area(), Action::WorktreesMove(2));
-        let at = |app: &App| chrome(app).worktrees.expect("the menu is open").caret.at;
+        let at = |app: &App| chrome(app).worktrees().expect("the menu is open").caret.at;
         assert_eq!(at(app), 2, "two steps down is not `b`");
 
         app.set_worktree_rows(keys(&["main", "0", "a", "b", "c"]), now);
@@ -2194,7 +2292,8 @@ fn worktrees_fold() {
         app.set_worktree_rows(rows(None), now);
         apply(app, frame, area(), Action::ToggleWorktrees);
         let shown = |app: &App| {
-            let menu = chrome(app).worktrees.expect("the menu is open");
+            let shown = chrome(app);
+            let menu = shown.worktrees().expect("the menu is open");
             let names: Vec<String> = menu.rows.iter().map(|row| row.name.clone()).collect();
             (names.join(" "), menu.folded, menu.caret.at)
         };
@@ -2259,7 +2358,8 @@ fn clean_row(name: &str, drift: Option<(u32, u32)>) -> vigia::worktrees::MenuRow
 
 /// The names the open menu lists, and how many it folds.
 fn listed(app: &App) -> (Vec<String>, usize) {
-    let menu = chrome(app).worktrees.expect("the menu is open");
+    let shown = chrome(app);
+    let menu = shown.worktrees().expect("the menu is open");
     let names = menu.rows.iter().map(|row| row.name.clone()).collect();
     (names, menu.folded)
 }
@@ -2297,7 +2397,7 @@ fn menu_opens_unmarked() {
         app.set_worktree_rows(rows, std::time::Instant::now());
         apply(app, frame, area(), Action::ToggleWorktrees);
         let (buf, laid) = paint(app, frame, highlighter, history, area());
-        assert!(laid.worktrees.is_some(), "the menu waited for the count");
+        assert!(laid.worktrees().is_some(), "the menu waited for the count");
         assert!(text_of(&buf, area()).contains("side"));
         assert_eq!(listed(app).1, 0, "a row not yet counted folded");
     });
@@ -2332,13 +2432,13 @@ fn wheel_moves_worktrees() {
         );
         apply(app, frame, area(), Action::ToggleWorktrees);
         let (_, laid) = paint(app, frame, highlighter, history, area());
-        let over = laid.worktrees.expect("the menu is drawn");
+        let over = laid.worktrees().expect("the menu is drawn");
         let mut turn = |kind| {
             match positions_route(&wheel(kind, over.left + 2, over.top + 2), Some(over)) {
                 PositionsRoute::Move(by) => apply(app, frame, area(), Action::WorktreesMove(by)),
                 other => panic!("{kind:?} over the box is {other:?}"),
             }
-            chrome(app).worktrees.expect("the menu is open").caret.at
+            chrome(app).worktrees().expect("the menu is open").caret.at
         };
         assert_eq!(turn(MouseEventKind::ScrollUp), 0, "past the first row");
         assert_eq!(turn(MouseEventKind::ScrollDown), 1, "onto `a`");
@@ -2384,7 +2484,7 @@ fn fold_caret_held() {
         app.set_worktree_rows(vec![row("main", 0), row("a", 1), row("b", 0)], now);
         apply(app, frame, area(), Action::ToggleWorktrees);
         apply(app, frame, area(), Action::WorktreesMove(1));
-        let at = |app: &App| chrome(app).worktrees.expect("the menu is open").caret.at;
+        let at = |app: &App| chrome(app).worktrees().expect("the menu is open").caret.at;
         assert_eq!(at(app), 1, "the caret is not on `a`");
 
         app.set_worktree_rows(vec![row("main", 0), row("a", 0), row("b", 0)], now);
@@ -2455,7 +2555,7 @@ fn worktree_opens() {
         app.set_worktree_rows(Vec::new(), now);
         apply(app, frame, area(), Action::ToggleWorktrees);
         app.set_worktree_rows(rows.clone(), now);
-        let caret = |app: &App| chrome(app).worktrees.map(|menu| menu.caret.at);
+        let caret = |app: &App| chrome(app).worktrees().map(|menu| menu.caret.at);
         assert_eq!(
             caret(app),
             Some(3),

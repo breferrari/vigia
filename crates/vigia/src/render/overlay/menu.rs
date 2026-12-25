@@ -184,7 +184,7 @@ pub(in crate::render) fn menu_plan(
 /// The value cell of the row the caret is on, for its receipt to run over.
 #[must_use]
 pub fn menu_cell(area: Rect, chrome: &Chrome, files: usize) -> Option<Rect> {
-    let menu = chrome.menu.as_ref()?;
+    let menu = chrome.menu()?;
     let row = *menu::rows(menu.caret.tab).get(menu.caret.at)?;
     let value = menu.value(row)?;
     let footer = Footer::plan(area, chrome, files).height();

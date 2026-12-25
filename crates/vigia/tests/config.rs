@@ -61,7 +61,12 @@ fn chrome_of(app: &App) -> (bool, bool, bool, Option<usize>) {
         Default::default(),
         "",
     );
-    (chrome.rail, chrome.overview, chrome.following, chrome.sheet)
+    (
+        chrome.rail,
+        chrome.overview,
+        chrome.following,
+        chrome.sheet(),
+    )
 }
 
 #[test]

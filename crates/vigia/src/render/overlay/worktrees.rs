@@ -254,7 +254,7 @@ fn menu_top(lines: &[MenuLine], caret: usize, room: usize) -> usize {
 /// folded line.
 #[must_use]
 pub fn worktree_stop(area: Rect, chrome: &Chrome, view: &View, offset: u16) -> Option<usize> {
-    let menu = chrome.worktrees.as_ref()?;
+    let menu = chrome.worktrees()?;
     let footer = Footer::plan(area, chrome, view.files);
     let plan = worktrees_plan(area, footer.height(), margins_of(area.width), None, menu)?;
     plan.lines.get(usize::from(offset))?.stop()
