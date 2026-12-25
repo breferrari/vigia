@@ -1,9 +1,15 @@
 ---
 id: VIGIA-8
 title: Measure the pane beside real agent sessions on other repositories
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@breferrari'
 created_date: '2026-12-24T17:13:51Z'
+updated_date: '2026-12-25T06:58:08Z'
+field_updated_at:
+  status: '2026-12-25T06:57:41.613Z'
+  assignee: '2026-12-25T06:57:41.613Z'
+  content: '2026-12-25T06:58:08.630Z'
 labels:
   - process
 milestone: m-0
@@ -15,6 +21,9 @@ ordinal: 8000
 workflow_history:
   - at: '2026-12-24T17:13:53Z'
     status: To Do
+  - at: '2026-12-25T06:57:41Z'
+    from: To Do
+    status: In Progress
 ---
 
 ## Description
@@ -274,3 +283,35 @@ Second CI timing observation today, different platform and different guard: budg
 
 Third CI timing observation in one day, and the macOS one has now repeated: crates/vigia-core/tests/watch.rs::git_object_churn_never_produces_a_tick failed again on macos-latest (run 32939437015, 'git internal writes woke the monitor'), on the simplify pass whose diff touches no watch code. Same test, same platform, second occurrence today (first: run 32914344184). That is a pattern rather than noise now: FSEvents on a loaded runner appears to coalesce a git-internal write into the settle window. Worth its own row if it happens once more, and worth remembering that the invariant it guards (I1: git's own object churn must not wake the monitor) is real and worth keeping strict rather than loosening the test.
 <!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 The instrument's loop runs the diff worker, the background parse, grammar warming and the settle wake, each held by a test that failed before
+- [ ] #2 The git check agrees on untracked folders, staged files and moved files, each held by a test that failed before
+- [ ] #3 Spec §10 has an agent window on another repository with items 1 to 4, and the window, tree size and agent
+- [ ] #4 Spec §10 has a window across a reset, a rebase and a formatter sweep
+- [ ] #5 Each breach has a task, or §10 says that nothing breached
+<!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Approved by the coordinator for the reader on 2026-12-25, in two PRs.
+
+**PR one: repair the instrument.** `crates/vigia/tests/observe.rs` no longer does what `Shell` does. It has no diff worker, no background parse, no re-warming of grammars and no wake for the settle margin, and its clock starts after the status walk. Its git check reports false disagreements for untracked folders, staged files and moved files. The hand copy stays, because running the real pane needs a new `probe::Mark` in product code and is Unix only.
+
+- The loop calls `arm_frame`, `rediff_in`, `warm_repository`, `parse_ahead`, `worth_warming` and `patience`, all public. It drains a batch and paints once.
+- The git check uses `-uall --no-renames`, turns rename pairing off and skips rows that are only staged.
+- Tests: `late_grammar_colours`, `settle_wakes_loop`, `large_file_leaves_frame`, `untracked_folder_agrees`, `staged_file_skipped`, `moved_file_agrees`.
+- Spec §7 says which stages the instrument runs and which it leaves out.
+
+**PR two: the windows.** Run alone on a quiet machine. An agent works for 40 minutes in a scratch clone of `breferrari/shardmind`, nothing pushed. Then 15 minutes over a clone of `django/django`: a 300-commit reset, a rebase and a formatter sweep. The numbers go in §10 beside those of 2026-08-07, with the window, tree size and agent, and the statement that it was not the reader's own session. A breach becomes a task. No breach is recorded as the result.
+
+Out of scope: product code, new budgets, fixing a breach, and entries from a second reader, which have their own task.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: the entries from a second reader moved to VIGIA-86, by the coordinator, delegated by the reader. They need a person.
+<!-- SECTION:NOTES:END -->
