@@ -1,15 +1,15 @@
 ---
 id: VIGIA-1
 title: Split render.rs, view.rs and lib.rs into modules
-status: In Progress
+status: Done
 assignee:
   - '@breferrari'
 created_date: '2026-12-24T17:13:35Z'
-updated_date: '2026-12-25T07:36:49Z'
+updated_date: '2026-12-25T08:33:01Z'
 field_updated_at:
-  status: '2026-12-25T06:51:00.673Z'
+  status: '2026-12-25T08:33:01.100Z'
   assignee: '2026-12-25T06:51:00.673Z'
-  content: '2026-12-25T07:36:49.651Z'
+  content: '2026-12-25T08:33:01.100Z'
 labels:
   - process
 milestone: m-2
@@ -24,6 +24,10 @@ workflow_history:
   - at: '2026-12-25T06:51:00Z'
     from: To Do
     status: In Progress
+  - at: '2026-12-25T08:33:01Z'
+    from: In Progress
+    status: Done
+    checked: {ac: [1, 2, 3, 4, 5, 6]}
 ---
 
 ## Description
@@ -219,12 +223,12 @@ The rules and the proof are the same as for `render.rs`: pure moves, no name or 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 lib.rs is split into shell.rs and shell/, and no file in the split is over 2,000 lines
-- [ ] #2 Moved items have the narrowest visibility that compiles, and Shell's fields stay private
-- [ ] #3 The lines removed equal the lines added, apart from the differences the PR lists
-- [ ] #4 Every test that was in lib.rs still exists and passes, and no snapshot changes
-- [ ] #5 A module that shell.rs declares cannot be left out of the source scans
-- [ ] #6 The budgets and first_paint pass in release
+- [x] #1 lib.rs is split into shell.rs and shell/, and no file in the split is over 2,000 lines
+- [x] #2 Moved items have the narrowest visibility that compiles, and Shell's fields stay private
+- [x] #3 The lines removed equal the lines added, apart from the differences the PR lists
+- [x] #4 Every test that was in lib.rs still exists and passes, and no snapshot changes
+- [x] #5 A module that shell.rs declares cannot be left out of the source scans
+- [x] #6 The budgets and first_paint pass in release
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -370,3 +374,11 @@ Deviation: the notes module is shell/noting.rs, not shell/notes.rs. The crate ha
 
 Deviation: settle_send is in shell/footer.rs, elsewhere_of and worth_warming in shell/paint.rs, comes_home and started in shell/gestures.rs, and shown, sized and weigh in shell/visit.rs. Each sits beside its only caller, which narrows its visibility. Found in review.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+lib.rs went from 6,329 lines to 222. The event loop is in shell.rs and shell/{wake,visit,footer,switch,noting,settings,gestures,paint,tests}.rs, the largest 1,174 lines. PR #1170.
+
+Evidence: 2,473 vigia tests pass on the head and no snapshot changed. Every old test name is there, plus shell_files_listed. Items and lines were compared before and after, and the PR lists the differences. Of eight mutations, seven fail a test and one no longer compiles. In release, vigia's budgets pass 49 of 49 and first_paint 11 of 11 on Linux, macOS and Windows. unpaired_text_budget in vigia-core fails on Windows, as it did on main the night before.
+<!-- SECTION:FINAL_SUMMARY:END -->
