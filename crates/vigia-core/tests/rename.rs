@@ -555,6 +555,41 @@ fn full_record_makes_room() {
 }
 
 #[test]
+fn listed_taken_once() {
+    let olds: Vec<(String, Vec<u8>)> = (0..2)
+        .map(|n| (format!("old/{n}.bin"), noise(700 + n, 300_000)))
+        .collect();
+    let news: Vec<(String, Vec<u8>)> = (0..2)
+        .map(|n| (format!("new/{n}.bin"), noise(800 + n, 300_000)))
+        .collect();
+    let scratch = moved("rename-taken-once", &refs(&olds), &refs(&news));
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    frame.advance().expect("advance");
+    let listed: Vec<_> = frame.unscored_pairs().iter().map(|c| c.key).collect();
+    assert_eq!(listed.len(), 4, "the fixture is wrong");
+    let taken = |frame: &vigia_core::Frame<'_>| -> Vec<_> {
+        frame.take_unscored().iter().map(|c| c.key).collect()
+    };
+    frame.learn_pair(listed[0], 0);
+    assert_eq!(
+        taken(&frame),
+        listed[1..],
+        "a pair scored since was handed out"
+    );
+    assert!(
+        taken(&frame).is_empty(),
+        "one walk's pairs were handed out twice"
+    );
+    frame.advance().expect("advance");
+    assert_eq!(
+        taken(&frame),
+        listed[1..],
+        "a walk did not list what has no score"
+    );
+}
+
+#[test]
 fn binary_rename_charged_once() {
     // Each side is read whole once to score it: the frame pays for each side
     // once.

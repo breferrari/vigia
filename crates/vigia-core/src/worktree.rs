@@ -181,6 +181,8 @@ struct Walked {
     /// Those past [`rename::LISTED_MAX`] the record has room for, the same way,
     /// until taken; `None` once taken.
     rest: RefCell<Option<rename::Rest>>,
+    /// Pairs the worker answered since the walk, until `rest` is taken.
+    filed: RefCell<Vec<rename::PairKey>>,
     /// Each side this walk holds a size for, over every run it pairs, by blob
     /// id or file stamp: whether it was handed on.
     walk_sides: RefCell<HashMap<u64, bool>>,
@@ -201,6 +203,7 @@ impl Walked {
             pair_budget: Cell::new(budget),
             unscored: RefCell::default(),
             rest: RefCell::default(),
+            filed: RefCell::default(),
             walk_sides: RefCell::default(),
             sides_left: Cell::new(false),
             pairs_unlisted: Cell::new(false),
@@ -216,6 +219,7 @@ impl Walked {
             pair_budget,
             unscored,
             rest,
+            filed,
             walk_sides,
             sides_left,
             pairs_unlisted,
@@ -225,6 +229,7 @@ impl Walked {
         pair_budget.swap(&other.pair_budget);
         unscored.swap(&other.unscored);
         rest.swap(&other.rest);
+        filed.swap(&other.filed);
         walk_sides.swap(&other.walk_sides);
         sides_left.swap(&other.sides_left);
         pairs_unlisted.swap(&other.pairs_unlisted);
@@ -240,6 +245,7 @@ impl Walked {
             pair_budget,
             unscored,
             rest,
+            filed,
             walk_sides,
             sides_left,
             pairs_unlisted,
@@ -249,6 +255,7 @@ impl Walked {
         pair_budget.set(budget);
         unscored.borrow_mut().clear();
         rest.replace(Some(rename::Rest::default()));
+        filed.borrow_mut().clear();
         walk_sides.borrow_mut().clear();
         sides_left.set(false);
         room_wanted.set(false);
@@ -1956,8 +1963,21 @@ impl Worktree {
         self.walked.unscored.borrow().clone()
     }
 
+    pub(crate) fn take_unscored(&self) -> Vec<rename::Candidate> {
+        let scores = self.pair_scores.borrow();
+        let mut listed = self.walked.unscored.borrow_mut();
+        listed
+            .drain(..)
+            .filter(|candidate| !scores.contains_key(&candidate.key))
+            .collect()
+    }
+
     pub(crate) fn take_rest(&self) -> Option<rename::Rest> {
-        self.walked.rest.take()
+        let mut rest = self.walked.rest.take()?;
+        let scores = self.pair_scores.borrow();
+        let filed = self.walked.filed.take().into_iter();
+        rest.leave_out(filed.filter(|key| scores.contains_key(key)).collect());
+        Some(rest)
     }
 
     /// Whether a walk leaves the large files it cannot answer for to the worker,
@@ -2018,6 +2038,9 @@ impl Worktree {
 
     /// File a score the picture worker found.
     pub(crate) fn learn_pair(&self, key: rename::PairKey, score: u64) {
+        if self.walked.rest.borrow().is_some() {
+            self.walked.filed.borrow_mut().push(key);
+        }
         self.keep_score(key, score);
     }
 
@@ -2044,7 +2067,6 @@ impl Worktree {
                 return;
             };
             scores.remove(&stale);
-            // The worker asks again for the pair it dropped, should it return.
             self.pair_epoch.update(|v| v + 1);
         }
         let known = scores.insert(key, DatedScore { score, frame });

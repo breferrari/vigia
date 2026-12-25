@@ -3,7 +3,7 @@
 //! scored here, as git counts shared chunks in any order.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -69,6 +69,8 @@ pub struct Rest {
     pairs: Vec<(PairKey, u32, u32)>,
     /// Each run's pairs past `pairs`, found as they are asked for.
     grids: Vec<HeldGrid>,
+    /// Pairs scored since the walk, which [`Rest::candidate`] leaves out.
+    left_out: HashSet<PairKey>,
     /// Where `blobs` are read.
     git_dir: Option<std::path::PathBuf>,
     /// Blobs the walk could not afford to size.
@@ -348,7 +350,7 @@ impl SideSizes {
 }
 
 impl Rest {
-    /// How many pairs are left.
+    /// How many pairs are left, those left out by [`Rest::candidate`] included.
     pub fn len(&self) -> usize {
         self.pairs.len() + self.grids.iter().map(|grid| grid.len).sum::<usize>()
     }
@@ -373,9 +375,13 @@ impl Rest {
         None
     }
 
-    /// The pair at `at`, as the frame would have listed it.
+    /// The pair at `at`, as the frame would have listed it; `None` for one
+    /// scored since the walk.
     pub fn candidate(&self, at: usize) -> Option<Candidate> {
         let (key, before, after) = self.pair(at)?;
+        if self.left_out.contains(&key) {
+            return None;
+        }
         Some(Candidate {
             key,
             sides: Sources {
@@ -384,6 +390,10 @@ impl Rest {
             },
             differ_score: None,
         })
+    }
+
+    pub(crate) fn leave_out(&mut self, scored: HashSet<PairKey>) {
+        self.left_out = scored;
     }
 
     /// Hold `source`, and say where.

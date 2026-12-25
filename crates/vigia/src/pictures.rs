@@ -726,17 +726,17 @@ pub struct Pictures {
     decoded: Arc<AtomicU64>,
     /// Sizes the builders found since [`Pictures::found_sizes`] last took them.
     found: Vec<(u64, u32, u32)>,
-    /// Pairs sent to be scored as renames, each once while the frame's scores
-    /// last.
+    /// Pairs listed to be scored as renames whose scores have not landed.
     asked: HashSet<vigia_core::PairKey>,
-    /// The frame's [`vigia_core::Frame::pair_epoch`] when `asked` was begun.
-    epoch: u64,
     /// Where they go: a thread beside the picture builders, which needs no picker
     /// and skips nothing scrolled away.
-    pairs: mpsc::Sender<Asked>,
+    /// Each goes with how many scores were collected when it was sent.
+    pairs: mpsc::Sender<(Asked, u64)>,
+    /// How many scores the pane has collected.
+    collected: Arc<AtomicU64>,
     /// Each pair's score, and the sizes of each walk's sides, as they land.
     scores: mpsc::Receiver<Scored>,
-    /// Pairs sent whose score has not landed.
+    /// Pairs with the worker, listed or in a rest.
     waiting: usize,
     /// Walks whose sides were sent and whose sizes have not landed.
     sides_waiting: usize,
@@ -746,8 +746,11 @@ pub struct Pictures {
     sides_found: Vec<vigia_core::SideSizes>,
     /// Pairs answered while sides sent before them waited. A test seam.
     scored_before_sizes: usize,
-    /// Pairs of a rest the worker dropped for a newer one, unanswered.
+    /// Pairs the worker skipped, or dropped with their rest for a newer one.
     dropped: Arc<AtomicUsize>,
+    /// Whether pairs came back, answered or not, since the last
+    /// [`Pictures::pair`].
+    landed: bool,
     /// Sides the worker read to score pairs. A test seam.
     sides_read: Arc<AtomicU64>,
     /// Whether the rename thread waits for work, its sides dropped.
@@ -790,6 +793,31 @@ enum Asked {
     Pair(vigia_core::Candidate),
     /// What a walk had room for past those, in place of the last walk's.
     Rest(vigia_core::Rest),
+}
+
+/// The rename thread's answers, numbered in the order it sends them. The pane
+/// collects them in that order, so how many it had collected when it sent a pair
+/// tells which it had yet to see.
+#[derive(Default)]
+struct Answered {
+    count: u64,
+    last: HashMap<vigia_core::PairKey, u64>,
+}
+
+impl Answered {
+    fn push(&mut self, key: vigia_core::PairKey) {
+        self.count += 1;
+        self.last.insert(key, self.count);
+    }
+
+    fn on_its_way(&self, key: &vigia_core::PairKey, collected: u64) -> bool {
+        self.last.get(key).is_some_and(|&at| at > collected)
+    }
+
+    fn forget(&mut self, collected: u64) {
+        self.last.retain(|_, at| *at > collected);
+        self.last.shrink_to_fit();
+    }
 }
 
 /// What the rename thread sends back.
@@ -840,11 +868,13 @@ impl Pictures {
     /// to encode, so nothing is built twice.
     pub fn unpicked(inks: Inks, wake: Box<dyn Fn() + Send>) -> Self {
         let wake: Arc<Mutex<Box<dyn Fn() + Send>>> = Arc::new(Mutex::new(wake));
-        let (pairs, asked) = mpsc::channel::<Asked>();
+        let (pairs, asked) = mpsc::channel::<(Asked, u64)>();
         let (scored, scores) = mpsc::channel();
         let woken = Arc::clone(&wake);
         let dropped = Arc::new(AtomicUsize::new(0));
         let dropping = Arc::clone(&dropped);
+        let collected = Arc::new(AtomicU64::new(0));
+        let collecting = Arc::clone(&collected);
         let sides_read = Arc::new(AtomicU64::new(0));
         let reading = Arc::clone(&sides_read);
         #[cfg(test)]
@@ -854,7 +884,10 @@ impl Pictures {
         let _ = std::thread::Builder::new()
             .name(PAIRS.to_owned())
             .spawn(move || {
-                let score = |scorer: &mut vigia_core::Scorer, candidate: &vigia_core::Candidate| {
+                let score = |scorer: &mut vigia_core::Scorer,
+                             answered: &mut Answered,
+                             candidate: &vigia_core::Candidate| {
+                    answered.push(candidate.key);
                     let before = scorer.reads();
                     let score = vigia_core::caught(|| scorer.score(candidate));
                     reading.fetch_add(scorer.reads() - before, Ordering::Relaxed);
@@ -866,16 +899,22 @@ impl Pictures {
                     vigia_core::armed(Stage::Pairs);
                     scored.send(Scored::Pair(candidate.key, score)).is_ok()
                 };
-                // The rest in hand, and how far into it.
-                let mut rest: Option<(vigia_core::Rest, usize)> = None;
+                // The rest in hand, the answers collected when it was sent, and
+                // how far into it.
+                let mut rest: Option<(vigia_core::Rest, u64, usize)> = None;
+                let mut answered = Answered::default();
                 // What the pairs in hand share, kept only while there are some.
                 let mut scorer = vigia_core::Scorer::default();
                 loop {
+                    // Read before the queue is found empty: whatever comes after
+                    // was sent with at least this many collected.
+                    let collected = collecting.load(Ordering::Acquire);
                     let first = match asked.try_recv() {
                         Ok(ask) => Some(ask),
                         Err(mpsc::TryRecvError::Empty) if rest.is_some() => None,
                         Err(mpsc::TryRecvError::Empty) => {
                             scorer = vigia_core::Scorer::default();
+                            answered.forget(collected);
                             #[cfg(test)]
                             idling.store(true, Ordering::Release);
                             let Ok(ask) = asked.recv() else { return };
@@ -890,17 +929,25 @@ impl Pictures {
                     // the rest, then one wake.
                     let mut sent = false;
                     let mut listed = Vec::new();
-                    let asks: Vec<Asked> = first.into_iter().chain(asked.try_iter()).collect();
+                    let asks: Vec<(Asked, u64)> =
+                        first.into_iter().chain(asked.try_iter()).collect();
                     // Only the newest walk's sides are read; an older one's
                     // are answered empty, so the pane counts them back.
                     let newest = asks
                         .iter()
-                        .rposition(|ask| matches!(ask, Asked::Rest(rest) if rest.has_sides()));
-                    for (at, ask) in asks.into_iter().enumerate() {
+                        .rposition(|ask| matches!(ask, (Asked::Rest(rest), _) if rest.has_sides()));
+                    for (at, (ask, collected)) in asks.into_iter().enumerate() {
                         match ask {
+                            Asked::Pair(candidate)
+                                if answered.on_its_way(&candidate.key, collected) =>
+                            {
+                                dropping.fetch_add(1, Ordering::Relaxed);
+                                sent = true;
+                            }
                             Asked::Pair(candidate) => listed.push(candidate),
                             Asked::Rest(newer) => {
-                                if let Some((older, at)) = rest.take() {
+                                answered.forget(collected);
+                                if let Some((older, _, at)) = rest.take() {
                                     dropping.fetch_add(older.len() - at, Ordering::Relaxed);
                                     // The pane counts them back on a wake.
                                     sent |= older.len() > at;
@@ -922,24 +969,30 @@ impl Pictures {
                                         wake();
                                     }
                                 }
-                                rest = (!newer.is_empty()).then_some((newer, 0));
+                                rest = (!newer.is_empty()).then_some((newer, collected, 0));
                             }
                         }
                     }
                     for candidate in &listed {
-                        if !score(&mut scorer, candidate) {
+                        if !score(&mut scorer, &mut answered, candidate) {
                             return;
                         }
                         sent = true;
                     }
-                    if let Some((held, at)) = &mut rest {
+                    if let Some((held, collected, at)) = &mut rest {
                         let end = (*at + REST_BATCH).min(held.len());
+                        let mut scored = 0;
                         for candidate in (*at..end).filter_map(|n| held.candidate(n)) {
-                            if !score(&mut scorer, &candidate) {
+                            if answered.on_its_way(&candidate.key, *collected) {
+                                continue;
+                            }
+                            if !score(&mut scorer, &mut answered, &candidate) {
                                 return;
                             }
-                            sent = true;
+                            scored += 1;
                         }
+                        dropping.fetch_add(end - *at - scored, Ordering::Relaxed);
+                        sent = true;
                         *at = end;
                         if end == held.len() {
                             rest = None;
@@ -1004,8 +1057,8 @@ impl Pictures {
             decoded,
             found: Vec::new(),
             asked: HashSet::new(),
-            epoch: 0,
             pairs,
+            collected,
             scores,
             waiting: 0,
             sides_waiting: 0,
@@ -1013,6 +1066,7 @@ impl Pictures {
             sides_found: Vec::new(),
             scored_before_sizes: 0,
             dropped,
+            landed: false,
             sides_read,
             #[cfg(test)]
             idle,
@@ -1021,18 +1075,12 @@ impl Pictures {
         }
     }
 
-    /// Send the pairs `frame` could not afford to score to be scored, each
-    /// once.
+    /// Send the pairs `frame` could not afford to score to be scored, but for
+    /// those whose scores have yet to land.
     pub fn score_pairs(&mut self, frame: &vigia_core::Frame<'_>) {
         frame.hand_sides(self.renaming);
-        // Begun again with the frame's scores, or a score it dropped is
-        // never asked for again.
-        if self.epoch != frame.pair_epoch() || self.asked.len() >= frame.pairs_kept() {
-            self.epoch = frame.pair_epoch();
-            self.asked.clear();
-        }
         self.in_flight = frame.pairs_kept();
-        for candidate in frame.unscored_pairs() {
+        for candidate in frame.take_unscored() {
             if self.asked.insert(candidate.key) {
                 self.held.push_back(candidate);
             }
@@ -1041,7 +1089,7 @@ impl Pictures {
         // what it had room for past them, in place of the last walk's.
         if let Some(rest) = frame.take_rest() {
             let (len, sides) = (rest.len(), rest.has_sides());
-            if self.pairs.send(Asked::Rest(rest)).is_ok() {
+            if self.ask(Asked::Rest(rest)) {
                 self.waiting += len;
                 self.sides_waiting += usize::from(sides);
             } else {
@@ -1053,12 +1101,20 @@ impl Pictures {
         self.send_held();
     }
 
+    /// Whether the rename thread is there to take `ask`.
+    fn ask(&self, ask: Asked) -> bool {
+        let collected = self.collected.load(Ordering::Relaxed);
+        self.pairs.send((ask, collected)).is_ok()
+    }
+
     /// Send the pairs held back, while the worker holds fewer than the record.
     fn send_held(&mut self) {
         while self.waiting < self.in_flight
             && let Some(candidate) = self.held.pop_front()
         {
-            if self.pairs.send(Asked::Pair(candidate)).is_err() {
+            if !self.ask(Asked::Pair(candidate)) {
+                self.held.clear();
+                self.asked.clear();
                 return;
             }
             self.waiting += 1;
@@ -1104,6 +1160,7 @@ impl Pictures {
             match answer {
                 Scored::Pair(key, score) => {
                     self.scored_before_sizes += usize::from(self.sides_waiting > 0);
+                    self.asked.remove(&key);
                     found.push((key, score));
                 }
                 Scored::Sides(sizes) => {
@@ -1113,7 +1170,14 @@ impl Pictures {
             }
         }
         let dropped = self.dropped.swap(0, Ordering::Relaxed);
-        self.waiting = self.waiting.saturating_sub(found.len() + dropped);
+        self.collected
+            .fetch_add(found.len() as u64, Ordering::Release);
+        // One answered in a rest while it was held.
+        self.held
+            .retain(|candidate| self.asked.contains(&candidate.key));
+        let back = found.len() + dropped;
+        self.landed |= back > 0;
+        self.waiting = self.waiting.saturating_sub(back);
         self.send_held();
         found
     }
@@ -1131,7 +1195,7 @@ impl Pictures {
         found: Vec<(vigia_core::PairKey, u64)>,
     ) -> vigia_core::Result<bool> {
         let pairs = found.iter().any(|&(_, score)| vigia_core::pairs(score));
-        let drained = !found.is_empty() && self.pairs_waiting() == 0;
+        let drained = std::mem::take(&mut self.landed) && self.pairs_waiting() == 0;
         for (key, score) in found {
             frame.learn_pair(key, score);
         }
@@ -2530,6 +2594,17 @@ fn build(job: &Job, inks: Inks, encode: &Encode<'_>, leave: &Leave<'_>) -> Resul
 mod tests {
     use super::*;
 
+    #[test]
+    fn answers_on_their_way() {
+        let mut answered = Answered::default();
+        answered.push((1, 1));
+        assert!(answered.on_its_way(&(1, 1), 0));
+        assert!(
+            !answered.on_its_way(&(1, 1), 1),
+            "an answer the pane has collected is still awaited"
+        );
+    }
+
     /// Once every pair is scored the rename thread holds no side, so the next
     /// pair reads both of its own.
     #[test]
@@ -2557,7 +2632,7 @@ mod tests {
                 },
                 differ_score: None,
             };
-            pictures.pairs.send(Asked::Pair(candidate)).expect("send");
+            assert!(pictures.ask(Asked::Pair(candidate)), "no rename thread");
             let wait = std::time::Duration::from_secs(60);
             assert!(pictures.scores.recv_timeout(wait).is_ok(), "never scored");
             assert_eq!(pictures.sides_read(), 2 * nth, "sides kept while idle");
