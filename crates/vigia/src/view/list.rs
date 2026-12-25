@@ -272,7 +272,7 @@ impl View {
             match drawn.iter().rev().find(|(at, _)| *at == index) {
                 Some((_, entry)) => self.list.push(ListRow::from(entry.clone())),
                 None => {
-                    let (change, diff, heat) = frame.diff_with(index, heat_of)?;
+                    let (change, diff, heat) = frame.row_diff_with(index, heat_of)?;
                     self.note_stale(diff, change.origin);
                     let notes = notes_of(diff, &notes_at(change, index, pinned));
                     let entry = entry_of(&change.kind, change.origin, diff, history, notes, heat);

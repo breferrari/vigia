@@ -524,3 +524,37 @@ fn switch_drops_the_column() {
     frame.advance().expect("advance");
     assert_eq!(pane.shot(&mut frame).view.gutter, Some(3));
 }
+
+/// The last total stands while a short burst of first diffs is with the worker.
+#[test]
+fn handed_rows_hold_total() {
+    let scratch = changed("counting-handed");
+    let paths: Vec<String> = (0..3).map(|at| format!("src/a{at}.txt")).collect();
+    let write = |round: usize| {
+        for (at, path) in paths.iter().enumerate() {
+            scratch.write(path, support::swapped_lines(at, round));
+        }
+    };
+    write(0);
+    for path in &paths {
+        scratch.git(&["add", path]);
+    }
+    scratch.git(&["commit", "-q", "-m", "more"]);
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let wakes = hire(&mut frame);
+    let mut pane = Pane::new(80);
+    pane.act(&mut frame, Action::ToggleOverview);
+    pane.counted(&mut frame, &wakes);
+    frame.count_for(PATIENCE);
+    write(1);
+    frame.advance().expect("advance");
+    frame.worker().expect("a worker").hold(true);
+    let shot = pane.shot(&mut frame);
+    assert!(!shot.view.stale.is_empty(), "every row was read here");
+    assert_eq!(shot.view.churn, None);
+    let header = &shot.rows[0];
+    assert!(header.contains("+41   -41"), "{header}");
+    let after = pane.counted(&mut frame, &wakes);
+    assert!(after.view.churn.is_some());
+}

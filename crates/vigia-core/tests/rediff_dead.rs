@@ -51,9 +51,21 @@ fn dead_worker_falls_back() {
         assert_eq!(diff.added, 1, "{text} was not read on the frame");
         frame.close_window();
     }
+    dead_worker_reads_rows(&scratch, &mut frame);
     dead_worker_sizes_nothing();
     dead_worker_counts_nothing();
     dead_worker_compares_nothing();
+}
+
+fn dead_worker_reads_rows(scratch: &Scratch, frame: &mut vigia_core::Frame) {
+    scratch.write("new.txt", "one\n");
+    frame.advance().expect("advance");
+    frame.count_for(Duration::ZERO);
+    let at = index_of(frame, "new.txt");
+    frame.open_window().expect("open");
+    let (_, diff, added) = frame.row_diff_with(at, |diff| diff.added).expect("row");
+    assert_eq!((diff.freshness, added), (Freshness::Current, 1));
+    frame.close_window();
 }
 
 /// The files a dead worker had yet to count are counted by the paint it woke.

@@ -4908,3 +4908,203 @@ fn hot_set_beside_large() {
         true,
     );
 }
+
+const FIRST_ROUNDS: usize = 30;
+
+struct Burst {
+    name: &'static str,
+    committed: bool,
+    before: fn(usize) -> String,
+    after: fn(usize) -> String,
+}
+
+fn edited_once(file: usize) -> String {
+    let text = generated(100, &format!("mod_{file}"));
+    text.replacen("let", "let mut", 1)
+}
+
+/// [`HOT_FILES`] files that were never drawn, written at once under an open pane:
+/// the paint that finds them, and every paint their answers bring.
+fn first_diffs(burst: &Burst, pane: Rect, actions: &[Action]) {
+    let scratch = Scratch::new(&format!("shell-i9-first-{}", burst.name));
+    let path = |file: usize| format!("src/first_{file:02}.rs");
+    let each = |text: fn(usize) -> String| {
+        for file in 0..HOT_FILES {
+            scratch.write(&path(file), text(file));
+        }
+    };
+    scratch.write("src/open.rs", "fn open() {}\n");
+    if burst.committed {
+        each(burst.before);
+    }
+    scratch.commit_all("base");
+    scratch.write("src/open.rs", "fn opened() {}\n");
+    let worktree = scratch.worktree();
+    let mut frame = worktree.frame();
+    let (tx, wakes) = std::sync::mpsc::channel();
+    frame.hand_to(vigia::rediff_in(scratch.root().to_path_buf(), move || {
+        let _ = tx.send(());
+    }));
+    frame.advance().expect("advance");
+    let mut app = App::past_first_paint();
+    for action in actions {
+        app.apply(*action, &mut frame, 1).expect("lay the pane out");
+    }
+    let mut highlighter = Highlighter::eager();
+    let history = History::new();
+    let theme = Theme::default();
+    let mut buf = Buffer::empty(pane);
+    let mut paint = |frame: &mut Frame| {
+        let screen = layout_of(&app, pane, frame.files().len());
+        time_cpu(|| {
+            shell_frame(
+                frame,
+                &mut app,
+                &mut highlighter,
+                &history,
+                &mut buf,
+                &theme,
+                screen,
+            );
+        })
+    };
+    let mut read_here = 0;
+    let mut rounds = |frame: &mut Frame| {
+        let mut firsts = (Samples::new(FIRST_ROUNDS), Samples::new(FIRST_ROUNDS));
+        let mut landings = (Samples::new(4096), Samples::new(4096));
+        for _ in 0..FIRST_ROUNDS {
+            if burst.committed {
+                each(burst.before);
+            } else {
+                for file in 0..HOT_FILES {
+                    std::fs::remove_file(scratch.root().join(path(file))).ok();
+                }
+            }
+            paint(frame);
+            assert_eq!(frame.files().len(), 1, "a file is still changed");
+            each(burst.after);
+            frame.advance().expect("advance");
+            let before = frame.stats();
+            let (wall, cpu) = paint(frame);
+            let cost = delta(before, frame.stats());
+            read_here = cost.computed;
+            firsts.0.push(wall);
+            firsts.1.push(cpu);
+            while frame.churn().expect("churn").is_none() {
+                wakes
+                    .recv_timeout(Duration::from_secs(30))
+                    .expect("a drawn file never landed");
+                let (wall, cpu) = paint(frame);
+                landings.0.push(wall);
+                landings.1.push(cpu);
+            }
+        }
+        (firsts, landings)
+    };
+    drop(rounds(&mut frame));
+    let (firsts, landings) = rounds(&mut frame);
+    let what = format!(
+        "{} on {}x{} {actions:?}",
+        burst.name, pane.width, pane.height
+    );
+    for (paints, (first, _)) in [("the first paint", firsts), ("a landing", landings)] {
+        if first.is_empty() {
+            continue;
+        }
+        holds_p99_rounds(
+            &format!("I9: {paints} of {HOT_FILES} new diffs, {what}"),
+            budget(I9_FRAME),
+            &first,
+            || format!("({} samples)", first.len()),
+            || {
+                let (firsts, landings) = rounds(&mut frame);
+                let (wall, cpu) = if paints == "a landing" {
+                    landings
+                } else {
+                    firsts
+                };
+                (wall, Some(cpu))
+            },
+        );
+    }
+    eprintln!("  the last first paint read {read_here} diffs itself");
+}
+
+#[test]
+fn first_diffs_budget() {
+    if !absolute_gates_apply("cargo test --release -p vigia --test budgets") {
+        return;
+    }
+    let _timed = exclusively_timed();
+    let bursts = [
+        Burst {
+            name: "ordinary",
+            committed: true,
+            before: |file| generated(100, &format!("mod_{file}")),
+            after: edited_once,
+        },
+        Burst {
+            name: "worst",
+            committed: true,
+            before: |file| swapped_lines(file, 0),
+            after: |file| swapped_lines(file, 1),
+        },
+        Burst {
+            name: "untracked",
+            committed: false,
+            before: |_| String::new(),
+            after: |file| generated(100, &format!("mod_{file}")),
+        },
+    ];
+    for burst in &bursts {
+        first_diffs(burst, OVERVIEW_PANE, &[Action::ToggleOverview]);
+        first_diffs(burst, RAIL_PANE, &[Action::ToggleRail]);
+        first_diffs(burst, RAIL_PANE, &[Action::ToggleRail, Action::ToggleWrap]);
+    }
+}
+
+fn half_threshold(line: impl Fn(usize) -> String) -> String {
+    let mut text = String::new();
+    let mut at = 0;
+    while text.len() < 8_000 {
+        text.push_str(&line(at));
+        at += 1;
+    }
+    text
+}
+
+/// The diff body reads its own first diffs, so what bounds them is how few rows a
+/// dear one takes.
+#[test]
+fn first_body_budget() {
+    if !absolute_gates_apply("cargo test --release -p vigia --test budgets") {
+        return;
+    }
+    let _timed = exclusively_timed();
+    let bursts = [
+        Burst {
+            name: "unique-lines",
+            committed: true,
+            before: |file| half_threshold(|at| format!("{at:04}{file:02}\n")),
+            after: |file| half_threshold(|at| format!("{at:04}{file:02}\n")).replacen('0', "x", 1),
+        },
+        Burst {
+            name: "repeated-lines",
+            committed: true,
+            before: |_| half_threshold(|at| format!("{:02}\n", at * at % 37)),
+            after: |_| {
+                let text = half_threshold(|at| format!("{:02}\n", at * at % 37));
+                format!("first\n{text}last\n")
+            },
+        },
+        Burst {
+            name: "one-line",
+            committed: true,
+            before: |file| "word ".repeat(1_600) + &format!("{file}\n"),
+            after: |file| "word ".repeat(1_600) + &format!("changed {file}\n"),
+        },
+    ];
+    for burst in &bursts {
+        first_diffs(burst, OVERVIEW_PANE, &[]);
+    }
+}
