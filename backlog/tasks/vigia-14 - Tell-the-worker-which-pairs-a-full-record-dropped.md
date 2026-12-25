@@ -1,9 +1,15 @@
 ---
 id: VIGIA-14
 title: Tell the worker which pairs a full record dropped
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@brenno'
 created_date: '2026-12-24T17:14:05Z'
+updated_date: '2026-12-25T09:23:11Z'
+field_updated_at:
+  status: '2026-12-25T09:23:11.311Z'
+  assignee: '2026-12-25T09:23:11.311Z'
+  content: '2026-12-25T09:23:11.311Z'
 labels: []
 milestone: m-0
 dependencies: []
@@ -14,6 +20,9 @@ ordinal: 14000
 workflow_history:
   - at: '2026-12-24T17:14:07Z'
     status: To Do
+  - at: '2026-12-25T09:23:11Z'
+    from: To Do
+    status: In Progress
 ---
 
 ## Description
@@ -45,3 +54,49 @@ The cost is on the worker thread, not the frame path, and it lasts only while fi
 
 The pane side of #750 (PR 2, planned) will send the places rows' and the staged count's pairs through the same `asked` set as the main frame's, because all three share one record of scores. The epoch clear stays as it is there, so this issue's waste can grow when several of those sources change past the record at once. This issue's fix is unchanged by it.
 <!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 A full record that drops scores makes no pair still out be sent again, counted per churn frame
+- [ ] #2 A score the record dropped is asked for again
+- [ ] #3 A moved and edited file shows as a rename after the pane leaves its worktree and comes back
+- [ ] #4 The record keeps its size and the release frame budgets hold
+<!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+`Pictures::asked` holds a pair only while it is out: sent, or held to be sent, with its answer not collected. A walk's list is taken once, without the pairs scored since. The epoch comparison and the whole clear go.
+
+### Core
+
+- `Frame::take_unscored(&self) -> Vec<Candidate>` takes the walk's list and leaves out pairs with a score filed since the walk.
+- `unscored_pairs` and `pair_epoch` stay as hidden test seams.
+
+### Pictures
+
+- `score_pairs` reads `take_unscored`, `found_pairs` removes each answered key from `asked`, and the `epoch` field is deleted.
+- The batch carries the keys that are out, and the rename thread skips them and counts them in `dropped`.
+- With the thread gone, `held` and `asked` are cleared, so neither grows.
+
+### Spec
+
+- §11.1: the pane remembers a pair until its answer lands, in place of the 4.5 MB it remembered.
+
+### Tests
+
+- `vigia` `rename.rs`: `churn_sends_once`, `answered_not_resent`, `revisited_tree_pairs`, `rest_skips_sent`, and `pairs_sent_again` unchanged.
+- `vigia-core` `rename.rs`: `listed_taken_once`.
+
+### Prior art
+
+- Go `singleflight` v0.10.0 (`913fb63a`) deletes a key when its call ends, so the key lives as long as the call and not the result.
+- `moka` v0.12.10 `value_initializer.rs` checks the cache again after registering a request. Here a walk can come before its answers are filed, so the list is checked again when taken.
+- golang/go#31420: forgetting a running key starts a second run beside the first. The epoch clear did that.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Deviation from the title, 2026-12-25: the record does not report which pairs it dropped. A walk already lists exactly the pairs without a score, so a list of dropped keys would carry the same fact twice. The pane remembers which pairs are still out instead, and all three constraints hold.
+<!-- SECTION:NOTES:END -->
