@@ -1511,10 +1511,11 @@ mod tests {
         let mut found = Vec::new();
         for (name, source) in SOURCES.iter().filter(|(name, _)| !ALLOWED.contains(name)) {
             // Tests may print: their output is the test runner's, not the pane's.
-            let shipped = source
-                .split("#[cfg(test)]\nmod tests")
-                .next()
-                .unwrap_or(source);
+            let shipped = ["mod tests", "pub(crate) mod tests"]
+                .into_iter()
+                .filter_map(|tests| source.find(&format!("#[cfg(test)]\n{tests}")))
+                .min()
+                .map_or(*source, |end| &source[..end]);
             for (n, line) in shipped.lines().enumerate() {
                 let code = line.split("//").next().unwrap_or_default();
                 for banned in [
@@ -1678,7 +1679,7 @@ mod tests {
 
             // What this borrows from `run`'s loop, and all it borrows: block on the
             // channel, recognise the wake, leave. Everything else there is about
-            // frames, and `run` owns a terminal so no test can drive the real one.
+            // frames.
             match rx.recv() {
                 Ok(crate::shell::Wake::Signalled) => {}
                 Ok(_) => panic!("the forwarder sent a wake that was not the signal"),

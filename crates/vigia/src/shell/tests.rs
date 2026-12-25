@@ -166,15 +166,12 @@ fn resize_follows_cell() {
 
 #[test]
 fn the_wash_is_dropped_on_every_route_that_ends_it() {
-    // Each of these was a defect: a span the collect resolved to nothing took
-    // `Esc`, and a cleared span left its answer standing behind it.
     let shipped = shipped();
     for rule in [
         "if !self.app.holds_a_selection() {",
         "let (standing, ended) = selection_after(",
         "shell.send_wash(span);",
         "self.app.select(None);",
-        // Neither is reachable from a test, and both shipped once.
         "if action == Action::Escape && (self.selected.is_some() || self.noting.is_some()) {",
         "if !matches!(action, Action::Redraw | Action::Refresh) {",
         "if chrome.selected.is_none() {",
@@ -1057,8 +1054,8 @@ fn the_store_watch_is_armed_after_the_first_paint_and_its_wake_is_read_before_th
     );
 }
 
-/// A batch that asked for
-/// nothing and moved no mark skips the paint unless a deadline is due.
+/// A batch that asked for nothing and moved no mark skips the paint unless a
+/// deadline is due.
 #[test]
 fn idle_motion_paints_nothing() {
     let shipped = shipped();
@@ -1102,8 +1099,8 @@ fn idle_motion_paints_nothing() {
     );
 }
 
-/// Every input event is judged
-/// against regions laid out for the overlays up now, not the last paint's.
+/// Every input event is judged against regions laid out for the overlays up
+/// now, not the last paint's.
 #[test]
 fn input_reads_fresh_regions() {
     let shipped = shipped();

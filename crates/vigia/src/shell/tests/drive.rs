@@ -16,6 +16,7 @@ use vigia_core::{Frame, Registry, Store, Worktree};
 use super::super::visit::{Leave, visit};
 use super::super::wake::{DRAIN_CAP, TreeWakes, Wake, writer_wakes};
 use super::super::{Opened, Shell, arm_frame, hand_over};
+use crate::motion::ARRIVING_FRAME;
 use crate::pager::tests::Scratch;
 use crate::terminal::Session;
 use crate::{Config, Glyphs, Theme, pictures, writer};
@@ -168,29 +169,28 @@ struct Pane<'w> {
 }
 
 impl Pane<'_> {
-    fn turn(&mut self, wakes: impl IntoIterator<Item = Wake>) {
-        self.visit(wakes);
+    /// Answers [`Leave::Quit`] for a plain turn too, since the channel hangs up.
+    fn turn(&mut self, wakes: impl IntoIterator<Item = Wake>) -> Leave {
+        let leave = self.visit(wakes);
         self.settle();
+        leave
     }
 
-    fn visit(&mut self, wakes: impl IntoIterator<Item = Wake>) {
+    fn visit(&mut self, wakes: impl IntoIterator<Item = Wake>) -> Leave {
         let (once, queued) = mpsc::channel();
         for wake in wakes {
             once.send(wake).expect("queue");
         }
         drop(once);
-        let leave = visit(
+        visit(
             &mut self.shell,
             self.worktree,
             &mut self.frame,
             &self.tx,
             &queued,
             &mut Vec::with_capacity(DRAIN_CAP),
-        );
-        assert!(
-            matches!(leave, Ok(Leave::Quit)),
-            "the pane left its worktree"
-        );
+        )
+        .expect("a turn")
     }
 
     /// Everything drawn is on the wire, a frame held back for the writer too.
@@ -207,31 +207,25 @@ impl Pane<'_> {
         }
     }
 
-    fn until<T>(&mut self, what: &str, found: impl Fn(&Wake) -> Option<T>) -> T {
+    /// Takes the wakes as they come until a post answers, and says its words.
+    fn posted(&mut self) -> String {
         let deadline = Instant::now() + PATIENCE;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            let wake = self
-                .rx
-                .recv_timeout(left)
-                .unwrap_or_else(|_| panic!("no {what} came"));
-            let answer = found(&wake);
+            let wake = self.rx.recv_timeout(left).expect("a post answers");
+            let said = match &wake {
+                Wake::Posted(0, said) => Some(said.clone()),
+                _ => None,
+            };
             self.turn([wake]);
-            if let Some(answer) = answer {
-                return answer;
+            if let Some(said) = said {
+                return said;
             }
         }
     }
 
-    fn posted(&mut self) -> String {
-        self.until("post", |wake| match wake {
-            Wake::Posted(0, said) => Some(said.clone()),
-            _ => None,
-        })
-    }
-
     fn click_gutter(&mut self, line: &str) {
-        let rows = self.rows();
+        let rows = self.wire.rows();
         let row = rows
             .iter()
             .rposition(|row| row.contains(line))
@@ -258,25 +252,22 @@ impl Pane<'_> {
         self.turn([key(KeyCode::Enter)]);
     }
 
-    fn rows(&self) -> Vec<String> {
-        self.wire.rows()
-    }
-
     /// Takes turns until a row shows `text`, which an entrance may still cover.
     fn draws(&mut self, text: &str) {
         let deadline = Instant::now() + PATIENCE;
-        while !self.rows().iter().any(|row| row.contains(text)) {
+        while !self.wire.rows().iter().any(|row| row.contains(text)) {
             assert!(
                 Instant::now() < deadline,
                 "no row shows {text}: {:#?}",
-                self.rows()
+                self.wire.rows()
             );
+            std::thread::sleep(ARRIVING_FRAME);
             self.turn([Wake::Cells]);
         }
     }
 
     fn says(&self, text: &str) {
-        let footer = self.rows().pop().expect("a last row");
+        let footer = self.wire.rows().pop().expect("a last row");
         assert!(footer.contains(text), "the footer says {footer}");
     }
 }
@@ -296,7 +287,7 @@ fn batch_paints_once() {
     pane.turn([key(KeyCode::Char('?')), Wake::Cells]);
     let drawn = pane.wire.text().split_off(before.len());
     assert_eq!(drawn.matches(FRAME_END).count(), 1, "one batch, one frame");
-    pane.draws("quit");
+    pane.draws("quit, after asking");
 }
 
 #[test]
@@ -311,6 +302,7 @@ fn unsent_note_saved() {
     let said = pane.posted();
     assert!(said.starts_with("saved"), "{said}");
     pane.says("saved");
+    assert!(!pane.shell.app.box_open(), "the box stayed");
     pane.draws("look here");
 }
 
@@ -398,6 +390,7 @@ mod socket {
         assert!(taken.sent.contains("look here"), "{}", taken.sent);
         assert_eq!(pane.posted(), "sent");
         pane.says("sent");
+        assert!(!pane.shell.app.box_open(), "the box stayed");
         pane.draws("look here");
     }
 
