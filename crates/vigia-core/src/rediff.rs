@@ -17,17 +17,19 @@ use crate::worktree::Worktree;
 
 /// The size past which a changed file is diffed by the worker, both sides
 /// added. Set by the worst diff measured: cost can grow with the square of size.
+#[doc(hidden)]
 pub const HANDED_BYTES: u64 = 16 * 1024;
 
 /// How long one paint waits for the worker, over every file it draws. An
 /// ordinary edit of a large file lands inside it, and is never seen stale.
+#[doc(hidden)]
 pub const HANDED_WAIT: Duration = Duration::from_millis(5);
 
 /// How long one paint reads again the files it has read before. Past it, the
 /// rest of them go to the worker, whatever their size. Asked before each file, so the last one can overrun it
 /// by the worst diff at [`HANDED_BYTES`]. Apart from [`HANDED_WAIT`], or a paint
 /// that waited for a large file would leave every small one to a busy worker.
-pub const DRAWN_SHARE: Duration = Duration::from_millis(2);
+pub(crate) const DRAWN_SHARE: Duration = Duration::from_millis(2);
 
 /// How often counts of files off screen may wake the pane while more follow,
 /// so a queue of them is one repaint and not one each.

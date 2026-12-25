@@ -14,6 +14,7 @@
 //! is the one thing here that outlives the diff, bounded by I10.
 
 #![deny(missing_docs)]
+#![deny(unreachable_pub)]
 #![deny(unsafe_code)]
 #![cfg_attr(
     not(test),
@@ -51,7 +52,7 @@ pub use breadth::{Breadth, Breadths, Gauge};
 pub use catch::{Stage, armed, catching, caught, left_to_catch, panic_next};
 pub use change::{ChangeKind, FileChange, Origin};
 pub use drift::Drift;
-pub use emphasis::{Emphasis, mark};
+pub use emphasis::Emphasis;
 pub use error::{Error, Result};
 pub use filewatch::{FileWatch, watch_file, watch_folder};
 pub use frame::{Churn, Frame, FrameStats, fingerprints};
@@ -63,8 +64,8 @@ pub use highlight::{
     WARM_BYTES, WARM_FILES, WARM_LEADING, WARM_PER_GRAMMAR, WARM_TOTAL, WarmReport, Warmed,
 };
 pub use history::{
-    HISTORY_BUCKET, HISTORY_BUCKETS, HISTORY_PATHS, HISTORY_SAMPLE, HISTORY_SAMPLES,
-    HISTORY_WINDOW, History, HistoryStats, PULSE_SAMPLES, Recency, SPARK_GROUPS, scale_of,
+    HISTORY_BUCKET, HISTORY_BUCKETS, HISTORY_PATHS, HISTORY_SAMPLE, HISTORY_WINDOW, History,
+    HistoryStats, PULSE_SAMPLES, Recency, SPARK_GROUPS, scale_of,
 };
 pub use hunk::{CONTEXT, Digested, FileDiff, FileSpan, Freshness, Hunk, Line, LineKind};
 pub use notes::{
@@ -76,18 +77,18 @@ pub use others::{
     Reach, Tally, Tracked, canonical as worktree_key,
 };
 pub use picture::{Format, ImageSide, Picture, Source, Sources};
-pub use pulse::{PULSE_CELLS, PULSE_SPAN, ROW_CELLS};
-pub use rediff::{DRAWN_SHARE, Derive, HANDED_BYTES, HANDED_WAIT, Rediff};
+pub use pulse::PULSE_SPAN;
+pub use rediff::{Derive, HANDED_BYTES, HANDED_WAIT, Rediff};
 pub use rename::{Candidate, PairKey, Rest, Scorer, SideSizes, candidate_score, pair_score, pairs};
 pub use session::{
     Directories, Lineage, Place, Registration, Registry, SentFrom, Servers, Subagent, Subagents,
     Whereabouts,
 };
 pub use standing::{Reading, Standing};
-pub use timing::{FrameTiming, Samples};
+pub use timing::Samples;
 pub use watch::{Hider, Named, Stop, Tick, WatchOptions, WatchStats, Watcher};
 pub use worktree::{
-    ChangeOptions, Changes, Counted, HeadPage, INDEXED_EXTENSION, INDEXED_EXTENSIONS, INDEXED_PATH,
-    Indexed, Landmark, Page, RuleCost, SHORT_ID, UnreadableRule, Worktree, indexed_extensions,
+    ChangeOptions, Changes, Counted, HeadPage, INDEXED_EXTENSION, INDEXED_EXTENSIONS, Indexed,
+    Landmark, Page, RuleCost, SHORT_ID, UnreadableRule, Worktree, indexed_extensions,
     listing_walks,
 };

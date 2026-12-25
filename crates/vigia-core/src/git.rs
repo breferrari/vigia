@@ -71,15 +71,15 @@ pub(crate) fn object_hash_at(workdir: &Path) -> gix::hash::Kind {
 /// One worktree of a repository, as its git dir describes it.
 pub(crate) struct Checkout {
     /// Its working tree, `None` when the `gitdir` file naming it cannot be read.
-    pub tree: Option<PathBuf>,
-    pub git_dir: PathBuf,
-    pub head: Head,
+    pub(crate) tree: Option<PathBuf>,
+    pub(crate) git_dir: PathBuf,
+    pub(crate) head: Head,
     /// The lock's reason, empty when it gives none; `None` when not locked.
-    pub locked: Option<String>,
+    pub(crate) locked: Option<String>,
     /// Whether it is the worktree the repository was opened from.
-    pub own: bool,
+    pub(crate) own: bool,
     /// Whether it is a linked worktree, not the main one.
-    pub linked: bool,
+    pub(crate) linked: bool,
 }
 
 /// The main worktree and every linked one of `workdir`'s repository, `workdir`

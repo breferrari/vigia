@@ -103,10 +103,10 @@ pub fn watch_folder(path: &Path, changed: impl Fn() + Send + 'static) -> Result<
 pub(crate) struct Within<'a> {
     /// Those above, which hear one of the rest go when its own watch does not.
     /// One that cannot be watched is left out.
-    pub above: &'a [PathBuf],
-    pub folders: &'a [PathBuf],
+    pub(crate) above: &'a [PathBuf],
+    pub(crate) folders: &'a [PathBuf],
     /// How `folders` are watched.
-    pub mode: RecursiveMode,
+    pub(crate) mode: RecursiveMode,
 }
 
 impl<'a> Within<'a> {

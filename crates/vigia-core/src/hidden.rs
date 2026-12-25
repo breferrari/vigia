@@ -40,6 +40,7 @@ impl Hidden {
 
     /// The pattern as it was written.
     #[must_use]
+    #[doc(hidden)]
     pub fn as_str(&self) -> &str {
         self.matcher.as_str()
     }

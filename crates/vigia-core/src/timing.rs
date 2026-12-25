@@ -1,31 +1,5 @@
 use std::time::Duration;
 
-/// What one refresh cost, and what it produced.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct FrameTiming {
-    /// Time to walk the working tree and name every changed path.
-    pub enumerate: Duration,
-    /// Time to turn those paths into hunks.
-    pub diff: Duration,
-    /// Changed paths found.
-    pub files: usize,
-    /// Hunks produced across all files.
-    pub hunks: usize,
-    /// Lines added across all files.
-    pub added: u32,
-    /// Lines removed across all files.
-    pub removed: u32,
-    /// Bytes of content read, from the object database and from disk.
-    pub bytes: u64,
-}
-
-impl FrameTiming {
-    /// Wall time for the whole refresh.
-    pub fn total(&self) -> Duration {
-        self.enumerate + self.diff
-    }
-}
-
 /// A fixed-capacity collection of frame durations for percentile reporting.
 #[derive(Debug, Clone)]
 pub struct Samples {
@@ -59,6 +33,7 @@ impl Samples {
     }
 
     /// How many samples are currently retained.
+    #[doc(hidden)]
     pub fn len(&self) -> usize {
         if self.filled {
             self.values.len()
@@ -68,6 +43,7 @@ impl Samples {
     }
 
     /// Whether no samples have been recorded.
+    #[doc(hidden)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -85,11 +61,13 @@ impl Samples {
     }
 
     /// The largest retained sample.
+    #[doc(hidden)]
     pub fn max(&self) -> Option<Duration> {
         self.values[..self.len()].iter().copied().max()
     }
 
     /// Every retained sample added together.
+    #[doc(hidden)]
     pub fn total(&self) -> Duration {
         self.values[..self.len()]
             .iter()
@@ -98,6 +76,7 @@ impl Samples {
 
     /// How much of this round sat above `budget`, summed over the samples
     /// that exceeded it.
+    #[doc(hidden)]
     pub fn excess_over(&self, budget: Duration) -> Duration {
         self.values[..self.len()]
             .iter()
@@ -113,6 +92,7 @@ impl Samples {
     /// # Panics
     ///
     /// The two hold different numbers of samples, so they cannot be the same frames.
+    #[doc(hidden)]
     pub fn breach_over(&self, cpu: &Samples, budget: Duration) -> (Duration, Duration) {
         assert_eq!(
             self.len(),

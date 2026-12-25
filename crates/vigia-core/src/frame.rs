@@ -20,6 +20,7 @@ use crate::worktree::{ChangeOptions, Worktree};
 
 /// What a [`Frame`] has done since it was created.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct FrameStats {
     /// Diffs computed from content.
     pub computed: u64,
@@ -869,7 +870,7 @@ impl<'w> Frame<'w> {
     }
 
     /// Diff files past [`HANDED_BYTES`] on `worker`, and any file read before once a
-    /// paint has spent its [`DRAWN_SHARE`]. Until its answer lands, [`Frame::diff`] gives the last diff
+    /// paint has spent its `DRAWN_SHARE`. Until its answer lands, [`Frame::diff`] gives the last diff
     /// marked [`Freshness::Stale`], or one with no hunks marked
     /// [`Freshness::Pending`].
     pub fn hand_to(&mut self, worker: Rediff) {
@@ -1858,16 +1859,19 @@ impl<'w> Frame<'w> {
 
     /// Reads so far of a file stamped later than the clock, which no wait can
     /// prove settled, so it is read again on every frame that asks for it.
+    #[doc(hidden)]
     pub fn ahead(&self) -> u64 {
         self.ahead
     }
 
     /// Diffs currently held between frames.
+    #[doc(hidden)]
     pub fn tracked(&self) -> usize {
         self.cached.len()
     }
 
     /// Heights currently held between frames.
+    #[doc(hidden)]
     pub fn tracked_spans(&self) -> usize {
         self.spans.len()
     }
@@ -2292,6 +2296,7 @@ impl<'w> Frame<'w> {
     /// The diff of the file at `index` as the last read of it left it, or
     /// `None` for one not read yet. Reads nothing and stats nothing, so it can
     /// lag a write.
+    #[doc(hidden)]
     pub fn cached_diff(&self, index: usize) -> Option<(&FileChange, &FileDiff)> {
         let change = self.files.get(index)?;
         self.cached.get(change).map(|cached| (change, &cached.diff))

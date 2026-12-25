@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 /// How far back a churn sparkline reaches.
+#[doc(hidden)]
 pub const HISTORY_WINDOW: Duration = Duration::from_mins(2);
 
 /// The resolution a sparkline is projected from, oldest bucket first.
@@ -33,17 +34,20 @@ const _: () = {
 };
 
 /// How much time one source bucket covers, which is the finest a rung draws.
+#[doc(hidden)]
 pub const HISTORY_BUCKET: Duration =
     Duration::from_nanos(HISTORY_WINDOW.as_nanos() as u64 / HISTORY_BUCKETS as u64);
 
 /// Samples the store keeps per path, oldest first.
-pub const HISTORY_SAMPLES: usize = 120;
+pub(crate) const HISTORY_SAMPLES: usize = 120;
 
 /// How much time one sample covers, which is the grid the window rolls on.
+#[doc(hidden)]
 pub const HISTORY_SAMPLE: Duration =
     Duration::from_nanos(HISTORY_WINDOW.as_nanos() as u64 / HISTORY_SAMPLES as u64);
 
 /// Samples at the newest end of a track that keep [`Recency::Pulse`] on it.
+#[doc(hidden)]
 pub const PULSE_SAMPLES: usize = 2;
 
 // A slice of the newest samples has to fit inside the window it slices, and `recency`
@@ -72,6 +76,7 @@ const _: () = {
 };
 
 /// The most paths history will track at once.
+#[doc(hidden)]
 pub const HISTORY_PATHS: usize = 256;
 
 /// How recently a path changed, as three rungs of one ladder.
@@ -88,6 +93,7 @@ pub enum Recency {
 
 /// What a [`History`] has done since it was created.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct HistoryStats {
     /// Path samples taken, counting a path once per tick that named it.
     pub recorded: u64,
@@ -101,7 +107,7 @@ pub struct HistoryStats {
 }
 
 /// How far a write's weight is spread when the series is read as a level.
-pub const HISTORY_LEVEL: Duration = Duration::from_secs(6);
+pub(crate) const HISTORY_LEVEL: Duration = Duration::from_secs(6);
 
 /// [`HISTORY_LEVEL`] in samples, which is what the filter actually steps in.
 const LEVEL_SAMPLES: f64 = HISTORY_LEVEL.as_nanos() as f64 / HISTORY_SAMPLE.as_nanos() as f64;
@@ -188,6 +194,7 @@ fn levelled(samples: &[u32; HISTORY_SAMPLES]) -> [u32; HISTORY_SAMPLES] {
 
 /// What a churn height is measured against: above the ordinary write, not at the
 /// largest one, and not dragged up by a burst either.
+#[doc(hidden)]
 pub fn scale_of(values: impl Iterator<Item = u32>) -> u32 {
     let mut busy: Vec<u32> = values.filter(|value| *value > 0).collect();
     scale_of_busy(&mut busy)
@@ -365,6 +372,7 @@ impl History {
     }
 
     /// An empty history whose first sample opened at `now`.
+    #[doc(hidden)]
     pub fn starting_at(now: Instant) -> Self {
         Self {
             tracks: HashMap::new(),
@@ -379,6 +387,7 @@ impl History {
     }
 
     /// Take one coalesced tick's worth of samples.
+    #[doc(hidden)]
     pub fn record<'p>(&mut self, paths: impl IntoIterator<Item = &'p str>, now: Instant) {
         self.record_sized(paths.into_iter().map(|path| (path, None)), now);
     }
@@ -431,6 +440,7 @@ impl History {
     }
 
     /// This path's buckets, oldest first, or `None` when nothing is tracked.
+    #[doc(hidden)]
     pub fn churn(&self, path: &str) -> Option<[u32; HISTORY_BUCKETS]> {
         self.tracks.get(path).map(Track::drawn)
     }
@@ -467,6 +477,7 @@ impl History {
     }
 
     /// What a source bucket's height is divided by, across every tracked path.
+    #[doc(hidden)]
     pub fn scale(&self) -> u32 {
         self.scales[0]
     }
@@ -477,11 +488,13 @@ impl History {
     }
 
     /// Paths currently tracked. Never more than [`HISTORY_PATHS`].
+    #[doc(hidden)]
     pub fn tracked(&self) -> usize {
         self.tracks.len()
     }
 
     /// Counters for what this history has done.
+    #[doc(hidden)]
     pub fn stats(&self) -> HistoryStats {
         self.stats
     }

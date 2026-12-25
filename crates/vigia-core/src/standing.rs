@@ -72,7 +72,7 @@ impl Reading {
 
     /// The word the token spells and the list titles itself with.
     #[must_use]
-    pub const fn word(self) -> &'static str {
+    pub(crate) const fn word(self) -> &'static str {
         match self {
             Self::Since => Standing::SINCE,
             Self::Only => Standing::ONLY,
@@ -87,10 +87,10 @@ impl Standing {
 
     /// The reading, which the token spells before the commit and the position
     /// list spells on its own title bar.
-    pub const SINCE: &'static str = "since";
+    pub(crate) const SINCE: &'static str = "since";
 
     /// The other one, which the token spells before a commit read on its own.
-    pub const ONLY: &'static str = "only";
+    pub(crate) const ONLY: &'static str = "only";
 
     /// Which reading this is.
     ///

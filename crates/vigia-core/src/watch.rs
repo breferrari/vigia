@@ -29,8 +29,10 @@ type Arm = fn(&mut notify::RecommendedWatcher, &Path, RecursiveMode) -> notify::
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WatchOptions {
     /// How long the tree must be quiet before a burst counts as finished.
+    #[doc(hidden)]
     pub quiet: Duration,
     /// The longest a tick may be held back while events keep arriving.
+    #[doc(hidden)]
     pub max_delay: Duration,
 }
 
@@ -49,14 +51,16 @@ impl Default for WatchOptions {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tick {
     /// Accepted events folded into this tick.
+    #[doc(hidden)]
     pub events: u32,
     /// How long the tick was held back to coalesce.
+    #[doc(hidden)]
     pub coalesced_for: Duration,
     /// The distinct files written in this tick, spelled the way
     /// [`crate::FileChange::path`] spells them.
     pub paths: Vec<String>,
     /// How many paths this burst evicted to stay within [`HISTORY_PATHS`].
-    pub dropped: u32,
+    pub(crate) dropped: u32,
     /// Whether an entry was created, removed, renamed or had its metadata changed
     /// since the last tick.
     pub entries_moved: bool,
@@ -64,6 +68,7 @@ pub struct Tick {
 
 impl Tick {
     /// The write that landed last in this tick.
+    #[doc(hidden)]
     pub fn newest(&self) -> Option<&str> {
         self.paths.last().map(String::as_str)
     }
@@ -191,6 +196,7 @@ struct Accepted {
 
 /// Counters, so I1 can be asserted rather than believed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct WatchStats {
     /// Times the loop woke because a message arrived.
     pub wakeups: u64,
@@ -655,12 +661,14 @@ impl<'repo> Watcher<'repo> {
     }
 
     /// Counters for the loop itself.
+    #[doc(hidden)]
     pub fn stats(&self) -> WatchStats {
         self.stats
     }
 
     /// Raw events the OS has delivered since the watcher started, accepted and
     /// filtered alike.
+    #[doc(hidden)]
     pub fn delivered(&self) -> u64 {
         self.delivered.load(Ordering::Relaxed)
     }

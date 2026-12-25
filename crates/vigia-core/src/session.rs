@@ -736,6 +736,7 @@ impl Whereabouts {
 
     /// Where the places are kept, whether or not it exists.
     #[must_use]
+    #[doc(hidden)]
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -885,6 +886,7 @@ impl SentFrom {
 
     /// Where the files are, whether or not it exists yet.
     #[must_use]
+    #[doc(hidden)]
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -897,6 +899,7 @@ impl SentFrom {
     ///
     /// `workdir` cannot be canonicalised or is not UTF-8, or the file cannot be
     /// written and moved into place.
+    #[doc(hidden)]
     pub fn add(&self, workdir: &Path) -> Result<()> {
         let place = Place::new(workdir, "")?;
         let mut text = String::new();
@@ -953,6 +956,7 @@ impl SentFrom {
     /// # Errors
     ///
     /// The file cannot be written and moved into place.
+    #[doc(hidden)]
     pub fn ring(&self) -> Result<()> {
         let now = Self::open(&self.root, &Lineage::open(&self.root).now(&self.session))?;
         if Whereabouts::open(&self.root).get(&now.session).is_none() {
@@ -1118,6 +1122,7 @@ impl Subagents {
 
     /// Where the files are, whether or not it exists yet.
     #[must_use]
+    #[doc(hidden)]
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -1201,6 +1206,7 @@ impl Subagents {
     /// # Errors
     ///
     /// The agents cannot be listed, or a file cannot be written or removed.
+    #[doc(hidden)]
     pub fn end(&self, session: &str) -> Result<()> {
         let lineage = Lineage::open(&self.root);
         for name in self.names()? {
@@ -1308,6 +1314,7 @@ impl Subagents {
     /// The agents a pane tells of, oldest first: each running one that works in
     /// another worktree than its session, and each finished one still on record.
     #[must_use]
+    #[doc(hidden)]
     pub fn shown(&self) -> Vec<Subagent> {
         let mut found = self.list();
         found.retain(|it| {
@@ -1340,7 +1347,7 @@ impl Subagents {
 
     /// Whether the session that started `agent` works in the same worktree.
     #[must_use]
-    pub fn is_beside_session(&self, agent: &Subagent) -> bool {
+    pub(crate) fn is_beside_session(&self, agent: &Subagent) -> bool {
         self.is_beside(&agent.session, &agent.place)
     }
 
@@ -1457,6 +1464,7 @@ impl Servers {
 
     /// Whether the session on `socket` has such a server.
     #[must_use]
+    #[doc(hidden)]
     pub fn answers(&self, socket: &str) -> bool {
         self.finished().any(|(_, held)| held == socket)
     }
@@ -1630,6 +1638,7 @@ impl Lineage {
 
     /// The sessions that go on as `session`, without itself.
     #[must_use]
+    #[doc(hidden)]
     pub fn before(&self, session: &str) -> Vec<String> {
         ends_at(&self.links(), session)
     }

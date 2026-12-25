@@ -45,12 +45,14 @@ pub struct Hunk {
     /// Context, additions and removals in display order.
     pub lines: Vec<Line>,
     /// The digest of `lines`, where the diff was built off the paint.
+    #[doc(hidden)]
     pub digested: Digested,
 }
 
 /// A digest of a hunk's lines taken once, so no paint hashes them. The lines
 /// must not change after. Equal to any other: it says only what the lines do.
 #[derive(Debug, Clone, Default)]
+#[doc(hidden)]
 pub struct Digested(pub(crate) Option<std::sync::Arc<crate::highlight::Content>>);
 
 impl PartialEq for Digested {
@@ -141,6 +143,7 @@ pub struct FileDiff {
     /// crate deliberately reads nothing for.
     pub first_line: Option<String>,
     /// Bytes compared: index-side content plus worktree-side content.
+    #[doc(hidden)]
     pub bytes: u64,
     /// The format and size of each side, for a binary change whose every side
     /// is an image the pane reads. `None` for any other change.
@@ -305,12 +308,13 @@ pub struct FileSpan {
     /// screen draws a note where the hunks would be. Carried here and not only
     /// on the diff because this walk decides how tall the file is, and a row
     /// with a note under it is two rows rather than one.
+    #[doc(hidden)]
     pub unreadable: bool,
     /// True while a worker reads the file for the first time, so every number
     /// here is zero for want of an answer.
-    pub pending: bool,
+    pub(crate) pending: bool,
     /// Bytes compared to reach this answer.
-    pub bytes: u64,
+    pub(crate) bytes: u64,
 }
 
 impl FileSpan {

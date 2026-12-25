@@ -15,6 +15,7 @@ impl Breadth {
     /// Rows the line takes where a row has `content` columns: each after the
     /// first stands in by the indent, up to half the room.
     #[must_use]
+    #[doc(hidden)]
     pub fn rows(self, content: usize) -> usize {
         if self.columns <= content || content == 0 {
             return 1;
@@ -111,6 +112,7 @@ impl Breadths {
     }
 
     /// Whether the file has no hunks.
+    #[doc(hidden)]
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.packed.is_empty()

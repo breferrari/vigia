@@ -15,7 +15,7 @@ const MAX_DISTANCE: f32 = 0.6;
 pub type Emphasis = Vec<Range<u32>>;
 
 /// Pair `removed[i]` with `added[i]` and mark each side's unshared bytes.
-pub fn mark<S: AsRef<str>>(removed: &[S], added: &[S]) -> (Vec<Emphasis>, Vec<Emphasis>) {
+pub(crate) fn mark<S: AsRef<str>>(removed: &[S], added: &[S]) -> (Vec<Emphasis>, Vec<Emphasis>) {
     let mut out_removed = vec![Vec::new(); removed.len()];
     let mut out_added = vec![Vec::new(); added.len()];
     for i in 0..removed.len().min(added.len()) {
