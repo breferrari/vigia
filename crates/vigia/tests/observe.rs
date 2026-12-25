@@ -1,6 +1,8 @@
-//! [#72](https://github.com/breferrari/vigia/issues/72): the workload, measured.
+//! The pane, driven over a real worktree while an agent works in it. Spec §7.
+//! `Pane` copies the loop in `vigia::run`. It does not draw pictures, and leaves out other
+//! worktrees, sessions, notes, the upstream count, the update check, alerts on unreadable files,
+//! the config file and the terminal.
 
-/// The fixture builder, reached the way `soak.rs` reaches it.
 #[path = "../../vigia-core/tests/support/mod.rs"]
 mod support;
 
@@ -8,44 +10,43 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime};
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use vigia::{App, Body, Glyphs, Pointing, Theme, View, body_layout, regions, render};
+use vigia::pictures::{Inks, Pictures};
+use vigia::{
+    App, Body, Chrome, Config, Deadlines, Glyphs, Pointing, Theme, View, arm_frame, body_layout,
+    list_rows_wanted, patience, rediff_in, regions, render, sized, worth_warming,
+};
 use vigia_core::{
-    ChangeKind, FrameStats, HISTORY_PATHS, HighlightStats, Highlighter, History, HistoryStats,
-    Standing, WARM_FILES, WatchOptions, WatchStats, Worktree,
+    ChangeKind, Counted, FrameStats, HISTORY_PATHS, HighlightStats, Highlighter, History,
+    HistoryStats, Named, Origin, Standing, WARM_FILES, WarmReport, Warmed, WatchOptions,
+    WatchStats, Worktree,
 };
 
-/// Worktree to watch. Defaults to the checkout the test runs in.
 const TREE: &str = "VIGIA_OBSERVE_TREE";
-/// How long to watch for, in seconds.
 const SECS: &str = "VIGIA_OBSERVE_SECS";
-/// A path whose existence ends the run early, with its report.
 const STOP: &str = "VIGIA_OBSERVE_STOP";
 
-/// Window used when nothing asks for another, short enough that a mistaken
-/// invocation is not a lost afternoon.
 const DEFAULT_SECS: u64 = 120;
 
-/// Samples across the window, whatever its length.
 const MAX_SAMPLES: usize = 288;
 const MIN_SAMPLES: usize = 12;
 
-/// Upper bounds of the frame-time histogram, in microseconds.
-const EDGES: [u64; 17] = [
+const EDGES_US: [u64; 17] = [
     250, 500, 750, 1_000, 1_500, 2_000, 3_000, 4_000, 6_000, 8_000, 12_000, 16_000, 24_000, 32_000,
     48_000, 64_000, 100_000,
 ];
 
-/// I9's budget, and one of [`EDGES`].
+/// One of [`EDGES_US`], so a breach is a count and not an estimate.
 const BUDGET_US: u64 = 16_000;
 
-/// Worst frames kept, with the context that says what they were.
 const WORST: usize = 8;
 
-/// Pane the session is measured at.
+const DRAIN_CAP: usize = 64;
+
 const AREA: (u16, u16) = (80, 24);
 
 fn env_var<T: std::str::FromStr>(name: &str, fallback: T) -> T {
@@ -55,17 +56,14 @@ fn env_var<T: std::str::FromStr>(name: &str, fallback: T) -> T {
         .unwrap_or(fallback)
 }
 
-/// How many samples a window of this length gets. The soak's rule.
 fn samples_for(window: Duration) -> usize {
     (window.as_secs() as usize / 2).clamp(MIN_SAMPLES, MAX_SAMPLES)
 }
 
-/// The tree to watch.
 fn tree() -> PathBuf {
     PathBuf::from(std::env::var(TREE).unwrap_or_else(|_| ".".to_owned()))
 }
 
-/// What the header would draw on the left, which is the worktree's own name.
 fn tree_name(tree: &Path) -> String {
     if let Some(name) = tree.file_name() {
         return name.to_string_lossy().into_owned();
@@ -78,50 +76,38 @@ fn tree_name(tree: &Path) -> String {
     tree.display().to_string()
 }
 
-// ---------------------------------------------------------------------------
-// The frame-time histogram
-// ---------------------------------------------------------------------------
-
-/// Frame costs, bucketed rather than retained.
 #[derive(Debug, Default, Clone)]
 struct Histogram {
-    counts: [u64; EDGES.len() + 1],
+    counts: [u64; EDGES_US.len() + 1],
     total: u64,
     max: u64,
-    /// Summed microseconds, which is what makes a mean available without
-    /// keeping a sample.
     sum: u64,
 }
 
-/// Where a percentile fell, as the bucket that contains it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Interval {
     low: u64,
-    /// `None` for the open-topped last bucket, where the report prints
-    /// [`Histogram::max`] instead.
     high: Option<u64>,
 }
 
 impl Histogram {
     fn record(&mut self, cost: Duration) {
         let us = cost.as_micros().min(u128::from(u64::MAX)) as u64;
-        let bucket = EDGES
+        let bucket = EDGES_US
             .iter()
             .position(|&edge| us < edge)
-            .unwrap_or(EDGES.len());
+            .unwrap_or(EDGES_US.len());
         self.counts[bucket] += 1;
         self.total += 1;
         self.max = self.max.max(us);
         self.sum = self.sum.saturating_add(us);
     }
 
-    /// Frames at or over `edge`, which must be one of [`EDGES`].
     fn at_or_over(&self, edge: u64) -> Option<u64> {
-        let first = EDGES.iter().position(|&e| e == edge)?;
+        let first = EDGES_US.iter().position(|&e| e == edge)?;
         Some(self.counts[first + 1..].iter().sum())
     }
 
-    /// The bucket holding the nearest-rank percentile.
     fn rank(&self, fraction: f64) -> Option<Interval> {
         if self.total == 0 {
             return None;
@@ -132,16 +118,15 @@ impl Histogram {
             seen += count;
             if seen >= target {
                 return Some(Interval {
-                    low: if bucket == 0 { 0 } else { EDGES[bucket - 1] },
-                    high: EDGES.get(bucket).copied(),
+                    low: if bucket == 0 { 0 } else { EDGES_US[bucket - 1] },
+                    high: EDGES_US.get(bucket).copied(),
                 });
             }
         }
         None
     }
 
-    /// Whether a percentile at this count is just the maximum wearing a
-    /// percentile's name.
+    /// Below a hundred frames a p99 is the maximum.
     fn rank_is_max(&self, fraction: f64) -> bool {
         self.total > 0 && ((fraction * self.total as f64).ceil() as u64).max(1) >= self.total
     }
@@ -150,41 +135,40 @@ impl Histogram {
         (self.total > 0).then(|| self.sum / self.total)
     }
 
-    /// The shape, as one field per non-empty bucket.
     fn curve(&self) -> String {
         self.counts
             .iter()
             .enumerate()
             .filter(|&(_, &count)| count > 0)
-            .map(|(bucket, count)| match EDGES.get(bucket) {
+            .map(|(bucket, count)| match EDGES_US.get(bucket) {
                 Some(edge) => format!("<{edge}us={count}"),
-                None => format!(">={}us={count}", EDGES[EDGES.len() - 1]),
+                None => format!(">={}us={count}", EDGES_US[EDGES_US.len() - 1]),
             })
             .collect::<Vec<_>>()
             .join(",")
     }
 }
 
-/// One frame worth keeping, and what it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cause {
+    Tick,
+    Worker,
+    Deadline,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Worst {
-    cost: Duration,
+    drawn: Drawn,
     at: Duration,
-    /// Changed files in the worktree when it was drawn.
     files: usize,
-    /// Rows the diff region actually produced.
     rows: usize,
-    /// Paths named by the tick that woke this frame.
-    tick_paths: usize,
-    /// Frames completed before it, so a cold first frame is legible as one.
     after: u64,
 }
 
-/// Keeps the worst [`WORST`] of an unbounded stream, biggest first.
 fn offer(worst: &mut Vec<Worst>, candidate: Worst) {
     let at = worst
         .iter()
-        .position(|held| candidate.cost > held.cost)
+        .position(|held| candidate.drawn.cost > held.drawn.cost)
         .unwrap_or(worst.len());
     if at >= WORST {
         return;
@@ -193,12 +177,6 @@ fn offer(worst: &mut Vec<Worst>, candidate: Worst) {
     worst.truncate(WORST);
 }
 
-// ---------------------------------------------------------------------------
-// The RSS series
-// ---------------------------------------------------------------------------
-
-/// The median of a slice, by the soak's rule: the lower of the two middles on an
-/// even count, so the answer is always a sample that was actually taken.
 fn median(values: &[u64]) -> Option<u64> {
     if values.is_empty() {
         return None;
@@ -208,7 +186,6 @@ fn median(values: &[u64]) -> Option<u64> {
     Some(sorted[(sorted.len() - 1) / 2])
 }
 
-/// Quarter medians over a series, in order.
 fn quarters(values: &[u64]) -> Option<[u64; 4]> {
     if values.len() < 4 {
         return None;
@@ -223,11 +200,6 @@ fn quarters(values: &[u64]) -> Option<[u64; 4]> {
     Some(out)
 }
 
-// ---------------------------------------------------------------------------
-// The oracle
-// ---------------------------------------------------------------------------
-
-/// One changed path, as either side counts it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Row {
     path: String,
@@ -235,33 +207,16 @@ struct Row {
     removed: Option<u32>,
 }
 
-/// `git diff --numstat -z`, parsed.
 fn parse_numstat(raw: &str) -> Vec<Row> {
-    let mut fields = raw.split('\0');
     let mut rows = Vec::new();
-    while let Some(record) = fields.next() {
-        if record.is_empty() {
-            continue;
-        }
+    for record in raw.split('\0') {
         let mut parts = record.splitn(3, '\t');
         let (Some(added), Some(removed), Some(path)) = (parts.next(), parts.next(), parts.next())
         else {
             continue;
         };
-        // A rename or a copy. The postimage is the path both sides name,
-        // which is what `ChangeKind::Renamed` carries as its own `path` with the
-        // preimage in `from`.
-        let path = if path.is_empty() {
-            let _preimage = fields.next();
-            match fields.next() {
-                Some(postimage) => postimage.to_owned(),
-                None => continue,
-            }
-        } else {
-            path.to_owned()
-        };
         rows.push(Row {
-            path,
+            path: path.to_owned(),
             added: added.parse().ok(),
             removed: removed.parse().ok(),
         });
@@ -270,26 +225,34 @@ fn parse_numstat(raw: &str) -> Vec<Row> {
     rows
 }
 
-/// `git status --porcelain -z`, parsed to `(status, path)`.
 fn parse_porcelain(raw: &str) -> Vec<(String, String)> {
-    let mut fields = raw.split('\0');
-    let mut entries = Vec::new();
-    while let Some(entry) = fields.next() {
-        if entry.len() < 4 {
-            continue;
-        }
-        let (status, path) = entry.split_at(3);
-        let status = status[..2].to_owned();
-        if status.contains('R') || status.contains('C') {
-            let _preimage = fields.next();
-        }
-        entries.push((status, path.to_owned()));
-    }
+    let mut entries: Vec<(String, String)> = raw
+        .split('\0')
+        .filter(|entry| entry.len() > 3)
+        // A nested repository is listed as a folder even under `-uall`.
+        .map(|entry| {
+            (
+                entry[..2].to_owned(),
+                entry[3..].trim_end_matches('/').to_owned(),
+            )
+        })
+        .collect();
     entries.sort_by(|a, b| a.1.cmp(&b.1));
     entries
 }
 
-/// Where two descriptions of the same worktree disagree.
+/// Two correct diffs of one edit can differ in length, so `least` is git's shortest.
+fn same_change(ours: &Row, least: &Row) -> bool {
+    let net = |added: u32, removed: u32| i64::from(added) - i64::from(removed);
+    match (ours.added, ours.removed, least.added, least.removed) {
+        (Some(added), Some(removed), Some(least_added), Some(least_removed)) => {
+            net(added, removed) == net(least_added, least_removed) && added >= least_added
+        }
+        (None, None, None, None) => true,
+        _ => false,
+    }
+}
+
 fn disagreements(ours: &[Row], theirs: &[Row]) -> Vec<String> {
     let mine: BTreeMap<&str, &Row> = ours.iter().map(|row| (row.path.as_str(), row)).collect();
     let yours: BTreeMap<&str, &Row> = theirs.iter().map(|row| (row.path.as_str(), row)).collect();
@@ -297,15 +260,13 @@ fn disagreements(ours: &[Row], theirs: &[Row]) -> Vec<String> {
     for (path, row) in &mine {
         match yours.get(path) {
             None => out.push(format!("{path}: vigia has it, git does not")),
-            Some(other) if other.added != row.added || other.removed != row.removed => {
-                out.push(format!(
-                    "{path}: vigia +{} -{}, git +{} -{}",
-                    count(row.added),
-                    count(row.removed),
-                    count(other.added),
-                    count(other.removed)
-                ))
-            }
+            Some(other) if !same_change(row, other) => out.push(format!(
+                "{path}: vigia +{} -{}, git at least +{} -{}",
+                count(row.added),
+                count(row.removed),
+                count(other.added),
+                count(other.removed)
+            )),
             Some(_) => {}
         }
     }
@@ -317,7 +278,6 @@ fn disagreements(ours: &[Row], theirs: &[Row]) -> Vec<String> {
     out
 }
 
-/// Where two path sets disagree, in both directions and for the same reason.
 fn missing(ours: &BTreeSet<String>, theirs: &BTreeSet<String>, what: &str) -> Vec<String> {
     let mut out: Vec<String> = ours
         .difference(theirs)
@@ -331,7 +291,6 @@ fn missing(ours: &BTreeSet<String>, theirs: &BTreeSet<String>, what: &str) -> Ve
     out
 }
 
-/// Rows with the excluded paths dropped.
 fn excluding(rows: &[Row], excluded: &BTreeSet<String>) -> Vec<Row> {
     rows.iter()
         .filter(|row| !excluded.contains(&row.path))
@@ -350,8 +309,7 @@ fn git(tree: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")
         .arg(tree)
-        // The oracle is a reader too, and one that refreshed the index would be
-        // changing the thing it is checking.
+        // Without it the check would refresh the index it is checking.
         .arg("--no-optional-locks")
         .args(args)
         .output()
@@ -364,19 +322,10 @@ fn git(tree: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-// ---------------------------------------------------------------------------
-// The measured loop
-// ---------------------------------------------------------------------------
-
-/// One reading, over the fields the soak samples, so the two reports compare.
 struct Sample {
     at: Duration,
     rss: u64,
-    /// What the status bar was showing at that moment, which is the number
-    /// #72 item 2 names and the only one a reader glancing at the pane ever
-    /// sees. A different statistic from the whole-session histogram and allowed
-    /// to disagree with it: this is a p99 over the last 128 frames, so a breach
-    /// rolls off it, which is the gap B7's decline predicted and left standing.
+    /// Over the last 128 frames, so a breach the histogram keeps can be gone from it.
     readout: Option<Duration>,
     files: usize,
     tracked_diffs: usize,
@@ -389,14 +338,14 @@ struct Sample {
 struct Report {
     tree: String,
     window: Duration,
-    /// The interval the run *planned* to sample at.
     step: Duration,
     elapsed: Duration,
     stopped_early: bool,
     samples: Vec<Sample>,
-    frames: u64,
+    opening: Duration,
     ticks: u64,
-    /// Sample intervals that passed with nothing written.
+    worker_frames: u64,
+    deadline_frames: u64,
     idle_waits: u64,
     failed: u64,
     last_error: Option<String>,
@@ -435,7 +384,6 @@ impl Report {
         self.samples.iter().map(|s| s.rss).collect()
     }
 
-    /// Every line of the report, built rather than printed.
     fn lines(&self) -> Vec<String> {
         let mut out = Vec::new();
         out.push(format!(
@@ -450,12 +398,18 @@ impl Report {
                 ""
             },
             self.samples.len(),
-            self.frames,
+            self.hist.total,
             self.ticks,
             self.idle_waits,
         ));
-        // Whether the series below is evenly spaced, which nothing else on this page
-        // says.
+        out.push(format!(
+            "observe: opening paint {:.2}ms, not counted below; frames for a tick {}, for a \
+             worker {}, for a deadline {}",
+            self.opening.as_secs_f64() * 1000.0,
+            self.hist.total - self.worker_frames - self.deadline_frames,
+            self.worker_frames,
+            self.deadline_frames,
+        ));
         match self
             .samples
             .windows(2)
@@ -469,8 +423,6 @@ impl Report {
             None => out.push("observe: sample cadence has one sample or none".to_owned()),
         }
 
-        // The budget count first, because it is the question, and it is exact at
-        // any frame count: a count over a declared edge needs no percentile.
         out.push(format!(
             "observe: frames at or over I9's {:.0}ms budget: {} of {}, max {:.2}ms, \
              mean {:.2}ms",
@@ -483,7 +435,6 @@ impl Report {
             ms(self.hist.max),
             self.hist.mean().map(ms).unwrap_or(0.0),
         ));
-        // The percentiles, only where they are percentiles. See `rank_is_max`.
         if self.hist.rank_is_max(0.99) {
             out.push(format!(
                 "observe: {} frames is too few for a p99, which at this count is the \
@@ -499,7 +450,6 @@ impl Report {
         }
         out.push(format!("observe: frame curve {}", self.hist.curve()));
 
-        // The readout a reader would actually have caught.
         let readouts: Vec<u64> = self
             .samples
             .iter()
@@ -518,19 +468,19 @@ impl Report {
 
         for (rank, worst) in self.worst.iter().enumerate() {
             out.push(format!(
-                "observe: worst frame {}: {:.2}ms at {:?}, {} changed files, {} rows, \
+                "observe: worst frame {}: {:.2}ms at {:?}, for a {:?}, {} changed files, {} rows, \
                  {} paths in the tick, after {} frames",
                 rank + 1,
-                worst.cost.as_secs_f64() * 1000.0,
+                worst.drawn.cost.as_secs_f64() * 1000.0,
                 worst.at,
+                worst.drawn.cause,
                 worst.files,
                 worst.rows,
-                worst.tick_paths,
+                worst.drawn.tick_paths,
                 worst.after,
             ));
         }
 
-        // The level, never a drift verdict. See `quarters`.
         let rss = self.rss();
         match (rss.first(), rss.iter().max(), quarters(&rss)) {
             (Some(&first), Some(&peak), Some(q)) => out.push(format!(
@@ -579,10 +529,6 @@ impl Report {
                 .unwrap_or(0),
             HISTORY_PATHS,
         ));
-        // I1's own counters over a real tree, and `filtered` is the figure with
-        // no fixture behind it anywhere: a synthetic worktree has no `target/`
-        // in it, so nothing in this repository has ever measured what an ignored
-        // subtree under a running build costs the watch.
         out.push(format!(
             "observe: watch wakeups {}, filtered {}, ticks {} ({:.1}% of wakeups filtered)",
             self.watch.wakeups,
@@ -591,9 +537,10 @@ impl Report {
             100.0 * self.watch.filtered as f64 / self.watch.wakeups.max(1) as f64,
         ));
         out.push(format!(
-            "observe: frame computed {}, reused {}, measured {}, waiting {}, probes {}, ahead of the clock {}, {:.2} MiB compared",
+            "observe: frame computed {}, reused {}, handed over {}, measured {}, waiting {}, probes {}, ahead of the clock {}, {:.2} MiB compared",
             self.frame.computed,
             self.frame.reused,
+            self.frame.handed,
             self.frame.measured,
             self.frame.deferred,
             self.frame.probes,
@@ -614,14 +561,12 @@ impl Report {
         out.push(format!(
             "observe: failed frames {} of {}{}",
             self.failed,
-            self.frames,
+            self.hist.total,
             match &self.last_error {
                 Some(e) => format!(", last: {e}"),
                 None => String::new(),
             }
         ));
-        // From the series already in hand rather than from a second walk of
-        // `samples`: one traversal, one meaning.
         let curve: Vec<String> = rss.iter().map(|bytes| (bytes / 1024).to_string()).collect();
         out.push(format!("observe: rss KiB = {}", curve.join(",")));
         let files: Vec<String> = self.samples.iter().map(|s| s.files.to_string()).collect();
@@ -636,10 +581,34 @@ impl Report {
     }
 }
 
-/// Everything the shell holds between frames, which `vigia::run` calls `Shell`.
+enum Wake {
+    Moved,
+    Named(Named),
+    Tick(Vec<String>),
+    Worker,
+    WatchLost,
+}
+
+enum Step {
+    Quiet,
+    Drew(Drawn),
+    WatchLost,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Drawn {
+    cost: Duration,
+    cause: Cause,
+    ticks: u64,
+    tick_paths: usize,
+}
+
 struct Pane<'w> {
+    worktree: &'w Worktree,
     app: App,
     frame: vigia_core::Frame<'w>,
+    pictures: Pictures,
+    batch: Vec<Wake>,
     highlighter: Highlighter,
     history: History,
     theme: Theme,
@@ -647,30 +616,23 @@ struct Pane<'w> {
     buffer: Buffer,
     view: View,
     body: Body,
-    /// What the header draws on the left. See [`tree_name`].
     name: String,
-    /// The branch, when the empty state is the thing being drawn.
+    root: String,
     branch: Option<String>,
+    tx: mpsc::Sender<Wake>,
+    warming: Option<JoinHandle<WarmReport>>,
+    warm_asked: Vec<String>,
+    written_since_warm: bool,
+    staged: Counted,
+    staged_stale: bool,
+    staged_owed: bool,
     failed: u64,
     last_error: Option<String>,
 }
 
 impl Pane<'_> {
-    /// `Shell::draw`: one paint, and a second when the first left a debt.
-    fn draw(&mut self, worktree: &Worktree, now: Instant) {
-        // The roll, because `Shell::draw` does it and this file's whole claim is that
-        // it does what the shell does.
-        self.history.record_sized([], now);
-        self.paint(worktree);
-        if self.app.owes_repaint() {
-            self.paint(worktree);
-        }
-    }
-
-    /// One collect and one paint, in the order `Shell::paint` performs them.
-    fn paint(&mut self, worktree: &Worktree) {
-        self.branch = worktree.branch();
-        let chrome = self.app.chrome(
+    fn chrome(&self) -> Chrome {
+        self.app.chrome(
             &self.name,
             self.branch.as_deref(),
             vigia::Stood {
@@ -678,14 +640,27 @@ impl Pane<'_> {
                 now: 0,
             },
             Pointing::default(),
-            Default::default(),
-            "",
-        );
+            self.staged,
+            &self.root,
+        )
+    }
+
+    fn draw(&mut self, now: Instant) {
+        self.history.record_sized([], now);
+        self.paint();
+        if self.app.owes_repaint() {
+            self.paint();
+        }
+    }
+
+    fn paint(&mut self) {
+        self.branch = self.worktree.branch();
+        let chrome = self.chrome();
         self.body = body_layout(
             self.area,
             &chrome,
             self.frame.files().len(),
-            self.frame.files().len(),
+            list_rows_wanted(self.frame.files()),
         );
         match self.app.view(
             &mut self.frame,
@@ -694,25 +669,11 @@ impl Pane<'_> {
             self.body,
         ) {
             Ok(fresh) => self.view = fresh,
-            Err(e) => {
-                self.failed += 1;
-                self.last_error = Some(e.to_string());
-                // The product warns rather than dies, and the notice it raises
-                // is what the rebuilt chrome below exists to carry.
-                self.app.warn(e.to_string());
-            }
+            Err(e) => self.fail(&e.to_string()),
         }
-        let chrome = self.app.chrome(
-            &self.name,
-            self.branch.as_deref(),
-            vigia::Stood {
-                standing: &Standing::Current,
-                now: 0,
-            },
-            Pointing::default(),
-            Default::default(),
-            "",
-        );
+        self.pictures.score_pairs(&self.frame);
+        self.count_staged();
+        let chrome = self.chrome();
         let _regions = regions(self.area, &chrome, &self.view);
         render(
             &mut self.buffer,
@@ -724,53 +685,195 @@ impl Pane<'_> {
         );
     }
 
-    /// The status bar's own p99 readout, as a reader glancing at the pane would
-    /// see it.
+    fn count_staged(&mut self) {
+        self.staged_owed = false;
+        if self.view.files != 0 {
+            self.staged_stale = true;
+            self.staged = Counted::default();
+        } else if std::mem::take(&mut self.staged_stale) {
+            let counted = self.worktree.count_framed(Origin::Staged, None);
+            self.staged = counted.unwrap_or_default();
+            self.staged_owed = self.worktree.count_unweighed();
+            self.staged_stale = self.staged_owed;
+        }
+    }
+
+    fn fail(&mut self, why: &str) {
+        self.failed += 1;
+        self.last_error = Some(why.to_owned());
+        self.app.warn(why);
+    }
+
+    fn patience(&self, now: Instant) -> Option<Duration> {
+        patience(
+            Deadlines {
+                ageing: self.history.ages_in(now),
+                settling: self.frame.settles_in(SystemTime::now()),
+                recount: self.staged_owed,
+                ..Deadlines::default()
+            },
+            now,
+        )
+    }
+
+    fn step(&mut self, rx: &mpsc::Receiver<Wake>, until: Instant) -> Step {
+        let now = Instant::now();
+        let left = until.saturating_duration_since(now);
+        let clock = self.patience(now).filter(|due| *due < left);
+        match rx.recv_timeout(clock.unwrap_or(left)) {
+            Ok(wake) => self.turn(Some(wake), rx),
+            Err(RecvTimeoutError::Timeout) if clock.is_some() => self.turn(None, rx),
+            Err(_) => Step::Quiet,
+        }
+    }
+
+    fn turn(&mut self, first: Option<Wake>, rx: &mpsc::Receiver<Wake>) -> Step {
+        let began = Instant::now();
+        let mut cause = match first {
+            Some(_) => Cause::Worker,
+            None => Cause::Deadline,
+        };
+        let (mut ticks, mut paths) = (0, 0);
+        let mut batch = std::mem::take(&mut self.batch);
+        if let Some(first) = first {
+            batch.push(first);
+            batch.extend(rx.try_iter().take(DRAIN_CAP - 1));
+        }
+        for wake in batch.drain(..) {
+            match wake {
+                Wake::Moved => {
+                    cause = Cause::Tick;
+                    self.worktree.retry_untracked();
+                }
+                Wake::Named(named) => {
+                    cause = Cause::Tick;
+                    self.frame.watcher_named(named);
+                }
+                Wake::Tick(written) => {
+                    cause = Cause::Tick;
+                    ticks += 1;
+                    paths += written.len();
+                    self.tick(&written, began);
+                }
+                Wake::Worker => {}
+                Wake::WatchLost => return Step::WatchLost,
+            }
+        }
+        self.batch = batch;
+        if let Err(e) = self.frame.advance_if_settled(SystemTime::now()) {
+            self.fail(&e.to_string());
+        }
+        let found = self.pictures.found_pairs();
+        if let Err(e) = self.pictures.pair(&mut self.frame, found) {
+            self.fail(&e.to_string());
+        }
+        self.app.sample_memory();
+        self.draw(began);
+        self.request_colour();
+        let cost = began.elapsed();
+        self.app.record_frame(cost);
+        Step::Drew(Drawn {
+            cost,
+            cause,
+            ticks,
+            tick_paths: paths,
+        })
+    }
+
+    fn tick(&mut self, paths: &[String], began: Instant) {
+        self.written_since_warm = true;
+        self.staged_stale = true;
+        self.history
+            .record_sized(sized(self.worktree.workdir(), paths), began);
+        self.app.clear_notice();
+        match self.frame.advance() {
+            Ok(()) => {
+                if let Some(path) = paths.last() {
+                    self.app.follow(path, &self.frame);
+                }
+            }
+            Err(e) => self.fail(&e.to_string()),
+        }
+    }
+
+    fn request_colour(&mut self) {
+        self.highlighter.parse_ahead(self.warmed());
+        if self
+            .warming
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished())
+        {
+            return;
+        }
+        if !worth_warming(
+            self.highlighter.wanted(),
+            &self.warm_asked,
+            self.written_since_warm,
+        ) {
+            self.warming = None;
+            if self.highlighter.wanted().is_empty() {
+                self.warm_asked.clear();
+                self.written_since_warm = false;
+            }
+            return;
+        }
+        self.warm_asked = self.highlighter.wanted().to_vec();
+        self.written_since_warm = false;
+        self.warm(self.warm_asked.clone());
+    }
+
+    fn warm(&mut self, paths: Vec<String>) {
+        self.warming = Some(self.highlighter.warm_ahead(
+            self.worktree.workdir().to_path_buf(),
+            paths,
+            Some(self.warmed()),
+        ));
+    }
+
+    fn warmed(&self) -> Warmed {
+        let tx = self.tx.clone();
+        Box::new(move || {
+            let _ = tx.send(Wake::Worker);
+        })
+    }
+
     fn readout(&self) -> Option<Duration> {
-        self.app
-            .chrome(
-                &self.name,
-                self.branch.as_deref(),
-                vigia::Stood {
-                    standing: &Standing::Current,
-                    now: 0,
-                },
-                Pointing::default(),
-                Default::default(),
-                "",
-            )
-            .frame
+        self.chrome().frame
     }
 }
 
 impl<'w> Pane<'w> {
-    /// Everything `vigia::run` builds before its first wake.
-    fn open(worktree: &'w Worktree, name: String) -> Self {
+    fn open(worktree: &'w Worktree, name: String, tx: mpsc::Sender<Wake>) -> Self {
         let mut frame = worktree.frame();
+        arm_frame(&mut frame, &Config::default());
+        frame.draw_svg(false);
         frame.advance().expect("the first walk");
-
-        let highlighter = Highlighter::new();
-        // The warmer, because `run` spawns one and this claims to be `run` with the
-        // terminal taken out.
-        highlighter
-            .warm_ahead(
-                worktree.workdir().to_path_buf(),
-                frame
-                    .files()
-                    .iter()
-                    .take(WARM_FILES)
-                    .map(|change| change.path.clone())
-                    .collect(),
-                None,
-            )
-            .join()
-            .expect("the warmer thread");
+        let woken = tx.clone();
+        frame.hand_to(rediff_in(worktree.workdir().to_path_buf(), move || {
+            let _ = woken.send(Wake::Worker);
+        }));
+        let mut app = App::new();
+        app.draw_pictures(false);
+        let inks = Inks {
+            canvas: (0, 0, 0),
+            changed: (0, 0, 0),
+        };
+        let scored = tx.clone();
+        let pictures = Pictures::unpicked(
+            inks,
+            Box::new(move || {
+                let _ = scored.send(Wake::Worker);
+            }),
+        );
 
         let area = Rect::new(0, 0, AREA.0, AREA.1);
-        Self {
-            app: App::new(),
+        let mut pane = Self {
+            worktree,
+            app,
             frame,
-            highlighter,
+            pictures,
+            batch: Vec::with_capacity(DRAIN_CAP),
+            highlighter: Highlighter::new(),
             history: History::new(),
             theme: Theme::default(),
             area,
@@ -778,18 +881,47 @@ impl<'w> Pane<'w> {
             view: View::default(),
             body: Body::default(),
             name,
+            root: worktree.workdir().to_string_lossy().into_owned(),
             branch: None,
+            tx,
+            warming: None,
+            warm_asked: Vec::new(),
+            written_since_warm: false,
+            staged: Counted::default(),
+            staged_stale: true,
+            staged_owed: false,
             failed: 0,
             last_error: None,
+        };
+        let files = pane.frame.files().iter().take(WARM_FILES);
+        let paths: Vec<String> = files.map(|change| change.path.clone()).collect();
+        if !paths.is_empty() {
+            pane.warm(paths);
         }
+        pane
+    }
+
+    fn start(&mut self) -> Duration {
+        let began = Instant::now();
+        self.draw(began);
+        let cost = began.elapsed();
+        self.highlighter
+            .warm_repository(self.worktree.workdir().to_path_buf(), Some(self.warmed()));
+        self.request_colour();
+        cost
     }
 }
 
-/// The loop, which is `vigia::run` with the terminal and the reader taken out.
-fn drive(tree: &Path, window: Duration, rx: &mpsc::Receiver<Vec<String>>) -> Report {
+fn drive(
+    tree: &Path,
+    window: Duration,
+    tx: mpsc::Sender<Wake>,
+    rx: &mpsc::Receiver<Wake>,
+) -> Report {
     let name = tree_name(tree);
     let worktree = Worktree::discover(tree).expect("discover the worktree under observation");
-    let mut pane = Pane::open(&worktree, name.clone());
+    let mut pane = Pane::open(&worktree, name.clone(), tx);
+    let opening = pane.start();
 
     let stop = std::env::var(STOP).ok().map(PathBuf::from);
     let count = samples_for(window);
@@ -797,15 +929,15 @@ fn drive(tree: &Path, window: Duration, rx: &mpsc::Receiver<Vec<String>>) -> Rep
     let started = Instant::now();
 
     let mut samples = Vec::with_capacity(count);
-    let (mut frames, mut ticks, mut idle_waits) = (0u64, 0u64, 0u64);
+    let (mut ticks, mut idle_waits) = (0u64, 0u64);
+    let (mut worker_frames, mut deadline_frames) = (0u64, 0u64);
     let mut hist = Histogram::default();
     let mut worst: Vec<Worst> = Vec::with_capacity(WORST + 1);
     let mut stopped_early = false;
 
     while samples.len() < count {
         let deadline = started + step * (samples.len() as u32 + 1);
-        let now = Instant::now();
-        if now >= deadline {
+        if Instant::now() >= deadline {
             samples.push(Sample {
                 at: started.elapsed(),
                 rss: vigia::memory::resident().unwrap_or(0),
@@ -817,7 +949,6 @@ fn drive(tree: &Path, window: Duration, rx: &mpsc::Receiver<Vec<String>>) -> Rep
                 tracked_history: pane.history.tracked(),
                 body: pane.body.diff,
             });
-            // Once per sample, never per frame: see `STOP`.
             if stop.as_deref().is_some_and(Path::exists) {
                 stopped_early = true;
                 break;
@@ -825,68 +956,32 @@ fn drive(tree: &Path, window: Duration, rx: &mpsc::Receiver<Vec<String>>) -> Rep
             continue;
         }
 
-        // One instant for the turn, read by the tick's record and by the roll inside
-        // `Pane::draw`.
-        let received = rx.recv_timeout(deadline - now);
-        let turn = Instant::now();
-        let tick_paths = match received {
-            Err(RecvTimeoutError::Timeout) => {
+        let drawn = match pane.step(rx, deadline) {
+            Step::Quiet => {
                 idle_waits += 1;
                 continue;
             }
-            // The watcher gave up.
-            Err(RecvTimeoutError::Disconnected) => {
-                pane.last_error = Some("the watch thread ended before the window did".to_owned());
+            Step::WatchLost => {
+                stopped_early = true;
+                pane.last_error = Some("the watch ended before the window did".to_owned());
                 break;
             }
-            Ok(paths) => {
-                ticks += 1;
-                // Sampled on the wake, before the walk, exactly where
-                // `vigia::run` samples it, and on `turn` rather than on a fresh
-                // clock for the reason `Shell::draw` gives: the roll below reads
-                // the same instant, so the status walk between them cannot put a
-                // sample boundary between a write and the paint that draws it.
-                pane.history.record(paths.iter().map(String::as_str), turn);
-                // Advance first, follow second: the path is looked up in the
-                // file list, and before the walk that list is the previous
-                // frame's.
-                match pane.frame.advance() {
-                    Ok(()) => {
-                        if let Some(path) = paths.last() {
-                            let followed = path.clone();
-                            pane.app.follow(&followed, &pane.frame);
-                        }
-                    }
-                    Err(e) => {
-                        pane.failed += 1;
-                        pane.last_error = Some(e.to_string());
-                    }
-                }
-                paths.len()
-            }
+            Step::Drew(drawn) => drawn,
         };
-
-        let began = Instant::now();
-        // Before the paint and inside the timed region, exactly where
-        // `vigia::run` puts it: a readout measured outside the thing it reports
-        // is the omission §7 names.
-        pane.app.sample_memory();
-        pane.draw(&worktree, turn);
-        let cost = began.elapsed();
-        pane.app.record_frame(cost);
-        hist.record(cost);
+        ticks += drawn.ticks;
+        worker_frames += u64::from(drawn.cause == Cause::Worker);
+        deadline_frames += u64::from(drawn.cause == Cause::Deadline);
         offer(
             &mut worst,
             Worst {
-                cost,
+                drawn,
                 at: started.elapsed(),
                 files: pane.frame.files().len(),
                 rows: pane.view.rows.len(),
-                tick_paths,
-                after: frames,
+                after: hist.total,
             },
         );
-        frames += 1;
+        hist.record(drawn.cost);
     }
 
     Report {
@@ -896,14 +991,15 @@ fn drive(tree: &Path, window: Duration, rx: &mpsc::Receiver<Vec<String>>) -> Rep
         elapsed: started.elapsed(),
         stopped_early,
         samples,
-        frames,
+        opening,
         ticks,
+        worker_frames,
+        deadline_frames,
         idle_waits,
         failed: pane.failed,
         last_error: pane.last_error,
         hist,
         worst,
-        // Filled by the caller, which is the only place the watcher lives.
         watch: WatchStats::default(),
         frame: pane.frame.stats(),
         ahead: pane.frame.ahead(),
@@ -912,19 +1008,8 @@ fn drive(tree: &Path, window: Duration, rx: &mpsc::Receiver<Vec<String>>) -> Rep
     }
 }
 
-/// #72 items 1 to 3: what a real session costs the process a reader leaves open.
-///
-/// `#[ignore]` because it watches for minutes or hours against a tree the
-/// environment names, and because it asserts nothing.
-///
-/// Run it as the built test binary, copied out of `target/` first. Two
-/// separate frictions, and the second cost a window before it was understood.
-/// Through `cargo test` a cargo process holds the `target/` lock for its whole
-/// life, so the session being measured cannot build. And a running executable
-/// is open, so leaving it *in* `target/` makes the next `cargo test --release`
-/// fail to link over it (`LNK1104` on Windows, `ETXTBSY` on Linux) with an error
-/// that names the linker rather than the run. Copy it somewhere else and point
-/// the environment at the tree:
+/// Run the built binary from outside `target/`: `cargo test` holds the lock the agent's own
+/// builds need, and a running binary in `target/` cannot be linked over.
 ///
 /// ```sh
 /// cargo test --release --test observe --no-run
@@ -939,45 +1024,70 @@ fn observe_a_working_session() {
     observe(&tree(), Duration::from_secs(env_var(SECS, DEFAULT_SECS))).print();
 }
 
-/// The watch, the loop, and the counters that only the watcher has.
 fn observe(tree: &Path, window: Duration) -> Report {
-    let (tx, rx) = mpsc::channel::<Vec<String>>();
+    let (tx, rx) = mpsc::channel();
     let (armed, arming) = mpsc::channel();
-    let (counted, counting) = mpsc::channel();
     let root = tree.to_path_buf();
+    let ticks = tx.clone();
 
     let watch = std::thread::spawn(move || {
         let worktree = Worktree::discover(&root).expect("discover for the watch thread");
         let mut watcher = worktree
             .watch(WatchOptions::default())
             .expect("arm the watch");
-        // The stopper leaves before the first tick can. A blocked `next_tick`
-        // has nothing to interrupt it, so without this the join below waits for
-        // an event that a finished session will never produce.
+        // Sent before the first tick, since nothing else can end a blocked `next_tick`.
         let _ = armed.send(watcher.stopper());
         while let Some(tick) = watcher.next_tick() {
-            if tx.send(tick.paths).is_err() {
-                break;
+            let moved = tick.entries_moved.then_some(Wake::Moved);
+            let named = watcher.take_named().map(Wake::Named);
+            let written = Some(Wake::Tick(tick.paths));
+            for wake in [moved, named, written].into_iter().flatten() {
+                let _ = ticks.send(wake);
             }
         }
-        let _ = counted.send(watcher.stats());
+        let _ = ticks.send(Wake::WatchLost);
+        watcher.stats()
     });
 
     let stopper = arming.recv().expect("the watch arms before it ticks");
-    let mut report = drive(tree, window, &rx);
+    let mut report = drive(tree, window, tx, &rx);
     stopper.stop();
-    watch.join().expect("the watch thread");
-    report.watch = counting.recv().unwrap_or_default();
+    report.watch = watch.join().expect("the watch thread");
     report
 }
 
-/// #72 item 4: any disagreement with `git diff`.
-#[test]
-#[ignore = "an instrument: it sweeps a real worktree against git"]
-fn observe_the_diff_against_git() {
-    let tree = tree();
-    let worktree = Worktree::discover(&tree).expect("discover the worktree under observation");
+fn longer(ours: &[Row], least: &[Row]) -> Vec<String> {
+    let least: BTreeMap<&str, &Row> = least.iter().map(|row| (row.path.as_str(), row)).collect();
+    ours.iter()
+        .filter_map(|row| {
+            let other = least.get(row.path.as_str())?;
+            (same_change(row, other) && row.added > other.added).then(|| {
+                format!(
+                    "{}: vigia +{}, git's shortest +{}",
+                    row.path,
+                    count(row.added),
+                    count(other.added)
+                )
+            })
+        })
+        .collect()
+}
+
+struct Sweep {
+    listed: usize,
+    compared: usize,
+    untracked: usize,
+    undiffable: Vec<String>,
+    longer: Vec<String>,
+    disagreements: Vec<String>,
+}
+
+fn sweep(tree: &Path) -> Sweep {
+    let worktree = Worktree::discover(tree).expect("discover the worktree under observation");
     let mut frame = worktree.frame();
+    // git pairs no moved file whose new name is untracked, so neither side does.
+    frame.track_renames(false);
+    frame.draw_svg(false);
     frame.advance().expect("the walk");
 
     let listed: Vec<(String, ChangeKind)> = frame
@@ -987,11 +1097,10 @@ fn observe_the_diff_against_git() {
         .collect();
 
     let mut ours = Vec::new();
-    // A conflict or a type change is a real change with no line diff, and git counts
-    // something for one.
     let mut undiffable = Vec::new();
     for (index, (path, kind)) in listed.iter().enumerate() {
-        if matches!(kind, ChangeKind::Conflict | ChangeKind::TypeChange) {
+        let submodule = tree.join(path).is_dir();
+        if submodule || matches!(kind, ChangeKind::Conflict | ChangeKind::TypeChange) {
             undiffable.push(path.clone());
             continue;
         }
@@ -1003,18 +1112,30 @@ fn observe_the_diff_against_git() {
         });
     }
 
-    let numstat = parse_numstat(&git(&tree, &["diff", "--numstat", "-z"]));
-    let porcelain = parse_porcelain(&git(&tree, &["status", "--porcelain", "-z"]));
+    let numstat = parse_numstat(&git(
+        tree,
+        &[
+            "diff",
+            "--no-renames",
+            "--diff-algorithm=minimal",
+            "--numstat",
+            "-z",
+        ],
+    ));
+    let status = git(
+        tree,
+        &["status", "--porcelain", "-z", "-uall", "--no-renames"],
+    );
+    let mut porcelain = parse_porcelain(&status);
+    // The second column is the worktree's: blank is a change that is only staged.
+    porcelain.retain(|(status, _)| !status.ends_with(' '));
 
-    // Untracked is read off git's own marker rather than inferred from absence in
-    // `numstat`.
     let untracked: BTreeSet<String> = porcelain
         .iter()
         .filter(|(status, _)| status.starts_with('?'))
         .map(|(_, path)| path.clone())
         .collect();
-    // Excluded from the counts comparison on both sides, so the exclusion cannot hide a
-    // one-sided disagreement.
+    // Left out on both sides, so leaving one out cannot hide a disagreement.
     let excluded: BTreeSet<String> = untracked
         .iter()
         .cloned()
@@ -1023,39 +1144,331 @@ fn observe_the_diff_against_git() {
     let mine = excluding(&ours, &excluded);
     let theirs = excluding(&numstat, &excluded);
 
-    let counts = disagreements(&mine, &theirs);
+    let mut found = disagreements(&mine, &theirs);
     let listed_paths: BTreeSet<String> = listed.iter().map(|(path, _)| path.clone()).collect();
     let status_paths: BTreeSet<String> = porcelain.iter().map(|(_, path)| path.clone()).collect();
-    let set = missing(&listed_paths, &status_paths, "git status");
+    found.extend(missing(&listed_paths, &status_paths, "git status"));
+    Sweep {
+        listed: listed_paths.len(),
+        compared: mine.len(),
+        untracked: untracked.len(),
+        undiffable,
+        longer: longer(&mine, &theirs),
+        disagreements: found,
+    }
+}
 
+#[test]
+#[ignore = "an instrument: it sweeps a real worktree against git"]
+fn observe_the_diff_against_git() {
+    let mut sweep = sweep(&tree());
+    let mut first = Vec::new();
+    if !sweep.disagreements.is_empty() {
+        // The tree can move between vigia's reading and git's.
+        first = std::mem::replace(&mut sweep, self::sweep(&tree())).disagreements;
+    }
     println!(
-        "oracle: {} changed paths, {} compared against numstat, {} untracked, \
+        "oracle: {} changed paths, {} compared against numstat, {} untracked and listed only, \
          {} not line-diffable",
-        listed_paths.len(),
-        mine.len(),
-        untracked.len(),
-        undiffable.len(),
+        sweep.listed,
+        sweep.compared,
+        sweep.untracked,
+        sweep.undiffable.len(),
     );
-    if !undiffable.is_empty() {
-        println!("oracle: not line-diffable: {}", undiffable.join(", "));
+    if !sweep.undiffable.is_empty() {
+        println!("oracle: not line-diffable: {}", sweep.undiffable.join(", "));
     }
-    for line in counts.iter().chain(set.iter()) {
-        println!("oracle: DISAGREEMENT {line}");
+    for line in &sweep.longer {
+        println!("oracle: longer than git's shortest: {line}");
     }
-    if counts.is_empty() && set.is_empty() {
+    for line in &sweep.disagreements {
+        let kind = if first.contains(line) {
+            "DISAGREEMENT"
+        } else {
+            "changing, not settled:"
+        };
+        println!("oracle: {kind} {line}");
+    }
+    if sweep.disagreements.is_empty() {
         println!("oracle: agrees with git on every changed path");
     }
 }
 
-// ---------------------------------------------------------------------------
-// What `cargo test` carries
-// ---------------------------------------------------------------------------
-
-/// The one gate that is not over a pure function, because the one mechanism in
-/// this file that is not a pure function had nothing holding it.
 mod wiring {
     use super::*;
     use support::Scratch;
+    use vigia::{Action, TRACK_SCALE};
+
+    fn opened(worktree: &Worktree) -> (Pane<'_>, mpsc::Receiver<Wake>) {
+        let (tx, rx) = mpsc::channel();
+        let mut pane = Pane::open(worktree, "observe".to_owned(), tx);
+        if let Some(warming) = pane.warming.take() {
+            warming.join().expect("the warmer thread");
+        }
+        (pane, rx)
+    }
+
+    const TEST_LIMIT: Duration = Duration::from_secs(60);
+
+    fn added(pane: &Pane<'_>) -> Option<u32> {
+        pane.view.churn.map(|churn| churn.added)
+    }
+
+    /// Names no file, so the churn window arms no clock that could stand in for another.
+    fn empty_tick() -> Wake {
+        Wake::Tick(Vec::new())
+    }
+
+    fn step_until(
+        pane: &mut Pane<'_>,
+        rx: &mpsc::Receiver<Wake>,
+        what: &str,
+        done: impl Fn(&Pane<'_>) -> bool,
+    ) {
+        let until = Instant::now() + support::ceiling(TEST_LIMIT);
+        while !done(pane) {
+            assert!(
+                matches!(pane.step(rx, until), Step::Drew(_)),
+                "{what}: {:?}",
+                pane.last_error
+            );
+        }
+    }
+
+    #[test]
+    fn late_grammar_colours() {
+        let scratch = Scratch::new("observe-late-grammar");
+        scratch.write("notes.txt", "one\n");
+        scratch.commit_all("base");
+        let worktree = scratch.worktree();
+        let (mut pane, rx) = opened(&worktree);
+        pane.start();
+
+        scratch.write("late.py", "def late():\n    return 1\n");
+        pane.tx.send(empty_tick()).expect("send");
+        step_until(&mut pane, &rx, "the tick drew nothing", |pane| {
+            pane.view.files == 1
+        });
+        step_until(&mut pane, &rx, "the new grammar never compiled", |pane| {
+            pane.highlighter.wanted().is_empty() && pane.highlighter.stats().lines > 0
+        });
+    }
+
+    #[test]
+    fn clean_tree_warms() {
+        let scratch = Scratch::new("observe-clean-warm");
+        scratch.write("src/main.rs", "fn main() {}\n");
+        scratch.commit_all("base");
+        let worktree = scratch.worktree();
+        let (mut pane, rx) = opened(&worktree);
+        pane.start();
+        assert!(
+            matches!(
+                rx.recv_timeout(support::ceiling(TEST_LIMIT)),
+                Ok(Wake::Worker)
+            ),
+            "the repository's own grammars were not compiled"
+        );
+    }
+
+    #[test]
+    fn settle_wakes_loop() {
+        let scratch = Scratch::new("observe-settle");
+        scratch.write("a.txt", "");
+        scratch.commit_all("base");
+        let worktree = scratch.worktree();
+        let (mut pane, rx) = opened(&worktree);
+        pane.draw(Instant::now());
+
+        scratch.write("a.txt", "a line of text\n".repeat(4_000));
+        pane.tx.send(empty_tick()).expect("send");
+        step_until(&mut pane, &rx, "the file was never counted", |pane| {
+            added(pane) == Some(4_000)
+        });
+        let settles = |pane: &Pane<'_>| pane.frame.settles_in(SystemTime::now());
+        assert!(
+            settles(&pane).is_some(),
+            "the worker read a young file and armed no clock"
+        );
+        step_until(&mut pane, &rx, "no wake at the margin's end", |pane| {
+            settles(pane).is_none()
+        });
+    }
+
+    #[test]
+    fn large_file_leaves_frame() {
+        let scratch = Scratch::new("observe-large");
+        scratch.write("large.txt", "");
+        scratch.commit_all("base");
+        scratch.write("large.txt", "a line of text\n".repeat(4_000));
+        let worktree = scratch.worktree();
+        let (mut pane, rx) = opened(&worktree);
+        pane.frame.worker().expect("a worker").hold(true);
+        pane.draw(Instant::now());
+        assert!(
+            pane.frame.stats().handed > 0 && pane.frame.stats().computed == 0,
+            "the frame diffed the large file itself"
+        );
+
+        while rx.try_recv().is_ok() {}
+        pane.frame.worker().expect("a worker").hold(false);
+        step_until(&mut pane, &rx, "the worker's diff was not drawn", |pane| {
+            added(pane) == Some(4_000)
+        });
+    }
+
+    #[test]
+    fn deep_rows_colour() {
+        let scratch = Scratch::new("observe-deep");
+        scratch.write("deep.rs", "");
+        scratch.commit_all("base");
+        scratch.write("deep.rs", support::generated(4_000, "f"));
+        let worktree = scratch.worktree();
+        let (mut pane, rx) = opened(&worktree);
+        pane.start();
+        step_until(&mut pane, &rx, "the file was never counted", |pane| {
+            added(pane) == Some(4_000)
+        });
+
+        let height = pane.body.diff;
+        let jump = Action::DiffTo(TRACK_SCALE / 100 * 90);
+        pane.app.apply(jump, &mut pane.frame, height).expect("jump");
+        pane.turn(None, &rx);
+        step_until(&mut pane, &rx, "the rows there stayed plain", |pane| {
+            pane.highlighter.stats().lines > 3_000
+        });
+    }
+
+    #[test]
+    fn large_rename_pairs() {
+        let scratch = Scratch::new("observe-rename");
+        let mut state = 7u64;
+        let mut bytes: Vec<u8> = (0..2 * 1024 * 1024)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                (state >> 56) as u8
+            })
+            .collect();
+        scratch.write("old.bin", &bytes);
+        scratch.commit_all("base");
+        scratch.remove("old.bin");
+        bytes.truncate(1536 * 1024);
+        scratch.write("new.bin", &bytes);
+        let worktree = scratch.worktree();
+        let (mut pane, rx) = opened(&worktree);
+        pane.start();
+        step_until(&mut pane, &rx, "the move was never paired", |pane| {
+            pane.frame.files().len() == 1
+        });
+    }
+
+    #[test]
+    fn clean_tree_counts_staged() {
+        let scratch = Scratch::new("observe-staged-count");
+        scratch.write("a.txt", "one\n");
+        scratch.commit_all("base");
+        scratch.write("a.txt", "two\n");
+        scratch.git(&["add", "a.txt"]);
+        let worktree = scratch.worktree();
+        let (mut pane, _rx) = opened(&worktree);
+        pane.start();
+        assert_eq!(pane.staged.shown, 1, "the staged run was not counted");
+    }
+
+    #[test]
+    fn burst_draws_once() {
+        let scratch = Scratch::new("observe-burst");
+        scratch.write("a.txt", "one\n");
+        scratch.commit_all("base");
+        let worktree = scratch.worktree();
+        let (mut pane, rx) = opened(&worktree);
+        scratch.write("a.txt", "two\n");
+        for _ in 0..3 {
+            pane.tx.send(empty_tick()).expect("send");
+        }
+        let Step::Drew(drawn) = pane.step(&rx, Instant::now() + support::ceiling(TEST_LIMIT))
+        else {
+            panic!("three ticks drew nothing");
+        };
+        assert_eq!((drawn.cause, drawn.ticks), (Cause::Tick, 3));
+        assert!(rx.try_iter().all(|wake| matches!(wake, Wake::Worker)));
+    }
+
+    fn agrees(scratch: &Scratch, listed: usize) {
+        let sweep = sweep(scratch.root());
+        assert_eq!(sweep.disagreements, Vec::<String>::new());
+        assert_eq!(sweep.listed, listed, "the sweep compared something else");
+    }
+
+    #[test]
+    fn untracked_folder_agrees() {
+        let scratch = Scratch::new("observe-untracked");
+        scratch.write("a.txt", "one\n");
+        scratch.commit_all("base");
+        scratch.write("new/b.txt", "b\n");
+        scratch.write("new/deep/c.txt", "c\n");
+        agrees(&scratch, 2);
+    }
+
+    #[test]
+    fn nested_repository_agrees() {
+        let scratch = Scratch::new("observe-nested");
+        scratch.write("a.txt", "one\n");
+        scratch.commit_all("base");
+        scratch.write("inner/b.txt", "b\n");
+        scratch.git(&["init", "-q", "inner"]);
+        agrees(&scratch, 1);
+    }
+
+    #[test]
+    fn moved_submodule_skipped() {
+        let scratch = Scratch::new("observe-submodule");
+        scratch.write("a.txt", "one\n");
+        scratch.commit_all("base");
+        scratch.git(&["init", "-q", "lib"]);
+        scratch.configure("lib");
+        scratch.git(&["-C", "lib", "commit", "-q", "--allow-empty", "-m", "one"]);
+        scratch.git(&["add", "lib"]);
+        scratch.git(&["commit", "-q", "-m", "submodule"]);
+        scratch.git(&["-C", "lib", "commit", "-q", "--allow-empty", "-m", "two"]);
+        agrees(&scratch, 1);
+    }
+
+    #[test]
+    fn staged_file_skipped() {
+        let scratch = Scratch::new("observe-staged");
+        scratch.write("a.txt", "one\n");
+        scratch.write("b.txt", "one\n");
+        scratch.commit_all("base");
+        scratch.write("a.txt", "two\n");
+        scratch.write("b.txt", "two\n");
+        scratch.git(&["add", "a.txt", "b.txt"]);
+        scratch.write("b.txt", "two\nthree\n");
+        agrees(&scratch, 1);
+    }
+
+    #[test]
+    fn moved_file_agrees() {
+        let scratch = Scratch::new("observe-moved");
+        scratch.write("a.txt", support::generated(20, "a"));
+        scratch.commit_all("base");
+        std::fs::rename(scratch.path_of("a.txt"), scratch.path_of("b.txt")).expect("move");
+        agrees(&scratch, 2);
+    }
+
+    #[test]
+    fn svg_counts_agree() {
+        let scratch = Scratch::new("observe-svg");
+        scratch.write("a.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n");
+        scratch.commit_all("base");
+        scratch.write(
+            "a.svg",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>\n",
+        );
+        agrees(&scratch, 1);
+    }
 
     #[test]
     fn one_draw_settles_the_repaint_debt_and_colours_the_frame() {
@@ -1068,13 +1481,13 @@ mod wiring {
         );
 
         let worktree = scratch.worktree();
-        let mut pane = Pane::open(&worktree, "observe-wiring".to_owned());
+        let (mut pane, _wakes) = opened(&worktree);
         assert!(
             !pane.app.owes_repaint(),
             "nothing is owed before the first collect"
         );
 
-        pane.draw(&worktree, Instant::now());
+        pane.draw(Instant::now());
 
         assert_eq!(pane.failed, 0, "the draw failed: {:?}", pane.last_error);
         assert!(
@@ -1094,7 +1507,6 @@ mod wiring {
         );
     }
 
-    /// The other half, and it exists because a mutation survived the one above.
     #[test]
     fn every_tree_draws_its_branch_because_the_header_names_it() {
         for (name, dirty) in [
@@ -1109,14 +1521,14 @@ mod wiring {
             }
 
             let worktree = scratch.worktree();
-            let mut pane = Pane::open(&worktree, name.to_owned());
+            let (mut pane, _wakes) = opened(&worktree);
             assert_eq!(
                 pane.frame.files().is_empty(),
                 !dirty,
                 "{name} is not in the state this case is about"
             );
 
-            pane.draw(&worktree, Instant::now());
+            pane.draw(Instant::now());
 
             assert_eq!(
                 pane.failed, 0,
@@ -1139,8 +1551,6 @@ mod wiring {
     }
 }
 
-/// Gates over the pure functions the two instruments draw their conclusions
-/// from.
 mod statistic {
     use super::*;
 
@@ -1154,11 +1564,15 @@ mod statistic {
 
     fn frame(us: u64) -> Worst {
         Worst {
-            cost: Duration::from_micros(us),
+            drawn: Drawn {
+                cost: Duration::from_micros(us),
+                cause: Cause::Tick,
+                ticks: 1,
+                tick_paths: 0,
+            },
             at: Duration::ZERO,
             files: 0,
             rows: 0,
-            tick_paths: 0,
             after: 0,
         }
     }
@@ -1170,7 +1584,7 @@ mod statistic {
         assert_eq!(hist.total, 8);
         assert_eq!(hist.max, 1_000_000);
         assert_eq!(
-            hist.counts[EDGES.len()],
+            hist.counts[EDGES_US.len()],
             1,
             "a second-scale outlier lands in the open-topped bucket rather than \
              being clamped into the one below it"
@@ -1196,8 +1610,6 @@ mod statistic {
 
     #[test]
     fn a_percentile_reports_an_interval_and_the_interval_contains_the_true_value() {
-        // Ninety-nine cheap frames and one expensive one, so a nearest-rank p99
-        // is the ninety-ninth value and p100 is the outlier.
         let mut values: Vec<u64> = vec![800; 99];
         values.push(50_000);
         let hist = hist_of(&values);
@@ -1224,8 +1636,6 @@ mod statistic {
 
     #[test]
     fn a_p99_is_the_maximum_below_a_hundred_frames_and_the_report_is_told_so() {
-        // The boundary is arithmetic, not taste: `ceil(0.99n)` reaches `n` for every
-        // count under 100 and is 99 at 100, where exactly one outlier is excluded.
         assert!(hist_of(&[800; 99]).rank_is_max(0.99), "99 frames");
         assert!(!hist_of(&[800; 100]).rank_is_max(0.99), "100 frames");
         assert!(
@@ -1236,16 +1646,11 @@ mod statistic {
             !hist_of(&[]).rank_is_max(0.99),
             "no frames is not a maximum"
         );
-        // A p50 is a percentile long before a p99 is, and conflating the two
-        // would suppress the one figure a quiet session does have.
         assert!(!hist_of(&[800; 55]).rank_is_max(0.50));
     }
 
     #[test]
     fn the_retained_worst_frames_keep_the_worst_frame() {
-        // The maximum arrives first, in the middle, and last. A bounded keeper
-        // that only ever compares against its own tail loses it in one of the
-        // three, and a stream that happens to arrive sorted hides that.
         for at in [0usize, 20, 39] {
             let mut costs: Vec<u64> = (1..=40).collect();
             costs[at] = 9_999;
@@ -1255,12 +1660,14 @@ mod statistic {
             }
             assert_eq!(worst.len(), WORST, "the keeper is bounded");
             assert_eq!(
-                worst[0].cost,
+                worst[0].drawn.cost,
                 Duration::from_micros(9_999),
                 "the worst frame survived arriving at index {at}"
             );
             assert!(
-                worst.windows(2).all(|pair| pair[0].cost >= pair[1].cost),
+                worst
+                    .windows(2)
+                    .all(|pair| pair[0].drawn.cost >= pair[1].drawn.cost),
                 "kept biggest first"
             );
         }
@@ -1281,38 +1688,53 @@ mod statistic {
     }
 
     #[test]
-    fn a_renamed_numstat_row_names_the_new_path_and_the_record_after_it_survives() {
+    fn porcelain_keeps_status() {
         assert_eq!(
-            parse_numstat("3\t1\t\u{0}src/old.rs\u{0}src/new.rs\u{0}4\t0\tsrc/other.rs\u{0}"),
+            parse_porcelain("A  src/new.rs\u{0}?? scratch.txt\u{0} M SPEC.md\u{0}"),
             vec![
-                Row {
-                    path: "src/new.rs".to_owned(),
-                    added: Some(3),
-                    removed: Some(1)
-                },
-                Row {
-                    path: "src/other.rs".to_owned(),
-                    added: Some(4),
-                    removed: Some(0)
-                },
+                (" M".to_owned(), "SPEC.md".to_owned()),
+                ("??".to_owned(), "scratch.txt".to_owned()),
+                ("A ".to_owned(), "src/new.rs".to_owned()),
             ],
-            "the postimage is the path both sides name, and consuming the pair \
-             must not eat the record behind it"
+            "a status or a path was lost"
         );
     }
 
     #[test]
-    fn porcelain_keeps_the_status_drops_a_renames_preimage_and_keeps_untracked() {
+    fn longer_diff_agrees() {
+        let row = |added, removed| Row {
+            path: "a".to_owned(),
+            added,
+            removed,
+        };
+        let least = row(Some(3), Some(1));
+        for (ours, agrees, why) in [
+            (
+                row(Some(5), Some(3)),
+                true,
+                "a longer diff of the same edit",
+            ),
+            (row(Some(2), Some(0)), false, "shorter than the shortest"),
+            (row(Some(5), Some(1)), false, "another net"),
+            (row(None, None), false, "binary on one side"),
+        ] {
+            assert_eq!(same_change(&ours, &least), agrees, "{why}");
+        }
+    }
+
+    #[test]
+    fn longer_diff_shown() {
+        let row = |added, removed| Row {
+            path: "a".to_owned(),
+            added: Some(added),
+            removed: Some(removed),
+        };
+        let least = [row(1, 1)];
         assert_eq!(
-            parse_porcelain("R  src/new.rs\u{0}src/old.rs\u{0}?? scratch.txt\u{0} M SPEC.md\u{0}"),
-            vec![
-                (" M".to_owned(), "SPEC.md".to_owned()),
-                ("??".to_owned(), "scratch.txt".to_owned()),
-                ("R ".to_owned(), "src/new.rs".to_owned()),
-            ],
-            "a rename is one row, an untracked file is one this monitor draws, \
-             and the marker survives because the untracked set is read off it"
+            longer(&[row(1_000, 1_000)], &least),
+            ["a: vigia +1000, git's shortest +1"]
         );
+        assert!(longer(&least, &least).is_empty(), "an equal diff was shown");
     }
 
     #[test]
@@ -1343,7 +1765,11 @@ mod statistic {
         ];
         let found = disagreements(&ours, &theirs);
         assert_eq!(found.len(), 3, "one count and one path each way: {found:?}");
-        assert!(found.iter().any(|line| line == "a: vigia +1 -0, git +9 -0"));
+        assert!(
+            found
+                .iter()
+                .any(|line| line == "a: vigia +1 -0, git at least +9 -0")
+        );
         assert!(
             found
                 .iter()
@@ -1373,9 +1799,6 @@ mod statistic {
 
     #[test]
     fn identical_sides_report_no_disagreement() {
-        // The positive control. Without it these two checks are only tested in
-        // the direction that makes them fire, which is not the direction that
-        // gets a check deleted for crying wolf.
         let rows = vec![
             Row {
                 path: "a".to_owned(),
@@ -1397,7 +1820,6 @@ mod statistic {
         assert!(missing(&paths, &paths, "git status").is_empty());
     }
 
-    /// A report over a run that measured almost nothing.
     fn thin_report() -> Report {
         Report {
             tree: "vigia.a".to_owned(),
@@ -1418,8 +1840,10 @@ mod statistic {
                     body: 20,
                 })
                 .collect(),
-            frames: 6,
+            opening: Duration::from_millis(5),
             ticks: 6,
+            worker_frames: 0,
+            deadline_frames: 0,
             idle_waits: 26,
             failed: 0,
             last_error: None,
@@ -1449,13 +1873,8 @@ mod statistic {
             !page.contains("frame p50"),
             "and the percentile line must not also be there: {page}"
         );
-        // The two figures that are exact at any count still have to arrive, or
-        // refusing the percentile has cost the reader the answer as well as the
-        // estimate.
         assert!(page.contains("at or over I9's 16ms budget: 2 of 6"));
         assert!(page.contains("max 93.09ms"));
-        // And the cadence comes from the planned step, not from the samples that
-        // happened to arrive before the run was stopped.
         assert!(
             page.contains("nominal 25s"),
             "a run stopped early still knows what it planned: {page}"
@@ -1464,11 +1883,8 @@ mod statistic {
 
     #[test]
     fn a_report_with_frames_to_spare_does_quote_its_percentile() {
-        // The positive control for the gate above: a report that suppressed the
-        // percentile unconditionally would pass it.
         let mut report = thin_report();
         report.hist = hist_of(&[800; 200]);
-        report.frames = 200;
         let page = report.lines().join("\n");
         assert!(page.contains("frame p50"), "{page}");
         assert!(!page.contains("too few for a p99"), "{page}");
