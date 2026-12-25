@@ -1,18 +1,17 @@
-//! The rules a test can only read, because `Shell` holds a terminal.
+//! Tests of the shell. Most read its source, because `Shell` holds a terminal.
 
 use std::path::Path;
 
 use vigia_core::Counted;
 
 use super::footer::linger_for;
+use super::paint::elsewhere_of;
 use super::short_name;
-use super::visit::elsewhere_of;
 use crate::app::Voice;
 use crate::motion::NOTICE_LINGER;
 
-/// The shell's files, as the scans below read them.
-const SHELL: [(&str, &str); 10] = [
-    ("lib.rs", include_str!("../lib.rs")),
+// `visit.rs` comes before `wake.rs`: a scan takes the first `Wake::Tick(`.
+const SHELL: [(&str, &str); 9] = [
     ("shell.rs", include_str!("../shell.rs")),
     ("shell/visit.rs", include_str!("visit.rs")),
     ("shell/wake.rs", include_str!("wake.rs")),
@@ -24,7 +23,6 @@ const SHELL: [(&str, &str); 10] = [
     ("shell/paint.rs", include_str!("paint.rs")),
 ];
 
-/// What ships of [`SHELL`], as one text.
 fn shipped() -> String {
     SHELL
         .iter()
@@ -34,10 +32,14 @@ fn shipped() -> String {
 
 #[test]
 fn shell_files_listed() {
-    let modules = include_str!("../shell.rs")
+    let modules: Vec<&str> = include_str!("../shell.rs")
         .lines()
-        .filter_map(|line| line.strip_prefix("mod ")?.strip_suffix(';'))
-        .filter(|module| *module != "tests");
+        .filter_map(|line| line.split_once("mod "))
+        .filter(|(seen, _)| seen.is_empty() || seen.starts_with("pub"))
+        .filter_map(|(_, rest)| rest.strip_suffix(';'))
+        .filter(|module| *module != "tests")
+        .collect();
+    assert!(!modules.is_empty(), "no modules found in shell.rs");
     for module in modules {
         let file = format!("shell/{module}.rs");
         assert!(
@@ -553,7 +555,7 @@ fn the_signal_arming_covers_the_takeover_and_the_wake_ends_the_loop() {
         "the shell was not read, so scanning it proves nothing"
     );
 
-    // Comments stripped, because both names appear in prose in this file and a
+    // Comments stripped, because both names appear in prose in the shell and a
     // check that reads prose is a check on prose.
     let code: String = shipped
         .lines()

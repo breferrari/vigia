@@ -11,7 +11,7 @@ use crate::motion::{
 };
 use crate::render::voice_style;
 use crate::theme::Theme;
-use crate::{input, motion, notes, post, theme};
+use crate::{clipboard, input, motion, notes, post, theme};
 
 /// The alert for what the walk could not read, worded as git warns of it: a
 /// folder it left out because it could not be entered, shown with its slash,
@@ -191,7 +191,7 @@ struct Showing {
 
 /// What a message whose settled time ends at `spent` is still owed at `now`,
 /// its departure included.
-pub(super) fn owed(spent: Instant, voice: Voice, now: Instant) -> std::time::Duration {
+fn owed(spent: Instant, voice: Voice, now: Instant) -> std::time::Duration {
     (spent + duration_for(voice)).saturating_duration_since(now)
 }
 
@@ -274,6 +274,29 @@ impl Waiting {
 }
 
 impl Shell {
+    /// Write what a gesture asked for, and say so for `NOTICE_LINGER`, which is
+    /// what a receipt gets.
+    ///
+    /// It says **sent** rather than copied, which is honest and not modest on the
+    /// escape's route: OSC 52 has no reply and several terminals ship it disabled.
+    /// The tmux route has an exit status, so there the word is checked.
+    /// A failed write is reported rather than propagated: a draw that fails has taken
+    /// the pane with it, but a copy is one a reader can go on watching without.
+    pub(super) fn settle_send(&mut self, now: Instant) {
+        if let Some(sending) = self.app.take_sending() {
+            let said = sending.said;
+            let plan = clipboard::plan(
+                std::env::var_os("TMUX").as_deref(),
+                clipboard::remote(|name| std::env::var_os(name).is_some()),
+            );
+            let (told, voice) = match clipboard::put(&mut self.session, &sending.text, &plan) {
+                Ok(()) => (format!("sent {said} to the clipboard"), Voice::Said),
+                Err(e) => (format!("could not send {said}: {e}"), Voice::Alert),
+            };
+            self.say(told, voice, now);
+        }
+    }
+
     /// Take the footer through one frame: retire what is spent, start whatever
     /// was waiting behind it, then write what a gesture asked for. Stating that
     /// order once is what stops the two paths to a paint disagreeing about it.

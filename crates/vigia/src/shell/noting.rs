@@ -17,9 +17,7 @@ use crate::motion::{SAID_ARRIVING, Timed, length};
 use crate::notes::{Change, Committed};
 use crate::notes_list::Wish;
 use crate::post::Posted;
-use crate::{
-    clipboard, motion, notes, notes_list, outbox, post, process, render, setup, state, worktrees,
-};
+use crate::{motion, notes, notes_list, outbox, post, process, render, setup, state, worktrees};
 
 /// What helps a note in `workdir` that no session took. `busy` is whether one is
 /// known to be there; otherwise every session in `registry` is asked, since a
@@ -794,29 +792,6 @@ impl Shell {
             .collect();
         for why in refused {
             self.say(format!("could not remove a note: {why}"), Voice::Alert, now);
-        }
-    }
-
-    /// Write what a gesture asked for, and say so for `NOTICE_LINGER`, which is
-    /// what a receipt gets.
-    ///
-    /// It says **sent** rather than copied, which is honest and not modest on the
-    /// escape's route: OSC 52 has no reply and several terminals ship it disabled.
-    /// The tmux route has an exit status, so there the word is checked.
-    /// A failed write is reported rather than propagated: a draw that fails has taken
-    /// the pane with it, but a copy is one a reader can go on watching without.
-    pub(super) fn settle_send(&mut self, now: Instant) {
-        if let Some(sending) = self.app.take_sending() {
-            let said = sending.said;
-            let plan = clipboard::plan(
-                std::env::var_os("TMUX").as_deref(),
-                clipboard::remote(|name| std::env::var_os(name).is_some()),
-            );
-            let (told, voice) = match clipboard::put(&mut self.session, &sending.text, &plan) {
-                Ok(()) => (format!("sent {said} to the clipboard"), Voice::Said),
-                Err(e) => (format!("could not send {said}: {e}"), Voice::Alert),
-            };
-            self.say(told, voice, now);
         }
     }
 }

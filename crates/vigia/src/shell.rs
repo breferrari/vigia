@@ -10,7 +10,7 @@ mod visit;
 mod wake;
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc;
 use std::time::{Instant, SystemTime};
 
 use tachyonfx::EffectManager;
@@ -36,8 +36,9 @@ use crate::{
 };
 
 pub use self::footer::{SCROLL_LINGER, arrival, departure, linger_for};
-pub use self::paint::SKIP_CEILING;
-pub use self::visit::{arrival_line, comes_home, worth_warming};
+pub use self::gestures::comes_home;
+pub use self::paint::{SKIP_CEILING, worth_warming};
+pub use self::visit::{arrival_line, shown, sized};
 pub(crate) use self::wake::Wake;
 
 /// How long the first frame has to reach the terminal before the picture query.
@@ -52,21 +53,6 @@ pub fn arm_frame(frame: &mut vigia_core::Frame, config: &crate::Config) {
     frame.hide(config.hide.clone());
 }
 
-/// The pager in `slot`, its threads started the first time it is needed.
-fn started<'p>(
-    slot: &'p mut Option<pager::Pager>,
-    wakes: &Sender<Wake>,
-    visit: u64,
-    worktree: &Worktree,
-) -> &'p mut pager::Pager {
-    slot.get_or_insert_with(|| {
-        let wakes = TreeWakes::new(wakes, visit);
-        pager::Pager::start(worktree.workdir().to_path_buf(), move || {
-            wakes.send(Wake::Paged);
-        })
-    })
-}
-
 /// Now, in seconds since the epoch, or zero on a clock set before it: every age then
 /// reads as a moment ago, which a reader can see, where a dead pane cannot.
 #[doc(hidden)]
@@ -77,21 +63,6 @@ pub fn epoch_now() -> i64 {
         .map_or(0, |since| {
             i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
         })
-}
-
-/// The paths in one wake's burst that the pane is actually having.
-///
-/// The history store is fed from the burst and never from the walk, so the walk's
-/// own filter cannot reach it: a hidden path left in here spends one of I10's 256
-/// tracked slots and holds a sparkline for a row nothing draws. The watcher
-/// already drops what the pattern covers, so this is a second guard on one rule.
-#[doc(hidden)]
-#[must_use]
-pub fn shown(mut paths: Vec<String>, hide: Option<&vigia_core::Hidden>) -> Vec<String> {
-    if let Some(hide) = hide {
-        paths.retain(|path| !hide.is_hidden(path));
-    }
-    paths
 }
 
 /// Watch the working tree at `path` and draw it until the reader quits.
@@ -441,33 +412,6 @@ fn hand_over(frame: &mut vigia_core::Frame<'_>, wakes: TreeWakes) {
     frame.hand_to(view::rediff_in(workdir, move || {
         wakes.send(Wake::Rediffed);
     }));
-}
-
-/// What each path in one wake's burst now holds, for [`vigia_core::History::record_sized`].
-pub fn sized<'p>(
-    workdir: &'p Path,
-    paths: &'p [String],
-) -> impl Iterator<Item = (&'p str, Option<u64>)> + 'p {
-    paths
-        .iter()
-        .map(move |path| (path.as_str(), weigh(workdir, path)))
-}
-
-/// What a written path now holds on disk, for [`vigia_core::History::record_sized`].
-fn weigh(workdir: &Path, path: &str) -> Option<u64> {
-    match std::fs::symlink_metadata(workdir.join(path)) {
-        // A directory is not a write with a size, and on the platforms where it has one
-        // it is a lie: `relative` admits directory events, and `symlink_metadata`
-        // reports 0 for a directory on Windows but 4096 and rising on Linux and macOS.
-        Ok(meta) if meta.is_dir() => None,
-        Ok(meta) => Some(meta.len()),
-        // A file that is gone weighs zero bytes, not "no size", and the difference is
-        // the largest edit a reader can make.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(0),
-        // Anything else is a size that could not be read rather than a file that is not
-        // there: a permission change, a path that stopped being valid Unicode under us.
-        Err(_) => None,
-    }
 }
 
 /// The terminal and everything drawn onto it that outlives one frame.

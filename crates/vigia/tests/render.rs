@@ -6156,7 +6156,7 @@ fn the_width_a_row_wraps_at_is_the_width_it_is_drawn_across() {
     // origin and its width are not the same subtraction twice.
     //
     // The views carry a list, which is what pairs `body_layout` and `regions` the
-    // way `lib.rs` does: `view::list_rows_wanted` is the file count plus its run
+    // way `paint.rs` does: `view::list_rows_wanted` is the file count plus its run
     // separators, and a rail needs a file, so the two never disagree about whether
     // there is a list. A hand-built view with a rail and an empty list parts them by
     // seventy columns, through `Body::clamped_to`'s rail arm, and is a shape the

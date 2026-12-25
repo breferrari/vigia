@@ -5,12 +5,11 @@ use std::sync::mpsc::Sender;
 use std::time::{Instant, SystemTime};
 
 use ratatui::layout::Rect;
-use vigia_core::Worktree;
+use vigia_core::{Counted, Worktree};
 
 use super::footer::{
     RULES_PAST_CAP, more_alert, newly_said, rule_alert, unreadable_alert, untracked_line,
 };
-use super::visit::{elsewhere_of, worth_warming};
 use super::wake::{TreeWakes, Wake, warmed};
 use super::{Shell, epoch_now};
 use crate::app::Voice;
@@ -31,6 +30,30 @@ pub const SKIP_CEILING: usize = 256 * 1024;
 
 /// How long a frame may be held back before one is drawn anyway.
 const STALE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The staged count an empty pane shows. Counted again only after a tick, or after a
+/// frame that did not show it.
+pub(super) fn elsewhere_of(
+    kept: Counted,
+    stale: &mut bool,
+    drawn: bool,
+    count: impl FnOnce() -> Counted,
+) -> Counted {
+    if !drawn {
+        *stale = true;
+        Counted::default()
+    } else if std::mem::take(stale) {
+        count()
+    } else {
+        kept
+    }
+}
+
+/// Whether a demand is worth handing to a warmer, given what the last one was
+/// handed and whether the tree has changed since.
+pub fn worth_warming(wanted: &[String], served: &[String], written: bool) -> bool {
+    !wanted.is_empty() && (written || wanted != served)
+}
 
 /// When a screen held back since `held_since` is drawn anyway. None once the
 /// backlog is past the ceiling, so a terminal that has stopped reading is not

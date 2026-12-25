@@ -1,16 +1,43 @@
 //! What an action does to the pane: moves, selections and where it stands.
 
+use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use vigia_core::Worktree;
 
+use super::Shell;
 use super::footer::SCROLL_LINGER;
-use super::visit::comes_home;
-use super::{Shell, started};
+use super::wake::{TreeWakes, Wake};
 use crate::input::{Action, Grabbed, Held, Hovered, Pointing, Selection};
 use crate::positions::Facts;
 use crate::render::diff_height;
 use crate::{Failure, app, input, notes, pager, view};
+
+/// The pager in `slot`, its threads started the first time it is needed.
+pub(super) fn started<'p>(
+    slot: &'p mut Option<pager::Pager>,
+    wakes: &Sender<Wake>,
+    visit: u64,
+    worktree: &Worktree,
+) -> &'p mut pager::Pager {
+    slot.get_or_insert_with(|| {
+        let wakes = TreeWakes::new(wakes, visit);
+        pager::Pager::start(worktree.workdir().to_path_buf(), move || {
+            wakes.send(Wake::Paged);
+        })
+    })
+}
+
+/// Whether a failed walk takes the reader off where they are standing. Only one
+/// does: the position's own commit will not resolve, so there is nowhere to stand,
+/// and every other leaves them for the next wake to try again. A function rather
+/// than a line in its one caller, so the rule can be asserted rather than read for.
+#[doc(hidden)]
+#[must_use]
+pub fn comes_home(e: &vigia_core::Error, standing: &vigia_core::Standing) -> bool {
+    matches!(e, vigia_core::Error::Standing(_))
+        && !matches!(standing, vigia_core::Standing::Current)
+}
 
 /// The pointer's marks, compared across one input event.
 type Pointer = (

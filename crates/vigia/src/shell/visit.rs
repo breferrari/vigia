@@ -1,15 +1,15 @@
 //! The event loop, in one worktree at a time.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Instant;
 
 use ratatui::crossterm::event::{Event, MouseButton, MouseEventKind};
-use vigia_core::{Counted, Worktree};
+use vigia_core::Worktree;
 
+use super::Shell;
 use super::switch::{open_tree, restore_cwd, there};
 use super::wake::{DRAIN_CAP, Wake, current, drain};
-use super::{Shell, shown, sized};
 use crate::app::Voice;
 use crate::input::{Action, Grabbed, Held, action_for, drag_action, hover_after, selection_after};
 use crate::menu::MenuRoute;
@@ -19,28 +19,19 @@ use crate::positions::{PositionsRoute, positions_route};
 use crate::quitting::{QuitRoute, quit_route};
 use crate::{Failure, menu, notes, positions, post, probe, writer};
 
-/// The staged count an empty pane shows. Counted again only after a tick, or after a
-/// frame that did not show it.
-pub(super) fn elsewhere_of(
-    kept: Counted,
-    stale: &mut bool,
-    drawn: bool,
-    count: impl FnOnce() -> Counted,
-) -> Counted {
-    if !drawn {
-        *stale = true;
-        Counted::default()
-    } else if std::mem::take(stale) {
-        count()
-    } else {
-        kept
+/// The paths in one wake's burst that the pane is actually having.
+///
+/// The history store is fed from the burst and never from the walk, so the walk's
+/// own filter cannot reach it: a hidden path left in here spends one of I10's 256
+/// tracked slots and holds a sparkline for a row nothing draws. The watcher
+/// already drops what the pattern covers, so this is a second guard on one rule.
+#[doc(hidden)]
+#[must_use]
+pub fn shown(mut paths: Vec<String>, hide: Option<&vigia_core::Hidden>) -> Vec<String> {
+    if let Some(hide) = hide {
+        paths.retain(|path| !hide.is_hidden(path));
     }
-}
-
-/// Whether a demand is worth handing to a warmer, given what the last one was
-/// handed and whether the tree has changed since.
-pub fn worth_warming(wanted: &[String], served: &[String], written: bool) -> bool {
-    !wanted.is_empty() && (written || wanted != served)
+    paths
 }
 
 /// The pane in one worktree, until the reader quits or opens another.
@@ -638,15 +629,31 @@ pub(super) enum Leave {
     Removed(Box<Worktree>),
 }
 
-/// Whether a failed walk takes the reader off where they are standing. Only one
-/// does: the position's own commit will not resolve, so there is nowhere to stand,
-/// and every other leaves them for the next wake to try again. A function rather
-/// than a line in its one caller, so the rule can be asserted rather than read for.
-#[doc(hidden)]
-#[must_use]
-pub fn comes_home(e: &vigia_core::Error, standing: &vigia_core::Standing) -> bool {
-    matches!(e, vigia_core::Error::Standing(_))
-        && !matches!(standing, vigia_core::Standing::Current)
+/// What each path in one wake's burst now holds, for [`vigia_core::History::record_sized`].
+pub fn sized<'p>(
+    workdir: &'p Path,
+    paths: &'p [String],
+) -> impl Iterator<Item = (&'p str, Option<u64>)> + 'p {
+    paths
+        .iter()
+        .map(move |path| (path.as_str(), weigh(workdir, path)))
+}
+
+/// What a written path now holds on disk, for [`vigia_core::History::record_sized`].
+fn weigh(workdir: &Path, path: &str) -> Option<u64> {
+    match std::fs::symlink_metadata(workdir.join(path)) {
+        // A directory is not a write with a size, and on the platforms where it has one
+        // it is a lie: `relative` admits directory events, and `symlink_metadata`
+        // reports 0 for a directory on Windows but 4096 and rising on Linux and macOS.
+        Ok(meta) if meta.is_dir() => None,
+        Ok(meta) => Some(meta.len()),
+        // A file that is gone weighs zero bytes, not "no size", and the difference is
+        // the largest edit a reader can make.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(0),
+        // Anything else is a size that could not be read rather than a file that is not
+        // there: a permission change, a path that stopped being valid Unicode under us.
+        Err(_) => None,
+    }
 }
 
 /// What the footer says while the pane is parked and the tree moves under it. The

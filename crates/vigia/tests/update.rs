@@ -283,7 +283,6 @@ fn the_machine_running_this_can_run_the_provider() {
     );
 }
 
-/// What ships of the shell's files these gates read, without comment lines.
 fn shell_code() -> String {
     [
         include_str!("../src/shell.rs"),
@@ -292,7 +291,7 @@ fn shell_code() -> String {
         include_str!("../src/shell/wake.rs"),
     ]
     .iter()
-    .flat_map(|source: &&str| source.split("#[cfg(test)]").next().expect("split").lines())
+    .flat_map(|source| source.split("#[cfg(test)]").next().expect("split").lines())
     .filter(|line| !line.trim_start().starts_with("//"))
     .collect::<Vec<_>>()
     .join("\n")
@@ -305,10 +304,8 @@ fn shell_code() -> String {
 /// it says the three seams exist, not that they are correct. What it stops is
 /// the whole feature being deleted from the shell while its own suite passes.
 ///
-/// The shell's own test module is cut off first, and comment lines dropped
-/// after. Both are ways for the scan to find its own subject somewhere it does
-/// not run: the shell names one of these seams as data inside a gate of its own,
-/// and commenting the block out is the cheapest way to delete it.
+/// Tests are cut off and comment lines dropped, because a scan can find its
+/// subject in both, where it does not run.
 #[test]
 fn the_shell_still_arms_the_check() {
     let code = shell_code();

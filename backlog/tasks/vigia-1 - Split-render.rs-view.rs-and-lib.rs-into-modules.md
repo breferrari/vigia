@@ -5,11 +5,11 @@ status: In Progress
 assignee:
   - '@breferrari'
 created_date: '2026-12-24T17:13:35Z'
-updated_date: '2026-12-25T07:02:43Z'
+updated_date: '2026-12-25T07:36:49Z'
 field_updated_at:
   status: '2026-12-25T06:51:00.673Z'
   assignee: '2026-12-25T06:51:00.673Z'
-  content: '2026-12-25T07:02:43.468Z'
+  content: '2026-12-25T07:36:49.651Z'
 labels:
   - process
 milestone: m-2
@@ -307,11 +307,13 @@ Then the task's closing edits. `crate::Wake` has two users (`signal.rs:7`, `term
 
 **2. Do the public paths survive a private `mod shell`?** Yes, same reference page: "Rust allows publicly re-exporting items through a `pub use` directive." `lib.rs` already does this for `app`, `input`, `render` and `view`. Case against: intra-doc links can break on a move. The docs build with `-D warnings` runs on every commit; #995 did the same.
 
-**3. What does `include_str!` resolve against?** The including file: "The file is located relative to the current file (similarly to how modules are found)", rust 1.100.1, library/core/src/macros/mod.rs. https://github.com/rust-lang/rust/blob/1.100.1/library/core/src/macros/mod.rs. So paths change when tests move to `shell/tests.rs`, and a wrong path does not compile.
+**3. What does `include_str!` resolve against?** The including file: "The file is located relative to the current file (similarly to how modules are found)", rust 1.100.1, library/core/src/macros/mod.rs. https://github.com/rust-lang/rust/blob/1.100.1/library/core/src/macros/mod.rs. So paths change when tests move to `shell/tests.rs`, and a wrong path does not compile. Case against: a path that compiles can name a file without the subject, and then a check that a word is absent passes. So those checks read every shell file, and `shell_files_listed` holds the list.
 
 **4. Can git prove the move?** Not by rename, since one file becomes many. git 2.50.0, blame-options: `-C` will "detect lines moved or copied from other files that were modified in the same commit", so blame still works with `git blame -C`. https://github.com/git/git/blob/v2.50.0/Documentation/blame-options.adoc. The proof stays the line comparison #994 and #995 used. Case against: comparing lines as a bag misses a reorder inside a body, so each moved item is also compared as a whole block, by name.
 
 Searches of the rust-lang/rust and rust-lang/rustfmt issues for private fields in child impls, moved doc links, relative `include_str!` paths and signature wrapping returned no results at all, so the case against rests on the probe and the compiler, not on those searches.
+
+**5. Does the split change the generated code?** *Unverified*: whether rustc divides one crate into codegen units by module was not looked up. The release budgets settle it, and nothing else in the plan depends on it.
 
 ## Premises
 
@@ -365,4 +367,6 @@ About 6,200 lines added and 6,200 removed; under 200 are not moves. Class `full`
 Other files: this task finishes with lib.rs. highlight.rs (2,638 lines) and watch.rs (2,420) stay whole, because under 2,000 lines of each ship (1,910 and 1,414) and the rest is tests. The six other files over 2,000 lines are VIGIA-80 to VIGIA-85. Ruled 2026-12-25, session. User-facing: none.
 
 Deviation: the notes module is shell/noting.rs, not shell/notes.rs. The crate has a notes module already, and shell.rs uses both names.
+
+Deviation: settle_send is in shell/footer.rs, elsewhere_of and worth_warming in shell/paint.rs, comes_home and started in shell/gestures.rs, and shown, sized and weigh in shell/visit.rs. Each sits beside its only caller, which narrows its visibility. Found in review.
 <!-- SECTION:NOTES:END -->

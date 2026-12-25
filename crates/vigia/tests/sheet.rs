@@ -3500,7 +3500,7 @@ fn a_resize_clamps_the_page_rather_than_closing_the_sheet() {
 
 #[test]
 fn two_presses_in_one_wake_reach_page_two() {
-    // The shell drains actions in a batch and paints once at the end of it (`lib.rs`'s
+    // The shell drains actions in a batch and paints once at the end of it (`visit.rs`'s
     // `'awake` loop), so two `?` events that arrive together are applied with no frame
     // between them.
     let scratch = Scratch::large_diff("sheet-batch", FILES, 40);
