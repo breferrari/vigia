@@ -4,6 +4,9 @@ title: Skip batch pairs whose answers are not filed yet
 status: To Do
 assignee: []
 created_date: '2026-12-25T09:23:13Z'
+updated_date: '2026-12-25T09:39:50Z'
+field_updated_at:
+  content: '2026-12-25T09:39:50.378Z'
 labels: []
 milestone: m-0
 dependencies: []
@@ -29,3 +32,9 @@ VIGIA-14 left it out because the pair is answered, not still being scored.
 - A pair answered and not yet filed is not scored again from the next batch.
 - A test counts the answers per pair over two walks, and fails on today's behaviour.
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Found by review on VIGIA-14, 2026-12-25: the same happens between the list and the batch. A pair listed by one walk and put in the batch by the next is scored twice when its answer is collected between that walk and the paint. Filing the answers before the walk of a turn, in place of after it, would shrink both windows: read the timeout arm, the order with settle_heights and the walk counts first.
+<!-- SECTION:NOTES:END -->

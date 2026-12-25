@@ -5,11 +5,11 @@ status: In Progress
 assignee:
   - '@brenno'
 created_date: '2026-12-24T17:14:05Z'
-updated_date: '2026-12-25T09:23:11Z'
+updated_date: '2026-12-25T09:40:22Z'
 field_updated_at:
   status: '2026-12-25T09:23:11.311Z'
   assignee: '2026-12-25T09:23:11.311Z'
-  content: '2026-12-25T09:23:11.311Z'
+  content: '2026-12-25T09:40:22.398Z'
 labels: []
 milestone: m-0
 dependencies: []
@@ -99,4 +99,6 @@ The pane side of #750 (PR 2, planned) will send the places rows' and the staged 
 
 <!-- SECTION:NOTES:BEGIN -->
 Deviation from the title, 2026-12-25: the record does not report which pairs it dropped. A walk already lists exactly the pairs without a score, so a list of dropped keys would carry the same fact twice. The pane remembers which pairs are still out instead, and all three constraints hold.
+
+Taken while building, 2026-12-25: `Pictures` gains `landed`, whether pairs came back since the last `pair`. A last batch the thread only skipped carries no score, and without it the walk for pairs that had no room was never made; `skipped_batch_walks` holds it. `pairs_sent_again` drops its own copy of the wait loop. A pair answered between a walk and the paint after it can still be in that walk's batch: VIGIA-93.
 <!-- SECTION:NOTES:END -->
