@@ -5,11 +5,11 @@ status: In Progress
 assignee:
   - '@breferrari'
 created_date: '2026-12-24T17:13:38Z'
-updated_date: '2026-12-25T07:10:35Z'
+updated_date: '2026-12-25T07:47:29Z'
 field_updated_at:
   status: '2026-12-25T07:10:35.460Z'
   assignee: '2026-12-25T07:10:35.460Z'
-  content: '2026-12-25T07:10:35.460Z'
+  content: '2026-12-25T07:47:29.473Z'
 labels:
   - process
 milestone: m-2
@@ -78,7 +78,7 @@ Pull-forward, 2026-10-20: taken alongside #683 right after 1.2.0, ahead of Phase
 
 <!-- SECTION:PLAN:BEGIN -->
 1. Record the ruling of 2026-10-20 (#684, option C) in spec section 9 and `backlog/decisions/`, and replace the `FrameStats` paragraph of section 6 with it.
-2. State it in the first paragraph of the `vigia-core` crate docs and in its `description`. `package.rs::core_states_no_stable_api` holds both.
+2. State it in the first paragraph of the `vigia-core` crate docs and in its `description`. `package.rs::no_stable_api` holds both.
 3. Measure use with the compiler: mark every `pub` item deprecated in a scratch copy, then read which crate each warning comes from.
 4. Make an item nothing outside the crate uses `pub(crate)` or narrower, and delete it when nothing uses it at all.
 5. Put `#[doc(hidden)]` on an item only tests, benches, examples or `xtask` use. The crate docs give the reason once; the attributes stay bare.
@@ -88,3 +88,14 @@ Prior art: uv 0.14.0 (`crates/uv-git/README.md`) and Ruff 0.17.8 (`crates/ruff_l
 
 Out of scope: merging test seams, the public items of `vigia`, `cargo-semver-checks`.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Deviations, 2026-12-25:
+
+- `FrameStats` stays in the docs with its `walks` field, and only its other fields are hidden. The plan said that no shell source reads the struct, and `pictures.rs` reads `walks`.
+- `Breadths::is_empty` stays `pub` and hidden although nothing calls it. Clippy `len_without_is_empty` asks for it beside the public `len`.
+- The attributes are used rather than a `cfg`: an integration test builds the library without `cfg(test)`, so a `cfg` would need a feature that the shell could also turn on.
+- `Tick::dropped`, `Pass::stats` and two one-line helpers were deleted rather than narrowed, because narrowing left them with no use of their own.
+<!-- SECTION:NOTES:END -->
