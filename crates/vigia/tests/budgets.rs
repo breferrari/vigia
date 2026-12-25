@@ -118,6 +118,17 @@ fn coloured_note_rows(view: &View) -> usize {
         .count()
 }
 
+/// Diff lines on the screen carrying a class the grammar gave them.
+fn coloured_line_rows(view: &View) -> usize {
+    view.rows
+        .iter()
+        .filter(|row| {
+            matches!(row, Row::Line { spans, .. }
+                if spans.iter().any(|span| span.class != Class::Plain))
+        })
+        .count()
+}
+
 /// One frame of the shell, timed whole: diff, collect, paint.
 fn shell_frame(
     frame: &mut Frame,
@@ -1704,8 +1715,9 @@ const PROSE_LINES: usize = 200;
 /// A screenful of ordinary Markdown prose holds the frame budget.
 #[test]
 fn a_frame_over_prose_with_code_spans_holds_the_frame_budget() {
-    let parsed = prose_frame(PROSE_EXT);
-    let plain = prose_frame(WIDE_UNPARSED_EXT);
+    let timed = absolute_gates_apply("cargo test --release -p vigia --test budgets");
+    let parsed = prose_frame(PROSE_EXT, timed);
+    let plain = prose_frame(WIDE_UNPARSED_EXT, timed);
 
     // The premise, because it is the half that can rot: the control really
     // parses nothing, and the gated arm really parses.
@@ -1724,7 +1736,7 @@ fn a_frame_over_prose_with_code_spans_holds_the_frame_budget() {
          of the sample and this is not the measurement it reports",
         parsed.lines
     );
-    if !parsed.timed {
+    if !timed {
         return;
     }
 
@@ -1749,7 +1761,7 @@ fn a_frame_over_prose_with_code_spans_holds_the_frame_budget() {
         },
         // A whole run rather than a frame, and the difference is not cosmetic.
         || {
-            let again = prose_frame(PROSE_EXT);
+            let again = prose_frame(PROSE_EXT, timed);
             (again.samples, Some(again.cpu))
         },
     );
@@ -1770,53 +1782,47 @@ fn fenced(edit: usize) -> String {
     text
 }
 
-fn fenced_frame(ext: &str) -> EditedRun {
+fn fenced_frame(ext: &str, timed: bool) -> EditedRun {
     let scratch = Scratch::new(&format!("fenced-{ext}"));
     let path = format!("notes.{ext}");
     scratch.write(&path, "");
     scratch.commit_all("empty");
     scratch.write(&path, fenced(0));
-    edited_frame(&scratch, &path, 1, |edits| {
+    edited_frame(&scratch, &path, 1, timed, |edits| {
         scratch.write(&path, fenced(edits + 1));
     })
 }
 
 #[test]
 fn fenced_frame_budget() {
-    let fence = fenced_frame(PROSE_EXT);
-    let control = fenced_frame(WIDE_UNPARSED_EXT);
+    let timed = absolute_gates_apply("cargo test --release -p vigia --test budgets");
+    let fence = fenced_frame(PROSE_EXT, timed);
+    let control = fenced_frame(WIDE_UNPARSED_EXT, timed);
 
-    let coloured = |run: &EditedRun| {
-        let lines = run.view.rows.iter().filter_map(|row| match row {
-            Row::Line { spans, .. } => Some(spans),
-            _ => None,
-        });
-        lines
-            .filter(|spans| spans.iter().any(|span| span.class != Class::Plain))
-            .count()
-    };
+    let coloured = coloured_line_rows(&fence.view);
     assert!(
-        coloured(&fence) > FENCE_EDITED,
-        "{} rows of the fence are coloured, so the edited line is not on screen",
-        coloured(&fence)
+        coloured > FENCE_EDITED,
+        "{coloured} rows of the fence are coloured, so the edited line is not on screen"
     );
-    assert_eq!(coloured(&control), 0, "the control has a grammar");
+    assert_eq!(
+        coloured_line_rows(&control.view),
+        0,
+        "the control has a grammar"
+    );
     assert_eq!(control.lines, 0, "the control was parsed");
     assert_eq!(
         fence.parsed,
         fence.samples.len() as u64,
         "a frame did not parse the edited fence"
     );
-    if !fence.timed {
+    if !timed {
         return;
     }
 
-    let p99 = |run: &EditedRun| run.samples.percentile(0.99).expect("samples");
     let median = |run: &EditedRun| run.samples.percentile(0.5).expect("samples");
     eprintln!(
-        "fenced frame: p99 {:?}, the same bytes without a grammar {:?}",
-        p99(&fence),
-        p99(&control)
+        "fenced frame without a grammar: p99 {:?}",
+        control.samples.percentile(0.99).expect("samples")
     );
     assert!(
         median(&control) < median(&fence),
@@ -1828,15 +1834,13 @@ fn fenced_frame_budget() {
         &fence.samples,
         || format!("({} lines parsed)", fence.lines),
         || {
-            let again = fenced_frame(PROSE_EXT);
+            let again = fenced_frame(PROSE_EXT, timed);
             (again.samples, Some(again.cpu))
         },
     );
 }
 
 struct EditedRun {
-    /// Whether the samples were taken in release, where a budget can judge them.
-    timed: bool,
     samples: Samples,
     /// The same frames in thread CPU time, for the reason [`Scrolled`] carries
     /// one: contention inflates a wall clock and cannot inflate this.
@@ -1846,26 +1850,33 @@ struct EditedRun {
     view: View,
 }
 
-/// Drive I9's own shape over the prose fixture and measure it.
-fn prose_frame(ext: &str) -> EditedRun {
+fn prose_frame(ext: &str, timed: bool) -> EditedRun {
     let scratch = Scratch::prose_lines_as(&format!("prose-{ext}"), PROSE_FILES, PROSE_LINES, ext);
     let edited = format!("docs/prose_0.{ext}");
-    edited_frame(&scratch, &edited, PROSE_FILES, |edits| {
-        // The edit is prose of the same shape, so the rewritten line costs what
-        // every other line on screen costs.
+    edited_frame(&scratch, &edited, PROSE_FILES, timed, |edits| {
+        // The same shape as every other line, so it costs what they cost.
         let line = prose_generated(1, &format!("edit{edits}"));
         scratch.edit_line(&edited, 0, line.trim_end());
     })
 }
 
 /// Shell frames over `scratch`, with `edit` rewriting `path` before each one.
-fn edited_frame(scratch: &Scratch, path: &str, files: usize, edit: impl Fn(usize)) -> EditedRun {
+fn edited_frame(
+    scratch: &Scratch,
+    path: &str,
+    files: usize,
+    timed: bool,
+    edit: impl Fn(usize),
+) -> EditedRun {
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
-    settle(&mut frame);
+    if timed {
+        settle(&mut frame);
+    } else {
+        frame.advance().expect("advance");
+    }
     assert_eq!(frame.files().len(), files, "fixture is not {files} files");
 
-    let timed = absolute_gates_apply("cargo test --release -p vigia --test budgets");
     let (warmup, sampled) = if timed {
         (WARMUP_FRAMES, SAMPLED_FRAMES)
     } else {
@@ -1919,7 +1930,6 @@ fn edited_frame(scratch: &Scratch, path: &str, files: usize, edit: impl Fn(usize
     );
 
     EditedRun {
-        timed,
         samples,
         cpu,
         parsed: cost.parsed,
