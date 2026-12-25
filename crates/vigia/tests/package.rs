@@ -1098,7 +1098,6 @@ fn the_release_button_reaches_the_release() {
     );
 }
 
-/// The registry job signs in by OIDC and holds no stored credential.
 #[test]
 fn registry_sign_in() {
     let job = without_comments(&repo_file(".github/workflows/publish-crates-io.yml"));

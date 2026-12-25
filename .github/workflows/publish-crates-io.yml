@@ -55,7 +55,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write  # signs in to crates.io
+      id-token: write
     timeout-minutes: 15
     env:
       PLAN: ${{ inputs.plan }}
