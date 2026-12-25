@@ -1884,6 +1884,7 @@ mod tests {
 
     /// Deliver the signal, or say why it could not be.
     #[cfg(windows)]
+    #[expect(unsafe_code, reason = "a Win32 call")]
     fn deliver(pid: u32) -> Result<(), String> {
         // SAFETY: an FFI call taking two integers. `pid` is a process group id
         // here because the child was created as a group of its own.
@@ -1906,6 +1907,7 @@ mod tests {
 
     /// Make sure this process has a console.
     #[cfg(windows)]
+    #[expect(unsafe_code, reason = "a Win32 call")]
     fn ensure_console() {
         // SAFETY: an FFI call taking nothing. Failure is the ordinary case and
         // means a console was already attached.

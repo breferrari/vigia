@@ -345,10 +345,10 @@ fn read_converted<R: std::io::Read>(
     match outcome {
         ToGitOutcome::Unchanged(_) => Ok(None),
         ToGitOutcome::Buffer(bytes) => Ok(Some(bytes.to_vec())),
-        mut other => {
+        ToGitOutcome::Process(mut driven) => {
             use std::io::Read;
             let mut converted = Vec::new();
-            other
+            driven
                 .read_to_end(&mut converted)
                 .map_err(|source| Error::filter(rela_path, source))?;
             Ok(Some(converted))

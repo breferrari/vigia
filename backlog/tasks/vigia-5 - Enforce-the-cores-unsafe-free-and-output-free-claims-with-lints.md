@@ -3,12 +3,12 @@ id: VIGIA-5
 title: Enforce the core's unsafe-free and output-free claims with lints
 status: In Progress
 assignee:
-  - '@brenno'
+  - '@breferrari'
 created_date: '2026-12-24T17:13:44Z'
-updated_date: '2026-12-25T07:10:45Z'
+updated_date: '2026-12-25T07:23:16Z'
 field_updated_at:
   status: '2026-12-25T07:10:45.496Z'
-  assignee: '2026-12-25T07:10:45.496Z'
+  assignee: '2026-12-25T07:23:16.522Z'
   content: '2026-12-25T07:10:45.496Z'
 labels:
   - process

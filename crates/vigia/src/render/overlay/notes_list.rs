@@ -166,7 +166,7 @@ fn lead_words(menu: &NotesMenu, room: usize) -> (String, String) {
                 let left = room.saturating_sub(NONE[0].len() + GAP);
                 *CONNECT.iter().find(|it| it.len() <= left).unwrap_or(&"")
             }
-            _ => "",
+            Lead::Agents => "",
         };
         return (NONE[0].to_owned(), who.to_owned());
     }
