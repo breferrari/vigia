@@ -1,9 +1,15 @@
 ---
 id: VIGIA-5
 title: Enforce the core's unsafe-free and output-free claims with lints
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@brenno'
 created_date: '2026-12-24T17:13:44Z'
+updated_date: '2026-12-25T07:10:45Z'
+field_updated_at:
+  status: '2026-12-25T07:10:45.496Z'
+  assignee: '2026-12-25T07:10:45.496Z'
+  content: '2026-12-25T07:10:45.496Z'
 labels:
   - process
 milestone: m-2
@@ -15,6 +21,9 @@ ordinal: 5000
 workflow_history:
   - at: '2026-12-24T17:13:46Z'
     status: To Do
+  - at: '2026-12-25T07:10:45Z'
+    from: To Do
+    status: In Progress
 ---
 
 ## Description
@@ -64,3 +73,84 @@ The core's lint has one exception now. The Windows half of #16 reads a file's ch
 
 So the core takes `unsafe_code = "deny"`, not `#![forbid(unsafe_code)]`: `forbid` cannot be overridden. `#[allow(unsafe_code)]` goes on the one function in that file that makes the call, which already carries a `// SAFETY:` comment listing each invariant. Everything else in the core stays free of `unsafe`.
 <!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 An unsafe block outside the seven named files fails the build
+- [ ] #2 A print, dbg!, todo!, unimplemented! or unwrap in the core's shipped code fails clippy under denied warnings
+- [ ] #3 Clippy passes under denied warnings on macOS, Linux and Windows
+- [ ] #4 The measured counts and the rejected lints are recorded in backlog/decisions
+<!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+### What it rests on
+
+- Spec §6: `vigia-core` has "**No terminal I/O, no ratatui**" and "**No `unsafe`, except one `unsafe fn` that reads a file's attributes on Windows and its two calls** (`frame/stat.rs`)". Ruled 2026-12-13, reader. Its reason, that stable `std` does not expose the change time, is stated in the `stat.rs` header; not re-checked, since this plan keeps the exemption.
+- The task's comment of 2026-12-13, breferrari: the core takes `deny`, not `forbid`. It replaces the task's earlier `#![forbid(unsafe_code)]` line.
+- The comment puts the exemption on "the one function". Two functions need it: `info`, and `read`, which holds the two calls the spec names.
+- `Cargo.toml` above `[workspace.lints.clippy]`: `warn` locally, denied in CI by `CARGO_BUILD_WARNINGS: deny`. Kept.
+- `crates/vigia/Cargo.toml`: this crate does not inherit the workspace table, so that it skips the C-FAILURE doc lints. Kept, so shared lints are written in both tables.
+- Vigil, `memories/2026/12/2026-12-24 CI on the stable Rust toolchain can turn red on a Rust.md` and `memories/2026/09/2026-09-04 Raising a Rust MSRV turns on MSRV-gated clippy lints, so it.md`: a new stable can add findings. That argues for few lints. `projects/vigia/notes/2026-08-29-b9-reversed-...md` (#376): host clippy misses `cfg(windows)` code, so all three platforms were probed. No recorded decision on `unsafe_code` or a pedantic subset was found.
+
+Against the approach: a lint can be exempted again in any file. The `unsafe_sites` test answers that.
+
+### Prior art
+
+| Question | Answer and source | Effect |
+|---|---|---|
+| Table or crate root for `unsafe` and print lints? | bat uses `#![deny(unsafe_code)]` in `src/lib.rs` and `src/bin/bat/main.rs` (GitHub code search, default branch, read 2026-12-25). Linebender's set (Cargo.toml v9, lib.rs v5, https://linebender.org/wiki/canonical-lints) puts the print lints in `lib.rs`: "These lints shouldn't apply to examples." | Confirms crate roots |
+| Case against the table? | Integration tests use `unsafe` for libc and Win32 calls (9 files) and print skip notes; `examples/timings.rs` prints. | Kills the table for these |
+| Does `deny` cover an `unsafe fn` as well as a block? | Yes: `check_fn` reports a declared `unsafe` function (`compiler/rustc_lint/src/builtin.rs`, tag 1.100.0). | `info` and `on_ctrl` need the exemption |
+| Pedantic as a group? | Clippy: "you may want to cherry-pick lints out of the pedantic group" (https://doc.rust-lang.org/stable/clippy/lints.html). Case against picking: ruff 0.9.0 enables the group and allows 13 lints out of it. Here one lint out of 47 with findings is worth taking, so the exceptions would outnumber the rule. | Confirms picking |
+| Which precedents for `dbg_macro`, `todo`, `unimplemented`? | Linebender and cargo 0.86.0 take `dbg_macro`; bottom 0.10.2 denies `todo` and `unimplemented`. | Confirms |
+| Does `#[expect(unsafe_code)]` misfire? | Searched rust-lang/rust issues for "expect unsafe_code unfulfilled": only the closed tracking issue 54503. Probed: clean on macOS and Windows, and an unused one is an error under CI's setting. | Confirms `expect` over `allow` |
+
+### Premises
+
+All *measured* on a scratch copy of 9fea5a8e, clippy 0.1.100, unless marked.
+
+- `dbg_macro`, `todo`, `unimplemented`: 0 findings, all targets, macOS and Windows; 0 in lib and bins on Linux.
+- Core prints: 0 in shipped code on all three. On Windows one `eprintln!` in a unit test (`stat.rs:145`), so the attribute is under `cfg_attr(not(test))`.
+- `unwrap_used`: 0 in shipped `vigia-core` and `vigia` on all three. Adopted there.
+- `expect_used`: 59 (11 core, 14 vigia, 34 xtask). Rejected: each message, read in the lint output, states the condition that holds, and the alternative is an invented error path. With `unwrap_used` on, every panic of this kind has to state its reason.
+- `match_wildcard_for_single_variants`: 2 shipped, 1 in a test. Adopted: a new variant would silently take the `_` arm.
+- The final attributes and tables pass `CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets` on macOS. A planted violation of each adopted restriction lint, of `unsafe`, and an unused `expect` each failed it.
+- Windows ran with the print attribute before the `not(test)` change. Linux ran on 1.99.1 (`--ignore-rust-version`), lib and bins only, because that is the toolchain with the target. Part 2 reruns Windows; CI covers Linux tests.
+
+The pedantic counts and the reason for each rejected lint are in the decision record this branch adds.
+
+### Checks on the record
+
+No invariant changes and no budget is spent: lints do not reach the binary, and the three match arms compile to the same behaviour. The spec text stays true, so there is no spec edit.
+
+### Promises you can diff
+
+- `Cargo.toml` `[workspace.lints.clippy]`, and `crates/vigia/Cargo.toml` `[lints.clippy]`: add `dbg_macro`, `todo`, `unimplemented`, `match_wildcard_for_single_variants`, all `warn`. The counts and the rejected lints go in `backlog/decisions/`, by the plan approval of 2026-12-25.
+- `crates/vigia-core/src/lib.rs`: `#![deny(unsafe_code)]` and `#![cfg_attr(not(test), warn(clippy::print_stdout, clippy::print_stderr, clippy::unwrap_used))]`.
+- `crates/vigia/src/lib.rs` and `main.rs`: `#![deny(unsafe_code)]` and `#![cfg_attr(not(test), warn(clippy::unwrap_used))]`. No print lint: 12 shipped prints are the command line and the MCP server.
+- `#[expect(unsafe_code, reason = "...")]` on 13 items: `stat.rs` 2, `memory.rs` 2, `limits.rs` 2, `process.rs` 1, `signal.rs` 3 (one a test), `terminal.rs` 2 (Windows test helpers), `pictures.rs` 1.
+- Exhaustive arms: `git/filter.rs` `read_converted` (`ToGitOutcome::Process`), `render/overlay/notes_list.rs` `lead_words` (`Lead::Agents`), `vigia-core/tests/frame.rs` `lines_of` (`LineKind::Context`).
+- One new test, `crates/vigia/tests/package.rs::unsafe_sites`: each crate root carries `deny(unsafe_code)`, and the files under `crates/*/src` that exempt it are exactly the seven above. Red today, since neither exists. The lints themselves are gated by CI's clippy step on three platforms.
+
+Deviations from the task: item exemptions in six modules, not three module ones; `expect` in place of `allow`; `unsafe_code`, print and unwrap lints at the crate roots, not in a table, because a table also covers tests and examples.
+
+Part 2 also runs clippy for Windows and `cargo clippy -p vigia -p vigia-core --all-targets --no-default-features`, which only the nightly run does.
+
+Out of scope: `std::io::stdout().write` in the core, which the print lints do not see (0 uses of `io::stdout` or `io::stderr` in `vigia-core/src` today); `expect_used`; the vendored forks.
+
+Size: about 110 lines in 16 files plus the task file. Label `release`, because `crates/*/src` changes. Title: `fix: deny unsafe code and debug output at build time`. Review: `frame/stat.rs` and `git/filter.rs` are core areas, and the diff is over 3 files, so the full sequence.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Deviation: the unsafe_code exemption is on each function that needs it, in six modules of vigia, not on three modules. limits.rs, process.rs and pictures.rs hold unsafe too, spec section 6 names each, and a function is a narrower exemption than a module. Approved 2026-12-25, session.
+
+Deviation: expect in place of allow, so an exemption nothing needs any more fails the build.
+
+Deviation: unsafe_code, the print lints and unwrap_used are set at the crate roots, not in a lint table, because a table also covers tests and examples, which use all of them.
+
+Deviation: the counts and rejections are in backlog/decisions, not in Cargo.toml, to keep the manifest short. Ruled 2026-12-25, session.
+<!-- SECTION:NOTES:END -->
