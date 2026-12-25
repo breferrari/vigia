@@ -207,7 +207,6 @@ impl Pane<'_> {
         }
     }
 
-    /// Takes the wakes as they come until a post answers, and says its words.
     fn posted(&mut self) -> String {
         let deadline = Instant::now() + PATIENCE;
         loop {
@@ -322,7 +321,6 @@ mod socket {
 
     use super::*;
 
-    /// One connection: what the store held as it opened, and what it was sent.
     struct Taken {
         stored: Vec<String>,
         sent: String,
