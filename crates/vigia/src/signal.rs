@@ -4,7 +4,7 @@ use std::io;
 use std::sync::OnceLock;
 use std::sync::mpsc::Sender;
 
-use crate::Wake;
+use crate::shell::Wake;
 
 /// The process-wide right to arm, claimed once.
 #[cfg(any(unix, windows))]

@@ -1374,7 +1374,7 @@ mod tests {
     }
 
     /// Every source file the crate ships, for the scans below.
-    const SOURCES: [(&str, &str); 68] = [
+    const SOURCES: [(&str, &str); 78] = [
         ("lib.rs", include_str!("lib.rs")),
         ("main.rs", include_str!("main.rs")),
         ("app.rs", include_str!("app.rs")),
@@ -1444,6 +1444,16 @@ mod tests {
         ),
         ("render/scrollbar.rs", include_str!("render/scrollbar.rs")),
         ("render/text.rs", include_str!("render/text.rs")),
+        ("shell.rs", include_str!("shell.rs")),
+        ("shell/footer.rs", include_str!("shell/footer.rs")),
+        ("shell/gestures.rs", include_str!("shell/gestures.rs")),
+        ("shell/noting.rs", include_str!("shell/noting.rs")),
+        ("shell/paint.rs", include_str!("shell/paint.rs")),
+        ("shell/settings.rs", include_str!("shell/settings.rs")),
+        ("shell/switch.rs", include_str!("shell/switch.rs")),
+        ("shell/tests.rs", include_str!("shell/tests.rs")),
+        ("shell/visit.rs", include_str!("shell/visit.rs")),
+        ("shell/wake.rs", include_str!("shell/wake.rs")),
         ("signal.rs", include_str!("signal.rs")),
         ("setup.rs", include_str!("setup.rs")),
         ("state.rs", include_str!("state.rs")),
@@ -1642,7 +1652,7 @@ mod tests {
             // channel, recognise the wake, leave. Everything else there is about
             // frames, and `run` owns a terminal so no test can drive the real one.
             match rx.recv() {
-                Ok(crate::Wake::Signalled) => {}
+                Ok(crate::shell::Wake::Signalled) => {}
                 Ok(_) => panic!("the forwarder sent a wake that was not the signal"),
                 Err(e) => panic!("the forwarder hung up before any signal arrived: {e}"),
             }

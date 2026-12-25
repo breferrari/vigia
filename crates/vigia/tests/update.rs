@@ -283,6 +283,20 @@ fn the_machine_running_this_can_run_the_provider() {
     );
 }
 
+fn shell_code() -> String {
+    [
+        include_str!("../src/shell.rs"),
+        include_str!("../src/shell/settings.rs"),
+        include_str!("../src/shell/visit.rs"),
+        include_str!("../src/shell/wake.rs"),
+    ]
+    .iter()
+    .flat_map(|source| source.split("#[cfg(test)]").next().expect("split").lines())
+    .filter(|line| !line.trim_start().starts_with("//"))
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
 /// The wiring `run` holds, which no test can enter and every gate above would
 /// stay green without.
 ///
@@ -290,23 +304,11 @@ fn the_machine_running_this_can_run_the_provider() {
 /// it says the three seams exist, not that they are correct. What it stops is
 /// the whole feature being deleted from the shell while its own suite passes.
 ///
-/// The shell's own test module is cut off first, and comment lines dropped
-/// after. Both are ways for the scan to find its own subject somewhere it does
-/// not run: `lib.rs` names one of these seams as data inside a gate of its own,
-/// and commenting the block out is the cheapest way to delete it.
+/// Tests are cut off and comment lines dropped, because a scan can find its
+/// subject in both, where it does not run.
 #[test]
 fn the_shell_still_arms_the_check() {
-    let code: String = include_str!("../src/lib.rs")
-        .split("#[cfg(test)]")
-        .next()
-        .expect("split")
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join(
-            "
-",
-        );
+    let code = shell_code();
     assert!(
         code.len() > 1000 && code.contains("pub fn run("),
         "the shell was not read, so scanning it proves nothing"
@@ -323,14 +325,7 @@ fn the_shell_still_arms_the_check() {
 /// draw over the pane.
 #[test]
 fn store_notice_footer() {
-    let shell: String = include_str!("../src/lib.rs")
-        .split("#[cfg(test)]")
-        .next()
-        .expect("split")
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let shell = shell_code();
     for seam in [
         ".take_store_notice()",
         "tx.send(Wake::Notice(message))",
