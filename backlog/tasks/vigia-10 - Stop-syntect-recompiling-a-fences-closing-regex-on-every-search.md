@@ -5,11 +5,11 @@ status: In Progress
 assignee:
   - '@breferrari'
 created_date: '2026-12-24T17:13:56Z'
-updated_date: '2026-12-25T08:44:20Z'
+updated_date: '2026-12-25T08:56:04Z'
 field_updated_at:
   status: '2026-12-25T08:44:04.222Z'
   assignee: '2026-12-25T08:44:04.222Z'
-  content: '2026-12-25T08:44:20.278Z'
+  content: '2026-12-25T08:56:04.795Z'
 labels:
   - decision
   - performance
@@ -25,6 +25,8 @@ workflow_history:
   - at: '2026-12-25T08:44:04Z'
     from: To Do
     status: In Progress
+  - at: '2026-12-25T08:56:04Z'
+    checked: {ac: [2, 5]}
 ---
 
 ## Description
@@ -116,10 +118,10 @@ This issue stays open until the second one merges.
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 fenced_frame_budget fails against upstream syntect 5.3.0 and passes under 16ms p99 on the reference machine
-- [ ] #2 In a debug run the fence rows are coloured, every frame parses the fence, and the control parses nothing
+- [x] #2 In a debug run the fence rows are coloured, every frame parses the fence, and the control parses nothing
 - [ ] #3 Spec §6 names the gate, its number and where the 16ms is judged
 - [ ] #4 The PR states the fence frame's p99 on hosted Linux, macOS and Windows
-- [ ] #5 VIGIA-72 records the state of the fix upstream
+- [x] #5 VIGIA-72 records the state of the fix upstream
 <!-- AC:END -->
 
 ## Implementation Plan
