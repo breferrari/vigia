@@ -10,8 +10,9 @@ use vigia_core::Worktree;
 use super::footer::{
     RULES_PAST_CAP, more_alert, newly_said, rule_alert, unreadable_alert, untracked_line,
 };
+use super::visit::{elsewhere_of, worth_warming};
 use super::wake::{TreeWakes, Wake, warmed};
-use super::{Shell, elsewhere_of, epoch_now, worth_warming};
+use super::{Shell, epoch_now};
 use crate::app::Voice;
 use crate::input::{Regions, repainted};
 use crate::motion::{ARRIVING_FRAME, Timed, effect_interval};

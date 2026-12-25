@@ -288,6 +288,7 @@ fn shell_code() -> String {
     [
         include_str!("../src/shell.rs"),
         include_str!("../src/shell/settings.rs"),
+        include_str!("../src/shell/visit.rs"),
         include_str!("../src/shell/wake.rs"),
     ]
     .iter()

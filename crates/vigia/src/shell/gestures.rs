@@ -5,7 +5,8 @@ use std::time::Instant;
 use vigia_core::Worktree;
 
 use super::footer::SCROLL_LINGER;
-use super::{Shell, comes_home, started};
+use super::visit::comes_home;
+use super::{Shell, started};
 use crate::input::{Action, Grabbed, Held, Hovered, Pointing, Selection};
 use crate::positions::Facts;
 use crate::render::diff_height;

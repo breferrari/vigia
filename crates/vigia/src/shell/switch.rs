@@ -6,8 +6,9 @@ use std::time::Instant;
 
 use vigia_core::{Counted, History, Worktree};
 
+use super::visit::Leave;
 use super::wake::{TreeWakes, Wake, spawn_watch, warmed, watch_others};
-use super::{Leave, Shell, short_name};
+use super::{Shell, short_name};
 use crate::notes::{Ledger, NoteEffects};
 use crate::view::View;
 use crate::{Failure, drift, outbox, pager, post, render, state, view};

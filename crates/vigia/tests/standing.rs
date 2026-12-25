@@ -2390,7 +2390,7 @@ fn a_parked_tick_reaches_no_frame() {
         "a commit read alone still walks on every write to the tree"
     );
 
-    let source = include_str!("../src/shell.rs");
+    let source = include_str!("../src/shell/visit.rs");
     let arm = source
         .split("Wake::Tick(paths) => {")
         .nth(1)
