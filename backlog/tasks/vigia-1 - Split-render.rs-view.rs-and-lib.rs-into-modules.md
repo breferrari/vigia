@@ -5,11 +5,11 @@ status: In Progress
 assignee:
   - '@breferrari'
 created_date: '2026-12-24T17:13:35Z'
-updated_date: '2026-12-25T06:51:00Z'
+updated_date: '2026-12-25T07:02:43Z'
 field_updated_at:
   status: '2026-12-25T06:51:00.673Z'
   assignee: '2026-12-25T06:51:00.673Z'
-  content: '2026-12-25T06:51:00.673Z'
+  content: '2026-12-25T07:02:43.468Z'
 labels:
   - process
 milestone: m-2
@@ -230,11 +230,11 @@ The rules and the proof are the same as for `render.rs`: pure moves, no name or 
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-# VIGIA-1, last pass: split lib.rs into modules
+# Split of lib.rs
 
 Base: main at 9fea5a8e. `render.rs` was split in #994 and `view.rs` in #995. `crates/vigia/src/lib.rs` is the last of the three: 6,329 lines, 4,585 shipped and 1,744 of tests. This pass moves code and changes no behaviour, name, signature, pixel or snapshot.
 
-## Decision for the coordinator: the eight other files
+## Other long files
 
 The first "Done when" line says no file in `crates/*/src` is over about 2,000 lines, or the plan states why one is kept whole. Besides `lib.rs`, eight files are over today:
 
@@ -251,7 +251,7 @@ The first "Done when" line says no file in `crates/*/src` is over about 2,000 li
 
 At ee5b1a0, where the task was measured, only two of these were over 2,000, and barely: pictures.rs 2,146 and worktree.rs 2,120. The title and the description name three files.
 
-Recommendation: finish VIGIA-1 with `lib.rs`. Keep `highlight.rs` and `watch.rs` whole, since under 2,000 lines of each ship. File one task for the other six, one file per pass, on this branch. Reason: those six hold about 17,000 shipped lines, just over half of it in the core (status walks, the frame, the other worktrees), and cannot fit one 3-hour pass. This narrows a written criterion, so it is the coordinator's call (stop 4, and stop 2 for the split).
+This task finishes with `lib.rs`. `highlight.rs` and `watch.rs` stay whole, because under 2,000 lines of each ship. The other six are VIGIA-80 to VIGIA-85, one file per pass: they hold about 17,000 shipped lines and do not fit one 3-hour pass. Ruled 2026-12-25, session. User-facing: none.
 
 ## What it rests on
 
@@ -261,7 +261,7 @@ Recommendation: finish VIGIA-1 with `lib.rs`. Keep `highlight.rs` and `watch.rs`
 - Vault: `projects/vigia/notes/2026-12-15 Coordinator State — vigia.md` (the pass order: #683, then #685, #515, #441, #682), `projects/vigia/notes/2026-12-24-release-vigia-1100-and-split-viewrs.md` (`lib.rs` is what is left), `memories/2026/09/2026-09-04 A source-scan gate finds its own subject in places the code.md` (a source scan can match a comment, itself, or a window that slid), `memories/2026/09/2026-09-09 Scope a test run by the gates that watch the files, not by.md` (run `register` and `package` too). Nothing else recorded on how to divide `Shell`.
 - Against it: 15 or more tests read `lib.rs` as text, because nothing can build a `Shell` (VIGIA-4). A move can leave such a test passing over less, or failing on spelling. The first commit deals with that before any code moves. It is not a reason to wait: VIGIA-3 and VIGIA-4 both edit `Shell` and come after this.
 
-## The map
+## Module map
 
 `lib.rs` keeps the crate's front: module list, re-exports, `Failure`, `VERSION`, `Request`, `request_for`, `sweep_displaced`. The event loop goes to a private `mod shell`. That is a real gain over `lib.rs` as parent: a private field of a struct in the crate root is visible to the whole crate, and in `shell.rs` only to `shell` and its children. No field needs a wider visibility.
 
@@ -275,7 +275,7 @@ Every shipped item was assigned by script; none is left over. Lines are before h
 | `shell/visit.rs` | `visit` (the loop), `Leave`, `elsewhere_of`, `worth_warming`, `comes_home`, `arrival_line` | 640 |
 | `shell/footer.rs` | the messages: alert words, `Waiting`, `Showing`, `Arrival`, `owed`, lingers, the arrival and departure effects; `say`, `show`, `show_next`, `begin_leaving`, `settle_leaving`, `settle_footer` | 340 |
 | `shell/switch.rs` | changing worktree: `open_tree`, `enter_worktree`, `leave_worktree`, `arm_watches`, `watch_folders`, `follow_folder`, `opening`, `open_home` and their alerts | 340 |
-| `shell/notes.rs` | the note box, the store, sending, and the sessions notes go to: `open_box` to `settle_send`, `sync_sessions`, `ask_claude`, `grant` | 800 |
+| `shell/noting.rs` | the note box, the store, sending, and the sessions notes go to: `open_box` to `settle_send`, `sync_sessions`, `ask_claude`, `grant` | 800 |
 | `shell/settings.rs` | the menu's changes and the config file: `flip_menu`, `save`, `watch_config`, `settle_config`, `adopt_file`, `use_protocol`, `ask_update` | 250 |
 | `shell/gestures.rs` | `apply`, `stand`, `walk_failed`, selection and press handling, scroll marks, the history list's moves | 390 |
 | `shell/paint.rs` | `draw`, `paint`, `chrome`, `relayout`, `patience`, the counts, warming, picture uploads, `SKIP_*`, `STALE`, `Overlays`, `MenuRead` | 690 |
@@ -283,16 +283,16 @@ Every shipped item was assigned by script; none is left over. Lines are before h
 
 The `footer` tests go to `shell/footer.rs`, and the batch and `forced_at` tests to the module they test. `visit` (586 lines) and `run` (340) move whole: splitting a function is not a move. VIGIA-77 is the same call for `collect_rows` and `wrap_rows`. This plan files no task for them.
 
-## Commits, one PR
+## Commits
 
 1. `test:` the gate changes below, while `lib.rs` is still whole. All green, no code moved.
 2. Move the event loop to `shell.rs` with its tests. `lib.rs` is the front from here.
-3. to 10. `wake`, `footer`, `switch`, `notes`, `settings`, `gestures`, `paint`, `visit`, one each.
+3. to 10. `wake`, `footer`, `switch`, `noting`, `settings`, `gestures`, `paint`, `visit`, one each.
 11. `shell/tests.rs`.
 
 Then the task's closing edits. `crate::Wake` has two users (`signal.rs:7`, `terminal.rs:1645`); both change to `crate::shell::Wake`.
 
-## Gates that read the file
+## Source gates
 
 - **The scans in `lib.rs`'s tests** each do `include_str!("lib.rs")` and cut at `#[cfg(test)]`. One helper, `shipped() -> String`, joins the shipped part of each file from a list, `SHELL`, in the order `shell.rs`, `visit.rs`, then the rest. Negative scans ("`drift(` never runs on the loop thread") then still cover all of `Shell`. New test `shell_files_listed`, added in commit 2 when `shell.rs` exists: every `mod x;` that `shell.rs` declares is in `SHELL`, so a later module cannot be skipped.
 - **Order needles.** Each was located by script. Every pair whose order is asserted lands in one module (`run` in `shell.rs`, the loop in `visit.rs`, the draw in `paint.rs`), so the order means what it did.
@@ -334,9 +334,9 @@ None is assumed.
 - No refusal is cited. "Pure moves" and "no new abstraction" are the task's words.
 - No spec change.
 
-## Promises you can diff
+## Promises
 
-- New: `crates/vigia/src/shell.rs` and `crates/vigia/src/shell/{wake,visit,footer,switch,notes,settings,gestures,paint,tests}.rs`.
+- New: `crates/vigia/src/shell.rs` and `crates/vigia/src/shell/{wake,visit,footer,switch,noting,settings,gestures,paint,tests}.rs`.
 - Changed: `crates/vigia/src/lib.rs` (about 250 lines left), `signal.rs` and `terminal.rs` (paths, `SOURCES`), `crates/vigia/tests/{register,update,standing,soak}.rs`, the task file.
 - Signatures: none changes except visibility. Public names stay at `vigia::`: `run`, `shown`, `sized`, `arm_frame`, `epoch_now`, `worth_warming`, `comes_home`, `arrival_line`, `arrival`, `departure`, `linger_for`, `SCROLL_LINGER`, `SKIP_CEILING`.
 - New test: `shell_files_listed`, asserting every module `shell.rs` declares is scanned.
@@ -352,9 +352,9 @@ None is assumed.
 
 ## Out of scope
 
-Breaking up `visit` or `run`; one `Option<Overlay>` (VIGIA-3); a testable `Shell` (VIGIA-4); narrowing the public items (VIGIA-2); the eight other files, pending the decision above.
+Breaking up `visit` or `run`; one `Option<Overlay>` (VIGIA-3); a testable `Shell` (VIGIA-4); narrowing the public items (VIGIA-2); the eight other files.
 
-## Size, review, label
+## Size and review
 
 About 6,200 lines added and 6,200 removed; under 200 are not moves. Class `full`. It moves the frame path and the loop, a core area, so the full sequence of step 6 runs, with briefs that point reviewers at the lines that are not moves. #995 carried `internal`, but step 7 now says any path under `crates/*/src/` is `release`, a refactor included. So: label `release`, title `fix: split the event loop out of lib.rs into modules`, `Release-note: The event loop's source is split into modules. Nothing the program does changes.`
 <!-- SECTION:PLAN:END -->
@@ -362,5 +362,7 @@ About 6,200 lines added and 6,200 removed; under 200 are not moves. Class `full`
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Ruled by the coordinator, 2026-12-25: this task finishes with lib.rs. highlight.rs (2,638 lines) and watch.rs (2,420) stay whole, because under 2,000 lines of each ship (1,910 and 1,414) and the rest is tests. The six other files over 2,000 lines are a task each, one file per pass.
+Other files: this task finishes with lib.rs. highlight.rs (2,638 lines) and watch.rs (2,420) stay whole, because under 2,000 lines of each ship (1,910 and 1,414) and the rest is tests. The six other files over 2,000 lines are VIGIA-80 to VIGIA-85. Ruled 2026-12-25, session. User-facing: none.
+
+Deviation: the notes module is shell/noting.rs, not shell/notes.rs. The crate has a notes module already, and shell.rs uses both names.
 <!-- SECTION:NOTES:END -->

@@ -4,6 +4,9 @@ title: Split app.rs into modules
 status: To Do
 assignee: []
 created_date: '2026-12-25T06:51:33Z'
+updated_date: '2026-12-25T07:03:04Z'
+field_updated_at:
+  content: '2026-12-25T07:03:04.768Z'
 labels:
   - process
 milestone: m-2
@@ -17,7 +20,7 @@ workflow_history:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Measured 2026-12-25 at 9fea5a8e: `crates/vigia/src/app.rs` is 3,051 lines, 2,889 of them before its tests. VIGIA-1 asks that no file in `crates/*/src` is over about 2,000 lines, and its three files are split. This one grew past the line after that task was measured. Ruled by the coordinator the same day: one task per file, one file per pass.
+Measured 2026-12-25 at 9fea5a8e: `crates/vigia/src/app.rs` is 3,051 lines, 2,889 of them before its tests. VIGIA-1 asks that no file in `crates/*/src` is over about 2,000 lines, and its three files are split. This one grew past the line after that task was measured. One task per file, one file per pass. Ruled 2026-12-25, session. User-facing: none.
 
 VIGIA-3 changes the overlay fields of `App`. Take that first if it is still open, or the two conflict. `register.rs` holds a comment ceiling for this file.
 

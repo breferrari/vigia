@@ -4,6 +4,9 @@ title: Split mcp.rs into modules
 status: To Do
 assignee: []
 created_date: '2026-12-25T06:51:44Z'
+updated_date: '2026-12-25T07:03:11Z'
+field_updated_at:
+  content: '2026-12-25T07:03:11.291Z'
 labels:
   - process
 milestone: m-2
@@ -17,7 +20,7 @@ workflow_history:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Measured 2026-12-25 at 9fea5a8e: `crates/vigia/src/mcp.rs` is 2,890 lines, 2,806 of them before its tests. VIGIA-1 asks that no file in `crates/*/src` is over about 2,000 lines, and its three files are split. This one grew past the line after that task was measured. Ruled by the coordinator the same day: one task per file, one file per pass.
+Measured 2026-12-25 at 9fea5a8e: `crates/vigia/src/mcp.rs` is 2,890 lines, 2,806 of them before its tests. VIGIA-1 asks that no file in `crates/*/src` is over about 2,000 lines, and its three files are split. This one grew past the line after that task was measured. One task per file, one file per pass. Ruled 2026-12-25, session. User-facing: none.
 
 `no_stray_writes` in `terminal.rs` lets `mcp.rs` write to standard output by name. Its modules need the same rule, each named, and no wider one.
 

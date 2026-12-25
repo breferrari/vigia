@@ -4,6 +4,9 @@ title: Split frame.rs into modules
 status: To Do
 assignee: []
 created_date: '2026-12-25T06:51:38Z'
+updated_date: '2026-12-25T07:03:08Z'
+field_updated_at:
+  content: '2026-12-25T07:03:08.046Z'
 labels:
   - process
 milestone: m-2
@@ -17,7 +20,7 @@ workflow_history:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Measured 2026-12-25 at 9fea5a8e: `crates/vigia-core/src/frame.rs` is 2,968 lines, 2,458 of them before its tests. VIGIA-1 asks that no file in `crates/*/src` is over about 2,000 lines, and its three files are split. This one grew past the line after that task was measured. Ruled by the coordinator the same day: one task per file, one file per pass.
+Measured 2026-12-25 at 9fea5a8e: `crates/vigia-core/src/frame.rs` is 2,968 lines, 2,458 of them before its tests. VIGIA-1 asks that no file in `crates/*/src` is over about 2,000 lines, and its three files are split. This one grew past the line after that task was measured. One task per file, one file per pass. Ruled 2026-12-25, session. User-facing: none.
 
 It is on the frame path, so the budget gate runs.
 
