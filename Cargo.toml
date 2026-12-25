@@ -397,6 +397,7 @@ missing_panics_doc = "warn"
 missing_safety_doc = "warn"
 undocumented_unsafe_blocks = "warn"
 doc_markdown = "warn"
+# Picked by count: see `backlog/decisions/`.
 dbg_macro = "warn"
 todo = "warn"
 unimplemented = "warn"

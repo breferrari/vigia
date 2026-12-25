@@ -33,18 +33,6 @@ fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
-fn rust_sources(dir: &Path, found: &mut Vec<PathBuf>) {
-    let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("list {}: {e}", dir.display()));
-    for entry in entries {
-        let path = entry.expect("a readable directory entry").path();
-        if path.is_dir() {
-            rust_sources(&path, found);
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
-            found.push(path);
-        }
-    }
-}
-
 /// Every `.rs` file directly under this package's `tests/`, by file name.
 fn test_files() -> Vec<(String, String)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
@@ -3633,53 +3621,4 @@ fn pack_hooks_documented() {
     told.sort();
     installed.sort();
     assert_eq!(installed, told, "the pack and docs/NOTES.md disagree");
-}
-
-#[test]
-fn unsafe_sites() {
-    for root in [
-        "crates/vigia-core/src/lib.rs",
-        "crates/vigia/src/lib.rs",
-        "crates/vigia/src/main.rs",
-    ] {
-        assert!(
-            repo_file(root)
-                .lines()
-                .any(|line| line == "#![deny(unsafe_code)]"),
-            "{root} does not deny unsafe code"
-        );
-    }
-
-    let root = repo_root();
-    let mut sources = Vec::new();
-    for krate in ["crates/vigia-core/src", "crates/vigia/src"] {
-        rust_sources(&root.join(krate), &mut sources);
-    }
-    let mut exempt: Vec<String> = sources
-        .iter()
-        .filter(|path| {
-            let source = read(path);
-            ["expect(unsafe_code", "allow(unsafe_code"]
-                .iter()
-                .any(|exemption| source.contains(exemption))
-        })
-        .map(|path| {
-            let inside = path.strip_prefix(&root).expect("a source of this repo");
-            inside.to_string_lossy().replace('\\', "/")
-        })
-        .collect();
-    exempt.sort();
-    assert_eq!(
-        exempt,
-        [
-            "crates/vigia-core/src/frame/stat.rs",
-            "crates/vigia/src/limits.rs",
-            "crates/vigia/src/memory.rs",
-            "crates/vigia/src/pictures.rs",
-            "crates/vigia/src/process.rs",
-            "crates/vigia/src/signal.rs",
-            "crates/vigia/src/terminal.rs",
-        ],
-        "the files allowed unsafe code changed"
-    );
 }

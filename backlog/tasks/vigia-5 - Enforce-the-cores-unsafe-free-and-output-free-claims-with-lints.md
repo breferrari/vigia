@@ -5,11 +5,11 @@ status: In Progress
 assignee:
   - '@breferrari'
 created_date: '2026-12-24T17:13:44Z'
-updated_date: '2026-12-25T07:23:16Z'
+updated_date: '2026-12-25T07:35:42Z'
 field_updated_at:
   status: '2026-12-25T07:10:45.496Z'
   assignee: '2026-12-25T07:23:16.522Z'
-  content: '2026-12-25T07:10:45.496Z'
+  content: '2026-12-25T07:35:42.807Z'
 labels:
   - process
 milestone: m-2
@@ -76,10 +76,10 @@ So the core takes `unsafe_code = "deny"`, not `#![forbid(unsafe_code)]`: `forbid
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An unsafe block outside the seven named files fails the build
-- [ ] #2 A print, dbg!, todo!, unimplemented! or unwrap in the core's shipped code fails clippy under denied warnings
-- [ ] #3 Clippy passes under denied warnings on macOS, Linux and Windows
-- [ ] #4 The measured counts and the rejected lints are recorded in backlog/decisions
+- [ ] #1 A print, dbg!, todo!, unimplemented! or unwrap in the core's shipped code fails clippy under denied warnings
+- [ ] #2 Clippy passes under denied warnings on macOS, Linux and Windows
+- [ ] #3 The measured counts and the rejected lints are recorded in backlog/decisions
+- [ ] #4 An unsafe block in either crate's src outside the seven named files fails the build
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -153,4 +153,6 @@ Deviation: expect in place of allow, so an exemption nothing needs any more fail
 Deviation: unsafe_code, the print lints and unwrap_used are set at the crate roots, not in a lint table, because a table also covers tests and examples, which use all of them.
 
 Deviation: the counts and rejections are in backlog/decisions, not in Cargo.toml, to keep the manifest short. Ruled 2026-12-25, session.
+
+Deviation: unsafe_sites is in register.rs, not package.rs, because the source walk it needs is there. lead_words tests for Lead::Connect in place of a named arm, because the arm could not run.
 <!-- SECTION:NOTES:END -->
