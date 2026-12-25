@@ -5,7 +5,8 @@ use std::sync::mpsc::{Receiver, Sender};
 
 use vigia_core::{WatchOptions, Worktree};
 
-use super::{ClaudeAnswer, open_tree};
+use super::ClaudeAnswer;
+use super::switch::open_tree;
 use crate::{drift, escapes, post, process, state, terminal, writer};
 
 /// Why the shell woke up.
