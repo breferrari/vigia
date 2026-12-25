@@ -118,17 +118,6 @@ fn coloured_note_rows(view: &View) -> usize {
         .count()
 }
 
-/// Diff lines on the screen carrying a class the grammar gave them.
-fn coloured_line_rows(view: &View) -> usize {
-    view.rows
-        .iter()
-        .filter(|row| {
-            matches!(row, Row::Line { spans, .. }
-                if spans.iter().any(|span| span.class != Class::Plain))
-        })
-        .count()
-}
-
 /// One frame of the shell, timed whole: diff, collect, paint.
 fn shell_frame(
     frame: &mut Frame,
@@ -1789,7 +1778,7 @@ fn fenced_frame(ext: &str, timed: bool) -> EditedRun {
     scratch.commit_all("empty");
     scratch.write(&path, fenced(0));
     edited_frame(&scratch, &path, 1, timed, |edits| {
-        scratch.write(&path, fenced(edits + 1));
+        scratch.write(&path, fenced(edits));
     })
 }
 
@@ -1799,22 +1788,22 @@ fn fenced_frame_budget() {
     let fence = fenced_frame(PROSE_EXT, timed);
     let control = fenced_frame(WIDE_UNPARSED_EXT, timed);
 
-    let coloured = coloured_line_rows(&fence.view);
-    assert!(
-        coloured > FENCE_EDITED,
-        "{coloured} rows of the fence are coloured, so the edited line is not on screen"
-    );
+    let mut drawn = 0;
+    let mut edited = false;
+    for row in &fence.view.rows {
+        if let Row::Line { text, spans, .. } = row {
+            drawn += 1;
+            edited |= text.contains(&format!("value_{FENCE_EDITED} "))
+                && spans.iter().any(|span| span.class == Class::Type);
+        }
+    }
+    assert!(edited, "the edited line is not on screen as Rust");
     assert_eq!(
-        coloured_line_rows(&control.view),
-        0,
-        "the control has a grammar"
+        fence.lines,
+        fence.samples.len() as u64 * drawn,
+        "a frame did not parse the fence down to its last row"
     );
     assert_eq!(control.lines, 0, "the control was parsed");
-    assert_eq!(
-        fence.parsed,
-        fence.samples.len() as u64,
-        "a frame did not parse the edited fence"
-    );
     if !timed {
         return;
     }
