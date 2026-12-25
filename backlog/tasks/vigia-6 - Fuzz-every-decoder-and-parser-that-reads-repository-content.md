@@ -5,11 +5,11 @@ status: In Progress
 assignee:
   - '@breferrari'
 created_date: '2026-12-24T17:13:47Z'
-updated_date: '2026-12-25T07:13:33Z'
+updated_date: '2026-12-25T07:35:01Z'
 field_updated_at:
   status: '2026-12-25T07:13:33.168Z'
   assignee: '2026-12-25T07:13:33.168Z'
-  content: '2026-12-25T07:13:33.168Z'
+  content: '2026-12-25T07:35:01.279Z'
 labels:
   - process
 milestone: m-1
@@ -208,3 +208,9 @@ A defect in vigia's code or the `hayro-syntax` patch that takes under about 30 m
 
 Windows and macOS fuzz jobs, OSS-Fuzz, structure-aware mutation, the diff and highlight engines (`proptest` covers the diff), config and theme files, and the mask between two rasters.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Deviation, first pull request: the check also bounds the pixels as stored. Review found that ImageReader::into_decoder never reserves them, so a 16-bit RGBA picture of 16384 by 8192 took 1 GiB before its conversion. Same defect, same limit.
+<!-- SECTION:NOTES:END -->
