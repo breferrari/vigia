@@ -1,15 +1,15 @@
 ---
 id: VIGIA-6
 title: Fuzz every decoder and parser that reads repository content
-status: In Progress
+status: Done
 assignee:
   - '@breferrari'
 created_date: '2026-12-24T17:13:47Z'
-updated_date: '2026-12-25T08:45:09Z'
+updated_date: '2026-12-25T11:31:51Z'
 field_updated_at:
-  status: '2026-12-25T07:13:33.168Z'
+  status: '2026-12-25T11:31:51.738Z'
   assignee: '2026-12-25T07:13:33.168Z'
-  content: '2026-12-25T08:45:09.752Z'
+  content: '2026-12-25T11:31:51.738Z'
 labels:
   - process
 milestone: m-1
@@ -34,6 +34,10 @@ workflow_history:
     checked: {ac: [5]}
   - at: '2026-12-25T08:45:08Z'
     checked: {ac: [6]}
+  - at: '2026-12-25T11:31:51Z'
+    from: In Progress
+    status: Done
+    checked: {ac: [3, 7]}
 ---
 
 ## Description
@@ -81,11 +85,11 @@ A panic outside the picture worker's catch ends the process (the hook aborts, #6
 <!-- AC:BEGIN -->
 - [x] #1 A raster picture whose RGBA pixels pass 512 MiB is refused before its pixels are decoded
 - [x] #2 Every target in fuzz/ builds and runs on Linux CI, from a seed corpus
-- [ ] #3 The pull request job runs every target for its set time, and that time and the job's wall time are in the pull request
+- [x] #3 The pull request job runs every target for its set time, and that time and the job's wall time are in the pull request
 - [x] #4 A weekly workflow runs the targets longer and uploads any crash
 - [x] #5 The normal suite replays the fixtures under crates/*/tests/fixtures/fuzz
 - [x] #6 Spec section 6 and CONTRIBUTING name the tool and how to run it
-- [ ] #7 Findings of the runs on the branch are fixed or filed before the merge; the long run is dispatched after it and its findings are filed as tasks
+- [x] #7 Findings of the runs on the branch are fixed or filed before the merge; the long run is dispatched after it and its findings are filed as tasks
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -226,3 +230,9 @@ Deviation, first pull request: the check also bounds the pixels as stored. Revie
 
 Second pull request, changed from the plan. Each target's body is shared with the replay test, so a fixture runs what the target ran. The picture targets run the pool's own step on a builder's stack. The PDF target draws the input against itself and against a fixed two-page document. Under a fuzz run an SVG or a PDF page is rendered at 128 pixels, not 1024: a PDF ran less than one input a second at 1024. The corpus is kept as an artifact of the last run on main, because the repository's caches are over their limit. Findings on the branch: one, a PDF that passed 30 seconds. It is the scene's dense page of 40 MB of content, and takes 0.33 seconds a draw in a release build, inside its budget. That seed is dropped and a PDF gets 120 seconds.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged in two pull requests on 2026-12-25: #1172 (d20f6876) refuses a picture that decodes past 512 MiB, and #1176 (38015e9d) adds seven fuzz targets, their script, their workflow and the replay test. On #1176 each target ran for 60 seconds and the job took 11 minutes; 481 tests passed locally and CI was green. The first long run on main (51762659524) gave each target an hour and was green: 37.3 million inputs, no finding, so nothing was filed. The one finding on the branch was a slow seed inside its budget. Not fuzzed: note files, session files and the hook transcript.
+<!-- SECTION:FINAL_SUMMARY:END -->
