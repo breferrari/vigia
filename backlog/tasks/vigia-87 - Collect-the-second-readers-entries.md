@@ -1,12 +1,12 @@
 ---
 id: VIGIA-87
-title: Collect a second reader's missing features
+title: Collect the second reader's entries
 status: To Do
 assignee: []
 created_date: '2026-12-25T07:04:20Z'
-updated_date: '2026-12-25T07:04:33Z'
+updated_date: '2026-12-25T07:36:51Z'
 field_updated_at:
-  content: '2026-12-25T07:04:33.312Z'
+  content: '2026-12-25T07:36:51.749Z'
 labels:
   - process
 milestone: m-0

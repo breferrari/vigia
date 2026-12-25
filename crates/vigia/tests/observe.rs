@@ -1081,7 +1081,8 @@ fn sweep(tree: &Path) -> Sweep {
     let mut ours = Vec::new();
     let mut undiffable = Vec::new();
     for (index, (path, kind)) in listed.iter().enumerate() {
-        if matches!(kind, ChangeKind::Conflict | ChangeKind::TypeChange) {
+        let submodule = tree.join(path).is_dir();
+        if submodule || matches!(kind, ChangeKind::Conflict | ChangeKind::TypeChange) {
             undiffable.push(path.clone());
             continue;
         }
@@ -1386,6 +1387,19 @@ mod wiring {
         scratch.commit_all("base");
         scratch.write("inner/b.txt", "b\n");
         scratch.git(&["init", "-q", "inner"]);
+        agrees(&scratch, 1);
+    }
+
+    #[test]
+    fn moved_submodule_skipped() {
+        let scratch = Scratch::new("observe-submodule");
+        scratch.write("a.txt", "one\n");
+        scratch.commit_all("base");
+        scratch.git(&["init", "-q", "lib"]);
+        scratch.git(&["-C", "lib", "commit", "-q", "--allow-empty", "-m", "one"]);
+        scratch.git(&["add", "lib"]);
+        scratch.git(&["commit", "-q", "-m", "submodule"]);
+        scratch.git(&["-C", "lib", "commit", "-q", "--allow-empty", "-m", "two"]);
         agrees(&scratch, 1);
     }
 
