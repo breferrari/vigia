@@ -4589,6 +4589,17 @@ mod tests {
 
     use super::*;
 
+    /// The shell's files, as the scans below read them.
+    const SHELL: [(&str, &str); 1] = [("lib.rs", include_str!("lib.rs"))];
+
+    /// What ships of [`SHELL`], as one text.
+    fn shipped() -> String {
+        SHELL
+            .iter()
+            .map(|(_, source)| source.split("#[cfg(test)]").next().expect("split"))
+            .collect()
+    }
+
     mod footer {
         use super::*;
         use std::time::Duration;
@@ -5164,8 +5175,7 @@ mod tests {
     #[test]
     fn a_write_the_agent_makes_arms_no_motion() {
         // Armed per write, it blinks under an agent writing line after line.
-        let source = include_str!("lib.rs");
-        let shipped = source.split("#[cfg(test)]").next().expect("split");
+        let shipped = shipped();
         let tick = shipped
             .split("Wake::Tick(")
             .nth(1)
@@ -5180,8 +5190,7 @@ mod tests {
     /// The names must reach the frame before the walk their tick brings.
     #[test]
     fn names_before_tick() {
-        let source = include_str!("lib.rs");
-        let shipped = source.split("#[cfg(test)]").next().expect("split");
+        let shipped = shipped();
         let at = |what: &str| {
             shipped
                 .find(what)
@@ -5217,8 +5226,7 @@ mod tests {
     #[test]
     fn refresh_clears_and_resends() {
         // `Shell` holds a terminal, so the route is read rather than driven.
-        let source = include_str!("lib.rs");
-        let shipped = source.split("#[cfg(test)]").next().expect("split");
+        let shipped = shipped();
         assert!(
             shipped.contains(
                 "if action == Action::Refresh {\n            self.pictures.refresh();\n            if let Err(e) = self.session.clear() {\n                self.app.warn(format!(\"redraw: {e}\"));\n            }"
@@ -5230,8 +5238,7 @@ mod tests {
     #[test]
     fn resize_follows_cell() {
         // `Shell` holds a terminal, so the route is read rather than driven.
-        let source = include_str!("lib.rs");
-        let shipped = source.split("#[cfg(test)]").next().expect("split");
+        let shipped = shipped();
         for route in [
             "    shell.pictures.pick(picker);\n",
             "    shell.follow_window();\n",
@@ -5251,8 +5258,7 @@ mod tests {
         // `Shell` is private and holds a terminal, so its rules are read here rather
         // than driven. Each of these was a defect: a span the collect resolved to
         // nothing took `Esc`, and a cleared span left its answer standing behind it.
-        let source = include_str!("lib.rs");
-        let shipped = source.split("#[cfg(test)]").next().expect("split");
+        let shipped = shipped();
         for rule in [
             "if !self.app.holds_a_selection() {",
             "let (standing, ended) = selection_after(",
@@ -5307,8 +5313,7 @@ mod tests {
     /// a gate reaching `App` alone proves only that `App` does what it is told.
     #[test]
     fn the_pane_moves_on_the_walk_and_not_on_the_press() {
-        let source = include_str!("lib.rs");
-        let shipped = source.split("#[cfg(test)]").next().expect("split");
+        let shipped = shipped();
         let body = |name: &str| {
             shipped
                 .split(name)
@@ -5449,8 +5454,7 @@ mod tests {
         assert_eq!(kept, one, "a frame that emptied kept an old count");
 
         // The pane counts only through `elsewhere_of`, and the tick marks it stale.
-        let source = include_str!("lib.rs");
-        let shipped = source.split("#[cfg(test)]").next().expect("split");
+        let shipped = shipped();
         assert_eq!(
             shipped
                 .matches("count_framed(vigia_core::Origin::Staged")
@@ -5478,8 +5482,7 @@ mod tests {
     /// spellings live inside a method that owns a terminal, so they are read here.
     #[test]
     fn the_footer_says_sent_rather_than_copied() {
-        let source = include_str!("lib.rs");
-        let shipped = source.split("#[cfg(test)]").next().expect("split");
+        let shipped = shipped();
         for said in ["sent {said} to the clipboard", "could not send {said}: {e}"] {
             assert!(
                 shipped.contains(said),
@@ -5493,8 +5496,7 @@ mod tests {
     /// inside methods that own a terminal, so they are read here.
     #[test]
     fn a_press_on_a_notes_side_withdraws_before_the_wash_and_goes_through_the_store() {
-        let source = include_str!("lib.rs");
-        let shipped = source.split("#[cfg(test)]").next().expect("split");
+        let shipped = shipped();
         let press = shipped
             .find("notes::edge_at(&shell.screen, regions, &event)")
             .expect("the input arm no longer routes a press on a note's left side");
@@ -5508,14 +5510,7 @@ mod tests {
         let withdraw = shipped
             .split("fn withdraw_note(&mut self, id: &str, now: Instant) {")
             .nth(1)
-            .and_then(|rest| {
-                rest.split(
-                    "
-    }
-",
-                )
-                .next()
-            })
+            .and_then(|rest| rest.split("\n    }\n").next())
             .expect("`withdraw_note` is gone");
         assert!(
             withdraw.contains("notes::take_back(store, &mut self.ledger, id, now)"),
@@ -5532,8 +5527,7 @@ mod tests {
     /// inside methods that own a terminal, so they are read here.
     #[test]
     fn a_gutter_press_opens_the_box_before_the_wash_and_enter_reads_the_store_back() {
-        let source = include_str!("lib.rs");
-        let shipped = source.split("#[cfg(test)]").next().expect("split");
+        let shipped = shipped();
         // The mode first, then the gutter press, then the wash: a key while the
         // box is open never reaches the map, and a press that opens the box
         // never begins a selection.
@@ -5679,8 +5673,7 @@ mod tests {
         assert!(linger_for(Voice::Arrived) > linger_for(Voice::Said));
         assert_eq!(linger_for(Voice::Alert), NOTICE_LINGER);
 
-        let source = include_str!("lib.rs");
-        let shipped = source.split("#[cfg(test)]").next().expect("split");
+        let shipped = shipped();
         let waiting = shipped
             .split("impl Waiting {")
             .nth(1)
@@ -5700,11 +5693,10 @@ mod tests {
     #[test]
     fn the_signal_arming_covers_the_takeover_and_the_wake_ends_the_loop() {
         // Only what ships, so the strings below cannot match this test itself.
-        let source = include_str!("lib.rs");
-        let shipped = source.split("#[cfg(test)]").next().expect("split");
+        let shipped = shipped();
         assert!(
             shipped.len() > 200,
-            "lib.rs was not read, so scanning it proves nothing"
+            "the shell was not read, so scanning it proves nothing"
         );
 
         // Comments stripped, because both names appear in prose in this file and a
@@ -5782,7 +5774,7 @@ mod tests {
 
         // Every frame rolls the window before it paints, and `Shell::draw` is where
         // every frame passes.
-        let drawer = &code[code.find("\n    fn draw(").expect("`Shell::draw` is gone")..];
+        let drawer = &code[code.find("fn draw(").expect("`Shell::draw` is gone")..];
         let signature = &drawer[..drawer
             .find("-> Result<(), Failure>")
             .expect("`Shell::draw` no longer returns a `Result`")];
@@ -6050,16 +6042,18 @@ mod tests {
     /// is held by reading the source the way the loop's own ordering is below.
     #[test]
     fn the_note_reaches_the_store_before_it_reaches_a_socket() {
-        let source = include_str!("lib.rs");
-        let shipped = source.split("#[cfg(test)]").next().expect("split");
+        let shipped = shipped();
         let tail = shipped
             .split_once("fn commit_box(")
             .expect("the shell no longer has `commit_box`")
             .1;
-        // Bounded at the next method, or a call moved out of `commit_box` into
+        // Bounded at the closing brace, or a call moved out of `commit_box` into
         // anything defined below it would still be found and still read as in
         // order.
-        let body = tail.split_once("\n    fn ").map_or(tail, |(body, _)| body);
+        let body = tail
+            .split_once("\n    }\n")
+            .expect("`commit_box` never closes")
+            .0;
 
         let wrote = body
             .find("notes::commit(&store, open)")
@@ -6076,8 +6070,7 @@ mod tests {
 
     #[test]
     fn picture_query_after_paint() {
-        let source = include_str!("lib.rs");
-        let shipped = source.split("#[cfg(test)]").next().expect("split");
+        let shipped = shipped();
         let code: String = shipped
             .lines()
             .filter(|line| !line.trim_start().starts_with("//"))
@@ -6109,8 +6102,7 @@ mod tests {
     /// it, and the read happens where every path to a paint passes.
     #[test]
     fn the_store_watch_is_armed_after_the_first_paint_and_its_wake_is_read_before_the_paint() {
-        let source = include_str!("lib.rs");
-        let shipped = source.split("#[cfg(test)]").next().expect("split");
+        let shipped = shipped();
         let code: String = shipped
             .lines()
             .filter(|line| !line.trim_start().starts_with("//"))
@@ -6160,7 +6152,7 @@ mod tests {
             "a key press writes the reader's file: {body}"
         );
         let flip = code
-            .find("fn flip_menu(&mut self, action: Action")
+            .find("fn flip_menu(")
             .expect("`Shell::flip_menu` is gone");
         let body = &code[flip..];
         let body = &body[..body.find("\n    }\n").expect("`flip_menu` never closes")];
@@ -6255,8 +6247,7 @@ mod tests {
     /// nothing and moved no mark skips the paint unless a deadline is due.
     #[test]
     fn idle_motion_paints_nothing() {
-        let source = include_str!("lib.rs");
-        let shipped = source.split("#[cfg(test)]").next().expect("split");
+        let shipped = shipped();
         let code: String = shipped
             .lines()
             .filter(|line| !line.trim_start().starts_with("//"))
@@ -6301,8 +6292,7 @@ mod tests {
     /// against regions laid out for the overlays up now, not the last paint's.
     #[test]
     fn input_reads_fresh_regions() {
-        let source = include_str!("lib.rs");
-        let shipped = source.split("#[cfg(test)]").next().expect("split");
+        let shipped = shipped();
         let code: String = shipped
             .lines()
             .filter(|line| !line.trim_start().starts_with("//"))
@@ -6320,7 +6310,7 @@ mod tests {
             "an input event reads the regions before they are laid out for the overlays up"
         );
 
-        let drawer = &code[code.find("\n    fn draw(").expect("`Shell::draw` is gone")..];
+        let drawer = &code[code.find("fn draw(").expect("`Shell::draw` is gone")..];
         assert!(
             drawer.contains("self.laid = self.overlays();"),
             "the paint no longer records what it laid out, so every event relays out"
