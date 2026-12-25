@@ -5,11 +5,11 @@ status: In Progress
 assignee:
   - '@breferrari'
 created_date: '2026-12-24T17:13:51Z'
-updated_date: '2026-12-25T07:04:37Z'
+updated_date: '2026-12-25T07:26:55Z'
 field_updated_at:
   status: '2026-12-25T06:57:41.613Z'
   assignee: '2026-12-25T06:57:41.613Z'
-  content: '2026-12-25T07:04:37.802Z'
+  content: '2026-12-25T07:26:55.313Z'
 labels:
   - process
 milestone: m-0
@@ -314,4 +314,6 @@ Out of scope: product code, new budgets, fixing a breach, and entries from a sec
 
 <!-- SECTION:NOTES:BEGIN -->
 The entries from a second reader are VIGIA-87, since they need a person. Ruled 2026-12-25, session.
+
+Added past the plan, found in review: the loop also scores large renames with `Pictures`, because without it a bulk delete walks status again and again, which the pane does not do. It counts the staged run of a clean tree. More tests: `clean_tree_warms`, `deep_rows_colour`, `large_rename_pairs`, `clean_tree_counts_staged`, `burst_draws_once` and `svg_counts_agree`. The parsing of renamed rows is gone, since the git check asks for none.
 <!-- SECTION:NOTES:END -->

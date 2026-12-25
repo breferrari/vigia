@@ -1,6 +1,6 @@
 //! The pane, driven over a real worktree while an agent works in it. Spec §7.
-//! `Pane` copies the loop in `vigia::run`. It leaves out pictures and the renames scored
-//! with them, other worktrees, sessions, notes, the config file and the terminal.
+//! `Pane` copies the loop in `vigia::run`. It leaves out pictures, other worktrees, sessions,
+//! notes, the upstream count, alerts on unreadable files, the config file and the terminal.
 
 #[path = "../../vigia-core/tests/support/mod.rs"]
 mod support;
@@ -14,13 +14,14 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use vigia::pictures::{Inks, Pictures};
 use vigia::{
     App, Body, Chrome, Config, Deadlines, Glyphs, Pointing, Theme, View, arm_frame, body_layout,
     list_rows_wanted, patience, rediff_in, regions, render, sized, worth_warming,
 };
 use vigia_core::{
     ChangeKind, Counted, FrameStats, HISTORY_PATHS, HighlightStats, Highlighter, History,
-    HistoryStats, Named, Origin, Standing, Tick, WARM_FILES, WarmReport, Warmed, WatchOptions,
+    HistoryStats, Named, Origin, Standing, WARM_FILES, WarmReport, Warmed, WatchOptions,
     WatchStats, Worktree,
 };
 
@@ -38,7 +39,7 @@ const EDGES_US: [u64; 17] = [
     48_000, 64_000, 100_000,
 ];
 
-/// I9's budget. One of [`EDGES_US`], so a breach is a count and not an estimate.
+/// One of [`EDGES_US`], so a breach is a count and not an estimate.
 const BUDGET_US: u64 = 16_000;
 
 const WORST: usize = 8;
@@ -156,19 +157,17 @@ enum Cause {
 
 #[derive(Debug, Clone, Copy)]
 struct Worst {
-    cost: Duration,
+    drawn: Drawn,
     at: Duration,
-    cause: Cause,
     files: usize,
     rows: usize,
-    tick_paths: usize,
     after: u64,
 }
 
 fn offer(worst: &mut Vec<Worst>, candidate: Worst) {
     let at = worst
         .iter()
-        .position(|held| candidate.cost > held.cost)
+        .position(|held| candidate.drawn.cost > held.drawn.cost)
         .unwrap_or(worst.len());
     if at >= WORST {
         return;
@@ -208,28 +207,15 @@ struct Row {
 }
 
 fn parse_numstat(raw: &str) -> Vec<Row> {
-    let mut fields = raw.split('\0');
     let mut rows = Vec::new();
-    while let Some(record) = fields.next() {
-        if record.is_empty() {
-            continue;
-        }
+    for record in raw.split('\0') {
         let mut parts = record.splitn(3, '\t');
         let (Some(added), Some(removed), Some(path)) = (parts.next(), parts.next(), parts.next())
         else {
             continue;
         };
-        let path = if path.is_empty() {
-            let _preimage = fields.next();
-            match fields.next() {
-                Some(postimage) => postimage.to_owned(),
-                None => continue,
-            }
-        } else {
-            path.to_owned()
-        };
         rows.push(Row {
-            path,
+            path: path.to_owned(),
             added: added.parse().ok(),
             removed: removed.parse().ok(),
         });
@@ -239,19 +225,11 @@ fn parse_numstat(raw: &str) -> Vec<Row> {
 }
 
 fn parse_porcelain(raw: &str) -> Vec<(String, String)> {
-    let mut fields = raw.split('\0');
-    let mut entries = Vec::new();
-    while let Some(entry) = fields.next() {
-        if entry.len() < 4 {
-            continue;
-        }
-        let (status, path) = entry.split_at(3);
-        let status = status[..2].to_owned();
-        if status.contains('R') || status.contains('C') {
-            let _preimage = fields.next();
-        }
-        entries.push((status, path.to_owned()));
-    }
+    let mut entries: Vec<(String, String)> = raw
+        .split('\0')
+        .filter(|entry| entry.len() > 3)
+        .map(|entry| (entry[..2].to_owned(), entry[3..].to_owned()))
+        .collect();
     entries.sort_by(|a, b| a.1.cmp(&b.1));
     entries
 }
@@ -348,7 +326,6 @@ struct Report {
     stopped_early: bool,
     samples: Vec<Sample>,
     opening: Duration,
-    frames: u64,
     ticks: u64,
     worker_frames: u64,
     deadline_frames: u64,
@@ -404,7 +381,7 @@ impl Report {
                 ""
             },
             self.samples.len(),
-            self.frames,
+            self.hist.total,
             self.ticks,
             self.idle_waits,
         ));
@@ -412,7 +389,7 @@ impl Report {
             "observe: opening paint {:.2}ms, not counted below; frames for a tick {}, for a \
              worker {}, for a deadline {}",
             self.opening.as_secs_f64() * 1000.0,
-            self.frames - self.worker_frames - self.deadline_frames,
+            self.hist.total - self.worker_frames - self.deadline_frames,
             self.worker_frames,
             self.deadline_frames,
         ));
@@ -477,12 +454,12 @@ impl Report {
                 "observe: worst frame {}: {:.2}ms at {:?}, for a {:?}, {} changed files, {} rows, \
                  {} paths in the tick, after {} frames",
                 rank + 1,
-                worst.cost.as_secs_f64() * 1000.0,
+                worst.drawn.cost.as_secs_f64() * 1000.0,
                 worst.at,
-                worst.cause,
+                worst.drawn.cause,
                 worst.files,
                 worst.rows,
-                worst.tick_paths,
+                worst.drawn.tick_paths,
                 worst.after,
             ));
         }
@@ -567,7 +544,7 @@ impl Report {
         out.push(format!(
             "observe: failed frames {} of {}{}",
             self.failed,
-            self.frames,
+            self.hist.total,
             match &self.last_error {
                 Some(e) => format!(", last: {e}"),
                 None => String::new(),
@@ -588,7 +565,9 @@ impl Report {
 }
 
 enum Wake {
-    Tick(Tick, Option<Named>),
+    Moved,
+    Named(Named),
+    Tick(Vec<String>),
     Worker,
     WatchLost,
 }
@@ -599,6 +578,7 @@ enum Step {
     WatchLost,
 }
 
+#[derive(Debug, Clone, Copy)]
 struct Drawn {
     cost: Duration,
     cause: Cause,
@@ -610,6 +590,8 @@ struct Pane<'w> {
     worktree: &'w Worktree,
     app: App,
     frame: vigia_core::Frame<'w>,
+    pictures: Pictures,
+    batch: Vec<Wake>,
     highlighter: Highlighter,
     history: History,
     theme: Theme,
@@ -671,6 +653,7 @@ impl Pane<'_> {
             Ok(fresh) => self.view = fresh,
             Err(e) => self.fail(&e.to_string()),
         }
+        self.pictures.score_pairs(&self.frame);
         self.count_staged();
         let chrome = self.chrome();
         let _regions = regions(self.area, &chrome, &self.view);
@@ -733,24 +716,31 @@ impl Pane<'_> {
             None => Cause::Deadline,
         };
         let (mut ticks, mut paths) = (0, 0);
-        let mut batch = Vec::new();
+        let mut batch = std::mem::take(&mut self.batch);
         if let Some(first) = first {
             batch.push(first);
             batch.extend(rx.try_iter().take(DRAIN_CAP - 1));
         }
-        for wake in batch {
+        for wake in batch.drain(..) {
             match wake {
-                Wake::Tick(tick, named) => {
+                Wake::Moved => self.worktree.retry_untracked(),
+                Wake::Named(named) => self.frame.watcher_named(named),
+                Wake::Tick(written) => {
                     cause = Cause::Tick;
                     ticks += 1;
-                    paths += tick.paths.len();
-                    self.tick(&tick, named, began);
+                    paths += written.len();
+                    self.tick(&written, began);
                 }
                 Wake::Worker => {}
                 Wake::WatchLost => return Step::WatchLost,
             }
         }
+        self.batch = batch;
         if let Err(e) = self.frame.advance_if_settled(SystemTime::now()) {
+            self.fail(&e.to_string());
+        }
+        let found = self.pictures.found_pairs();
+        if let Err(e) = self.pictures.pair(&mut self.frame, found) {
             self.fail(&e.to_string());
         }
         self.app.sample_memory();
@@ -766,21 +756,15 @@ impl Pane<'_> {
         })
     }
 
-    fn tick(&mut self, tick: &Tick, named: Option<Named>, began: Instant) {
-        if tick.entries_moved {
-            self.worktree.retry_untracked();
-        }
-        if let Some(named) = named {
-            self.frame.watcher_named(named);
-        }
+    fn tick(&mut self, paths: &[String], began: Instant) {
         self.written_since_warm = true;
         self.staged_stale = true;
         self.history
-            .record_sized(sized(self.worktree.workdir(), &tick.paths), began);
+            .record_sized(sized(self.worktree.workdir(), paths), began);
         self.app.clear_notice();
         match self.frame.advance() {
             Ok(()) => {
-                if let Some(path) = tick.newest() {
+                if let Some(path) = paths.last() {
                     self.app.follow(path, &self.frame);
                 }
             }
@@ -846,12 +830,25 @@ impl<'w> Pane<'w> {
         }));
         let mut app = App::new();
         app.draw_pictures(false);
+        let inks = Inks {
+            canvas: (0, 0, 0),
+            changed: (0, 0, 0),
+        };
+        let scored = tx.clone();
+        let pictures = Pictures::unpicked(
+            inks,
+            Box::new(move || {
+                let _ = scored.send(Wake::Worker);
+            }),
+        );
 
         let area = Rect::new(0, 0, AREA.0, AREA.1);
         let mut pane = Self {
             worktree,
             app,
             frame,
+            pictures,
+            batch: Vec::with_capacity(DRAIN_CAP),
             highlighter: Highlighter::new(),
             history: History::new(),
             theme: Theme::default(),
@@ -907,7 +904,7 @@ fn drive(
     let started = Instant::now();
 
     let mut samples = Vec::with_capacity(count);
-    let (mut frames, mut ticks, mut idle_waits) = (0u64, 0u64, 0u64);
+    let (mut ticks, mut idle_waits) = (0u64, 0u64);
     let (mut worker_frames, mut deadline_frames) = (0u64, 0u64);
     let mut hist = Histogram::default();
     let mut worst: Vec<Worst> = Vec::with_capacity(WORST + 1);
@@ -948,20 +945,17 @@ fn drive(
         ticks += drawn.ticks;
         worker_frames += u64::from(drawn.cause == Cause::Worker);
         deadline_frames += u64::from(drawn.cause == Cause::Deadline);
-        hist.record(drawn.cost);
         offer(
             &mut worst,
             Worst {
-                cost: drawn.cost,
+                drawn,
                 at: started.elapsed(),
-                cause: drawn.cause,
                 files: pane.frame.files().len(),
                 rows: pane.view.rows.len(),
-                tick_paths: drawn.tick_paths,
-                after: frames,
+                after: hist.total,
             },
         );
-        frames += 1;
+        hist.record(drawn.cost);
     }
 
     Report {
@@ -972,7 +966,6 @@ fn drive(
         stopped_early,
         samples,
         opening,
-        frames,
         ticks,
         worker_frames,
         deadline_frames,
@@ -1008,7 +1001,6 @@ fn observe_a_working_session() {
 fn observe(tree: &Path, window: Duration) -> Report {
     let (tx, rx) = mpsc::channel();
     let (armed, arming) = mpsc::channel();
-    let (counted, counting) = mpsc::channel();
     let root = tree.to_path_buf();
     let ticks = tx.clone();
 
@@ -1020,20 +1012,21 @@ fn observe(tree: &Path, window: Duration) -> Report {
         // Sent before the first tick, since nothing else can end a blocked `next_tick`.
         let _ = armed.send(watcher.stopper());
         while let Some(tick) = watcher.next_tick() {
-            let named = watcher.take_named();
-            if ticks.send(Wake::Tick(tick, named)).is_err() {
-                break;
+            let moved = tick.entries_moved.then_some(Wake::Moved);
+            let named = watcher.take_named().map(Wake::Named);
+            let written = Some(Wake::Tick(tick.paths));
+            for wake in [moved, named, written].into_iter().flatten() {
+                let _ = ticks.send(wake);
             }
         }
         let _ = ticks.send(Wake::WatchLost);
-        let _ = counted.send(watcher.stats());
+        watcher.stats()
     });
 
     let stopper = arming.recv().expect("the watch arms before it ticks");
     let mut report = drive(tree, window, tx, &rx);
     stopper.stop();
-    watch.join().expect("the watch thread");
-    report.watch = counting.recv().unwrap_or_default();
+    report.watch = watch.join().expect("the watch thread");
     report
 }
 
@@ -1147,16 +1140,15 @@ mod wiring {
         (pane, rx)
     }
 
+    const PATIENCE: Duration = Duration::from_secs(60);
+
+    fn added(pane: &Pane<'_>) -> Option<u32> {
+        pane.view.churn.map(|churn| churn.added)
+    }
+
     /// Names no file, so the churn window arms no clock that could stand in for another.
     fn ticked() -> Wake {
-        let tick = Tick {
-            events: 1,
-            coalesced_for: Duration::ZERO,
-            paths: Vec::new(),
-            dropped: 0,
-            entries_moved: true,
-        };
-        Wake::Tick(tick, None)
+        Wake::Tick(Vec::new())
     }
 
     fn steps(
@@ -1165,7 +1157,7 @@ mod wiring {
         what: &str,
         done: impl Fn(&Pane<'_>) -> bool,
     ) {
-        let until = Instant::now() + Duration::from_secs(60);
+        let until = Instant::now() + support::ceiling(PATIENCE);
         while !done(pane) {
             assert!(
                 matches!(pane.step(rx, until), Step::Drew(_)),
@@ -1203,7 +1195,10 @@ mod wiring {
         let (mut pane, rx) = opened(&worktree);
         pane.start();
         assert!(
-            matches!(rx.recv_timeout(Duration::from_secs(60)), Ok(Wake::Worker)),
+            matches!(
+                rx.recv_timeout(support::ceiling(PATIENCE)),
+                Ok(Wake::Worker)
+            ),
             "the repository's own grammars were not compiled"
         );
     }
@@ -1212,22 +1207,20 @@ mod wiring {
     fn settle_wakes_loop() {
         let scratch = Scratch::new("observe-settle");
         // The first file fills the pane, so the second is counted and not drawn.
-        let lines = |count: usize| "line\n".repeat(count);
         scratch.write("a.txt", "");
         scratch.write("z.txt", "");
         scratch.commit_all("base");
-        scratch.write("a.txt", lines(100));
-        scratch.write("z.txt", lines(1));
+        scratch.write("a.txt", support::numbered_lines(100));
+        scratch.write("z.txt", support::numbered_lines(1));
         scratch.wait_settled();
         let worktree = scratch.worktree();
         let (mut pane, rx) = opened(&worktree);
         pane.start();
-        let added = |pane: &Pane<'_>| pane.view.churn.map(|churn| churn.added);
         steps(&mut pane, &rx, "the first count never came", |pane| {
             added(pane) == Some(101)
         });
 
-        scratch.write("z.txt", lines(5));
+        scratch.write("z.txt", support::numbered_lines(5));
         pane.tx.send(ticked()).expect("send");
         steps(&mut pane, &rx, "no wake at the margin's end", |pane| {
             added(pane) == Some(105)
@@ -1251,7 +1244,7 @@ mod wiring {
 
         pane.frame.worker().expect("a worker").hold(false);
         steps(&mut pane, &rx, "the worker's diff was not drawn", |pane| {
-            pane.view.churn.is_some_and(|churn| churn.added == 4_000)
+            added(pane) == Some(4_000)
         });
     }
 
@@ -1260,13 +1253,12 @@ mod wiring {
         let scratch = Scratch::new("observe-deep");
         scratch.write("deep.rs", "");
         scratch.commit_all("base");
-        let functions = (0..4_000).map(|n| format!("fn f{n}() {{}}\n"));
-        scratch.write("deep.rs", functions.collect::<String>());
+        scratch.write("deep.rs", support::generated(4_000, "f"));
         let worktree = scratch.worktree();
         let (mut pane, rx) = opened(&worktree);
         pane.start();
         steps(&mut pane, &rx, "the file was never counted", |pane| {
-            pane.view.churn.is_some_and(|churn| churn.added == 4_000)
+            added(pane) == Some(4_000)
         });
 
         let height = pane.body.diff;
@@ -1276,6 +1268,44 @@ mod wiring {
         steps(&mut pane, &rx, "the rows there stayed plain", |pane| {
             pane.highlighter.stats().lines > 3_000
         });
+    }
+
+    #[test]
+    fn large_rename_pairs() {
+        let scratch = Scratch::new("observe-rename");
+        let mut state = 7u64;
+        let mut bytes: Vec<u8> = (0..2 * 1024 * 1024)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                (state >> 56) as u8
+            })
+            .collect();
+        scratch.write("old.bin", &bytes);
+        scratch.commit_all("base");
+        scratch.remove("old.bin");
+        bytes.truncate(1536 * 1024);
+        scratch.write("new.bin", &bytes);
+        let worktree = scratch.worktree();
+        let (mut pane, rx) = opened(&worktree);
+        pane.start();
+        steps(&mut pane, &rx, "the move was never paired", |pane| {
+            pane.frame.files().len() == 1
+        });
+    }
+
+    #[test]
+    fn clean_tree_counts_staged() {
+        let scratch = Scratch::new("observe-staged-count");
+        scratch.write("a.txt", "one\n");
+        scratch.commit_all("base");
+        scratch.write("a.txt", "two\n");
+        scratch.git(&["add", "a.txt"]);
+        let worktree = scratch.worktree();
+        let (mut pane, _rx) = opened(&worktree);
+        pane.start();
+        assert_eq!(pane.staged.shown, 1, "the staged run was not counted");
     }
 
     #[test]
@@ -1289,7 +1319,7 @@ mod wiring {
         for _ in 0..3 {
             pane.tx.send(ticked()).expect("send");
         }
-        let Step::Drew(drawn) = pane.step(&rx, Instant::now() + Duration::from_secs(60)) else {
+        let Step::Drew(drawn) = pane.step(&rx, Instant::now() + support::ceiling(PATIENCE)) else {
             panic!("three ticks drew nothing");
         };
         assert_eq!((drawn.cause, drawn.ticks), (Cause::Tick, 3));
@@ -1440,12 +1470,15 @@ mod statistic {
 
     fn frame(us: u64) -> Worst {
         Worst {
-            cost: Duration::from_micros(us),
+            drawn: Drawn {
+                cost: Duration::from_micros(us),
+                cause: Cause::Tick,
+                ticks: 1,
+                tick_paths: 0,
+            },
             at: Duration::ZERO,
-            cause: Cause::Tick,
             files: 0,
             rows: 0,
-            tick_paths: 0,
             after: 0,
         }
     }
@@ -1533,12 +1566,14 @@ mod statistic {
             }
             assert_eq!(worst.len(), WORST, "the keeper is bounded");
             assert_eq!(
-                worst[0].cost,
+                worst[0].drawn.cost,
                 Duration::from_micros(9_999),
                 "the worst frame survived arriving at index {at}"
             );
             assert!(
-                worst.windows(2).all(|pair| pair[0].cost >= pair[1].cost),
+                worst
+                    .windows(2)
+                    .all(|pair| pair[0].drawn.cost >= pair[1].drawn.cost),
                 "kept biggest first"
             );
         }
@@ -1559,37 +1594,15 @@ mod statistic {
     }
 
     #[test]
-    fn a_renamed_numstat_row_names_the_new_path_and_the_record_after_it_survives() {
+    fn porcelain_keeps_status() {
         assert_eq!(
-            parse_numstat("3\t1\t\u{0}src/old.rs\u{0}src/new.rs\u{0}4\t0\tsrc/other.rs\u{0}"),
-            vec![
-                Row {
-                    path: "src/new.rs".to_owned(),
-                    added: Some(3),
-                    removed: Some(1)
-                },
-                Row {
-                    path: "src/other.rs".to_owned(),
-                    added: Some(4),
-                    removed: Some(0)
-                },
-            ],
-            "the postimage is the path both sides name, and consuming the pair \
-             must not eat the record behind it"
-        );
-    }
-
-    #[test]
-    fn porcelain_keeps_the_status_drops_a_renames_preimage_and_keeps_untracked() {
-        assert_eq!(
-            parse_porcelain("R  src/new.rs\u{0}src/old.rs\u{0}?? scratch.txt\u{0} M SPEC.md\u{0}"),
+            parse_porcelain("A  src/new.rs\u{0}?? scratch.txt\u{0} M SPEC.md\u{0}"),
             vec![
                 (" M".to_owned(), "SPEC.md".to_owned()),
                 ("??".to_owned(), "scratch.txt".to_owned()),
-                ("R ".to_owned(), "src/new.rs".to_owned()),
+                ("A ".to_owned(), "src/new.rs".to_owned()),
             ],
-            "a rename is one row, an untracked file is one this monitor draws, \
-             and the marker survives because the untracked set is read off it"
+            "a status or a path was lost"
         );
     }
 
@@ -1693,7 +1706,6 @@ mod statistic {
                 })
                 .collect(),
             opening: Duration::from_millis(5),
-            frames: 6,
             ticks: 6,
             worker_frames: 0,
             deadline_frames: 0,
@@ -1738,7 +1750,6 @@ mod statistic {
     fn a_report_with_frames_to_spare_does_quote_its_percentile() {
         let mut report = thin_report();
         report.hist = hist_of(&[800; 200]);
-        report.frames = 200;
         let page = report.lines().join("\n");
         assert!(page.contains("frame p50"), "{page}");
         assert!(!page.contains("too few for a p99"), "{page}");
