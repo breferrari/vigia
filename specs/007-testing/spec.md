@@ -87,6 +87,8 @@
 
 - **`proptest`** over diff parsing and hunk-boundary logic.
 
+- **Fuzz targets in `fuzz/` over the decoders and parsers of what a repository or another process wrote**: pictures, SVG, PDF, LFS pointers, the messages of the note wire and the terminal's replies. A run stops on a panic outside a catch, on a caught panic in vigia's own code, past a limit on one allocation, on memory or on the time of one input, and on a memory error. A dependency's caught panic is let through, as the pane lets it. A pull request that changes what a target runs gives each one 60 seconds. A weekly run gives each an hour, and its corpus is where the next run starts. A red run is not part of `ci complete`, because it can find an old defect. A defect found becomes a file under `crates/vigia/tests/fixtures/fuzz/`, which the normal suite replays. *Ruled 2026-12-25, session.* User-facing: none.
+
 
 ### The soak, and the instrument that gates nothing
 
