@@ -5,11 +5,11 @@ status: In Progress
 assignee:
   - '@breferrari'
 created_date: '2026-12-24T17:13:47Z'
-updated_date: '2026-12-25T07:35:01Z'
+updated_date: '2026-12-25T08:45:09Z'
 field_updated_at:
   status: '2026-12-25T07:13:33.168Z'
   assignee: '2026-12-25T07:13:33.168Z'
-  content: '2026-12-25T07:35:01.279Z'
+  content: '2026-12-25T08:45:09.752Z'
 labels:
   - process
 milestone: m-1
@@ -24,6 +24,16 @@ workflow_history:
   - at: '2026-12-25T07:13:33Z'
     from: To Do
     status: In Progress
+  - at: '2026-12-25T08:45:03Z'
+    checked: {ac: [1]}
+  - at: '2026-12-25T08:45:04Z'
+    checked: {ac: [2]}
+  - at: '2026-12-25T08:45:06Z'
+    checked: {ac: [4]}
+  - at: '2026-12-25T08:45:07Z'
+    checked: {ac: [5]}
+  - at: '2026-12-25T08:45:08Z'
+    checked: {ac: [6]}
 ---
 
 ## Description
@@ -69,12 +79,12 @@ A panic outside the picture worker's catch ends the process (the hook aborts, #6
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A raster picture whose RGBA pixels pass 512 MiB is refused before its pixels are decoded
-- [ ] #2 Every target in fuzz/ builds and runs on Linux CI, from a seed corpus
+- [x] #1 A raster picture whose RGBA pixels pass 512 MiB is refused before its pixels are decoded
+- [x] #2 Every target in fuzz/ builds and runs on Linux CI, from a seed corpus
 - [ ] #3 The pull request job runs every target for its set time, and that time and the job's wall time are in the pull request
-- [ ] #4 A weekly workflow runs the targets longer and uploads any crash
-- [ ] #5 The normal suite replays the fixtures under crates/*/tests/fixtures/fuzz
-- [ ] #6 Spec section 6 and CONTRIBUTING name the tool and how to run it
+- [x] #4 A weekly workflow runs the targets longer and uploads any crash
+- [x] #5 The normal suite replays the fixtures under crates/*/tests/fixtures/fuzz
+- [x] #6 Spec section 6 and CONTRIBUTING name the tool and how to run it
 - [ ] #7 Findings of the runs on the branch are fixed or filed before the merge; the long run is dispatched after it and its findings are filed as tasks
 <!-- AC:END -->
 
@@ -213,4 +223,6 @@ Windows and macOS fuzz jobs, OSS-Fuzz, structure-aware mutation, the diff and hi
 
 <!-- SECTION:NOTES:BEGIN -->
 Deviation, first pull request: the check also bounds the pixels as stored. Review found that ImageReader::into_decoder never reserves them, so a 16-bit RGBA picture of 16384 by 8192 took 1 GiB before its conversion. Same defect, same limit.
+
+Second pull request, changed from the plan. Each target's body is shared with the replay test, so a fixture runs what the target ran. The picture targets run the pool's own step on a builder's stack. The PDF target draws the input against itself and against a fixed two-page document. Under a fuzz run an SVG or a PDF page is rendered at 128 pixels, not 1024: a PDF ran less than one input a second at 1024. The corpus is kept as an artifact of the last run on main, because the repository's caches are over their limit. Findings on the branch: one, a PDF that passed 30 seconds. It is the scene's dense page of 40 MB of content, and takes 0.33 seconds a draw in a release build, inside its budget. That seed is dropped and a PDF gets 120 seconds.
 <!-- SECTION:NOTES:END -->
