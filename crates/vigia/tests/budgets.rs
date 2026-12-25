@@ -732,12 +732,29 @@ fn overlay_drawn(buf: &Buffer, at: Rect, word: &str, rung: Option<&str>) {
     }
 }
 
-/// An idle tick over thousands of edited files.
 #[test]
 fn many_files_tick_budget() {
-    const MANY_FILES: usize = 2_000;
-    const TICKS: usize = 100;
     let scratch = Scratch::large_diff("shell-i9-many", MANY_FILES, 2);
+    idle_tick_holds(&scratch, "edited", 0);
+}
+
+#[test]
+fn new_files_tick_budget() {
+    let scratch = Scratch::new("shell-i9-new");
+    scratch.write("base.txt", "base\n");
+    scratch.commit_all("base");
+    for file in 0..MANY_FILES {
+        scratch.write(&format!("src/mod_{file}.rs"), "one\ntwo\n");
+    }
+    idle_tick_holds(&scratch, "new", MANY_FILES as u64);
+}
+
+const MANY_FILES: usize = 2_000;
+
+/// Hold an idle tick over `scratch`'s [`MANY_FILES`] changed files to I9, with
+/// `unix_probes` files asked of the disk where Windows asks sixteen.
+fn idle_tick_holds(scratch: &Scratch, what: &str, unix_probes: u64) {
+    const TICKS: usize = 100;
     let worktree = scratch.worktree();
     let mut frame = worktree.frame();
     frame.watcher_named(Named::default());
@@ -760,7 +777,7 @@ fn many_files_tick_budget() {
     // Windows looks at sixteen in turn.
     assert_eq!(
         delta(before, frame.stats()).probes,
-        if cfg!(windows) { 16 } else { 0 },
+        if cfg!(windows) { 16 } else { unix_probes },
         "unchanged files were asked of the disk again"
     );
 
@@ -773,7 +790,7 @@ fn many_files_tick_budget() {
         ticks.push(tick(&mut frame).0);
     }
     holds_p99(
-        &format!("I9: a tick over {MANY_FILES} edited files, none of them moved"),
+        &format!("I9: a tick over {MANY_FILES} {what} files, none of them moved"),
         budget(I9_FRAME),
         &ticks,
         String::new,

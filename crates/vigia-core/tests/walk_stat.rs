@@ -29,6 +29,11 @@ fn text(edited: std::ops::Range<usize>) -> String {
         .collect()
 }
 
+/// As long as [`text`], with one line fewer.
+fn joined() -> String {
+    text(0..1).replacen('\n', " ", 1)
+}
+
 /// `files` committed files, each with its first line edited.
 fn fixture(name: &str, files: usize) -> Scratch {
     let scratch = Scratch::new(name);
@@ -38,6 +43,16 @@ fn fixture(name: &str, files: usize) -> Scratch {
     scratch.commit_all("base");
     for file in 0..files {
         scratch.write(&path(file), text(0..1));
+    }
+    scratch
+}
+
+fn new_fixture(name: &str, files: usize) -> Scratch {
+    let scratch = Scratch::new(name);
+    scratch.write("base.txt", text(0..0));
+    scratch.commit_all("base");
+    for file in 0..files {
+        scratch.write(&path(file), text(0..0));
     }
     scratch
 }
@@ -204,16 +219,20 @@ fn replaced_file() {
 /// file's turn comes. This is what a write to a file held open is on Windows.
 #[test]
 fn unnamed_edit_found() {
-    let scratch = fixture("walk-stat-unnamed", MANY);
-    let worktree = scratch.worktree();
-    let mut frame = primed(&worktree, true);
-    let before = rows(&mut frame);
-    scratch.write_at(FIRST, text(0..2), mtime(&scratch, FIRST));
-    scratch.wait_settled();
-    let turns = (MANY as u64).div_ceil(ROUND);
-    let found = (1..=turns).find(|_| tick(&mut frame, Named::default()).0 != before);
-    assert!(found.is_some(), "not found in {turns} ticks");
-    assert_eq!(rows(&mut frame), truth(&worktree));
+    for scratch in [
+        fixture("walk-stat-unnamed", MANY),
+        new_fixture("walk-stat-new-unnamed", MANY),
+    ] {
+        let worktree = scratch.worktree();
+        let mut frame = primed(&worktree, true);
+        let before = rows(&mut frame);
+        scratch.write_at(FIRST, joined(), mtime(&scratch, FIRST));
+        scratch.wait_settled();
+        let turns = (MANY as u64).div_ceil(ROUND);
+        let found = (1..=turns).any(|_| tick(&mut frame, Named::default()).0 != before);
+        assert!(found, "not found in {turns} ticks");
+        assert_eq!(rows(&mut frame), truth(&worktree));
+    }
 }
 
 /// A file whose own `stat` once differed from the walk's is asked on every tick,
@@ -513,7 +532,11 @@ fn plain_edits_counted() {
 /// for them and lists the old length, so the next tick of any file finds them.
 #[test]
 fn held_open_counted() {
-    let scratch = fixture("walk-stat-held", MANY);
+    held_open(&fixture("walk-stat-held", MANY), 2);
+    held_open(&new_fixture("walk-stat-new-held", MANY), 8);
+}
+
+fn held_open(scratch: &Scratch, rows: usize) {
     let worktree = scratch.worktree();
     let mut live = Live::new(&worktree);
     let mut held = OpenOptions::new()
@@ -531,19 +554,31 @@ fn held_open_counted() {
             live.follow(1, QUIET);
         }
         live.settled_rows();
-        assert_eq!(live.rows_of(FIRST), 2 + writes, "held open, write {writes}");
+        assert_eq!(
+            live.rows_of(FIRST),
+            rows + writes,
+            "held open, write {writes}"
+        );
     }
     drop(held);
     live.follow(200, QUIET);
     live.settled_rows();
-    assert_eq!(live.rows_of(FIRST), 2 + 5, "the count is wrong after close");
+    assert_eq!(
+        live.rows_of(FIRST),
+        rows + 5,
+        "the count is wrong after close"
+    );
 }
 
 /// A file with a second name when it was read is always asked itself, since a
 /// folder listing can miss a write made through the other name.
 #[test]
 fn second_name_counted() {
-    let scratch = fixture("walk-stat-linked", MANY);
+    second_name(&fixture("walk-stat-linked", MANY), 2);
+    second_name(&new_fixture("walk-stat-new-linked", MANY), 8);
+}
+
+fn second_name(scratch: &Scratch, rows: usize) {
     // Outside the worktree, so its events name nothing here.
     let aside = Scratch::new("walk-stat-aside");
     let other = aside.path_of("other.txt");
@@ -560,7 +595,7 @@ fn second_name_counted() {
     scratch.write(&path(1), text(0..1));
     assert!(live.follow(200, QUIET) > 0, "no tick");
     live.settled_rows();
-    assert_eq!(live.rows_of(FIRST), 3);
+    assert_eq!(live.rows_of(FIRST), rows + 1);
 }
 
 /// A second name made after the file was last read, and an edit through it.
@@ -588,4 +623,65 @@ fn late_second_name() {
     live.follow(200, QUIET);
     live.settled_rows();
     assert_eq!(live.rows_of(FIRST), 4, "the next save did not put it right");
+}
+
+#[test]
+fn new_files_idle() {
+    let scratch = new_fixture("walk-stat-new-idle", MANY);
+    let worktree = scratch.worktree();
+    let mut frame = primed(&worktree, true);
+    let before = rows(&mut frame);
+    let (after, cost) = tick(&mut frame, Named::default());
+    assert_eq!(after, before);
+    assert_eq!((cost.probes, cost.measured), (ROUND, 0), "an idle tick");
+
+    frame.watch_lost();
+    let before = frame.stats();
+    frame.advance().expect("advance");
+    rows(&mut frame);
+    assert_eq!(
+        delta(before, frame.stats()).probes,
+        MANY as u64,
+        "with no watcher"
+    );
+}
+
+#[test]
+fn listing_turned_off() {
+    let scratch = new_fixture("walk-stat-new-off", MANY);
+    scratch.git(&["config", "core.fsCache", "false"]);
+    let worktree = scratch.worktree();
+    let mut frame = primed(&worktree, true);
+    let (_, cost) = tick(&mut frame, Named::default());
+    assert_eq!(cost.probes, MANY as u64);
+}
+
+#[test]
+fn new_file_lost_event() {
+    for (what, edited) in [
+        ("another length", format!("{}more\n", text(0..0))),
+        ("the same length", joined()),
+    ] {
+        let scratch = new_fixture("walk-stat-new-lost", MANY);
+        let worktree = scratch.worktree();
+        let mut frame = primed(&worktree, true);
+        let before = rows(&mut frame);
+        scratch.write(&path(MANY - 1), &edited);
+        scratch.wait_settled();
+        let (after, cost) = tick(&mut frame, Named::default());
+        assert_ne!(after, before, "{what}");
+        assert_eq!((after, cost.measured), (truth(&worktree), 1), "{what}");
+    }
+}
+
+#[test]
+fn new_file_named() {
+    let scratch = new_fixture("walk-stat-new-named", MANY);
+    let worktree = scratch.worktree();
+    let mut frame = primed(&worktree, true);
+    let last = path(MANY - 1);
+    scratch.write_at(&last, joined(), mtime(&scratch, &last));
+    scratch.wait_settled();
+    let (after, _) = tick(&mut frame, Named::of(&[&last]));
+    assert_eq!(after, MANY * 8 - 1, "the named file was not asked");
 }

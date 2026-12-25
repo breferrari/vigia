@@ -86,8 +86,8 @@ pub(crate) struct Fingerprint {
     linked: bool,
 }
 
-/// The `stat` the status walk took of a changed file. On Windows it comes from
-/// a folder listing, which can lag the file.
+/// The `stat` a changed file came with: the status walk's, or on Windows its entry
+/// in a folder listing, which can lag the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WalkStat {
     len: u64,
@@ -103,6 +103,15 @@ impl WalkStat {
             mtime,
             ctime,
         }
+    }
+
+    fn listed(meta: &std::fs::Metadata) -> Option<Self> {
+        let mtime = meta.modified().ok()?;
+        Some(Self {
+            len: meta.len(),
+            mtime,
+            ctime: meta.created().unwrap_or(mtime),
+        })
     }
 
     /// The file's fingerprint, where `ctime` is its change time.
@@ -152,7 +161,6 @@ impl Rounds {
             Vec::new()
         } else {
             (0..files.len())
-                .filter(undecided)
                 .filter(|at| behind.contains(&*files[*at].path))
                 .collect()
         };
@@ -520,6 +528,7 @@ impl Measured {
     }
 }
 
+mod listing;
 #[cfg(windows)]
 mod stat;
 
@@ -1596,6 +1605,10 @@ impl<'w> Frame<'w> {
         let dated = self.dated;
         let watched = self.named.is_some();
         let named = self.named.as_mut().map_or_else(Named::all, std::mem::take);
+        let all_asked = files.len() <= ROUND_FILES || named == Named::all();
+        if !dated && !all_asked && self.worktree.trusts_listings() {
+            listing::fill(&mut files, self.worktree.workdir());
+        }
         for change in &files {
             // `Cache::migrate` moves the key the old map owns rather than cloning
             // it. With two maps that is up to 2N needless `String` allocations a
@@ -2566,6 +2579,10 @@ mod tests {
             assert_eq!(picked.iter().filter(|at| **at == 150).count(), 1);
             assert_eq!(picked.len(), ROUND_FILES + 1);
         }
+        let walked = files[150].walked.take();
+        rounds.pick(&files);
+        files[150].walked = walked;
+        assert_eq!(rounds.pick(&files).len(), ROUND_FILES + 1, "unlisted once");
         files.remove(150);
         rounds.pick(&files);
         assert!(rounds.behind.is_empty(), "a file out of the diff is kept");
@@ -2609,7 +2626,7 @@ mod tests {
         assert_eq!(walked(5, epoch(10)).confirms(linked), None, "a second name");
     }
 
-    fn change(kind: ChangeKind, index_blob: Option<gix::ObjectId>) -> FileChange {
+    pub(super) fn change(kind: ChangeKind, index_blob: Option<gix::ObjectId>) -> FileChange {
         let after = crate::worktree::reads_side(&kind);
         FileChange {
             path: "src/lib.rs".to_owned(),

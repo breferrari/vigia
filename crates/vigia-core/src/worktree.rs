@@ -3036,6 +3036,10 @@ impl Worktree {
         [followed_print(config), followed_print(attributes)]
     }
 
+    pub(crate) fn trusts_listings(&self) -> bool {
+        git::config_bool(&self.repo(), "core.fsCache").unwrap_or(true)
+    }
+
     /// Reload the repository's configuration when `now` differs from the config
     /// it last loaded. A reload that fails, as one mid-write does, is tried again
     /// on the next tick.
