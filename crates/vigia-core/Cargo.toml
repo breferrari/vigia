@@ -1,6 +1,6 @@
 [package]
 name = "vigia-core"
-description = "Watch and diff engine for vigia. No terminal I/O."
+description = "Internal watch and diff engine of vigia. No stable API."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

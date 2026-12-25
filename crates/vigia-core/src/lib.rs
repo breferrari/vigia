@@ -1,27 +1,17 @@
-//! The watch and diff engine behind `vigia`.
+//! The internal watch and diff engine of `vigia`, with no stable API: any
+//! release can change or remove any item here, whatever the version number says.
+//!
+//! Items that only the tests, benches, examples or `xtask` use are hidden from
+//! these docs.
 //!
 //! Everything that can be proven without a terminal: opening a repository,
 //! streaming working-tree-vs-index changes, and turning them into hunks. No
 //! `ratatui` and no terminal I/O, which is what makes every invariant in
 //! the spec except I6 and I8 testable headlessly.
 //!
-//! [`Worktree::changes`] and [`Worktree::diff`] are the primitives and
-//! recompute everything they are asked for. A monitor redrawing on every
-//! filesystem event drives a [`Frame`] instead, which keeps the previous
-//! frame's answers and revalidates them (I2a). [`History`] is the one thing
-//! here that outlives the diff, bounded by I10.
-//!
-//! ```no_run
-//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! let worktree = vigia_core::Worktree::discover(".")?;
-//! for change in worktree.changes()? {
-//!     let change = change?;
-//!     let diff = worktree.diff(&change)?;
-//!     println!("{} +{} -{}", diff.path, diff.added, diff.removed);
-//! }
-//! # Ok(())
-//! # }
-//! ```
+//! A monitor redrawing on every filesystem event drives a [`Frame`], which
+//! keeps the previous frame's answers and revalidates them (I2a). [`History`]
+//! is the one thing here that outlives the diff, bounded by I10.
 
 #![deny(missing_docs)]
 #![deny(unsafe_code)]
