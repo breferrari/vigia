@@ -87,10 +87,11 @@ impl Wire {
 }
 
 struct Bed {
-    _scratch: Scratch,
     worktree: Worktree,
     store: Store,
     registry: Registry,
+    // Last: Windows removes no folder a repository still has open.
+    _scratch: Scratch,
 }
 
 impl Bed {
@@ -107,10 +108,10 @@ impl Bed {
         let store = Store::open(&state, worktree.workdir()).expect("store");
         let registry = Registry::open(&state, worktree.workdir()).expect("registry");
         Self {
-            _scratch: scratch,
             worktree,
             store,
             registry,
+            _scratch: scratch,
         }
     }
 
