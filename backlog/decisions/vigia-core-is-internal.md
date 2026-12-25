@@ -21,7 +21,7 @@ Ruled 2026-10-20, reader (#684). User-facing: The `vigia-core` page on crates.io
 ## Consequences
 
 <!-- SECTION:CONSEQUENCES:BEGIN -->
-A refactor may remove or change a public item in a minor release. `#[doc(hidden)]` keeps a test seam out of the docs, and it is still callable.
+A refactor may remove or change a public item in any release. This covers the ruling of 2026-12-13 on #872, which let `FrameStats` gain a field in a minor release, so spec section 6 no longer states that one on its own. `#[doc(hidden)]` keeps a test seam out of the docs, and it is still callable.
 <!-- SECTION:CONSEQUENCES:END -->
 
 ## Alternatives

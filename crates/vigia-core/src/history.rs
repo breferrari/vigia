@@ -39,7 +39,7 @@ pub const HISTORY_BUCKET: Duration =
     Duration::from_nanos(HISTORY_WINDOW.as_nanos() as u64 / HISTORY_BUCKETS as u64);
 
 /// Samples the store keeps per path, oldest first.
-pub(crate) const HISTORY_SAMPLES: usize = 120;
+const HISTORY_SAMPLES: usize = 120;
 
 /// How much time one sample covers, which is the grid the window rolls on.
 #[doc(hidden)]
@@ -107,7 +107,7 @@ pub struct HistoryStats {
 }
 
 /// How far a write's weight is spread when the series is read as a level.
-pub(crate) const HISTORY_LEVEL: Duration = Duration::from_secs(6);
+const HISTORY_LEVEL: Duration = Duration::from_secs(6);
 
 /// [`HISTORY_LEVEL`] in samples, which is what the filter actually steps in.
 const LEVEL_SAMPLES: f64 = HISTORY_LEVEL.as_nanos() as f64 / HISTORY_SAMPLE.as_nanos() as f64;

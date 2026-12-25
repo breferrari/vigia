@@ -20,41 +20,55 @@ use crate::worktree::{ChangeOptions, Worktree};
 
 /// What a [`Frame`] has done since it was created.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[doc(hidden)]
 pub struct FrameStats {
     /// Diffs computed from content.
+    #[doc(hidden)]
     pub computed: u64,
     /// Diffs served unchanged from an earlier frame.
+    #[doc(hidden)]
     pub reused: u64,
     /// Files counted by [`Frame::height`] without their text being built.
+    #[doc(hidden)]
     pub measured: u64,
     /// Large files the worker read to say whether they changed.
+    #[doc(hidden)]
     pub compared: u64,
     /// Bytes compared by computed diffs.
+    #[doc(hidden)]
     pub bytes: u64,
     /// Bytes read by [`Frame::height`] to count files it did not diff.
+    #[doc(hidden)]
     pub measured_bytes: u64,
     /// `stat` calls made, either to record a fingerprint or to check one.
+    #[doc(hidden)]
     pub probes: u64,
     /// Cached diffs dropped because their path stopped being changed.
+    #[doc(hidden)]
     pub evicted: u64,
     /// Heights kept from an earlier read because their file moved inside the
     /// settle margin, each to be read again once it settles.
+    #[doc(hidden)]
     pub deferred: u64,
     /// Values [`Frame::diff_with`] derived from a diff, each once per diff.
+    #[doc(hidden)]
     pub derived: u64,
     /// Bytes read on the frame path to score binaries as renames.
+    #[doc(hidden)]
     pub paired_bytes: u64,
     /// Rename pairs scored on the frame path.
+    #[doc(hidden)]
     pub pairs_scored: u64,
     /// Rename sides read on the frame path, a header, a head or a whole side.
+    #[doc(hidden)]
     pub side_reads: u64,
     /// Status walks: each [`Frame::advance`] that ran.
     pub walks: u64,
     /// Files given to the worker to diff or count.
+    #[doc(hidden)]
     pub handed: u64,
     /// Answers from the worker dropped because the file or the comparison had
     /// moved since.
+    #[doc(hidden)]
     pub dropped: u64,
 }
 

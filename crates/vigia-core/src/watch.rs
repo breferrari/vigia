@@ -59,8 +59,6 @@ pub struct Tick {
     /// The distinct files written in this tick, spelled the way
     /// [`crate::FileChange::path`] spells them.
     pub paths: Vec<String>,
-    /// How many paths this burst evicted to stay within [`HISTORY_PATHS`].
-    pub(crate) dropped: u32,
     /// Whether an entry was created, removed, renamed or had its metadata changed
     /// since the last tick.
     pub entries_moved: bool,
@@ -749,12 +747,11 @@ impl<'repo> Watcher<'repo> {
             }
 
             self.stats.ticks += 1;
-            let (paths, dropped) = burst.finish();
+            let (paths, _) = burst.finish();
             return Some(Tick {
                 events,
                 coalesced_for: started.elapsed(),
                 paths,
-                dropped,
                 entries_moved: std::mem::take(&mut self.entries_moved),
             });
         }

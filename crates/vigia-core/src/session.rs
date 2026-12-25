@@ -1319,7 +1319,7 @@ impl Subagents {
         let mut found = self.list();
         found.retain(|it| {
             Registry::is_present(&self.root, &it.session)
-                && !(it.runs() && self.is_beside_session(it))
+                && !(it.runs() && self.is_beside(&it.session, &it.place))
         });
         found
     }
@@ -1343,12 +1343,6 @@ impl Subagents {
             None => self.dir.join(id).try_exists().unwrap_or(true),
         });
         Ok(found)
-    }
-
-    /// Whether the session that started `agent` works in the same worktree.
-    #[must_use]
-    pub(crate) fn is_beside_session(&self, agent: &Subagent) -> bool {
-        self.is_beside(&agent.session, &agent.place)
     }
 
     fn is_beside(&self, session: &str, place: &Place) -> bool {

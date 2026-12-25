@@ -3610,7 +3610,6 @@ impl<'h> Changes<'h> {
     /// not a file the caller has and declines to draw, it is one the caller never
     /// receives, and the header owes the reader that number.
     #[must_use]
-    #[doc(hidden)]
     pub fn hidden(&self) -> usize {
         self.hidden
     }
@@ -4019,7 +4018,7 @@ impl Iterator for Inner {
 pub const INDEXED_EXTENSIONS: usize = 1024;
 
 /// Bytes of a path [`indexed_extensions`] will retain, at most.
-pub(crate) const INDEXED_PATH: usize = 4096;
+const INDEXED_PATH: usize = 4096;
 
 /// Bytes of an extension [`indexed_extensions`] will consider, at most.
 #[doc(hidden)]

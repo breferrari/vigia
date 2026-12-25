@@ -9,7 +9,7 @@ The split is a dependency decision, not a hedge. The TUI renders whatever the co
 
 **Every `gix` call in `vigia-core` is made in its `git` module.** Each item there names the `gix` API it depends on, so a `gix` upgrade is reviewed in one place. Outside `git`, a `gix::` path may only name a type, and a `use` may only import types. `crates/vigia-core/tests/seam.rs` gates this by reading the source as text, with comments, strings and `#[cfg(test)]` items blanked. Reading text is its limit: a method called on a `gix` value outside `git`, such as `.id()` on a commit the module returned, is not caught, because telling it apart needs the type checker, which a test does not have. *Ruled 2026-12-14, session (the coordinator, delegated by the reader).* User-facing: none.
 
-**`vigia-core` has no stable API** (§9). Any release may add, change or remove a public item in it, a field of `FrameStats` included. *Ruled 2026-10-20, reader* ([#684](https://github.com/breferrari/vigia/issues/684)). User-facing: none.
+**`vigia-core` has no stable API**, as §9 rules. Any release may change a public item in it, a field of `FrameStats` included.
 
 ### Dependencies, and what each one costs
 

@@ -72,10 +72,10 @@ impl Reading {
 
     /// The word the token spells and the list titles itself with.
     #[must_use]
-    pub(crate) const fn word(self) -> &'static str {
+    const fn word(self) -> &'static str {
         match self {
-            Self::Since => Standing::SINCE,
-            Self::Only => Standing::ONLY,
+            Self::Since => "since",
+            Self::Only => "only",
         }
     }
 }
@@ -84,13 +84,6 @@ impl Standing {
     /// What [`Standing::Current`] draws, named so the header's drop ladder can
     /// recognise it without a second copy of the word.
     pub const CURRENT: &'static str = "current";
-
-    /// The reading, which the token spells before the commit and the position
-    /// list spells on its own title bar.
-    pub(crate) const SINCE: &'static str = "since";
-
-    /// The other one, which the token spells before a commit read on its own.
-    pub(crate) const ONLY: &'static str = "only";
 
     /// Which reading this is.
     ///

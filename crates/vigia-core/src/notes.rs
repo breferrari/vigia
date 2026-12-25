@@ -225,7 +225,7 @@ impl Placement {
     /// a file staged and then edited further is a diff in each, and the note
     /// belongs under one of them.
     #[must_use]
-    pub(crate) fn rank(self) -> u8 {
+    fn rank(self) -> u8 {
         match self {
             Self::At(_) => 3,
             Self::Moved(_) => 2,

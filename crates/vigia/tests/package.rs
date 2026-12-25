@@ -771,7 +771,7 @@ fn the_internal_dependency_tracks_the_workspace_version() {
 }
 
 #[test]
-fn core_states_no_stable_api() {
+fn no_stable_api() {
     let manifest = repo_file("crates/vigia-core/Cargo.toml");
     let description = manifest
         .lines()

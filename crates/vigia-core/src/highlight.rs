@@ -1551,12 +1551,6 @@ impl Pass<'_> {
         self.highlighter
             .quoted_to(id, ordinal, token, path, lines, upto)
     }
-
-    /// Counters for what the highlighter has done, mid-pass.
-    #[cfg(test)]
-    pub(crate) fn stats(&self) -> HighlightStats {
-        self.highlighter.stats()
-    }
 }
 
 impl Drop for Pass<'_> {
@@ -2484,7 +2478,11 @@ mod tests {
                 .map(|at| pass.spans("a.rs", number, &mine, at, None).to_vec())
                 .collect();
             assert_eq!(screen, before, "hunk {number}");
-            assert_eq!(pass.stats().lines, lines, "hunk {number} was parsed again");
+            assert_eq!(
+                pass.highlighter.stats().lines,
+                lines,
+                "hunk {number} was parsed again"
+            );
             drop(pass);
             assert_eq!(highlighter.tracked(), 2, "a hunk was held twice");
         }
