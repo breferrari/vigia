@@ -285,12 +285,15 @@ fn the_machine_running_this_can_run_the_provider() {
 
 /// What ships of the shell's files these gates read, without comment lines.
 fn shell_code() -> String {
-    [include_str!("../src/shell.rs")]
-        .iter()
-        .flat_map(|source: &&str| source.split("#[cfg(test)]").next().expect("split").lines())
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n")
+    [
+        include_str!("../src/shell.rs"),
+        include_str!("../src/shell/wake.rs"),
+    ]
+    .iter()
+    .flat_map(|source: &&str| source.split("#[cfg(test)]").next().expect("split").lines())
+    .filter(|line| !line.trim_start().starts_with("//"))
+    .collect::<Vec<_>>()
+    .join("\n")
 }
 
 /// The wiring `run` holds, which no test can enter and every gate above would
