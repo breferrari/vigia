@@ -4,6 +4,19 @@ Every released version of `vigia`, newest first. The date is the day the release
 
 Each version lists the pull requests labelled `release`, one line each: what the pane shows or does, a key or gesture, a theme, installation, or the MCP tools. Internal work such as CI, tests and documentation is not listed.
 
+## [1.12.0] - 2026-12-25
+
+- A large file that was moved and edited still shows as a rename after you switch to another worktree and back.
+- On Windows, vigia answers sooner while thousands of new files are in the diff.
+- Nothing changes in use. The tests can now drive the whole pane.
+- A test's list of source files is the right length again. Nothing the program does changes.
+- The code that reads pictures, notes and terminal replies is now tested with generated input.
+- `vigia-core`, the crate vigia is built on, now says that it has no stable API, and it exports fewer items.
+- `Shift+Esc` now closes the history list, as `Esc` does. For users of the library, `Chrome` and `Regions` hold the open overlay in one `overlay` field.
+- The build now refuses `unsafe` code outside the few functions that call the operating system or map a font file.
+- The source of the event loop is split into modules. Nothing the program does changes.
+- A very large grey, RGB or 16-bit picture no longer takes a gigabyte of memory to draw. It shows its size line instead.
+
 ## [1.11.0] - 2026-12-25
 
 - You can choose the agent before you write a note, also when notes are kept to send.
