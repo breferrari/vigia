@@ -2383,7 +2383,7 @@ fn backlog_bounded() {
         "a queue past the bound passed"
     );
     assert!(
-        include_str!("../src/lib.rs").contains(&format!("const DRAIN_CAP: usize = {DRAIN_CAP};")),
+        include_str!("../src/shell.rs").contains(&format!("const DRAIN_CAP: usize = {DRAIN_CAP};")),
         "the soak drains {DRAIN_CAP} ticks per paint and `vigia::run` no longer does"
     );
 }

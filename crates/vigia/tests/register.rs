@@ -32,7 +32,8 @@ use std::path::{Path, PathBuf};
 /// deliberate mutation passed. One line moves this.
 ///
 /// A row counts its file and the folder of submodules beside it as one, so code
-/// moved into a submodule stays under the ceiling it had.
+/// moved into a submodule stays under the ceiling it had. The `lib.rs` row
+/// counts `shell.rs` and its folder too.
 ///
 /// Files absent from this table are unbounded, which is deliberate: a table
 /// naming every file would need editing whenever one is added, and the ones
@@ -209,10 +210,12 @@ fn the_comment_to_code_ratio_only_falls() {
         );
         let folder = format!("{}/", name.strip_suffix(".rs").expect("a .rs file"));
         let (mut comments, mut code) = (0, 0);
-        for (_, lines) in files
-            .iter()
-            .filter(|(n, _)| n == name || n.starts_with(&folder))
-        {
+        for (_, lines) in files.iter().filter(|(n, _)| {
+            n == name
+                || n.starts_with(&folder)
+                || name == "vigia/src/lib.rs"
+                    && (n == "vigia/src/shell.rs" || n.starts_with("vigia/src/shell/"))
+        }) {
             comments += discretionary(lines);
             code += lines
                 .iter()
