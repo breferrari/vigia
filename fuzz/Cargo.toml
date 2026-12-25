@@ -1,0 +1,67 @@
+[package]
+name = "vigia-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Outside the root workspace, so libFuzzer's C++ reaches no other build.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+ratatui-image = { version = "=12.0.0-rc.3", default-features = false, features = ["crossterm"] }
+vigia = { path = "../crates/vigia" }
+vigia-core = { path = "../crates/vigia-core" }
+
+[[bin]]
+name = "raster"
+path = "fuzz_targets/raster.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "svg"
+path = "fuzz_targets/svg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "svg_size"
+path = "fuzz_targets/svg_size.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pdf"
+path = "fuzz_targets/pdf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lfs"
+path = "fuzz_targets/lfs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire"
+path = "fuzz_targets/wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "terminal"
+path = "fuzz_targets/terminal.rs"
+test = false
+doc = false
+bench = false

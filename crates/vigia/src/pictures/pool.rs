@@ -552,22 +552,9 @@ fn serve(shared: &Shared) {
         let wanted = || shared.lock().goes_on(serial);
         let ahead = || !shared.lock().shows(&job.key, job.look);
         let raise = |need| shared.lock().raise(serial, need);
-        // Everything one picture takes, decode to encode: a file an agent wrote
-        // must not be able to close the pane.
-        let ended = vigia_core::caught(|| {
-            (shared.work)(
-                &job,
-                &picker,
-                &Leave {
-                    charged,
-                    panels: panels(&job) * PANEL_PIXEL,
-                    wanted: &wanted,
-                    ahead: &ahead,
-                    raise: &raise,
-                },
-            )
-        })
-        .unwrap_or(Err(Stop::Undrawn));
+        let ended = run(&job, charged, &wanted, &ahead, &raise, |leave| {
+            (shared.work)(&job, &picker, leave)
+        });
         vigia_core::armed(Stage::Worker);
         let (spent, landed) = shared.lock().finish(serial, job, ended);
         drop(spent);
@@ -577,6 +564,26 @@ fn serve(shared: &Shared) {
         }
         state = shared.lock();
     }
+}
+
+/// Everything one picture takes, decode to encode: a file an agent wrote must
+/// not be able to close the pane.
+pub(super) fn run(
+    job: &Job,
+    charged: u64,
+    wanted: &dyn Fn() -> bool,
+    ahead: &dyn Fn() -> bool,
+    raise: &dyn Fn(u64) -> bool,
+    work: impl FnOnce(&Leave<'_>) -> Result<Built, Stop>,
+) -> Result<Built, Stop> {
+    let leave = Leave {
+        charged,
+        panels: panels(job) * PANEL_PIXEL,
+        wanted,
+        ahead,
+        raise,
+    };
+    vigia_core::caught(|| work(&leave)).unwrap_or(Err(Stop::Undrawn))
 }
 
 /// What the frame path knows of a side takes to build: an image by its pixels,
@@ -1491,15 +1498,12 @@ mod tests {
             look,
         };
         assert_eq!(price(&job), 16_000_000, "the panels were built for free");
-        let leave = Leave {
-            charged: 16_000_000,
-            panels: 16_000_000,
-            wanted: &|| true,
-            ahead: &|| false,
-            raise: &|_| false,
-        };
-        assert_eq!(leave.afford(0), Ok(()));
-        assert_eq!(leave.afford(1), Err(Stop::Dearer(16_000_001)));
+        let ended = run(&job, 16_000_000, &|| true, &|| false, &|_| false, |leave| {
+            leave.afford(0)?;
+            leave.afford(1)?;
+            Ok(undecoded())
+        });
+        assert_eq!(ended.err(), Some(Stop::Dearer(16_000_001)));
         // Not Kitty, so nothing is stored for it.
         let mut state = State {
             wanted: HashMap::from([(Arc::clone(&job.key), Place::Shown(0))]),

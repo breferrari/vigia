@@ -18,6 +18,8 @@ use vigia_core::{Format, ImageSide, Picture, Source, Sources};
 
 use crate::view::{Near, Row};
 
+#[doc(hidden)]
+pub mod fuzz;
 mod nesting;
 mod pool;
 mod price;
@@ -1615,8 +1617,9 @@ fn image_format(format: Format) -> Option<ImageFormat> {
 }
 
 /// The long side an SVG or a PDF page is rendered at, which every panel is
-/// shrunk from, unless what it draws costs more than its budget there.
-const LONG_SIDE: f32 = 1024.0;
+/// shrunk from, unless what it draws costs more than its budget there. Small in
+/// a fuzz run, where the pixels would take the time the parser needs.
+const LONG_SIDE: f32 = if cfg!(fuzzing) { 128.0 } else { 1024.0 };
 /// The shortest long side one is rendered at before it is refused.
 const SHORTEST_SIDE: f32 = 64.0;
 /// SVG references to other files refused, since the process started.
