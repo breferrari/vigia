@@ -1,9 +1,15 @@
 ---
 id: VIGIA-10
 title: Stop syntect recompiling a fence's closing regex on every search
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@breferrari'
 created_date: '2026-12-24T17:13:56Z'
+updated_date: '2026-12-25T08:44:04Z'
+field_updated_at:
+  status: '2026-12-25T08:44:04.222Z'
+  assignee: '2026-12-25T08:44:04.222Z'
+  content: '2026-12-25T08:44:04.222Z'
 labels:
   - decision
   - performance
@@ -16,6 +22,9 @@ ordinal: 10000
 workflow_history:
   - at: '2026-12-24T17:13:58Z'
     status: To Do
+  - at: '2026-12-25T08:44:04Z'
+    from: To Do
+    status: In Progress
 ---
 
 ## Description
@@ -103,3 +112,25 @@ The done-when list is split across two PRs:
 
 This issue stays open until the second one merges.
 <!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 fenced_frame_budget fails against upstream syntect 5.3.0 and passes under 16ms p99 on the reference machine
+- [ ] #2 In a debug run the fence rows are coloured, every frame parses the fence, and the control parses nothing
+- [ ] #3 Spec §6 names the gate, its number and where the 16ms is judged
+- [ ] #4 The PR states the fence frame's p99 on hosted Linux, macOS and Windows
+- [ ] #5 VIGIA-72 records the state of the fix upstream
+<!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+The fork, the §6 ruling, the identical-parse test and the parse gates shipped in #726 and #1118. What is left is a gate on the whole frame.
+
+1. `fenced_frame_budget` in `crates/vigia/tests/budgets.rs`: a shell frame over an edited 24-line Rust fence on an 80x24 pane, beside the same bytes with no grammar. The fence opens on line 0 of a file committed empty, so every diff row is fence.
+2. The timed loop of `prose_frame` moves to `edited_frame`, shared by both gates.
+3. Spec §6 names the gate and its number. The 16ms is judged on the reference machine; hosted runners take slack 3.
+4. VIGIA-72 records trishume/syntect#736. Nothing is posted upstream.
+
+Measured on a quiet machine: failing first against upstream syntect 5.3.0, passing on the fork, and one nightly dispatch for the three systems.
+<!-- SECTION:PLAN:END -->
