@@ -101,7 +101,7 @@ fn quit_over_menu() {
         24,
         &[Action::ToggleMenu, Action::AskQuit],
     );
-    assert!(laid.menu.is_some(), "the menu closed");
+    assert!(laid.menu().is_some(), "the menu closed");
     assert!(text.contains("Quit vigia?"), "{text}");
 }
 

@@ -596,9 +596,9 @@ fn frame_budget_on(
                 .expect("view"),
         );
         let at = laid
-            .sheet
-            .or(laid.menu)
-            .or(laid.positions)
+            .sheet()
+            .or(laid.menu())
+            .or(laid.positions())
             .map(|s| Rect::new(s.left, s.top, s.width, s.height))
             .expect("this gate asked for an overlay and the pane published none");
         (drawn, at)
@@ -1990,7 +1990,7 @@ fn sheet_size_on(name: &str, pane: Rect) -> (u16, u16) {
             .expect("view")
     });
     let drawn = laid
-        .sheet
+        .sheet()
         .expect("the pane this gate is named for draws no sheet");
     (drawn.width, drawn.height)
 }

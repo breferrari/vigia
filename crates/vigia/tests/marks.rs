@@ -36,7 +36,7 @@ const GLYPHS: [&str; 3] = ["✎", "↳", "✓"];
 
 fn chrome() -> Chrome {
     Chrome {
-        menu: None,
+        overlay: None,
         position: "current".to_owned(),
         reading: Reading::Since,
         pressed: None,
@@ -60,15 +60,11 @@ fn chrome() -> Chrome {
         voice: None,
         following: false,
         rail: false,
-        sheet: None,
-        positions: None,
         now: 0,
         frame: None,
         memory: None,
         pulse: None,
-        worktrees: None,
         tray: Default::default(),
-        notes_list: None,
         quitting: None,
         notes: Default::default(),
     }

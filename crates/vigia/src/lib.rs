@@ -6,6 +6,7 @@
 #![deny(rustdoc::broken_intra_doc_links)]
 
 mod app;
+mod bounded;
 mod clipboard;
 mod colour;
 pub mod commits;
@@ -81,9 +82,10 @@ pub use colour::{DEPTH_VAR, Depth, DepthError};
 pub use config::{CONFIG_FILE, Config, ConfigError};
 pub use glyphs::{GLYPHS_VAR, Glyphs, GlyphsError};
 pub use input::{
-    Action, Deadlines, Grabbed, Held, Hovered, OVERLAY_FRAME, Pointing, Region, Regions,
-    STEP_DELAY, STEP_REPEAT, Selection, Sheet, TRACK_SCALE, Token, WHEEL_ROWS, action_for,
-    drag_action, hover_after, patience, repainted, scroll_mark, selection_after, settled,
+    Action, Deadlines, Grabbed, Held, Hovered, NotesCells, OVERLAY_FRAME, OverlayCells, Pointing,
+    Region, Regions, STEP_DELAY, STEP_REPEAT, Selection, Sheet, TRACK_SCALE, Token, WHEEL_ROWS,
+    action_for, drag_action, hover_after, patience, repainted, scroll_mark, selection_after,
+    settled,
 };
 pub use menu::{
     Caret, Menu, MenuRoute, OFF, ON, RESET, SETTINGS, Setting, Settings, TABS, menu_route,
@@ -106,9 +108,9 @@ pub use quote::{CodeRow, Run};
 pub use ratatui_textarea::{Input, Key};
 pub use render::{
     Areas, Band, Beat, Body, COUNT_CELL, Chrome, HINT_SEPARATOR, Heat, LIST_SETTLED, MENU_SPLICE,
-    Mode, NoteCells, NoteCount, PaintStats, SHEET_PURPOSE, SHEET_SPLICE, WORD_INSET, body_layout,
-    box_cells, count_cell, diff_height, menu_cell, note_cells, notes_list_cell, notice_area,
-    regions, render, voice_style,
+    Mode, NoteCells, NoteCount, Overlay, PaintStats, SHEET_PURPOSE, SHEET_SPLICE, WORD_INSET,
+    body_layout, box_cells, count_cell, diff_height, menu_cell, note_cells, notes_list_cell,
+    notice_area, regions, render, voice_style,
 };
 pub use shell::{
     SCROLL_LINGER, SKIP_CEILING, arm_frame, arrival, arrival_line, comes_home, departure,

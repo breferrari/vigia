@@ -8,11 +8,10 @@ use super::{MENU_EDGE_RULE, overlay_target, row_ink};
 use crate::input::{Hovered, Sheet, Token};
 use crate::positions;
 use crate::positions::Positions;
-use crate::render::header::{position_token, total_cells};
+use crate::render::header::total_cells;
 use crate::render::scrollbar::RULE;
 use crate::render::text::{widest_fitting_or_last, width_of};
-use crate::render::{CARET, Chrome, Painter};
-use crate::view::View;
+use crate::render::{CARET, Painter};
 
 /// The history menu's bottom edge on a commit row, widest rung first.
 const HISTORY_HINT_RUNGS: [&str; 3] = [
@@ -295,7 +294,7 @@ fn history_wanted(list: &Positions, shown: std::ops::Range<usize>) -> usize {
 
 /// The plan, or `None` on a pane that cannot hold the menu. Takes the pane and
 /// the footer and never the body's split, for the config menu's reason.
-fn positions_plan(
+pub(in crate::render) fn positions_plan(
     area: Rect,
     footer_rows: u16,
     margins: (u16, u16),
@@ -347,21 +346,6 @@ fn positions_plan(
         readings,
         words,
     })
-}
-
-/// The plan for the open list, or `None` where the pane draws none. **Every
-/// caller comes through here**, so the drawn box and the box the pointer is
-/// told about are one derivation.
-pub(in crate::render) fn positions_drawn(
-    area: Rect,
-    footer_rows: u16,
-    margins: (u16, u16),
-    chrome: &Chrome,
-    view: &View,
-) -> Option<PositionsPlan> {
-    let list = chrome.positions.as_ref()?;
-    let notch = position_token(area, chrome, view, margins);
-    positions_plan(area, footer_rows, margins, notch, list)
 }
 
 /// How many lines the list's window has on this pane, and zero where it draws none.

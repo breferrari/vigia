@@ -1281,7 +1281,7 @@ fn protocol_hidden_under_sheet() {
         frame.advance().expect("advance");
         let view = pane.settled(&mut frame);
         let mut chrome = pane.chrome();
-        chrome.sheet = Some(0);
+        chrome.overlay = Some(vigia::Overlay::Sheet(0));
         let covered = pane.draw_with(&view, &chrome);
         assert_eq!(
             cells_with(&covered, sequence),

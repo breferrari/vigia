@@ -10,15 +10,26 @@ pub(super) mod worktrees;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
-use self::history::spelled_age;
-use super::Painter;
+use self::history::{PositionsPlan, positions_plan, spelled_age};
+use self::menu::{MenuPlan, menu_plan};
+use self::notes_list::{ListPlan, list_drawn};
+use self::sheet::{SheetPlan, sheet_plan};
+use self::worktrees::{WorktreesPlan, worktrees_plan};
+use super::header::{Rung, name_token, position_token};
+use super::layout::margins_of;
 use super::list::COUNT_CELL;
 use super::notes::DISMISS;
 use super::scrollbar::RULE;
 use super::text::width_of;
+use super::{Chrome, Overlay, Painter};
 use crate::glyphs::Glyphs;
-use crate::input::{Hovered, OVERLAY_FRAME, Sheet, Token};
+use crate::input::{Hovered, OVERLAY_FRAME, OverlayCells, Sheet, Token};
+use crate::menu::Menu;
+use crate::notes_list::NotesMenu;
+use crate::positions::Positions;
 use crate::theme::Theme;
+use crate::view::View;
+use crate::worktrees::WorktreeMenu;
 
 /// Rule cells the bottom edge keeps after its legend, at least.
 pub(super) const MENU_EDGE_RULE: usize = 2;
@@ -81,7 +92,78 @@ pub fn age_due(since: std::time::Duration) -> std::time::Duration {
     std::time::Duration::from_millis(u64::try_from(left).unwrap_or(u64::MAX))
 }
 
+pub(super) enum Drawn<'a> {
+    Sheet(SheetPlan),
+    Menu(MenuPlan, &'a Menu),
+    Positions(PositionsPlan, &'a Positions),
+    Worktrees(WorktreesPlan, &'a WorktreeMenu),
+    Notes(ListPlan, &'a NotesMenu),
+}
+
+impl<'a> Drawn<'a> {
+    pub(super) fn plan(
+        area: Rect,
+        footer_rows: u16,
+        chrome: &'a Chrome,
+        view: &View,
+        rungs: &[Rung],
+    ) -> Option<Self> {
+        let margins = margins_of(area.width);
+        Some(match chrome.overlay.as_ref()? {
+            Overlay::Sheet(page) => Self::Sheet(sheet_plan(area, footer_rows, margins, *page)?),
+            Overlay::Menu(menu) => Self::Menu(menu_plan(area, footer_rows, margins, menu)?, menu),
+            Overlay::Positions(list) => {
+                let notch = position_token(area, chrome, view, margins, rungs);
+                Self::Positions(
+                    positions_plan(area, footer_rows, margins, notch, list)?,
+                    list,
+                )
+            }
+            Overlay::Worktrees(menu) => {
+                let notch = name_token(area, chrome, view, margins, rungs, true);
+                Self::Worktrees(
+                    worktrees_plan(area, footer_rows, margins, notch, menu)?,
+                    menu,
+                )
+            }
+            Overlay::Notes(menu) => {
+                Self::Notes(list_drawn(area, footer_rows, chrome, view, menu)?, menu)
+            }
+        })
+    }
+
+    pub(super) fn covers(&self) -> Rect {
+        match self {
+            Self::Sheet(plan) => plan.area,
+            Self::Menu(plan, _) => plan.area,
+            Self::Positions(plan, _) => plan.area,
+            Self::Worktrees(plan, _) => plan.area,
+            Self::Notes(plan, _) => plan.covers(),
+        }
+    }
+
+    pub(super) fn cells(&self) -> OverlayCells {
+        match self {
+            Self::Sheet(plan) => OverlayCells::Sheet(plan.target()),
+            Self::Menu(plan, menu) => OverlayCells::Menu(plan.target(menu.caret.tab)),
+            Self::Positions(plan, _) => OverlayCells::Positions(plan.target()),
+            Self::Worktrees(plan, _) => OverlayCells::Worktrees(plan.target()),
+            Self::Notes(plan, menu) => OverlayCells::Notes(plan.target(menu)),
+        }
+    }
+}
+
 impl Painter<'_> {
+    pub(super) fn overlay(&mut self, drawn: &Drawn<'_>, now: i64) {
+        match drawn {
+            Drawn::Sheet(plan) => self.sheet(plan),
+            Drawn::Menu(plan, menu) => self.menu(plan, menu),
+            Drawn::Positions(plan, list) => self.positions(plan, list, now),
+            Drawn::Worktrees(plan, menu) => self.worktrees(plan, menu),
+            Drawn::Notes(plan, menu) => self.notes_list(plan, menu),
+        }
+    }
+
     /// A dropped menu's top edge, open under the header token it drops from,
     /// which the token's own box wraps on the header row.
     pub(super) fn drop_top(&mut self, area: Rect, notch: Option<Token>) {

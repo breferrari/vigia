@@ -1,12 +1,11 @@
 //! The pane's own settings, drawn where a reader can see them.
 
-use ratatui::crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
-};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 
 use std::borrow::Cow;
 
-use crate::input::{Action, Sheet};
+use crate::bounded::{Route, route};
+use crate::input::{Action, Sheet, StripHit};
 use crate::setup::{Fixed, Setup};
 
 /// One toggle the menu draws.
@@ -171,10 +170,6 @@ pub struct Settings {
 pub const BOX_WIDTH: u16 = 64;
 /// The box's height in rows, on a pane tall enough.
 pub const BOX_HEIGHT: u16 = 16;
-
-/// Whether a press outside the box closes the menu, as a press outside the
-/// note box closes it, rather than doing nothing.
-pub const OUTSIDE_CLOSES: bool = true;
 
 /// The words the protocol row steps through, which are the config file's.
 pub const PROTOCOLS: [&str; crate::config::PICTURES.len()] = crate::config::PICTURES;
@@ -591,10 +586,6 @@ impl Caret {
 }
 
 /// What one terminal event means while the menu is open.
-///
-/// The mode is deliberately narrow. Four keys change meaning and every other one
-/// reaches the map underneath, so a reader who knows the letters keeps them and
-/// the arrows are a second way in rather than a replacement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuRoute {
     /// Move the caret by this many rows, negative for up.
@@ -625,86 +616,37 @@ pub enum MenuRoute {
 /// neither holds anything a reader could lose by clicking away.
 #[must_use]
 pub fn menu_route(event: &Event, over: Option<Sheet>) -> MenuRoute {
-    match event {
-        Event::Key(key) => key_route(key, over.is_some()),
-        Event::Mouse(mouse) => mouse_route(mouse, over),
-        _ => MenuRoute::Through,
+    let tab = |hit| {
+        Some(match hit {
+            StripHit::Tab(to) => MenuRoute::TabTo(to),
+            StripHit::Step(by) => MenuRoute::Tab(by),
+        })
+    };
+    match route(event, over, own_key, tab, Route::Inert) {
+        Route::Move(rows) => MenuRoute::Move(rows),
+        Route::Pick => MenuRoute::Flip,
+        Route::Row(offset) => MenuRoute::Row(offset),
+        Route::Own(own) => own,
+        Route::Close => MenuRoute::Close,
+        Route::Inert => MenuRoute::Inert,
+        Route::Through => MenuRoute::Through,
     }
 }
 
-/// The four keys the mode owns, and everything else passing through.
-///
-/// `drawn` is the whole of what makes this a mode rather than a state: a pane too
-/// short for the box keeps the request the way `rail on` below 134 columns does,
-/// and a request that is not on screen may not take the arrows. Otherwise a reader
-/// presses `m`, sees nothing, and loses scrolling with no way to know why. `Esc`
-/// is the exception and closes either way, so the state cannot be stuck.
-fn key_route(key: &KeyEvent, drawn: bool) -> MenuRoute {
-    if key.kind == KeyEventKind::Release {
-        return MenuRoute::Inert;
+fn own_key(key: &KeyEvent, drawn: bool) -> Option<MenuRoute> {
+    let control = key.modifiers.contains(KeyModifiers::CONTROL);
+    if !drawn {
+        return control.then_some(MenuRoute::Through);
     }
-    // Before the modifier check: Shift-Tab arrives as `BackTab` with SHIFT held.
-    match key.code {
-        KeyCode::Tab if drawn => return MenuRoute::Tab(1),
-        KeyCode::BackTab if drawn => return MenuRoute::Tab(-1),
-        _ => {}
-    }
-    // The menu is modal. The quit keys still quit and `Ctrl-L` still redraws; every other key the menu does not own does
-    // nothing while the box is drawn.
-    if key.modifiers.contains(KeyModifiers::CONTROL) {
-        return if matches!(key.code, KeyCode::Char('c' | 'd' | 'l')) || !drawn {
-            MenuRoute::Through
-        } else {
-            MenuRoute::Inert
-        };
-    }
-    match key.code {
-        KeyCode::Esc => MenuRoute::Close,
-        KeyCode::Char('m') if drawn => MenuRoute::Close,
-        KeyCode::Char('q') => MenuRoute::Through,
-        _ if !drawn => MenuRoute::Through,
-        KeyCode::Down => MenuRoute::Move(1),
-        KeyCode::Up => MenuRoute::Move(-1),
+    Some(match key.code {
+        KeyCode::Tab => MenuRoute::Tab(1),
+        KeyCode::BackTab => MenuRoute::Tab(-1),
+        KeyCode::Char('c' | 'd' | 'l') if control => MenuRoute::Through,
+        _ if control => MenuRoute::Inert,
         KeyCode::Left => MenuRoute::Change(-1),
         KeyCode::Right => MenuRoute::Change(1),
-        // `Space` toggles a list row in every toolkit there is. `Enter` is
-        // universal for the same act and stays bound, but the edge names
-        // `Space`, because `Enter` already means *commit* on this pane.
-        KeyCode::Char(' ') | KeyCode::Enter => MenuRoute::Flip,
-        _ => MenuRoute::Inert,
-    }
-}
-
-/// A press inside the box is the box's; anywhere else closes it.
-fn mouse_route(mouse: &MouseEvent, over: Option<Sheet>) -> MenuRoute {
-    let Some(over) = over else {
-        return MenuRoute::Through;
-    };
-    let inside = over.covers(mouse.column, mouse.row);
-    match mouse.kind {
-        MouseEventKind::Down(MouseButton::Left) if inside => {
-            if (mouse.column, mouse.row) == over.close {
-                return MenuRoute::Close;
-            }
-            if let Some(hit) = over.strip.hit(mouse.column, mouse.row) {
-                return match hit {
-                    crate::input::StripHit::Tab(to) => MenuRoute::TabTo(to),
-                    crate::input::StripHit::Step(by) => MenuRoute::Tab(by),
-                };
-            }
-            over.row_at(mouse.row)
-                .map_or(MenuRoute::Inert, MenuRoute::Row)
-        }
-        MouseEventKind::Down(_) if !inside => {
-            if OUTSIDE_CLOSES {
-                MenuRoute::Close
-            } else {
-                MenuRoute::Inert
-            }
-        }
-        MouseEventKind::ScrollDown if inside => MenuRoute::Move(1),
-        MouseEventKind::ScrollUp if inside => MenuRoute::Move(-1),
-        // Outside it the wheel scrolls the diff behind, as the note box's does.
-        _ => MenuRoute::Through,
-    }
+        KeyCode::Char('m') => MenuRoute::Close,
+        KeyCode::Char('q') => MenuRoute::Through,
+        _ => return None,
+    })
 }

@@ -7,12 +7,11 @@ use super::footer::{Footer, footer_right};
 use super::header::{CELL_GAP, header_left, name_token, position_token, tray_token};
 use super::list::SETTLED_CELLS;
 use super::notes::word_tail;
-use super::overlay::history::{positions_drawn, positions_rows_of};
-use super::overlay::menu::{menu_plan, menu_rows_of};
-use super::overlay::notes_list::list_drawn;
+use super::overlay::Drawn;
+use super::overlay::history::positions_rows_of;
+use super::overlay::menu::menu_rows_of;
 use super::overlay::question::{quit_area, quit_target};
-use super::overlay::sheet::{sheet_pages_of, sheet_plan};
-use super::overlay::worktrees::worktrees_plan;
+use super::overlay::sheet::sheet_pages_of;
 use super::scrollbar::{Bar, bar_for, planning_width, reserved};
 use super::text::{gutter_width, width_of};
 use crate::input::{Region, Regions};
@@ -612,15 +611,13 @@ pub fn body_layout(area: Rect, chrome: &Chrome, files: usize, list_rows: usize) 
     // does not follow the caret, and only while one is drawn: on a short pane it
     // allocates the counter, which a closed menu would pay for on every frame.
     body.menu_rows = chrome
-        .menu
-        .as_ref()
+        .menu()
         .map(|menu| menu_rows_of(area, footer, margins_of(area.width), menu));
     // And the same for the list, whose row count is its own: the menu's is the
     // length of a constant table, and this one is however much history the reader
     // has walked.
     body.positions_rows = chrome
-        .positions
-        .as_ref()
+        .positions()
         .map(|list| positions_rows_of(area, footer, margins_of(area.width), list));
     body
 }
@@ -664,6 +661,9 @@ pub fn regions(area: Rect, chrome: &Chrome, view: &View) -> Regions {
         ((0, 0), 0)
     };
 
+    let margins = margins_of(area.width);
+    let rungs = header_left(area, chrome, view, margins);
+
     Regions {
         list: list_bar.region(areas.list),
         diff: Region {
@@ -671,42 +671,18 @@ pub fn regions(area: Rect, chrome: &Chrome, view: &View) -> Regions {
             text,
             ..diff_bar.region(areas.diff)
         },
-        // From the same plan the painter draws, which is what keeps the pointer and the
-        // screen one answer: a sheet the reader can see but the pointer cannot would
-        // swallow nothing and let a click seek a bar behind it.
-        sheet: chrome
-            .sheet
-            .and_then(|page| sheet_plan(area, footer.height(), margins_of(area.width), page))
-            .map(|plan| plan.target()),
-        // From the plan the painter draws, for the line above's reason.
-        menu: chrome.menu.as_ref().and_then(|menu| {
-            menu_plan(area, footer.height(), margins_of(area.width), menu)
-                .map(|plan| plan.target(menu.caret.tab))
-        }),
-        positions: positions_drawn(area, footer.height(), margins_of(area.width), chrome, view)
-            .map(|plan| plan.target()),
+        // The painter's own plan: a box the reader sees and the pointer does not would
+        // let a click seek a bar behind it.
+        overlay: Drawn::plan(area, footer.height(), chrome, view, &rungs)
+            .map(|drawn| drawn.cells()),
         // The token, from the derivation the painter marks it with.
-        position: position_token(area, chrome, view, margins_of(area.width)),
-        notes: list_drawn(area, footer.height(), chrome, view)
-            .zip(chrome.notes_list.as_ref())
-            .map(|(plan, menu)| plan.target(menu)),
+        position: position_token(area, chrome, view, margins, &rungs),
         quit: chrome
             .quitting
-            .and_then(|_| quit_area(area, footer.height(), margins_of(area.width)))
+            .and_then(|_| quit_area(area, footer.height(), margins))
             .map(quit_target),
-        tray: tray_token(area, chrome, view, margins_of(area.width)),
-        worktrees: chrome.worktrees.as_ref().and_then(|menu| {
-            worktrees_plan(area, footer.height(), margins_of(area.width), None, menu)
-                .map(|plan| plan.target())
-        }),
-        name: name_token(
-            area,
-            chrome,
-            view,
-            margins_of(area.width),
-            &header_left(area, chrome, view, margins_of(area.width)),
-            false,
-        ),
+        tray: tray_token(area, chrome, view, margins),
+        name: name_token(area, chrome, view, margins, &rungs, false),
     }
 }
 

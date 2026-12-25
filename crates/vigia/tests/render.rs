@@ -168,7 +168,7 @@ fn text_rows(drawn: &ratatui::backend::TestBackend, width: u16, height: u16) -> 
 
 fn chrome() -> Chrome {
     Chrome {
-        menu: None,
+        overlay: None,
         position: "current".to_owned(),
         reading: Reading::Since,
         pressed: None,
@@ -195,16 +195,12 @@ fn chrome() -> Chrome {
         voice: None,
         following: false,
         rail: false,
-        sheet: None,
-        positions: None,
         now: 0,
         // The first paint's chrome: no frame has completed, so there is no p99 to draw.
         frame: None,
         memory: None,
         pulse: None,
-        worktrees: None,
         tray: Default::default(),
-        notes_list: None,
         quitting: None,
         notes: Default::default(),
     }
@@ -213,16 +209,14 @@ fn chrome() -> Chrome {
 /// The chrome of every frame after the first, on a platform that reads memory.
 fn diagnostics_chrome() -> Chrome {
     Chrome {
-        menu: None,
+        overlay: None,
         pressed: None,
         gripped: None,
         scrolling: None,
         frame: Some(Duration::from_micros(800)),
         memory: Some(19 * 1024 * 1024),
         pulse: None,
-        worktrees: None,
         tray: Default::default(),
-        notes_list: None,
         quitting: None,
         notes: Default::default(),
         ..following_chrome()
@@ -232,7 +226,7 @@ fn diagnostics_chrome() -> Chrome {
 /// The chrome of a worktree with nothing in it, which is what B3 specifies.
 fn empty_chrome() -> Chrome {
     Chrome {
-        menu: None,
+        overlay: None,
         pressed: None,
         gripped: None,
         scrolling: None,
@@ -246,7 +240,7 @@ fn empty_chrome() -> Chrome {
 /// The chrome a shell actually starts with.
 fn following_chrome() -> Chrome {
     Chrome {
-        menu: None,
+        overlay: None,
         pressed: None,
         gripped: None,
         scrolling: None,
@@ -593,7 +587,7 @@ fn the_header_says_which_mode_it_is_in() {
     assert!(!live.contains("not watching"), "live header: {live:?}");
 
     let stopped = Chrome {
-        menu: None,
+        overlay: None,
         pressed: None,
         gripped: None,
         scrolling: None,
@@ -735,7 +729,7 @@ fn the_binary_count_is_the_first_fact_a_narrowing_header_gives_up_after_staged()
     // staged total, which is about the other run rather than about this one.
     let view = with_binary(28, 2);
     let staged = Chrome {
-        menu: None,
+        overlay: None,
         staged: Some(3),
         ..chrome()
     };
@@ -758,7 +752,7 @@ fn a_dead_watch_takes_the_slot_from_the_total() {
     // so the alert wins even where there is one to draw.
     let theme = Theme::default();
     let stopped = Chrome {
-        menu: None,
+        overlay: None,
         mode: Mode::Lost,
         ..chrome()
     };
@@ -1768,7 +1762,7 @@ fn a_nameless_worktree_draws_no_separator_with_nothing_on_its_left() {
 
     for (label, name) in names {
         let nameless = Chrome {
-            menu: None,
+            overlay: None,
             pressed: None,
             gripped: None,
             scrolling: None,
@@ -1813,7 +1807,7 @@ fn worktree_name_cut() {
     ];
     for (label, name, drawn) in names {
         let named = Chrome {
-            menu: None,
+            overlay: None,
             pressed: None,
             gripped: None,
             scrolling: None,
@@ -1887,7 +1881,7 @@ fn a_lost_watch_is_loud_and_a_live_one_is_quiet() {
 
     let live = style_of(&chrome());
     let lost = style_of(&Chrome {
-        menu: None,
+        overlay: None,
         pressed: None,
         gripped: None,
         scrolling: None,
@@ -1911,7 +1905,7 @@ fn a_lost_watch_reaches_the_header_and_not_only_the_footer() {
     // The notice carries which failure did it, which is not durable at all.
     let view = one_file();
     let stopped = Chrome {
-        menu: None,
+        overlay: None,
         pressed: None,
         gripped: None,
         scrolling: None,
@@ -2136,7 +2130,7 @@ fn a_hunk_covering_one_line_is_written_git_s_way() {
 fn a_notice_takes_the_footer_from_the_key_hints() {
     let view = one_file();
     let chrome = Chrome {
-        menu: None,
+        overlay: None,
         pressed: None,
         gripped: None,
         scrolling: None,
@@ -2160,7 +2154,7 @@ fn a_notice_keeps_the_follow_marker_because_state_is_not_a_hint() {
     // most worth knowing precisely when something has just gone wrong.
     let view = one_file();
     let chrome = Chrome {
-        menu: None,
+        overlay: None,
         pressed: None,
         gripped: None,
         scrolling: None,
@@ -2224,7 +2218,7 @@ fn follow_marker_columns(chromes: impl IntoIterator<Item = Chrome>) -> Vec<u16> 
 fn the_frame_cell_never_shifts_what_is_beside_it() {
     // The one property that makes a per-frame readout safe to draw.
     let columns = follow_marker_columns(FRAME_TIMES.map(|cost| Chrome {
-        menu: None,
+        overlay: None,
         pressed: None,
         gripped: None,
         scrolling: None,
@@ -2242,7 +2236,7 @@ fn the_frame_cell_never_shifts_what_is_beside_it() {
 fn the_memory_cell_never_shifts_what_is_beside_it() {
     // [`the_frame_cell_never_shifts_what_is_beside_it`]'s property, one cell over.
     let columns = follow_marker_columns(MEMORY_SIZES.map(|bytes| Chrome {
-        menu: None,
+        overlay: None,
         pressed: None,
         gripped: None,
         scrolling: None,
@@ -2275,7 +2269,7 @@ fn the_memory_readout_is_drawn_wherever_the_read_is_a_syscall() {
     );
 
     let unavailable = Chrome {
-        menu: None,
+        overlay: None,
         pressed: None,
         gripped: None,
         scrolling: None,
@@ -2297,7 +2291,7 @@ fn the_first_paint_draws_no_readouts_at_all() {
     // `None`.
     let view = one_file();
     let first = Chrome {
-        menu: None,
+        overlay: None,
         pressed: None,
         gripped: None,
         scrolling: None,
@@ -4098,7 +4092,7 @@ fn a_held_step_button_lights_and_only_that_one() {
     // Each button in turn: it lights, and the other three do not.
     for pressed in ends {
         let held = Chrome {
-            menu: None,
+            overlay: None,
             pressed: Some((x, pressed)),
             ..chrome()
         };
@@ -4126,7 +4120,7 @@ fn a_held_step_button_lights_and_only_that_one() {
     // A cell that is not a button is unaffected, so the highlight cannot leak
     // onto the track or off the bar's column.
     let elsewhere = Chrome {
-        menu: None,
+        overlay: None,
         pressed: Some((x, laid.diff.track.0)),
         ..chrome()
     };
@@ -4158,7 +4152,7 @@ fn a_dragged_bar_lights_its_thumb_and_the_other_bar_stays_put() {
         ("the diff", Grabbed::Diff, laid.diff, laid.list),
     ] {
         let held = Chrome {
-            menu: None,
+            overlay: None,
             gripped: Some(whose),
             ..chrome()
         };
@@ -4242,7 +4236,7 @@ fn a_scroll_lights_one_arrow_on_one_bar() {
         ),
     ] {
         let scrolling = Chrome {
-            menu: None,
+            overlay: None,
             scrolling: Some((whose, way)),
             ..chrome()
         };
@@ -4271,7 +4265,7 @@ fn a_scroll_lights_one_arrow_on_one_bar() {
     // Magnitude is not direction: a half page lights what a single row lights.
     for way in [-9isize, -1, 1, 9] {
         let scrolling = Chrome {
-            menu: None,
+            overlay: None,
             scrolling: Some((Grabbed::Diff, way)),
             ..chrome()
         };
@@ -4305,7 +4299,7 @@ fn a_hovered_step_button_is_brighter_than_the_track_and_dimmer_than_a_press() {
     assert_eq!(fg(&chrome()), theme.bar_track.fg, "a button at rest");
 
     let hovered = Chrome {
-        menu: None,
+        overlay: None,
         hovered: Some(Hovered::Button(x, button)),
         ..chrome()
     };
@@ -4317,14 +4311,14 @@ fn a_hovered_step_button_is_brighter_than_the_track_and_dimmer_than_a_press() {
     );
 
     let pressed = Chrome {
-        menu: None,
+        overlay: None,
         pressed: Some((x, button)),
         ..chrome()
     };
     assert_eq!(fg(&pressed), theme.bar_active.fg, "a pressed button");
 
     let both = Chrome {
-        menu: None,
+        overlay: None,
         hovered: Some(Hovered::Button(x, button)),
         pressed: Some((x, button)),
         ..chrome()
@@ -4401,7 +4395,7 @@ fn a_hovered_row_reads_as_the_pointer_and_never_as_recency() {
         height,
         &view,
         &Chrome {
-            menu: None,
+            overlay: None,
             hovered: Some(Hovered::Row(row)),
             ..chrome()
         },
@@ -4590,7 +4584,7 @@ fn a_hovered_row_that_is_also_the_current_one_reads_as_both() {
         height,
         &view,
         &Chrome {
-            menu: None,
+            overlay: None,
             hovered: Some(Hovered::Row(row)),
             ..chrome()
         },
@@ -4648,7 +4642,7 @@ fn a_gesture_is_always_brighter_than_a_pointer_at_rest() {
     assert_eq!(fg(&chrome()), weight(theme.bar_track), "a button at rest");
     assert_eq!(
         fg(&Chrome {
-            menu: None,
+            overlay: None,
             hovered: Some(Hovered::Button(x, button)),
             ..chrome()
         }),
@@ -4657,7 +4651,7 @@ fn a_gesture_is_always_brighter_than_a_pointer_at_rest() {
     );
     assert_eq!(
         fg(&Chrome {
-            menu: None,
+            overlay: None,
             hovered: Some(Hovered::Button(x, button)),
             pressed: Some((x, button)),
             ..chrome()
@@ -4687,7 +4681,7 @@ fn a_gesture_is_always_brighter_than_a_pointer_at_rest() {
     );
 
     let hovering = Chrome {
-        menu: None,
+        overlay: None,
         hovered: Some(Hovered::Track(Grabbed::Diff)),
         ..chrome()
     };
@@ -4700,7 +4694,7 @@ fn a_gesture_is_always_brighter_than_a_pointer_at_rest() {
     assert!(
         thumb_fg(
             &Chrome {
-                menu: None,
+                overlay: None,
                 gripped: Some(Grabbed::Diff),
                 ..hovering.clone()
             },
@@ -4752,7 +4746,7 @@ fn hovering_one_bars_button_leaves_the_other_bars_alone() {
         ("the list's down", list_down, [list_up, diff_up, diff_down]),
     ] {
         let hovered = Chrome {
-            menu: None,
+            overlay: None,
             hovered: Some(Hovered::Button(x, lit)),
             ..chrome()
         };
@@ -5645,7 +5639,7 @@ fn an_over_magnitude_readout_is_tinted_whole_and_terminates() {
         (
             "a frame over a second",
             Chrome {
-                menu: None,
+                overlay: None,
                 pressed: None,
                 gripped: None,
                 scrolling: None,
@@ -5657,15 +5651,13 @@ fn an_over_magnitude_readout_is_tinted_whole_and_terminates() {
         (
             "memory over a gigabyte",
             Chrome {
-                menu: None,
+                overlay: None,
                 pressed: None,
                 gripped: None,
                 scrolling: None,
                 memory: Some(2 * 1024 * 1024 * 1024),
                 pulse: None,
-                worktrees: None,
                 tray: Default::default(),
-                notes_list: None,
                 quitting: None,
                 notes: Default::default(),
                 ..diagnostics_chrome()
@@ -5709,7 +5701,7 @@ fn a_notice_can_never_colour_the_follow_marker() {
     let theme = Theme::default();
     for following in [false, true] {
         let chrome = Chrome {
-            menu: None,
+            overlay: None,
             pressed: None,
             gripped: None,
             scrolling: None,
@@ -6162,7 +6154,7 @@ fn the_width_a_row_wraps_at_is_the_width_it_is_drawn_across() {
     // seventy columns, through `Body::clamped_to`'s rail arm, and is a shape the
     // shell cannot build.
     let railed = Chrome {
-        menu: None,
+        overlay: None,
         rail: true,
         ..chrome()
     };
@@ -6235,7 +6227,7 @@ fn a_nameless_worktree_on_a_branch_draws_no_leading_separator() {
     let mut narrowed = false;
     for worktree in ["", " ", "\u{200b}"] {
         let chrome = Chrome {
-            menu: None,
+            overlay: None,
             worktree: worktree.to_owned(),
             staged: None,
             elsewhere: Counted::default(),
@@ -6272,7 +6264,7 @@ fn a_populated_worktree_names_its_branch_in_the_header() {
     let width = 80u16;
     let view = a_list_of(3, 3, 0);
     let chrome = Chrome {
-        menu: None,
+        overlay: None,
         staged: None,
         elsewhere: Counted::default(),
         branch: Some("feature/band".to_owned()),
@@ -6480,7 +6472,7 @@ fn drawing_both_runs_spends_no_column_on_the_mark() {
 #[test]
 fn the_header_counts_both_runs() {
     let with = Chrome {
-        menu: None,
+        overlay: None,
         staged: Some(2),
         ..chrome()
     };
@@ -6495,7 +6487,7 @@ fn the_header_counts_both_runs() {
     // worktree with nothing staged can give. A key that does nothing a reader can
     // see is the defect B17 is named for, one layer down.
     let empty = Chrome {
-        menu: None,
+        overlay: None,
         staged: Some(0),
         ..chrome()
     };
@@ -6522,7 +6514,7 @@ fn the_header_counts_both_runs() {
 #[test]
 fn an_empty_view_says_where_the_work_went() {
     let signposted = Chrome {
-        menu: None,
+        overlay: None,
         elsewhere: Counted {
             shown: 3,
             hidden: 0,
@@ -6551,7 +6543,7 @@ fn an_empty_view_with_nothing_anywhere_says_only_that() {
     // With the run on and nothing anywhere, both comparisons are named,
     // because both were asked about and the line has to say it looked.
     let both = Chrome {
-        menu: None,
+        overlay: None,
         staged: Some(0),
         ..empty_chrome()
     };
@@ -6575,7 +6567,7 @@ fn the_staged_run_at_eighty_columns_on() -> TestBackend {
         12,
         &both_runs(),
         &Chrome {
-            menu: None,
+            overlay: None,
             staged: Some(2),
             ..chrome()
         },
@@ -6589,7 +6581,7 @@ fn the_staged_run_at_a_hundred_and_twenty_columns() {
         12,
         &both_runs(),
         &Chrome {
-            menu: None,
+            overlay: None,
             staged: Some(2),
             ..chrome()
         }
@@ -6605,7 +6597,7 @@ fn the_staged_run_at_forty_columns() {
         12,
         &both_runs(),
         &Chrome {
-            menu: None,
+            overlay: None,
             staged: Some(2),
             ..chrome()
         }
@@ -6618,7 +6610,7 @@ fn the_layout_is_the_same_whatever_the_staged_facts_say() {
     let view = both_runs();
     let plain = chrome();
     let told = Chrome {
-        menu: None,
+        overlay: None,
         staged: Some(7),
         elsewhere: Counted {
             shown: 4,
@@ -6788,7 +6780,7 @@ fn the_word_patch_and_gutter_tone_drop_out_below_truecolor() {
 fn the_sheets_corners_follow_the_glyph_rung() {
     let view = emphasised_view();
     let mut shown = chrome();
-    shown.sheet = Some(0);
+    shown.overlay = Some(vigia::Overlay::Sheet(0));
     let theme = vigia::Theme::dark();
 
     for (glyphs, arc) in [(Glyphs::Braille, true), (Glyphs::Block, false)] {
@@ -7056,13 +7048,13 @@ fn nothing_claims_columns_the_sheet_is_drawn_over() {
     let mut shown = chrome();
     shown.links = true;
     shown.root = "/tree".to_owned();
-    shown.sheet = Some(0);
+    shown.overlay = Some(vigia::Overlay::Sheet(0));
     let theme = vigia::Theme::dark();
     let backend = themed_screen(120, 30, &view, &shown, &theme);
     let buffer = backend.buffer();
 
     let sheet = vigia::regions(Rect::new(0, 0, 120, 30), &shown, &view)
-        .sheet
+        .sheet()
         .expect("the fixture pane drew no sheet");
     for y in sheet.top..sheet.top + sheet.height {
         for x in 0..sheet.left {
@@ -7329,7 +7321,7 @@ fn the_hidden_count_sits_between_the_binary_count_and_the_staged_one() {
         view
     };
     let staged = Chrome {
-        menu: None,
+        overlay: None,
         staged: Some(3),
         ..chrome()
     };
@@ -7397,7 +7389,7 @@ fn the_header_and_the_body_never_disagree_about_what_is_hidden() {
         view
     };
     let both = Chrome {
-        menu: None,
+        overlay: None,
         elsewhere: Counted {
             shown: 0,
             hidden: 1,
@@ -7441,7 +7433,7 @@ fn the_other_run_can_hold_both_what_is_shown_and_what_is_hidden() {
         view
     };
     let mixed = Chrome {
-        menu: None,
+        overlay: None,
         elsewhere: Counted {
             shown: 3,
             hidden: 2,
@@ -7480,7 +7472,7 @@ fn a_pane_whose_only_work_is_staged_and_hidden_says_so() {
         view
     };
     let taken = Chrome {
-        menu: None,
+        overlay: None,
         elsewhere: Counted {
             shown: 0,
             hidden: 1,
@@ -7547,7 +7539,7 @@ fn the_empty_body_never_reads_as_a_clean_tree_when_a_pattern_emptied_it() {
         view
     };
     let elsewhere = Chrome {
-        menu: None,
+        overlay: None,
         elsewhere: Counted {
             shown: 3,
             hidden: 0,
@@ -7568,7 +7560,7 @@ fn the_empty_body_never_reads_as_a_clean_tree_when_a_pattern_emptied_it() {
         view
     };
     let both = Chrome {
-        menu: None,
+        overlay: None,
         staged: Some(0),
         ..chrome()
     };
@@ -7695,7 +7687,7 @@ fn quiet_track_style() {
 /// A header on `app` at `main`, with the pulse given.
 fn pulsed(cells: &str, hot: bool) -> Chrome {
     Chrome {
-        menu: None,
+        overlay: None,
         worktree: "app".to_owned(),
         branch: Some("main".to_owned()),
         pulse: Some(Beat {
@@ -7872,14 +7864,14 @@ fn worktree_name_token() {
 fn worktrees_frame(glyphs: Glyphs, width: u16) -> String {
     let view = a_list_of(3, 3, 0);
     let mut chrome = pulsed("⣤⣶⣿⣤", true);
-    chrome.worktrees = Some(vigia::WorktreeMenu {
+    chrome.overlay = Some(vigia::Overlay::Worktrees(vigia::WorktreeMenu {
         caret: Default::default(),
         rows: std::sync::Arc::new([]),
         now: std::time::Instant::now(),
         files: None,
         folded: 0,
         previous: None,
-    });
+    }));
     let backend = screen_on(glyphs, width, 12, &view, &chrome);
     (0..5)
         .map(|y| row_text(&backend, y))
@@ -7912,14 +7904,14 @@ fn notch_keeps_header() {
             let mut closed = pulsed("⣤⣶⣿⣤", true);
             closed.worktree = name.to_owned();
             let mut open = closed.clone();
-            open.worktrees = Some(vigia::WorktreeMenu {
+            open.overlay = Some(vigia::Overlay::Worktrees(vigia::WorktreeMenu {
                 caret: Default::default(),
                 rows: std::sync::Arc::new([]),
                 now: std::time::Instant::now(),
                 files: None,
                 folded: 0,
                 previous: None,
-            });
+            }));
             let before: Vec<char> = row_text(&screen(w, 12, &view, &closed), 0)
                 .chars()
                 .collect();
@@ -8020,7 +8012,7 @@ fn sample_menu(caret: usize) -> vigia::WorktreeMenu {
 fn worktree_rows_wide() {
     let view = a_list_of(3, 3, 0);
     let mut chrome = pulsed("⣤⣶⣿⣤", true);
-    chrome.worktrees = Some(sample_menu(2));
+    chrome.overlay = Some(vigia::Overlay::Worktrees(sample_menu(2)));
     let backend = screen_on(Glyphs::Braille, 80, 24, &view, &chrome);
     let rows: Vec<String> = (0..17).map(|y| row_text(&backend, y)).collect();
     insta::assert_snapshot!(rows.join("\n"));
@@ -8057,7 +8049,7 @@ fn worktree_files_wide() {
     // path and counts, and how many more.
     let view = a_list_of(3, 3, 0);
     let mut chrome = pulsed("⣤⣶⣿⣤", true);
-    chrome.worktrees = Some(files_menu(2));
+    chrome.overlay = Some(vigia::Overlay::Worktrees(files_menu(2)));
     let backend = screen_on(Glyphs::Braille, 110, 24, &view, &chrome);
     let rows: Vec<String> = (0..21).map(|y| row_text(&backend, y)).collect();
     insta::assert_snapshot!(rows.join("\n"));
@@ -8068,7 +8060,7 @@ fn worktree_files_quiet() {
     // A worktree not written in the pulse's span has no file being written.
     let view = a_list_of(3, 3, 0);
     let mut chrome = pulsed("⣤⣶⣿⣤", true);
-    chrome.worktrees = Some(files_menu(6));
+    chrome.overlay = Some(vigia::Overlay::Worktrees(files_menu(6)));
     let backend = screen_on(Glyphs::Braille, 110, 24, &view, &chrome);
     let text: Vec<String> = (0..24).map(|y| row_text(&backend, y)).collect();
     assert!(
@@ -8088,7 +8080,7 @@ fn worktree_files_narrow() {
     // Without the changes column the files show no counts.
     let view = a_list_of(3, 3, 0);
     let mut chrome = pulsed("⣤⣶⣿⣤", true);
-    chrome.worktrees = Some(files_menu(2));
+    chrome.overlay = Some(vigia::Overlay::Worktrees(files_menu(2)));
     let backend = screen_on(Glyphs::Braille, 80, 24, &view, &chrome);
     let rows: Vec<String> = (0..21).map(|y| row_text(&backend, y)).collect();
     insta::assert_snapshot!(rows.join("\n"));
@@ -8124,7 +8116,7 @@ fn marked_menu(caret: usize) -> vigia::WorktreeMenu {
 fn menu_screen(menu: vigia::WorktreeMenu, width: u16) -> Vec<String> {
     let view = a_list_of(3, 3, 0);
     let mut chrome = pulsed("⣤⣶⣿⣤", true);
-    chrome.worktrees = Some(menu);
+    chrome.overlay = Some(vigia::Overlay::Worktrees(menu));
     let backend = screen_on(Glyphs::Braille, width, 24, &view, &chrome);
     (0..17).map(|y| row_text(&backend, y)).collect()
 }
@@ -8180,7 +8172,7 @@ fn worktree_marks_ink() {
     // On the caret's row and off it, the marks keep the header's colours.
     let view = a_list_of(3, 3, 0);
     let mut chrome = pulsed("⣤⣶⣿⣤", true);
-    chrome.worktrees = Some(marked_menu(3));
+    chrome.overlay = Some(vigia::Overlay::Worktrees(marked_menu(3)));
     let backend = screen_on(Glyphs::Braille, 80, 24, &view, &chrome);
     let theme = Theme::default();
     let mut seen = 0;
@@ -8213,7 +8205,7 @@ fn worktree_rows_narrow() {
     // worktree reads `here`.
     let view = a_list_of(3, 3, 0);
     let mut chrome = pulsed("⣤⣶⣿⣤", true);
-    chrome.worktrees = Some(sample_menu(2));
+    chrome.overlay = Some(vigia::Overlay::Worktrees(sample_menu(2)));
     let backend = screen_on(Glyphs::Braille, 40, 24, &view, &chrome);
     let rows: Vec<String> = (0..13).map(|y| row_text(&backend, y)).collect();
     insta::assert_snapshot!(rows.join("\n"));
@@ -8225,7 +8217,7 @@ fn worktree_rows_window() {
     // view.
     let view = a_list_of(3, 3, 0);
     let mut chrome = pulsed("⣤⣶⣿⣤", true);
-    chrome.worktrees = Some(sample_menu(6));
+    chrome.overlay = Some(vigia::Overlay::Worktrees(sample_menu(6)));
     let backend = screen(80, 12, &view, &chrome);
     let text: Vec<String> = (0..12).map(|y| row_text(&backend, y)).collect();
     assert!(
@@ -8248,7 +8240,7 @@ fn folded_menu(caret: usize) -> vigia::WorktreeMenu {
 fn worktree_fold_wide() {
     let view = a_list_of(3, 3, 0);
     let mut chrome = pulsed("⣤⣶⣿⣤", true);
-    chrome.worktrees = Some(folded_menu(2));
+    chrome.overlay = Some(vigia::Overlay::Worktrees(folded_menu(2)));
     let backend = screen_on(Glyphs::Braille, 110, 24, &view, &chrome);
     let rows: Vec<String> = (0..20).map(|y| row_text(&backend, y)).collect();
     insta::assert_snapshot!(rows.join("\n"));
@@ -8259,7 +8251,7 @@ fn worktree_fold_caret() {
     // The caret stops on the folded line after the last row.
     let view = a_list_of(3, 3, 0);
     let mut chrome = pulsed("⣤⣶⣿⣤", true);
-    chrome.worktrees = Some(folded_menu(7));
+    chrome.overlay = Some(vigia::Overlay::Worktrees(folded_menu(7)));
     let backend = screen_on(Glyphs::Braille, 110, 24, &view, &chrome);
     let text: Vec<String> = (0..24).map(|y| row_text(&backend, y)).collect();
     assert!(
@@ -8281,7 +8273,7 @@ fn worktree_fold_scrolled() {
     // On a short pane the caret on the folded line scrolls it into view.
     let view = a_list_of(3, 3, 0);
     let mut chrome = pulsed("⣤⣶⣿⣤", true);
-    chrome.worktrees = Some(folded_menu(7));
+    chrome.overlay = Some(vigia::Overlay::Worktrees(folded_menu(7)));
     let backend = screen_on(Glyphs::Braille, 110, 12, &view, &chrome);
     let text: Vec<String> = (0..12).map(|y| row_text(&backend, y)).collect();
     assert!(
@@ -8298,7 +8290,7 @@ fn worktree_open_edge() {
     let view = a_list_of(3, 3, 0);
     let edge = |caret: usize, width: u16| {
         let mut chrome = pulsed("⣤⣶⣿⣤", true);
-        chrome.worktrees = Some(sample_menu(caret));
+        chrome.overlay = Some(vigia::Overlay::Worktrees(sample_menu(caret)));
         let backend = screen_on(Glyphs::Braille, width, 24, &view, &chrome);
         (0..24)
             .map(|y| row_text(&backend, y))
@@ -8329,7 +8321,7 @@ fn worktree_hover_underline() {
     let view = a_list_of(3, 3, 0);
     let underlined = |name: &str| {
         let mut chrome = pulsed("⣤⣶⣿⣤", true);
-        chrome.worktrees = Some(sample_menu(1));
+        chrome.overlay = Some(vigia::Overlay::Worktrees(sample_menu(1)));
         let plain = screen_on(Glyphs::Braille, 110, 24, &view, &chrome);
         // Below the menu's top edge, so the header's own name is not taken.
         let top = (0..24)
@@ -8401,7 +8393,7 @@ fn previous_tag() {
     let mut chrome = pulsed("⣤⣶⣿⣤", true);
     let mut menu = sample_menu(1);
     menu.previous = Some(std::path::PathBuf::from("/w/docs/readme"));
-    chrome.worktrees = Some(menu.clone());
+    chrome.overlay = Some(vigia::Overlay::Worktrees(menu.clone()));
     let backend = screen_on(Glyphs::Braille, 80, 24, &view, &chrome);
     let rows: Vec<String> = (0..17).map(|y| row_text(&backend, y)).collect();
     let readme = rows
@@ -8416,7 +8408,7 @@ fn previous_tag() {
     );
 
     menu.previous = Some(std::path::PathBuf::from("/w/feat/checkout"));
-    chrome.worktrees = Some(menu.clone());
+    chrome.overlay = Some(vigia::Overlay::Worktrees(menu.clone()));
     let backend = screen_on(Glyphs::Braille, 80, 24, &view, &chrome);
     let rows: Vec<String> = (0..17).map(|y| row_text(&backend, y)).collect();
     assert!(
@@ -8428,7 +8420,7 @@ fn previous_tag() {
     );
 
     menu.previous = None;
-    chrome.worktrees = Some(menu);
+    chrome.overlay = Some(vigia::Overlay::Worktrees(menu));
     let backend = screen_on(Glyphs::Braille, 80, 24, &view, &chrome);
     let rows: Vec<String> = (0..17).map(|y| row_text(&backend, y)).collect();
     assert!(
@@ -8450,7 +8442,7 @@ fn previous_rungs() {
     ] {
         let mut menu = sample_menu(caret);
         menu.previous = Some(std::path::PathBuf::from("/w/docs/readme"));
-        chrome.worktrees = Some(menu);
+        chrome.overlay = Some(vigia::Overlay::Worktrees(menu));
         let backend = screen_on(Glyphs::Braille, width, 24, &view, &chrome);
         let rows: Vec<String> = (0..24).map(|y| row_text(&backend, y)).collect();
         assert!(
@@ -8471,7 +8463,7 @@ fn agent_menu_frames() {
         .map(str::to_owned)
         .to_vec();
     menu.rows = rows.into();
-    chrome.worktrees = Some(menu);
+    chrome.overlay = Some(vigia::Overlay::Worktrees(menu));
     for width in [80, 40] {
         let backend = screen_on(Glyphs::Braille, width, 24, &view, &chrome);
         let rows: Vec<String> = (0..14).map(|y| row_text(&backend, y)).collect();

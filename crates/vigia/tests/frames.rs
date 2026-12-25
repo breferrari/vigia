@@ -131,13 +131,13 @@ impl Shot {
     /// The boxes drawn over the pane.
     fn boxes(&self) -> Vec<Sheet> {
         let laid = self.laid;
-        let notes = laid.notes.map(|cells| cells.list);
-        let agents = laid.notes.and_then(|cells| cells.agents);
+        let notes = laid.notes().map(|cells| cells.list);
+        let agents = laid.notes().and_then(|cells| cells.agents);
         [
-            laid.sheet,
-            laid.menu,
-            laid.positions,
-            laid.worktrees,
+            laid.sheet(),
+            laid.menu(),
+            laid.positions(),
+            laid.worktrees(),
             notes,
             agents,
         ]
@@ -1159,16 +1159,12 @@ fn pane_on(
         }
         render(&mut buf, area, &view, &inks, Glyphs::Block, &chrome);
         laid = regions(area, &chrome, &view);
-        if let Some(cells) = &laid.notes {
+        if let Some(cells) = laid.notes() {
             app.notes_list_drawn(cells);
         }
         (files, listed) = (view.files, view.list.len());
         let open = Chrome {
-            sheet: None,
-            menu: None,
-            positions: None,
-            worktrees: None,
-            notes_list: None,
+            overlay: None,
             ..chrome
         };
         bare = Buffer::empty(area);

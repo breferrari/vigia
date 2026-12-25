@@ -153,26 +153,65 @@ pub struct Regions {
     pub list: Region,
     /// The diff region.
     pub diff: Region,
-    /// The gestures sheet, when it is drawn.
-    pub sheet: Option<Sheet>,
-    /// The config menu, when it is drawn. Never beside the sheet: B22 draws one
-    /// overlay at a time.
-    pub menu: Option<Sheet>,
-    /// The position list, when it is drawn. Never beside either of the others.
-    pub positions: Option<Sheet>,
+    /// The open overlay, unless the pane is too small to draw it.
+    pub overlay: Option<OverlayCells>,
     /// The header's position token, which a click opens the list from.
     pub position: Option<Token>,
-    /// The worktree menu, when it is drawn. Never beside the others.
-    pub worktrees: Option<Sheet>,
     /// The header's name, which a click opens the worktree menu from, when the
     /// repository has another worktree.
     pub name: Option<Token>,
-    /// The notes list, when it is drawn. Never beside the others.
-    pub notes: Option<NotesCells>,
     /// The question before quitting, while it is drawn.
     pub quit: Option<QuitCells>,
     /// The header's count of notes, which a click opens the list from.
     pub tray: Option<Token>,
+}
+
+/// Each overlay's cells on the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverlayCells {
+    /// The gestures sheet, `?`.
+    Sheet(Sheet),
+    /// The config menu, `m`.
+    Menu(Sheet),
+    /// The history list, `B`.
+    Positions(Sheet),
+    /// The worktree menu, `W`.
+    Worktrees(Sheet),
+    /// The notes list, `N`.
+    Notes(NotesCells),
+}
+
+impl OverlayCells {
+    fn covers(&self, column: u16, row: u16) -> bool {
+        match self {
+            Self::Sheet(over)
+            | Self::Menu(over)
+            | Self::Positions(over)
+            | Self::Worktrees(over) => over.covers(column, row),
+            Self::Notes(notes) => notes.covers(column, row),
+        }
+    }
+
+    fn hover_at(&self, column: u16, row: u16) -> Option<Hovered> {
+        let close =
+            |over: &Sheet| ((column, row) == over.close).then_some(Hovered::Button(column, row));
+        match self {
+            Self::Sheet(over) => close(over),
+            Self::Menu(over) => close(over)
+                .or_else(|| {
+                    over.strip.hit(column, row).map(|hit| match hit {
+                        StripHit::Tab(at) => Hovered::MenuTab(at),
+                        StripHit::Step(_) => Hovered::Button(column, row),
+                    })
+                })
+                .or_else(|| over.row_at(row).map(|_| Hovered::MenuRow(row))),
+            Self::Positions(over) => {
+                close(over).or_else(|| over.row_at(row).map(|_| Hovered::PositionRow(row)))
+            }
+            Self::Worktrees(over) => over.row_at(row).map(|_| Hovered::WorktreeRow(row)),
+            Self::Notes(notes) => notes.hover_at(column, row),
+        }
+    }
 }
 
 /// Where the question before quitting is.
@@ -380,17 +419,53 @@ impl Regions {
         self.list.covers(column, row)
     }
 
-    /// Whether either overlay is drawn over this cell. One predicate, asked by every
-    /// guard below: two would let a later one cover the sheet and miss the menu, which
-    /// is what a pointer finds pressing a step button an overlay is drawn over.
+    /// The gestures sheet's cells, while it is drawn.
+    #[must_use]
+    pub const fn sheet(&self) -> Option<Sheet> {
+        match self.overlay {
+            Some(OverlayCells::Sheet(over)) => Some(over),
+            _ => None,
+        }
+    }
+
+    /// The config menu's cells, while it is drawn.
+    #[must_use]
+    pub const fn menu(&self) -> Option<Sheet> {
+        match self.overlay {
+            Some(OverlayCells::Menu(over)) => Some(over),
+            _ => None,
+        }
+    }
+
+    /// The history list's cells, while it is drawn.
+    #[must_use]
+    pub const fn positions(&self) -> Option<Sheet> {
+        match self.overlay {
+            Some(OverlayCells::Positions(over)) => Some(over),
+            _ => None,
+        }
+    }
+
+    /// The worktree menu's cells, while it is drawn.
+    #[must_use]
+    pub const fn worktrees(&self) -> Option<Sheet> {
+        match self.overlay {
+            Some(OverlayCells::Worktrees(over)) => Some(over),
+            _ => None,
+        }
+    }
+
+    /// The notes list's cells, while it is drawn.
+    #[must_use]
+    pub const fn notes(&self) -> Option<&NotesCells> {
+        match &self.overlay {
+            Some(OverlayCells::Notes(notes)) => Some(notes),
+            _ => None,
+        }
+    }
+
     fn covered(self, column: u16, row: u16) -> bool {
-        self.sheet
-            .into_iter()
-            .chain(self.menu)
-            .chain(self.positions)
-            .chain(self.worktrees)
-            .any(|over| over.covers(column, row))
-            || self.notes.is_some_and(|notes| notes.covers(column, row))
+        self.overlay.is_some_and(|over| over.covers(column, row))
             || self.quit.is_some_and(|quit| quit.area.covers(column, row))
     }
 
@@ -414,13 +489,8 @@ impl Regions {
     /// Whether a press at `column`, `row` begins a selection: a row of the diff
     /// itself, off its bar, and not under the sheet drawn over it.
     fn selectable(self, column: u16, row: u16) -> bool {
-        // Their presence and not their boxes: a wash beside one would take `Esc`
-        // off the frontmost thing, which §11.1 gives to the overlay.
-        self.sheet.is_none()
-            && self.menu.is_none()
-            && self.positions.is_none()
-            && self.worktrees.is_none()
-            && self.notes.is_none()
+        // Anywhere, not only over its box: a selection beside it would take `Esc` first.
+        self.overlay.is_none()
             && self.quit.is_none()
             && self.diff.covers(column, row)
             && !self.diff.on_bar(column, row)
@@ -464,33 +534,10 @@ impl Regions {
         if let Some(quit) = &self.quit {
             return quit.answer_at(column, row).map(Hovered::QuitAnswer);
         }
-        // Whichever overlay is up first, because one is drawn over everything.
-        if let Some(notes) = &self.notes
-            && notes.covers(column, row)
+        if let Some(over) = &self.overlay
+            && over.covers(column, row)
         {
-            return notes.hover_at(column, row);
-        }
-        if let Some(list) = self.positions
-            && list.covers(column, row)
-        {
-            if (column, row) == list.close {
-                return Some(Hovered::Button(column, row));
-            }
-            return list.row_at(row).map(|_| Hovered::PositionRow(row));
-        }
-        if let Some(menu) = self.menu
-            && menu.covers(column, row)
-        {
-            if (column, row) == menu.close {
-                return Some(Hovered::Button(column, row));
-            }
-            if let Some(hit) = menu.strip.hit(column, row) {
-                return Some(match hit {
-                    StripHit::Tab(at) => Hovered::MenuTab(at),
-                    StripHit::Step(_) => Hovered::Button(column, row),
-                });
-            }
-            return menu.row_at(row).map(|_| Hovered::MenuRow(row));
+            return over.hover_at(column, row);
         }
         // The token is on the header, which no region covers, so it is asked
         // before the bars rather than after them.
@@ -508,16 +555,6 @@ impl Regions {
             && tray.covers(column, row)
         {
             return Some(Hovered::Tray);
-        }
-        if let Some(menu) = self.worktrees
-            && menu.covers(column, row)
-        {
-            return menu.row_at(row).map(|_| Hovered::WorktreeRow(row));
-        }
-        if let Some(sheet) = self.sheet
-            && sheet.covers(column, row)
-        {
-            return ((column, row) == sheet.close).then_some(Hovered::Button(column, row));
         }
         // The bar's column first, for [`Regions::grab_at`]'s reason: the scrollbar
         // is drawn *inside* whichever region owns those rows, so asking the list
@@ -1408,7 +1445,7 @@ fn mouse_action(mouse: &MouseEvent, regions: Regions) -> Option<Action> {
     // `menu::menu_route` before this is reached.
     // Spec §11.2's B12: the close control dismisses, and any other event landing
     // on the sheet does nothing at all.
-    if let Some(sheet) = regions.sheet
+    if let Some(sheet) = regions.sheet()
         && sheet.covers(mouse.column, mouse.row)
     {
         return matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))

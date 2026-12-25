@@ -508,7 +508,7 @@ fn marked_branch(chrome: &Chrome) -> Option<String> {
 
 /// The chevron after the header's name, which says the worktree menu opens there.
 fn worktrees_chevron(chrome: &Chrome) -> char {
-    if chrome.worktrees.is_some() {
+    if chrome.worktrees().is_some() {
         OPENED
     } else {
         OPENS
@@ -600,7 +600,7 @@ fn tray_of(area: Rect, chrome: &Chrome, view: &View, margins: (u16, u16)) -> Opt
         let drawn: Vec<usize> = widths.filter(|width| *width > 0).collect();
         drawn.iter().sum::<usize>() + width_of(FACT_SEPARATOR) * drawn.len().saturating_sub(1)
     };
-    let mark = if chrome.notes_list.is_some() {
+    let mark = if chrome.notes_list().is_some() {
         OPENED
     } else {
         OPENS
@@ -654,23 +654,6 @@ pub(super) fn position_token(
     chrome: &Chrome,
     view: &View,
     margins: (u16, u16),
-) -> Option<Token> {
-    token_in(
-        area,
-        chrome,
-        view,
-        margins,
-        &header_left(area, chrome, view, margins),
-    )
-}
-
-/// The same, for a caller holding the ladder already. The painter is one: letting it
-/// rebuild the ladder to find the token put a third build on every hovered frame.
-fn token_in(
-    area: Rect,
-    chrome: &Chrome,
-    view: &View,
-    margins: (u16, u16),
     rungs: &[Rung],
 ) -> Option<Token> {
     if area.width == 0 || area.height == 0 {
@@ -697,7 +680,7 @@ fn token_of(chrome: &Chrome) -> String {
     format!(
         "{} {}",
         chrome.position,
-        if chrome.positions.is_some() {
+        if chrome.positions().is_some() {
             OPENED
         } else {
             OPENS
@@ -744,7 +727,7 @@ pub(super) fn empty_state_with(
 }
 
 impl Painter<'_> {
-    pub(super) fn header(&mut self, area: Rect, view: &View, chrome: &Chrome) {
+    pub(super) fn header(&mut self, area: Rect, view: &View, chrome: &Chrome, rungs: &[Rung]) {
         // The worktree name leads the left, which is the one place the layout departs
         // from `assets/preview.svg` on purpose: a title bar reading `vigia` spends six
         // of forty columns telling the reader which program they started, and what they
@@ -753,7 +736,7 @@ impl Painter<'_> {
         let mut owned = Right::of(view, chrome, self.text_area(area).width as usize, edge)
             .parts(chrome, self.theme, edge);
         if let Some(tray) = tray_of(area, chrome, view, (self.inset, self.trailing)) {
-            let ink = if chrome.notes_list.is_none() && self.hovered == Some(Hovered::Tray) {
+            let ink = if chrome.notes_list().is_none() && self.hovered == Some(Hovered::Tray) {
                 self.theme.path_hover
             } else if chrome.tray.held > 0 {
                 self.theme.note_ink("to send")
@@ -772,11 +755,10 @@ impl Painter<'_> {
         // One style across both facts on the left, and that is a ruling. Drawing the
         // count in the mode word's dim grey gives one clause two weights, telling the
         // reader in colour that these are separate claims.
-        let rungs = header_left(area, chrome, view, (self.inset, self.trailing));
         let texts: Vec<&str> = rungs.iter().map(|rung| rung.text.as_str()).collect();
         self.status_line(area, &texts, self.theme.chrome, &right);
         if let Some(beat) = &chrome.pulse
-            && let Some(x) = pulse_at(area, chrome, view, (self.inset, self.trailing), &rungs)
+            && let Some(x) = pulse_at(area, chrome, view, (self.inset, self.trailing), rungs)
         {
             let ink = if beat.hot {
                 self.theme.spark_hot
@@ -787,7 +769,7 @@ impl Painter<'_> {
         }
         if let Some(marks) = marks_of(chrome) {
             let (text, room) = left_room(area, chrome, view, (self.inset, self.trailing));
-            let drawn = drawn_rung(&rungs, room);
+            let drawn = drawn_rung(rungs, room);
             if let Some(at) = rungs[drawn].marks {
                 let mut x = text.x.saturating_add(at as u16);
                 for (half, ink) in marks.parts(self.theme) {
@@ -800,14 +782,14 @@ impl Painter<'_> {
         // Over the rung that was just drawn, so a pointer resting on the token lifts
         // the same cells the pointer was told about. B10's ladder minus its top rung,
         // which is the close control's rule: a hover says clickable, nothing more.
-        if chrome.worktrees.is_none()
+        if chrome.worktrees().is_none()
             && self.hovered == Some(Hovered::Name)
             && let Some(token) = name_token(
                 area,
                 chrome,
                 view,
                 (self.inset, self.trailing),
-                &rungs,
+                rungs,
                 false,
             )
         {
@@ -820,9 +802,10 @@ impl Painter<'_> {
                 self.theme.path_hover,
             );
         }
-        if chrome.positions.is_none()
+        if chrome.positions().is_none()
             && self.hovered == Some(Hovered::Position)
-            && let Some(token) = token_in(area, chrome, view, (self.inset, self.trailing), &rungs)
+            && let Some(token) =
+                position_token(area, chrome, view, (self.inset, self.trailing), rungs)
         {
             self.put(
                 token.left,
