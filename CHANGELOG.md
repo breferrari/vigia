@@ -4,6 +4,12 @@ Every released version of `vigia`, newest first. The date is the day the release
 
 Each version lists the pull requests labelled `release`, one line each: what the pane shows or does, a key or gesture, a theme, installation, or the MCP tools. Internal work such as CI, tests and documentation is not listed.
 
+## [1.11.0] - 2026-12-25
+
+- You can choose the agent before you write a note, also when notes are kept to send.
+- The notice shipped with the grammars lists new hashes for four grammar files whose header comment changed. No grammar changed.
+- Source comments and crate manifests cite the spec by section, now that it is split into files. Nothing the program does changes.
+
 ## [1.10.0] - 2026-12-24
 
 - Pressing Esc with a click, a mouse move, an arrow or a paste no longer presses other keys on macOS and Linux.
