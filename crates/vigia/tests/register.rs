@@ -998,8 +998,6 @@ fn unsafe_sites() {
     assert_eq!(
         named,
         [
-            "vigia-core/src/frame/stat.rs",
-            "vigia-core/src/lib.rs",
             "vigia/src/lib.rs",
             "vigia/src/limits.rs",
             "vigia/src/main.rs",
@@ -1008,6 +1006,8 @@ fn unsafe_sites() {
             "vigia/src/process.rs",
             "vigia/src/signal.rs",
             "vigia/src/terminal.rs",
+            "vigia-core/src/frame/stat.rs",
+            "vigia-core/src/lib.rs",
         ],
         "the files allowed unsafe code changed"
     );
