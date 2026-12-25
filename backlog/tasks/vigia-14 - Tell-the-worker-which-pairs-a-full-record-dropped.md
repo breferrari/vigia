@@ -1,15 +1,15 @@
 ---
 id: VIGIA-14
 title: Tell the worker which pairs a full record dropped
-status: In Progress
+status: Done
 assignee:
   - '@brenno'
 created_date: '2026-12-24T17:14:05Z'
-updated_date: '2026-12-25T09:49:46Z'
+updated_date: '2026-12-25T11:52:11Z'
 field_updated_at:
-  status: '2026-12-25T09:23:11.311Z'
+  status: '2026-12-25T11:52:11.637Z'
   assignee: '2026-12-25T09:23:11.311Z'
-  content: '2026-12-25T09:49:46.809Z'
+  content: '2026-12-25T11:52:11.637Z'
 labels: []
 milestone: m-0
 dependencies: []
@@ -23,6 +23,10 @@ workflow_history:
   - at: '2026-12-25T09:23:11Z'
     from: To Do
     status: In Progress
+  - at: '2026-12-25T11:52:11Z'
+    from: In Progress
+    status: Done
+    checked: {ac: [1, 2, 3, 4]}
 ---
 
 ## Description
@@ -57,10 +61,10 @@ The pane side of #750 (PR 2, planned) will send the places rows' and the staged 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A full record that drops scores makes no pair still out be sent again, counted per churn frame
-- [ ] #2 A score the record dropped is asked for again
-- [ ] #3 A moved and edited file shows as a rename after the pane leaves its worktree and comes back
-- [ ] #4 The record keeps its size and the release frame budgets hold
+- [x] #1 A full record that drops scores makes no pair still out be sent again, counted per churn frame
+- [x] #2 A score the record dropped is asked for again
+- [x] #3 A moved and edited file shows as a rename after the pane leaves its worktree and comes back
+- [x] #4 The record keeps its size and the release frame budgets hold
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -107,3 +111,16 @@ Widened while building, 2026-12-25: a batch pair the thread was scoring, or had 
 
 The record holds 131,072 scores since #744, not the 4,096 above. The thread keeps the sides it read while it has work since #755, so a pair scored twice seldom reads its sides twice.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The pane remembers a listed rename pair only until its score lands, and the rename thread skips a pair whose score is on its way. A record that drops scores no longer sends pairs still out again, and a moved and edited file still pairs after a switch to another worktree and back.
+
+- 1: `churn_sends_once` counts 4 pairs sent per rewritten file, 16 before. `answered_not_resent`, `rest_skips_sent`, `batch_scored_once` and `filed_left_out` hold the other ways a pair went out twice.
+- 2: `pairs_sent_again` and `listed_taken_once`.
+- 3: `revisited_tree_pairs`.
+- 4: the record's size is untouched. The release budgets pass, 1 in vigia-core and 49 in vigia, at a load of about 100, where several passed on processor time and not on wall time.
+
+Suite: 3,560 passed. Mutation: 11 of 11 killed after one added test. PR #1181.
+<!-- SECTION:FINAL_SUMMARY:END -->
