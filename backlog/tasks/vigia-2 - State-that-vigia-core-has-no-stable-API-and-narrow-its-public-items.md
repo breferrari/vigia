@@ -1,15 +1,15 @@
 ---
 id: VIGIA-2
 title: State that vigia-core has no stable API, and narrow its public items
-status: In Progress
+status: Done
 assignee:
   - '@breferrari'
 created_date: '2026-12-24T17:13:38Z'
-updated_date: '2026-12-25T07:47:29Z'
+updated_date: '2026-12-25T08:31:09Z'
 field_updated_at:
-  status: '2026-12-25T07:10:35.460Z'
+  status: '2026-12-25T08:31:09.102Z'
   assignee: '2026-12-25T07:10:35.460Z'
-  content: '2026-12-25T07:47:29.473Z'
+  content: '2026-12-25T08:31:09.102Z'
 labels:
   - process
 milestone: m-2
@@ -24,6 +24,10 @@ workflow_history:
   - at: '2026-12-25T07:10:35Z'
     from: To Do
     status: In Progress
+  - at: '2026-12-25T08:31:09Z'
+    from: In Progress
+    status: Done
+    checked: {ac: [1, 2, 3, 4, 5]}
 ---
 
 ## Description
@@ -67,11 +71,11 @@ Pull-forward, 2026-10-20: taken alongside #683 right after 1.2.0, ahead of Phase
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Spec section 9 and a decision record state the ruling
-- [ ] #2 The crate docs and the description say there is no stable API, held by a test
-- [ ] #3 Every documented item is used by vigia or is in the signature of one that is
-- [ ] #4 The pub counts before and after are in the PR
-- [ ] #5 unreachable_pub is denied in vigia-core
+- [x] #1 Spec section 9 and a decision record state the ruling
+- [x] #2 The crate docs and the description say there is no stable API, held by a test
+- [x] #3 Every documented item is used by vigia or is in the signature of one that is
+- [x] #4 The pub counts before and after are in the PR
+- [x] #5 unreachable_pub is denied in vigia-core
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -99,3 +103,13 @@ Deviations, 2026-12-25:
 - The attributes are used rather than a `cfg`: an integration test builds the library without `cfg(test)`, so a `cfg` would need a feature that the shell could also turn on.
 - `Tick::dropped`, `Pass::stats` and two one-line helpers were deleted rather than narrowed, because narrowing left them with no use of their own.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+PR #1169. `vigia-core` says in its docs and its description that it has no stable API, and `package.rs::no_stable_api` holds both. Spec section 9 and decision-35 hold the ruling.
+
+Measured with the compiler on macOS, with and without `pdf`: 697 `pub` items became 654, and 641 items in the docs became 482. `vigia` uses 472 of those, and the other 10 are types in their signatures.
+
+3522 of 3522 tests passed. The core budgets passed 36 of 36: a real frame over 100 files took 2.9ms at p50 and 10.5ms at p99, of 16ms. Five of five mutants were killed, and `unreachable_pub` refused a sixth at compile time.
+<!-- SECTION:FINAL_SUMMARY:END -->
