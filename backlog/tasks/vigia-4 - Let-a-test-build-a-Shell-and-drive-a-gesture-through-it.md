@@ -1,15 +1,15 @@
 ---
 id: VIGIA-4
 title: Let a test build a Shell and drive a gesture through it
-status: In Progress
+status: Done
 assignee:
   - '@breferrari'
 created_date: '2026-12-24T17:13:42Z'
-updated_date: '2026-12-25T08:45:15Z'
+updated_date: '2026-12-25T09:00:25Z'
 field_updated_at:
-  status: '2026-12-25T08:36:31.778Z'
+  status: '2026-12-25T09:00:25.382Z'
   assignee: '2026-12-25T08:36:31.778Z'
-  content: '2026-12-25T08:45:15.274Z'
+  content: '2026-12-25T09:00:25.382Z'
 labels:
   - process
 milestone: m-2
@@ -24,6 +24,10 @@ workflow_history:
   - at: '2026-12-25T08:36:31Z'
     from: To Do
     status: In Progress
+  - at: '2026-12-25T09:00:25Z'
+    from: In Progress
+    status: Done
+    checked: {ac: [1, 2, 3, 4, 5, 6]}
 ---
 
 ## Description
@@ -68,12 +72,12 @@ The harness shape needs a ruling before it is built, because it changes how ever
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A test builds a Shell over a scratch worktree, applies a gesture and reads the next frame and the wake channel
-- [ ] #2 With a registered socket, a committed note is in the store before the post arrives, Wake::Posted arrives and the footer shows sent
-- [ ] #3 A refused store write keeps the box and posts nothing
-- [ ] #4 With no session registered, the note is stored and the footer starts with saved
-- [ ] #5 the_note_reaches_the_store_before_it_reaches_a_socket is gone, and its mutation fails the new tests
-- [ ] #6 Spec §7 says how a gesture inside Shell is tested
+- [x] #1 A test builds a Shell over a scratch worktree, applies a gesture and reads the next frame and the wake channel
+- [x] #2 With a registered socket, a committed note is in the store before the post arrives, Wake::Posted arrives and the footer shows sent
+- [x] #3 A refused store write keeps the box and posts nothing
+- [x] #4 With no session registered, the note is stored and the footer starts with saved
+- [x] #5 the_note_reaches_the_store_before_it_reaches_a_socket is gone, and its mutation fails the new tests
+- [x] #6 Spec §7 says how a gesture inside Shell is tested
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -102,4 +106,16 @@ Deviation: the harness is shell/tests/drive.rs, not drive.rs in the crate root. 
 Deviation: "noted" in Done when reads as "saved", the word the footer uses today. Ruled 2026-12-25, session. User-facing: none.
 
 Deviation: the Shelf row stays. That file says its tables are a record of why each item waited, so a row is history and not a claim about now.
+
+Deviation: a turn ends by hanging up its channel, so a quit reads the same as a plain turn. The harness cannot test a quit, and spec §7 says so.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Shell::new builds the pane for run and for the tests. The harness in shell/tests/drive.rs drives the real visit, one batch per turn, and reads the next frame from the bytes the terminal writer hands over.
+
+Evidence: batch_paints_once and unsent_note_saved cover the harness and a note with no session (AC 1, 4). sent_note_order and refused_note_unsent press the gutter, type and press Enter against a real socket (AC 2, 3). The old source-text test is gone. 12 of 12 mutations fail the tests, posting before the write among them (AC 5). Spec §7 carries the rule (AC 6).
+
+The two socket tests run on Unix only. Left for VIGIA-90: the 16 other tests that read the source of the shell.
+<!-- SECTION:FINAL_SUMMARY:END -->
