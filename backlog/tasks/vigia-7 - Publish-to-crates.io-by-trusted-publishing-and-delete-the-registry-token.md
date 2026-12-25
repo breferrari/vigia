@@ -5,11 +5,11 @@ status: In Progress
 assignee:
   - '@breferrari'
 created_date: '2026-12-24T17:13:49Z'
-updated_date: '2026-12-25T07:07:16Z'
+updated_date: '2026-12-25T07:33:28Z'
 field_updated_at:
   status: '2026-12-25T06:49:42.293Z'
   assignee: '2026-12-25T06:49:42.293Z'
-  content: '2026-12-25T07:07:16.684Z'
+  content: '2026-12-25T07:33:28.107Z'
 labels:
   - process
 milestone: m-3
@@ -24,6 +24,8 @@ workflow_history:
   - at: '2026-12-25T06:49:42Z'
     from: To Do
     status: In Progress
+  - at: '2026-12-25T07:33:28Z'
+    checked: {ac: [1, 2, 3]}
 ---
 
 ## Description
@@ -81,9 +83,9 @@ The four vendored forks published for 1.2.0 (vigia-syntect, vigia-hayro-syntax, 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The registry job reads no repository secret and signs in by OIDC, held by a test in package.rs
-- [ ] #2 The pre-flight in bump.yml still proves the tap token and looks for no registry secret
-- [ ] #3 Spec section 9 and RELEASE-SMOKE.md describe trusted publishing
+- [x] #1 The registry job reads no repository secret and signs in by OIDC, held by a test in package.rs
+- [x] #2 The pre-flight in bump.yml still proves the tap token and looks for no registry secret
+- [x] #3 Spec section 9 and RELEASE-SMOKE.md describe trusted publishing
 - [ ] #4 vigia and vigia-core each name release.yml as a trusted publisher on crates.io
 - [ ] #5 A release publishes both crates with trustpub_data set on both new versions
 - [ ] #6 The CARGO_REGISTRY_TOKEN repository secret is deleted and its token revoked on crates.io
@@ -183,4 +185,10 @@ Deviations. Ruled 2026-12-25, session.
 - The description asks for a patch release right after the merge. This PR is `internal`, and the bump refuses a range where every PR is `internal`, so the proof rides on the next release that holds a `release` PR. Keep that release small.
 - "No `CARGO_REGISTRY_TOKEN` anywhere" is read as no repository secret of that name. Cargo takes the token from a variable of that name, and the publish step sets it from the sign-in step's output.
 - The vendored forks are VIGIA-79, because no workflow publishes them yet and a configuration needs a workflow to name.
+
+Waiting on the reader since 2026-12-25: the trusted publisher settings of `vigia` and `vigia-core` on crates.io (owner `breferrari`, repository `vigia`, workflow `release.yml`, environment empty). The PR stays a draft until he confirms both.
+
+After he confirms, in order: prove the sign-in from a throwaway branch (Verification, step 2) and delete the branch; mark the PR ready and merge it; cut the next release that holds a `release` PR; check `trustpub_data` on both new versions; delete the `CARGO_REGISTRY_TOKEN` secret and have him revoke its token on crates.io; close this task.
+
+Evidence for criteria 1 to 3, 2026-12-25: `registry_sign_in` and `the_release_button_reaches_the_release` failed before the change and pass after it; 10 of 10 mutations of the two workflows fail them; zizmor 1.31.1 reports nothing; `dist generate --check` is clean.
 <!-- SECTION:NOTES:END -->
