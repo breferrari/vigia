@@ -1,9 +1,15 @@
 ---
 id: VIGIA-9
 title: Avoid a stat per new file on every tick
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@breferrari'
 created_date: '2026-12-24T17:13:53Z'
+updated_date: '2026-12-25T08:40:05Z'
+field_updated_at:
+  status: '2026-12-25T08:40:05.115Z'
+  assignee: '2026-12-25T08:40:05.115Z'
+  content: '2026-12-25T08:40:05.115Z'
 labels: []
 milestone: m-0
 dependencies: []
@@ -14,6 +20,9 @@ ordinal: 9000
 workflow_history:
   - at: '2026-12-24T17:13:55Z'
     status: To Do
+  - at: '2026-12-25T08:40:05Z'
+    from: To Do
+    status: In Progress
 ---
 
 ## Description
@@ -29,3 +38,24 @@ Done when a tick over 2,000 unchanged new files fits the 16ms frame on Windows, 
 
 **From the roadmap** (Phase 11 — off the paint): Avoid a stat per new file on every tick **Found by [#19](https://github.com/breferrari/vigia/issues/19)**
 <!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 An idle tick over new files takes a stat of 16 of them and no more on Windows
+- [ ] #2 A write to a new file whose event was lost is counted on the next tick
+- [ ] #3 The Windows runner prints a p99 of at most 16ms for a tick over 2,000 unchanged new files
+- [ ] #4 Spec section 6 states the rule for new files and what gets weaker
+- [ ] #5 The macOS and Linux cost at 10,000 new files has a task
+<!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+On Windows, read each folder that holds new files once after the status walk, and take every file's length and modification time from the listing. Put them in FileChange::walked, the field an edited file already fills. The rules of #19 then apply unchanged: the listing only confirms a count, a file the watcher named gets its own stat, 16 files are looked at in turn, and a hard linked file is always asked.
+
+A lost event leaves no old count, because the listing is read again on every tick.
+
+Reading a folder stops after ENTRIES_EACH entries per wanted file. An unreadable folder leaves its files with a stat each. core.fsCache = false turns the listing off, as gix does for edited files.
+
+Done means the Windows criterion: a tick over 2,000 unchanged new files within 16ms. macOS and Linux keep a stat per new file, tracked in a task of its own.
+<!-- SECTION:PLAN:END -->
