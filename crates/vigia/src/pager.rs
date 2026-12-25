@@ -627,7 +627,7 @@ fn facts_at<'w>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::Action;
     use crate::app::Asked;
@@ -635,7 +635,7 @@ mod tests {
 
     /// A temporary repository, removed on drop. The crates' shared one is outside
     /// this package, where a test in `src` cannot reach it once published.
-    struct Scratch(PathBuf);
+    pub(crate) struct Scratch(PathBuf);
 
     fn since(tree: &Worktree) -> Standing {
         let (at, named) = tree.branch_point().expect("a branch point");
@@ -643,7 +643,7 @@ mod tests {
     }
 
     impl Scratch {
-        fn new(name: &str) -> Self {
+        pub(crate) fn new(name: &str) -> Self {
             let path = std::env::temp_dir().join(format!("vigia-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&path);
             std::fs::create_dir_all(&path).expect("create");
@@ -653,7 +653,7 @@ mod tests {
             scratch
         }
 
-        fn git(&self, args: &[&str]) {
+        pub(crate) fn git(&self, args: &[&str]) {
             let ran = std::process::Command::new("git")
                 .args(["-c", "user.name=t", "-c", "user.email=t@t"])
                 .args(args)
@@ -665,11 +665,11 @@ mod tests {
             assert!(ran.status.success(), "git {args:?}: {ran:?}");
         }
 
-        fn write(&self, file: &str, text: impl AsRef<[u8]>) {
+        pub(crate) fn write(&self, file: &str, text: impl AsRef<[u8]>) {
             std::fs::write(self.0.join(file), text).expect("write");
         }
 
-        fn worktree(&self) -> Worktree {
+        pub(crate) fn worktree(&self) -> Worktree {
             Worktree::discover(&self.0).expect("discover")
         }
     }

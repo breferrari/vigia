@@ -1,4 +1,6 @@
-//! Tests of the shell. Most read its source, because `Shell` holds a terminal.
+//! Tests of the shell. `drive` runs it without a terminal; the rest read its source.
+
+mod drive;
 
 use std::path::Path;
 
@@ -136,7 +138,6 @@ fn aside_armed_like_pane() {
 
 #[test]
 fn refresh_clears_and_resends() {
-    // `Shell` holds a terminal, so the route is read rather than driven.
     let shipped = shipped();
     assert!(
         shipped.contains(
@@ -148,7 +149,6 @@ fn refresh_clears_and_resends() {
 
 #[test]
 fn resize_follows_cell() {
-    // `Shell` holds a terminal, so the route is read rather than driven.
     let shipped = shipped();
     for route in [
         "    shell.pictures.pick(picker);\n",
@@ -166,16 +166,12 @@ fn resize_follows_cell() {
 
 #[test]
 fn the_wash_is_dropped_on_every_route_that_ends_it() {
-    // `Shell` is private and holds a terminal, so its rules are read here rather
-    // than driven. Each of these was a defect: a span the collect resolved to
-    // nothing took `Esc`, and a cleared span left its answer standing behind it.
     let shipped = shipped();
     for rule in [
         "if !self.app.holds_a_selection() {",
         "let (standing, ended) = selection_after(",
         "shell.send_wash(span);",
         "self.app.select(None);",
-        // Neither is reachable from a test, and both shipped once.
         "if action == Action::Escape && (self.selected.is_some() || self.noting.is_some()) {",
         "if !matches!(action, Action::Redraw | Action::Refresh) {",
         "if chrome.selected.is_none() {",
@@ -218,10 +214,6 @@ fn the_wash_is_dropped_on_every_route_that_ends_it() {
     );
 }
 
-/// The rules the standing toggle keeps, read rather than driven.
-///
-/// `Shell` is private and holds a terminal, so nothing here can press `b`, and
-/// a gate reaching `App` alone proves only that `App` does what it is told.
 #[test]
 fn the_pane_moves_on_the_walk_and_not_on_the_press() {
     let shipped = shipped();
@@ -389,8 +381,7 @@ fn the_run_the_pane_is_not_drawing_is_counted_once_per_tick() {
     );
 }
 
-/// The footer says **sent** rather than copied, because OSC 52 has no reply. Both
-/// spellings live inside a method that owns a terminal, so they are read here.
+/// The footer says **sent** rather than copied, because OSC 52 has no reply.
 #[test]
 fn the_footer_says_sent_rather_than_copied() {
     let shipped = shipped();
@@ -403,8 +394,7 @@ fn the_footer_says_sent_rather_than_copied() {
 }
 
 /// A press on a note's left side takes the note back before the wash can see
-/// it, and acts on the store rather than on the screen it landed on. Both live
-/// inside methods that own a terminal, so they are read here.
+/// it, and acts on the store rather than on the screen it landed on.
 #[test]
 fn a_press_on_a_notes_side_withdraws_before_the_wash_and_goes_through_the_store() {
     let shipped = shipped();
@@ -434,8 +424,7 @@ fn a_press_on_a_notes_side_withdraws_before_the_wash_and_goes_through_the_store(
 }
 
 /// A press on a content row's gutter goes to the store before the wash can
-/// see it, and the store is read back whatever the write answered. Both live
-/// inside methods that own a terminal, so they are read here.
+/// see it, and the store is read back whatever the write answered.
 #[test]
 fn a_gutter_press_opens_the_box_before_the_wash_and_enter_reads_the_store_back() {
     let shipped = shipped();
@@ -891,39 +880,6 @@ fn the_signal_arming_covers_the_takeover_and_the_wake_ends_the_loop() {
     );
 }
 
-/// Spec §11.2 B21 ruling 6: Enter writes the store first either way, so
-/// a note no socket takes is still the reader's.
-///
-/// The order is inside a private method, which the suite cannot drive, so it
-/// is held by reading the source the way the loop's own ordering is below.
-#[test]
-fn the_note_reaches_the_store_before_it_reaches_a_socket() {
-    let shipped = shipped();
-    let tail = shipped
-        .split_once("fn commit_box(")
-        .expect("the shell no longer has `commit_box`")
-        .1;
-    // Bounded at the closing brace, or a call moved out of `commit_box` into
-    // anything defined below it would still be found and still read as in
-    // order.
-    let body = tail
-        .split_once("\n    }\n")
-        .expect("`commit_box` never closes")
-        .0;
-
-    let wrote = body
-        .find("notes::commit(&store, open)")
-        .expect("`commit_box` no longer writes the store");
-    let posted = body
-        .find("self.post_notes(")
-        .expect("`commit_box` no longer posts the note");
-    assert!(
-        wrote < posted,
-        "`commit_box` posts before it writes, so a socket could take a note \
-         the store then refuses"
-    );
-}
-
 #[test]
 fn picture_query_after_paint() {
     let shipped = shipped();
@@ -994,10 +950,9 @@ fn the_store_watch_is_armed_after_the_first_paint_and_its_wake_is_read_before_th
          stale is read one frame late"
     );
 
-    // The menu writes the file and a key does not. `Shell` is private and no test
-    // can build one, so this is the join read rather than driven. A write in
-    // `Shell::apply` would reach every key, and one missing from `flip_menu` would
-    // leave every gate over the writer green with nothing saved.
+    // The menu writes the file and a key does not. A write in `Shell::apply` would
+    // reach every key, and one missing from `flip_menu` would leave every gate over
+    // the writer green with nothing saved.
     let applies = code
         .find("fn apply(\n        &mut self,\n        action: Action,")
         .expect("`Shell::apply` is gone");
@@ -1099,8 +1054,8 @@ fn the_store_watch_is_armed_after_the_first_paint_and_its_wake_is_read_before_th
     );
 }
 
-/// Structural, because the loop cannot be driven: a batch that asked for
-/// nothing and moved no mark skips the paint unless a deadline is due.
+/// A batch that asked for nothing and moved no mark skips the paint unless a
+/// deadline is due.
 #[test]
 fn idle_motion_paints_nothing() {
     let shipped = shipped();
@@ -1144,8 +1099,8 @@ fn idle_motion_paints_nothing() {
     );
 }
 
-/// Structural, because the loop cannot be driven: every input event is judged
-/// against regions laid out for the overlays up now, not the last paint's.
+/// Every input event is judged against regions laid out for the overlays up
+/// now, not the last paint's.
 #[test]
 fn input_reads_fresh_regions() {
     let shipped = shipped();

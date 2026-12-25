@@ -207,7 +207,7 @@ pub struct Session {
     writer: crate::writer::Writer,
     /// Last, so the terminal goes back after the screen is gone and the
     /// writer has stopped. Never read; its whole job is its `Drop`.
-    _takeover: Takeover<Crossterm<crate::writer::Restore>>,
+    _takeover: Option<Takeover<Crossterm<crate::writer::Restore>>>,
 }
 
 impl Session {
@@ -235,7 +235,7 @@ impl Session {
             screen,
             sends: writer.sink(),
             writer,
-            _takeover: takeover,
+            _takeover: Some(takeover),
         })
     }
 
@@ -940,6 +940,31 @@ mod tests {
     /// an error the code invented.
     const INJECTED: &str = "injected by the recorder";
 
+    impl Session {
+        /// A session that writes to `out` and takes no terminal. It has no size to
+        /// ask for, so [`Session::clear`] fails.
+        pub(crate) fn over(
+            out: impl crate::writer::Out + Send + 'static,
+            area: ratatui::layout::Rect,
+            wakes: crate::writer::Wakes,
+        ) -> io::Result<Self> {
+            // Without a console crossterm writes no escapes on Windows.
+            #[cfg(windows)]
+            ensure_console();
+            let writer = crate::writer::Writer::start(out, wakes);
+            let options = ratatui::TerminalOptions {
+                viewport: ratatui::Viewport::Fixed(area),
+            };
+            let screen = Terminal::with_options(CrosstermBackend::new(writer.sink()), options)?;
+            Ok(Self {
+                screen,
+                sends: writer.sink(),
+                writer,
+                _takeover: None,
+            })
+        }
+    }
+
     impl Console for Recorder {
         fn take(&mut self, step: Step) -> io::Result<()> {
             let at = self.attempts;
@@ -1374,7 +1399,7 @@ mod tests {
     }
 
     /// Every source file the crate ships, for the scans below.
-    const SOURCES: [(&str, &str); 80] = [
+    const SOURCES: [(&str, &str); 81] = [
         ("lib.rs", include_str!("lib.rs")),
         ("main.rs", include_str!("main.rs")),
         ("app.rs", include_str!("app.rs")),
@@ -1454,6 +1479,7 @@ mod tests {
         ("shell/settings.rs", include_str!("shell/settings.rs")),
         ("shell/switch.rs", include_str!("shell/switch.rs")),
         ("shell/tests.rs", include_str!("shell/tests.rs")),
+        ("shell/tests/drive.rs", include_str!("shell/tests/drive.rs")),
         ("shell/visit.rs", include_str!("shell/visit.rs")),
         ("shell/wake.rs", include_str!("shell/wake.rs")),
         ("signal.rs", include_str!("signal.rs")),
@@ -1485,10 +1511,11 @@ mod tests {
         let mut found = Vec::new();
         for (name, source) in SOURCES.iter().filter(|(name, _)| !ALLOWED.contains(name)) {
             // Tests may print: their output is the test runner's, not the pane's.
-            let shipped = source
-                .split("#[cfg(test)]\nmod tests")
-                .next()
-                .unwrap_or(source);
+            let shipped = ["mod tests", "pub(crate) mod tests"]
+                .into_iter()
+                .filter_map(|tests| source.find(&format!("#[cfg(test)]\n{tests}")))
+                .min()
+                .map_or(*source, |end| &source[..end]);
             for (n, line) in shipped.lines().enumerate() {
                 let code = line.split("//").next().unwrap_or_default();
                 for banned in [
@@ -1652,7 +1679,7 @@ mod tests {
 
             // What this borrows from `run`'s loop, and all it borrows: block on the
             // channel, recognise the wake, leave. Everything else there is about
-            // frames, and `run` owns a terminal so no test can drive the real one.
+            // frames.
             match rx.recv() {
                 Ok(crate::shell::Wake::Signalled) => {}
                 Ok(_) => panic!("the forwarder sent a wake that was not the signal"),
