@@ -26,6 +26,7 @@ use crate::watch::{WatchOptions, Watcher};
 /// Borrowed rather than owned so this stays `Copy`: a compiled pattern is not,
 /// and the walk needs one only for as long as it runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct ChangeOptions<'h> {
     /// Pair deletions with additions so a moved file reads as one change.
     pub track_renames: bool,
@@ -393,6 +394,7 @@ impl Worktree {
     /// # Errors
     ///
     /// `gix` cannot walk the worktree's status.
+    #[doc(hidden)]
     pub fn changes(&self) -> Result<Changes<'static>> {
         self.changes_with(ChangeOptions::default())
     }
@@ -403,6 +405,7 @@ impl Worktree {
     /// # Errors
     ///
     /// `gix` cannot walk the worktree's status.
+    #[doc(hidden)]
     pub fn changes_with<'h>(&self, options: ChangeOptions<'h>) -> Result<Changes<'h>> {
         self.changes_of(Origin::Unstaged, options)
     }
@@ -416,6 +419,7 @@ impl Worktree {
     /// # Errors
     ///
     /// `gix` cannot walk the worktree's status.
+    #[doc(hidden)]
     pub fn changes_of<'h>(
         &self,
         origin: Origin,
@@ -1196,6 +1200,7 @@ impl Worktree {
     /// # Errors
     ///
     /// `gix` cannot walk the worktree's status.
+    #[doc(hidden)]
     pub fn count_of(&self, origin: Origin, hide: Option<&Hidden>) -> Result<Counted> {
         self.whole(|| self.count_on(rename::LISTING_BUDGET, origin, hide))
     }
@@ -2178,6 +2183,7 @@ impl Worktree {
     }
 
     /// Drop the walk [`Worktree::commits_from`] keeps, and the memory it holds.
+    #[doc(hidden)]
     pub fn drop_history(&self) {
         *self.history.borrow_mut() = None;
     }
@@ -2264,6 +2270,7 @@ impl Worktree {
     /// # Errors
     ///
     /// The walk fails, which is a failure of the whole comparison.
+    #[doc(hidden)]
     pub fn changes_at<'h>(
         &self,
         standing: &Standing,
@@ -2468,6 +2475,7 @@ impl Worktree {
     /// Asked about one file, so it reports that file's failure to the caller who
     /// asked. [`Frame::diff`](crate::Frame::diff) draws the same failure instead,
     /// because a frame serving a screen cannot lose the entries beside it.
+    #[doc(hidden)]
     pub fn diff(&self, change: &FileChange) -> Result<FileDiff> {
         self.diff_counted(change, true, &mut 0)
     }
@@ -2725,6 +2733,7 @@ impl Worktree {
 
     /// Where both sides of a changed image can be read from on another thread.
     /// Nothing is read here but a short worktree file that may be an LFS pointer.
+    #[doc(hidden)]
     pub fn image_sources(&self, change: &FileChange) -> Sources {
         let blob = |id| Source::Blob {
             git_dir: self.repo().git_dir().to_owned(),
@@ -2825,6 +2834,7 @@ impl Worktree {
     /// # Errors
     ///
     /// Either side cannot be read, as [`Worktree::diff`].
+    #[doc(hidden)]
     pub fn measure(&self, change: &FileChange) -> Result<hunk::FileSpan> {
         self.measure_counted(change, true, None, false, &mut 0)
             .map(|outline| outline.span)
@@ -3118,6 +3128,7 @@ impl Worktree {
 
     /// How many stored blobs this worktree has read to learn whether they are
     /// LFS pointers.
+    #[doc(hidden)]
     pub fn lfs_blob_reads(&self) -> u64 {
         self.lfs_blob_reads.get()
     }
@@ -3136,11 +3147,13 @@ impl Worktree {
     }
 
     /// How many LFS verdicts this worktree holds.
+    #[doc(hidden)]
     pub fn lfs_cached(&self) -> usize {
         self.lfs_verdicts.borrow().len()
     }
 
     /// How many LFS files this worktree has compared with their local object.
+    #[doc(hidden)]
     pub fn lfs_compares(&self) -> u64 {
         self.lfs_compares.get()
     }
@@ -3300,6 +3313,7 @@ pub struct Page {
     /// It is here so a gate can watch the walk stop. It equals `commits.len()` while the
     /// walk is lazy and becomes the whole history the moment anything drains the
     /// iterator first, which is the one way this starts costing what I4 forbids.
+    #[doc(hidden)]
     pub visited: usize,
 }
 
@@ -3315,6 +3329,7 @@ pub struct HeadPage {
 }
 
 /// Iterator over one comparison's changes, less the ones the reader hid.
+#[doc(hidden)]
 pub struct Changes<'h> {
     inner: Inner,
     hide: Option<&'h Hidden>,
@@ -3999,17 +4014,20 @@ impl Iterator for Inner {
 }
 
 /// Distinct extensions [`indexed_extensions`] will track, at most.
+#[doc(hidden)]
 pub const INDEXED_EXTENSIONS: usize = 1024;
 
 /// Bytes of a path [`indexed_extensions`] will retain, at most.
-pub const INDEXED_PATH: usize = 4096;
+const INDEXED_PATH: usize = 4096;
 
 /// Bytes of an extension [`indexed_extensions`] will consider, at most.
+#[doc(hidden)]
 pub const INDEXED_EXTENSION: usize = 32;
 
 /// One extension the index carries, with how many entries have it and a bounded
 /// sample of their paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct Indexed {
     /// Lowercased, because a repository holding both `.MD` and `.md` is one
     /// language rather than two.
@@ -4021,6 +4039,7 @@ pub struct Indexed {
 }
 
 /// Every extension the index carries, commonest first.
+#[doc(hidden)]
 pub fn indexed_extensions(root: &Path, per_extension: usize) -> Vec<Indexed> {
     if per_extension == 0 {
         return Vec::new();

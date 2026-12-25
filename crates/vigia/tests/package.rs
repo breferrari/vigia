@@ -770,6 +770,30 @@ fn the_internal_dependency_tracks_the_workspace_version() {
     );
 }
 
+#[test]
+fn no_stable_api() {
+    let manifest = repo_file("crates/vigia-core/Cargo.toml");
+    let description = manifest
+        .lines()
+        .find(|line| line.starts_with("description = "))
+        .expect("vigia-core has a description");
+    let docs = repo_file("crates/vigia-core/src/lib.rs");
+    let opening: Vec<&str> = docs
+        .lines()
+        .map_while(|line| line.strip_prefix("//! "))
+        .collect();
+
+    for (place, text) in [
+        ("the description", description),
+        ("the first paragraph of the docs", &opening.join(" ")),
+    ] {
+        assert!(
+            text.to_lowercase().contains("no stable api"),
+            "{place} of vigia-core does not say that it has no stable API: {text:?}"
+        );
+    }
+}
+
 /// Nothing in `exclude` has quietly stopped matching anything.
 #[test]
 fn nothing_excluded_has_since_stopped_existing() {

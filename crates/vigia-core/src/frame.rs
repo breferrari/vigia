@@ -22,38 +22,53 @@ use crate::worktree::{ChangeOptions, Worktree};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FrameStats {
     /// Diffs computed from content.
+    #[doc(hidden)]
     pub computed: u64,
     /// Diffs served unchanged from an earlier frame.
+    #[doc(hidden)]
     pub reused: u64,
     /// Files counted by [`Frame::height`] without their text being built.
+    #[doc(hidden)]
     pub measured: u64,
     /// Large files the worker read to say whether they changed.
+    #[doc(hidden)]
     pub compared: u64,
     /// Bytes compared by computed diffs.
+    #[doc(hidden)]
     pub bytes: u64,
     /// Bytes read by [`Frame::height`] to count files it did not diff.
+    #[doc(hidden)]
     pub measured_bytes: u64,
     /// `stat` calls made, either to record a fingerprint or to check one.
+    #[doc(hidden)]
     pub probes: u64,
     /// Cached diffs dropped because their path stopped being changed.
+    #[doc(hidden)]
     pub evicted: u64,
     /// Heights kept from an earlier read because their file moved inside the
     /// settle margin, each to be read again once it settles.
+    #[doc(hidden)]
     pub deferred: u64,
     /// Values [`Frame::diff_with`] derived from a diff, each once per diff.
+    #[doc(hidden)]
     pub derived: u64,
     /// Bytes read on the frame path to score binaries as renames.
+    #[doc(hidden)]
     pub paired_bytes: u64,
     /// Rename pairs scored on the frame path.
+    #[doc(hidden)]
     pub pairs_scored: u64,
     /// Rename sides read on the frame path, a header, a head or a whole side.
+    #[doc(hidden)]
     pub side_reads: u64,
     /// Status walks: each [`Frame::advance`] that ran.
     pub walks: u64,
     /// Files given to the worker to diff or count.
+    #[doc(hidden)]
     pub handed: u64,
     /// Answers from the worker dropped because the file or the comparison had
     /// moved since.
+    #[doc(hidden)]
     pub dropped: u64,
 }
 
@@ -869,7 +884,7 @@ impl<'w> Frame<'w> {
     }
 
     /// Diff files past [`HANDED_BYTES`] on `worker`, and any file read before once a
-    /// paint has spent its [`DRAWN_SHARE`]. Until its answer lands, [`Frame::diff`] gives the last diff
+    /// paint has spent its `DRAWN_SHARE`. Until its answer lands, [`Frame::diff`] gives the last diff
     /// marked [`Freshness::Stale`], or one with no hunks marked
     /// [`Freshness::Pending`].
     pub fn hand_to(&mut self, worker: Rediff) {
@@ -1858,16 +1873,19 @@ impl<'w> Frame<'w> {
 
     /// Reads so far of a file stamped later than the clock, which no wait can
     /// prove settled, so it is read again on every frame that asks for it.
+    #[doc(hidden)]
     pub fn ahead(&self) -> u64 {
         self.ahead
     }
 
     /// Diffs currently held between frames.
+    #[doc(hidden)]
     pub fn tracked(&self) -> usize {
         self.cached.len()
     }
 
     /// Heights currently held between frames.
+    #[doc(hidden)]
     pub fn tracked_spans(&self) -> usize {
         self.spans.len()
     }
@@ -2292,6 +2310,7 @@ impl<'w> Frame<'w> {
     /// The diff of the file at `index` as the last read of it left it, or
     /// `None` for one not read yet. Reads nothing and stats nothing, so it can
     /// lag a write.
+    #[doc(hidden)]
     pub fn cached_diff(&self, index: usize) -> Option<(&FileChange, &FileDiff)> {
         let change = self.files.get(index)?;
         self.cached.get(change).map(|cached| (change, &cached.diff))

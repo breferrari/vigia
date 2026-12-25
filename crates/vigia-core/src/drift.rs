@@ -9,10 +9,13 @@ use crate::worktree::Worktree;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Drift {
     /// The branch, as [`Worktree::branch`] names it.
+    #[doc(hidden)]
     pub branch: String,
     /// The commit `HEAD` pointed at.
+    #[doc(hidden)]
     pub head: gix::ObjectId,
     /// The commit the upstream pointed at.
+    #[doc(hidden)]
     pub upstream: gix::ObjectId,
     /// Commits on the branch and not on its upstream.
     pub ahead: u32,
@@ -68,7 +71,7 @@ impl Worktree {
     /// `None` with no branch, no upstream, or an upstream that is gone. The
     /// repository's config is read again first when it changed.
     #[must_use]
-    pub fn upstream_id(&self) -> Option<gix::ObjectId> {
+    pub(crate) fn upstream_id(&self) -> Option<gix::ObjectId> {
         let [config, _] = self.filter_prints();
         self.follow_config(config);
         let repo = self.repo();
@@ -77,7 +80,7 @@ impl Worktree {
     }
 
     /// The checked-out branch against its upstream, or `None` where
-    /// [`Worktree::upstream_id`] is. `last`'s counts are used again when neither
+    /// `Worktree::upstream_id` is. `last`'s counts are used again when neither
     /// commit moved, except in a shallow clone, whose history can deepen under
     /// them. Can walk the whole history: not for the frame thread.
     #[must_use]

@@ -35,6 +35,7 @@ const INOTIFY_SHARE: u64 = 10;
 const INOTIFY_DEFAULT: u64 = 8192;
 /// What a watch on another worktree sees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum Coverage {
     /// Every write in the tree the pane would list.
     Files,
@@ -73,6 +74,7 @@ pub struct Other {
     /// cannot be read.
     pub workdir: PathBuf,
     /// What its watch sees. Only an open worktree is watched.
+    #[doc(hidden)]
     pub coverage: Coverage,
     /// What its `HEAD` names.
     pub head: Head,
@@ -424,6 +426,7 @@ impl Others {
     /// Nothing is armed on the caller's thread: an arming thread lists and
     /// counts, and the pulse is flat until it is done.
     #[must_use]
+    #[doc(hidden)]
     pub fn start(
         workdir: &Path,
         common_dir: &Path,

@@ -32,6 +32,7 @@ pub fn caught<T>(work: impl FnOnce() -> T) -> Option<T> {
 /// Whether the panic the hook is running for will reach a [`caught`] on this
 /// thread. A second one inside the same catch is raised while the first
 /// unwinds, and the runtime aborts on it, so it is not.
+#[doc(hidden)]
 pub fn catching() -> bool {
     CATCHING.with(Cell::get) && SEEN.with(|seen| seen.replace(seen.get() + 1)) == 0
 }

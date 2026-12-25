@@ -86,6 +86,7 @@ impl Error {
     ///
     /// The reason carries no path. Its caller has one, and at the widths I6 is
     /// named for a repeated path is what pushes the reason off the edge.
+    #[doc(hidden)]
     pub fn of_one_file(&self) -> Option<String> {
         match self {
             Error::Read { source, .. } => Some(source.to_string()),

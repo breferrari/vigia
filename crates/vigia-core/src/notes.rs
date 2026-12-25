@@ -48,6 +48,7 @@ const ID_MAX: usize = 64;
 
 /// How far from its stored number a line is looked for by its text, in rows on
 /// its own side, before the note is judged to have lost it.
+#[doc(hidden)]
 pub const NEAR: u32 = 8;
 
 /// One per process, so two writes in one process never share a temporary and
@@ -224,7 +225,7 @@ impl Placement {
     /// a file staged and then edited further is a diff in each, and the note
     /// belongs under one of them.
     #[must_use]
-    pub fn rank(self) -> u8 {
+    fn rank(self) -> u8 {
         match self {
             Self::At(_) => 3,
             Self::Moved(_) => 2,
@@ -348,6 +349,7 @@ pub fn run_of(frame: &mut Frame, indices: &[usize], notes: &[&Note]) -> Vec<usiz
 /// # Errors
 ///
 /// The path cannot be canonicalised, which means it does not exist.
+#[doc(hidden)]
 pub fn key(workdir: &Path) -> Result<String> {
     let canonical = fs::canonicalize(workdir).map_err(|source| Error::Canonicalise {
         path: workdir.to_owned(),

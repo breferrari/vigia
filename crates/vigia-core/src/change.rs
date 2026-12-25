@@ -140,6 +140,7 @@ impl FileChange {
     }
 
     /// Whether this change can have hunks at all.
+    #[doc(hidden)]
     pub fn is_diffable(&self) -> bool {
         !matches!(self.kind, ChangeKind::Conflict | ChangeKind::TypeChange)
     }

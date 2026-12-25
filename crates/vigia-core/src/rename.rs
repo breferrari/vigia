@@ -49,9 +49,11 @@ pub struct Candidate {
     /// What [`crate::Frame::learn_pair`] files its score under.
     pub key: PairKey,
     /// The removed side, then the added side.
+    #[doc(hidden)]
     pub sides: Sources,
     /// For an LFS file in the worktree, its score unless its bytes are the
     /// removed side's object, which scores in full.
+    #[doc(hidden)]
     pub differ_score: Option<u64>,
 }
 
@@ -466,6 +468,7 @@ pub(crate) fn sizes_fit(a: u64, b: u64) -> bool {
 /// Git's similarity of `old` to `new`, on its scale of 60,000: the bytes of
 /// `old`'s chunks that `new` keeps, over the larger size. A chunk ends at a
 /// line feed or after 64 bytes.
+#[doc(hidden)]
 pub fn pair_score(old: &[u8], new: &[u8]) -> u64 {
     Spans::of(old).score(&Spans::of(new))
 }
@@ -555,6 +558,7 @@ fn hash(first: u32, second: u32) -> u32 {
 
 /// [`pair_score`] of a candidate's two sides, read on the calling thread; 0
 /// when either cannot be read. A [`Scorer`] is for more than one.
+#[doc(hidden)]
 pub fn candidate_score(candidate: &Candidate) -> u64 {
     Scorer::default().score(candidate)
 }

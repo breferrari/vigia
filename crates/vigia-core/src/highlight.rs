@@ -113,6 +113,7 @@ pub struct Span {
 
 /// What a [`Highlighter`] has done since it was created.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct HighlightStats {
     /// Hunks parsed from scratch: never seen, or seen with different content.
     pub parsed: u64,
@@ -169,9 +170,11 @@ const CLASSES: [(&str, Class); 25] = [
 ];
 
 /// Lines between the parse positions a later frame can rewind to.
+#[doc(hidden)]
 pub const CHECKPOINT_STRIDE: usize = 32;
 
 /// Hunks kept after they have left the screen.
+#[doc(hidden)]
 pub const RETAINED_HUNKS: usize = 4;
 
 /// Lines above a row that a paint parses itself. Past this the row is drawn
@@ -316,10 +319,13 @@ impl Sides {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Uncompiled {
     /// The language the fence named, where it named one.
+    #[doc(hidden)]
     pub token: Option<String>,
     /// The file the note is anchored to, which names the grammar otherwise.
+    #[doc(hidden)]
     pub path: String,
     /// The block's lines, which are the text a warm has to parse.
+    #[doc(hidden)]
     pub lines: Vec<String>,
 }
 
@@ -768,6 +774,7 @@ impl Highlighter {
     /// The grammar dump compiled into this binary fails to deserialise, which is a corrupt
     /// build rather than a runtime condition: the bytes are `include_bytes!`d from
     /// `assets/syntaxes.bin` and cannot vary at run time.
+    #[doc(hidden)]
     pub fn eager() -> Self {
         Self {
             syntaxes: Arc::new(
@@ -1458,11 +1465,13 @@ impl Highlighter {
     }
 
     /// Counters for what this highlighter has done.
+    #[doc(hidden)]
     pub fn stats(&self) -> HighlightStats {
         self.stats
     }
 
     /// Hunks currently held between frames.
+    #[doc(hidden)]
     pub fn tracked(&self) -> usize {
         self.entries.len() + self.retired.len()
     }
@@ -1503,6 +1512,7 @@ impl Pass<'_> {
     /// Parsed on the frame the block's content first appears and kept until a
     /// frame stops asking for it, so an answer that nothing has rewritten costs
     /// a digest a frame rather than a parse.
+    #[doc(hidden)]
     pub fn quoted(
         &mut self,
         id: &str,
@@ -1540,11 +1550,6 @@ impl Pass<'_> {
     ) -> &[Vec<Span>] {
         self.highlighter
             .quoted_to(id, ordinal, token, path, lines, upto)
-    }
-
-    /// Counters for what the highlighter has done, mid-pass.
-    pub fn stats(&self) -> HighlightStats {
-        self.highlighter.stats()
     }
 }
 
@@ -1662,25 +1667,31 @@ fn plain(len: usize) -> Vec<Span> {
 pub const WARM_FILES: usize = 64;
 
 /// Files [`Highlighter::warm_ahead`] will parse per grammar.
+#[doc(hidden)]
 pub const WARM_PER_GRAMMAR: usize = 3;
 
 /// Files [`Highlighter::warm_ahead`] will parse in total, whatever the mix.
+#[doc(hidden)]
 pub const WARM_TOTAL: usize = 12;
 
 /// Bytes of each file [`Highlighter::warm_ahead`] will read and parse, at most.
+#[doc(hidden)]
 pub const WARM_BYTES: usize = 64 * 1024;
 
 /// Grammars [`Highlighter::warm_repository`] will compile from the repository's
 /// own population, whatever else it holds.
+#[doc(hidden)]
 pub const WARM_LEADING: usize = 3;
 
 /// What one [`Highlighter::warm_ahead`] run did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WarmReport {
     /// Files parsed, and so grammars actually compiled against.
+    #[doc(hidden)]
     pub warmed: usize,
     /// Files opened and read, which the per-grammar cap is meant to keep near
     /// `warmed` rather than near the changed set.
+    #[doc(hidden)]
     pub read: usize,
 }
 
@@ -2467,7 +2478,11 @@ mod tests {
                 .map(|at| pass.spans("a.rs", number, &mine, at, None).to_vec())
                 .collect();
             assert_eq!(screen, before, "hunk {number}");
-            assert_eq!(pass.stats().lines, lines, "hunk {number} was parsed again");
+            assert_eq!(
+                pass.highlighter.stats().lines,
+                lines,
+                "hunk {number} was parsed again"
+            );
             drop(pass);
             assert_eq!(highlighter.tracked(), 2, "a hunk was held twice");
         }

@@ -7,9 +7,9 @@ pub(crate) const PULSE_BIN: Duration = Duration::from_secs(4);
 /// Writes inside one step count once, so a burst does not fill a cell.
 pub(crate) const PULSE_STEP: Duration = Duration::from_millis(700);
 /// Cells the header draws.
-pub const PULSE_CELLS: usize = 4;
+pub(crate) const PULSE_CELLS: usize = 4;
 /// Cells one worktree's row keeps.
-pub const ROW_CELLS: usize = 8;
+pub(crate) const ROW_CELLS: usize = 8;
 /// How far back the header's pulse reaches.
 pub const PULSE_SPAN: Duration = Duration::from_secs(PULSE_BIN.as_secs() * PULSE_CELLS as u64);
 /// How long after a write the pulse draws hot.
@@ -21,7 +21,7 @@ const PULSE_RISE: u8 = 2;
 
 /// The steps that saw a write, over the last `N` bins.
 #[derive(Debug, Clone)]
-pub struct Pulse<const N: usize = PULSE_CELLS> {
+pub(crate) struct Pulse<const N: usize = PULSE_CELLS> {
     start: Instant,
     /// Each written step and the bin its first write fell in, oldest first. A
     /// bin is not a whole number of steps, so the bin is the write's own.
@@ -33,7 +33,7 @@ pub struct Pulse<const N: usize = PULSE_CELLS> {
 impl<const N: usize> Pulse<N> {
     /// A flat pulse whose bins count from `start`.
     #[must_use]
-    pub fn new(start: Instant) -> Self {
+    pub(crate) fn new(start: Instant) -> Self {
         Self {
             start,
             steps: Vec::new(),
@@ -42,7 +42,7 @@ impl<const N: usize> Pulse<N> {
     }
 
     /// Record a write at `now`. True when the drawing changed, so the pane redraws.
-    pub fn hit(&mut self, now: Instant) -> bool {
+    pub(crate) fn hit(&mut self, now: Instant) -> bool {
         if self.counted(now) {
             return false;
         }
@@ -56,13 +56,13 @@ impl<const N: usize> Pulse<N> {
 
     /// Whether `now`'s step already saw a write, so another adds nothing.
     #[must_use]
-    pub fn counted(&self, now: Instant) -> bool {
+    pub(crate) fn counted(&self, now: Instant) -> bool {
         self.steps.last().map(|&(step, _)| step) == Some(self.step_of(now))
     }
 
     /// Each cell's height, oldest first, from `0` (flat) to [`PULSE_TOP`].
     #[must_use]
-    pub fn cells(&self, now: Instant) -> [u8; N] {
+    pub(crate) fn cells(&self, now: Instant) -> [u8; N] {
         let last = self.bin_of(now);
         let mut cells = [0u8; N];
         for &(_, bin) in &self.steps {
@@ -81,7 +81,7 @@ impl<const N: usize> Pulse<N> {
 
     /// Whether something was written in the last [`PULSE_HOT`].
     #[must_use]
-    pub fn hot(&self, now: Instant) -> bool {
+    pub(crate) fn hot(&self, now: Instant) -> bool {
         self.last_write()
             .is_some_and(|at| now.saturating_duration_since(at) < PULSE_HOT)
     }
@@ -89,7 +89,7 @@ impl<const N: usize> Pulse<N> {
     /// When the drawing next changes with no write: a bin turning over while
     /// any cell stands, or the pulse cooling. `None` once flat and cool.
     #[must_use]
-    pub fn due(&self, now: Instant) -> Option<Instant> {
+    pub(crate) fn due(&self, now: Instant) -> Option<Instant> {
         let last = self.last_write()?;
         let cool = last + PULSE_HOT;
         let flat = self.bin_start(self.bin_of(last) + N as u64);
@@ -102,7 +102,7 @@ impl<const N: usize> Pulse<N> {
 
     /// The last write counted, if any.
     #[must_use]
-    pub fn last_write(&self) -> Option<Instant> {
+    pub(crate) fn last_write(&self) -> Option<Instant> {
         self.last
     }
 
