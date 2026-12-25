@@ -5,11 +5,11 @@ status: In Progress
 assignee:
   - '@breferrari'
 created_date: '2026-12-24T17:13:56Z'
-updated_date: '2026-12-25T08:44:04Z'
+updated_date: '2026-12-25T08:44:20Z'
 field_updated_at:
   status: '2026-12-25T08:44:04.222Z'
   assignee: '2026-12-25T08:44:04.222Z'
-  content: '2026-12-25T08:44:04.222Z'
+  content: '2026-12-25T08:44:20.278Z'
 labels:
   - decision
   - performance
@@ -134,3 +134,11 @@ The fork, the §6 ruling, the identical-parse test and the parse gates shipped i
 
 Measured on a quiet machine: failing first against upstream syntect 5.3.0, passing on the fork, and one nightly dispatch for the three systems.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The Description is older than the work it asks for. The fork, the §6 ruling, the identical-parse test (`fork.rs::fork_parses_as_upstream`) and the parse gates (`fenced_markdown_budget`, `fence_edit_budget`) shipped in #726 and #1118. What was left is the gate on the whole frame, and the upstream PR, which waits on the reader (VIGIA-72).
+
+Deviation from the plan as approved: `prose_frame` returns a run rather than an `Option`, and both gates run four frames in a debug build. That lets a pull request check that the fence is coloured and parsed on every frame, which the old shape skipped. `ProseRun` is `EditedRun`, not `FrameRun`, since it names what was timed.
+<!-- SECTION:NOTES:END -->
