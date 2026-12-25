@@ -17,12 +17,12 @@ Every box carries evidence in the release notes: the command you ran and what it
 
 ## 0. Prerequisites, once, before the first release ever
 
-Five boxes. The first is that the tap repository exists at all. The second is a setting on crates.io, which only an owner of the crates can make. The third is the one secret, and only a person who holds a token can set it. A release dispatched without the crates.io setting fails at the registry job, with the binaries public and the new version missing from crates.io. One dispatched without the secret stops before the version moves. The last two are not secrets. One is a repository setting that the release depends on and deliberately does not check. One is a claim that nobody has yet been able to prove.
+Five boxes, and only one is a secret. A release dispatched without the crates.io setting fails at the registry job, with the binaries public and the new version missing from crates.io. One dispatched without the secret stops before the version moves.
 
 **One secret, two jobs.** `HOMEBREW_TAP_TOKEN` carries Contents read and write on *both* `breferrari/homebrew-tap` and `breferrari/vigia`. So it is the credential that pushes the formula to the tap **and** the credential that moves the version on `main`. `bump.yml` reads it into a variable named for the second role, because that is what the step reasons about. The name on the secret is older than the second use. The team leaves it alone instead of changing it. To rename a secret you must regenerate the token. You can separate the two uses whenever you want: mint a token scoped to this repository alone and point the bump at it.
 
 - [x] `breferrari/homebrew-tap` exists and is public. *(Created 2026-08-08.)*
-- [ ] On crates.io, `vigia` **and** `vigia-core` each have a GitHub trusted publisher, under Settings, Trusted Publishing: owner `breferrari`, repository `vigia`, workflow `release.yml`, environment empty. The workflow is `release.yml` and not `publish-crates-io.yml`, because crates.io compares the workflow that was dispatched and not the one it calls. With only `vigia-core` set, a release publishes it and is then refused for `vigia`. Nothing in the release can check this first: crates.io shows the setting only to an owner.
+- [ ] On crates.io, `vigia` **and** `vigia-core` each have a GitHub trusted publisher, under Settings, Trusted Publishing: owner `breferrari`, repository `vigia`, workflow `release.yml`, environment empty. Not `publish-crates-io.yml`: spec §9 says why. With only `vigia-core` set, a release publishes it and is then refused for `vigia`. The release does not check this first.
 - [x] `gh secret set HOMEBREW_TAP_TOKEN` on `breferrari/vigia`, from a
 fine-grained token with **Contents: Read and write** on **both** `breferrari/homebrew-tap` and `breferrari/vigia`, **owned by an account that is an admin of `breferrari/vigia`**. *(Set 2026-08-09; the vigia grant recorded here 2026-08-12.)* The guide for dist asks for a classic token with `repo`, which is wider than either job needs.
 
@@ -109,7 +109,7 @@ The publish is a CI job now, so these steps make sure that the publish is correc
 
 - [ ] The `Release` workflow is green end to end, including
 `custom-publish-crates-io`. **Read that job specifically and not the overall tick.** The GitHub release is created in `host`, before the registry job runs and with no `--draft`, so public binaries prove nothing about crates.io. A green `announce` does not prove it either: that job is a checkout.
-- [ ] Both crates went out by trusted publishing: `curl -s -A vigia-release-check https://crates.io/api/v1/crates/<crate>/<version> | jq .version.trustpub_data` names this repository for `vigia` and for `vigia-core`, and is not `null`.
+- [ ] Both crates went out by trusted publishing: `curl -s -A vigia-release-check https://crates.io/api/v1/crates/<crate>/<version> | jq .version.trustpub_data` names this repository for `vigia` and for `vigia-core`.
 - [ ] `cargo install vigia` from crates.io, on one machine that has never built
 this repo, and a changed PDF draws pictures in it. This is the true cold path.
 - [ ] If the registry job failed while the release went public, that is the

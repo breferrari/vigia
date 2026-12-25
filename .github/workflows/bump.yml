@@ -128,8 +128,8 @@ jobs:
       # Reading a *public* repository needs no grant, so a token scoped to
       # entirely the wrong repository still reads this one successfully.
       #
-      # Nothing here covers crates.io. `publish-crates-io.yml` signs in by OIDC,
-      # and only an owner of the crates can read whether that is set up.
+      # crates.io is not covered: only an owner of the crates can read whether
+      # `publish-crates-io.yml` may sign in.
       - name: the tokens can do what the release will ask of them
         run: |
           set -euo pipefail

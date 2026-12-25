@@ -1106,11 +1106,10 @@ fn registry_sign_in() {
     assert!(
         !job.contains("secrets."),
         "the registry job reads a repository secret; its token comes from the \
-         sign-in step and lasts thirty minutes"
+         sign-in step"
     );
     assert!(
-        keys_at_indent(&job, 6).contains(&"id-token".to_owned())
-            && job.contains("      id-token: write"),
+        job.contains("\n      id-token: write"),
         "the registry job does not ask for `id-token: write`. Its own \
          `permissions:` replaces what release.yml grants, so the sign-in fails \
          once the binaries are public"

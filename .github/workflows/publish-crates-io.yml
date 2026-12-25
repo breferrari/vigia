@@ -99,7 +99,6 @@ jobs:
             echo "$crate $manifest matches the announced $announced"
           done
 
-      # The token lasts thirty minutes and the action revokes it when the job ends.
       - name: sign in to crates.io
         id: auth
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
