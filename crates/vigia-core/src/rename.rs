@@ -350,7 +350,7 @@ impl SideSizes {
 }
 
 impl Rest {
-    /// How many pairs are left.
+    /// How many pairs are left, those left out by [`Rest::candidate`] included.
     pub fn len(&self) -> usize {
         self.pairs.len() + self.grids.iter().map(|grid| grid.len).sum::<usize>()
     }

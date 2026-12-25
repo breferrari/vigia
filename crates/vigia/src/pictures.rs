@@ -730,7 +730,7 @@ pub struct Pictures {
     asked: HashSet<vigia_core::PairKey>,
     /// Where they go: a thread beside the picture builders, which needs no picker
     /// and skips nothing scrolled away.
-    /// Each goes with the answers collected when it was sent.
+    /// Each goes with how many scores were collected when it was sent.
     pairs: mpsc::Sender<(Asked, u64)>,
     /// How many scores the pane has collected.
     collected: Arc<AtomicU64>,
@@ -746,7 +746,7 @@ pub struct Pictures {
     sides_found: Vec<vigia_core::SideSizes>,
     /// Pairs answered while sides sent before them waited. A test seam.
     scored_before_sizes: usize,
-    /// Pairs of a rest the worker skipped, or dropped for a newer one.
+    /// Pairs the worker skipped, or dropped with their rest for a newer one.
     dropped: Arc<AtomicUsize>,
     /// Whether pairs came back, answered or not, since the last
     /// [`Pictures::pair`].
@@ -795,9 +795,9 @@ enum Asked {
     Rest(vigia_core::Rest),
 }
 
-/// The rename thread's answers, numbered from 1 in the order it sends them, as
-/// the pane collects them. One past what the pane had collected when it sent a
-/// pair is on its way to it, so that pair is not scored again.
+/// The rename thread's answers, numbered in the order it sends them. The pane
+/// collects them in that order, so how many it had collected when it sent a pair
+/// tells which it had yet to see.
 #[derive(Default)]
 struct Answered {
     count: u64,
@@ -810,11 +810,10 @@ impl Answered {
         self.last.insert(key, self.count);
     }
 
-    fn past(&self, key: &vigia_core::PairKey, collected: u64) -> bool {
+    fn on_its_way(&self, key: &vigia_core::PairKey, collected: u64) -> bool {
         self.last.get(key).is_some_and(|&at| at > collected)
     }
 
-    /// Keep only the answers past `collected`.
     fn forget(&mut self, collected: u64) {
         self.last.retain(|_, at| *at > collected);
         self.last.shrink_to_fit();
@@ -908,14 +907,14 @@ impl Pictures {
                 let mut scorer = vigia_core::Scorer::default();
                 loop {
                     // Read before the queue is found empty: whatever comes after
-                    // was sent with these answers collected.
-                    let landed = collecting.load(Ordering::Acquire);
+                    // was sent with at least this many collected.
+                    let collected = collecting.load(Ordering::Acquire);
                     let first = match asked.try_recv() {
                         Ok(ask) => Some(ask),
                         Err(mpsc::TryRecvError::Empty) if rest.is_some() => None,
                         Err(mpsc::TryRecvError::Empty) => {
                             scorer = vigia_core::Scorer::default();
-                            answered.forget(landed);
+                            answered.forget(collected);
                             #[cfg(test)]
                             idling.store(true, Ordering::Release);
                             let Ok(ask) = asked.recv() else { return };
@@ -939,7 +938,9 @@ impl Pictures {
                         .rposition(|ask| matches!(ask, (Asked::Rest(rest), _) if rest.has_sides()));
                     for (at, (ask, collected)) in asks.into_iter().enumerate() {
                         match ask {
-                            Asked::Pair(candidate) if answered.past(&candidate.key, collected) => {
+                            Asked::Pair(candidate)
+                                if answered.on_its_way(&candidate.key, collected) =>
+                            {
                                 dropping.fetch_add(1, Ordering::Relaxed);
                                 sent = true;
                             }
@@ -980,17 +981,17 @@ impl Pictures {
                     }
                     if let Some((held, collected, at)) = &mut rest {
                         let end = (*at + REST_BATCH).min(held.len());
-                        let mut skipped = end - *at;
+                        let mut scored = 0;
                         for candidate in (*at..end).filter_map(|n| held.candidate(n)) {
-                            if answered.past(&candidate.key, *collected) {
+                            if answered.on_its_way(&candidate.key, *collected) {
                                 continue;
                             }
                             if !score(&mut scorer, &mut answered, &candidate) {
                                 return;
                             }
-                            skipped -= 1;
+                            scored += 1;
                         }
-                        dropping.fetch_add(skipped, Ordering::Relaxed);
+                        dropping.fetch_add(end - *at - scored, Ordering::Relaxed);
                         sent = true;
                         *at = end;
                         if end == held.len() {
@@ -1111,10 +1112,6 @@ impl Pictures {
         while self.waiting < self.in_flight
             && let Some(candidate) = self.held.pop_front()
         {
-            // Answered in a rest while it was held.
-            if !self.asked.contains(&candidate.key) {
-                continue;
-            }
             if !self.ask(Asked::Pair(candidate)) {
                 self.held.clear();
                 self.asked.clear();
@@ -1175,6 +1172,9 @@ impl Pictures {
         let dropped = self.dropped.swap(0, Ordering::Relaxed);
         self.collected
             .fetch_add(found.len() as u64, Ordering::Release);
+        // One answered in a rest while it was held.
+        self.held
+            .retain(|candidate| self.asked.contains(&candidate.key));
         let back = found.len() + dropped;
         self.landed |= back > 0;
         self.waiting = self.waiting.saturating_sub(back);

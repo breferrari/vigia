@@ -310,25 +310,34 @@ fn rest_skips_sent() {
     );
 }
 
-/// The rename thread stopped at the first of its batches, the frame's sides
-/// all sized.
+/// The rename thread stopped once it has scored a walk's list and the first of
+/// its batch, the frame's sides all sized.
 fn stopped_in_batch<'w>(
     worktree: &'w vigia_core::Worktree,
-) -> (vigia_core::Frame<'w>, Pictures, Sender<()>) {
+) -> (vigia_core::Frame<'w>, Pictures, Receiver<()>, Sender<()>) {
     let mut frame = worktree.frame();
     frame.advance().expect("advance");
     settle_sides(&mut frame);
     let (mut pictures, woken, go) = stepped();
-    pictures.score_pairs(&frame);
+    // Stopped at one pair first, so the thread finds the whole list queued.
+    let one = unaffordable("rename-one-pair", 1);
+    let one_worktree = one.worktree();
+    let mut one_frame = one_worktree.frame();
+    one_frame.advance().expect("advance");
+    pictures.score_pairs(&one_frame);
     stopped(&woken);
-    (frame, pictures, go)
+    assert_eq!(pictures.found_pairs().len(), 1);
+    pictures.score_pairs(&frame);
+    go.send(()).expect("the rename thread ended");
+    stopped(&woken);
+    (frame, pictures, woken, go)
 }
 
 #[test]
 fn batch_scored_once() {
     let scratch = unrelated("rename-batch-once", 40);
     let worktree = scratch.worktree();
-    let (mut frame, mut pictures, go) = stopped_in_batch(&worktree);
+    let (mut frame, mut pictures, _woken, go) = stopped_in_batch(&worktree);
     frame.advance().expect("advance");
     pictures.score_pairs(&frame);
     drop(go);
@@ -340,7 +349,7 @@ fn batch_scored_once() {
 fn filed_left_out() {
     let scratch = unrelated("rename-filed-left-out", 40);
     let worktree = scratch.worktree();
-    let (mut frame, mut pictures, go) = stopped_in_batch(&worktree);
+    let (mut frame, mut pictures, _woken, go) = stopped_in_batch(&worktree);
     frame.advance().expect("advance");
     let found = pictures.found_pairs();
     let filed: Vec<_> = found.iter().map(|&(key, _)| key).collect();
@@ -366,15 +375,25 @@ fn skipped_batch_walks() {
     let scratch = unrelated("rename-skipped-batch", 40);
     let worktree = scratch.worktree();
     worktree.keep_pairs(480);
-    let (mut frame, mut pictures, go) = stopped_in_batch(&worktree);
+    let (mut frame, mut pictures, woken, go) = stopped_in_batch(&worktree);
     assert!(frame.pairs_unlisted(), "every pair had room");
     frame.advance().expect("advance");
     pictures.score_pairs(&frame);
     let found = pictures.found_pairs();
     assert!(pictures.pairs_waiting() > 0, "the walk handed on no batch");
     assert!(!pictures.pair(&mut frame, found).expect("pair"));
-    drop(go);
-    assert_eq!(drain(&mut pictures), 0, "the batch was scored again");
+    go.send(()).expect("the rename thread ended");
+    stopped(&woken);
+    assert_eq!(
+        pictures.found_pairs().len(),
+        0,
+        "the batch was scored again"
+    );
+    assert_eq!(
+        pictures.pairs_waiting(),
+        0,
+        "skipped pairs were not counted"
+    );
     assert!(
         pictures.pair(&mut frame, Vec::new()).expect("pair"),
         "no walk followed the thread's last pairs"
