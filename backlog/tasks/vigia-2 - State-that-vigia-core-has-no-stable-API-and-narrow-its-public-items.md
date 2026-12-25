@@ -1,9 +1,15 @@
 ---
 id: VIGIA-2
 title: State that vigia-core has no stable API, and narrow its public items
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@breferrari'
 created_date: '2026-12-24T17:13:38Z'
+updated_date: '2026-12-25T07:10:35Z'
+field_updated_at:
+  status: '2026-12-25T07:10:35.460Z'
+  assignee: '2026-12-25T07:10:35.460Z'
+  content: '2026-12-25T07:10:35.460Z'
 labels:
   - process
 milestone: m-2
@@ -15,6 +21,9 @@ ordinal: 2000
 workflow_history:
   - at: '2026-12-24T17:13:39Z'
     status: To Do
+  - at: '2026-12-25T07:10:35Z'
+    from: To Do
+    status: In Progress
 ---
 
 ## Description
@@ -55,3 +64,27 @@ Without the statement, every Phase 13 refactor (#683's splits, #441, #515) is fo
 
 Pull-forward, 2026-10-20: taken alongside #683 right after 1.2.0, ahead of Phase 11. See #683.
 <!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Spec section 9 and a decision record state the ruling
+- [ ] #2 The crate docs and the description say there is no stable API, held by a test
+- [ ] #3 Every documented item is used by vigia or is in the signature of one that is
+- [ ] #4 The pub counts before and after are in the PR
+- [ ] #5 unreachable_pub is denied in vigia-core
+<!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Record the ruling of 2026-10-20 (#684, option C) in spec section 9 and `backlog/decisions/`, and replace the `FrameStats` paragraph of section 6 with it.
+2. State it in the first paragraph of the `vigia-core` crate docs and in its `description`. `package.rs::core_states_no_stable_api` holds both.
+3. Measure use with the compiler: mark every `pub` item deprecated in a scratch copy, then read which crate each warning comes from.
+4. Make an item nothing outside the crate uses `pub(crate)` or narrower, and delete it when nothing uses it at all.
+5. Put `#[doc(hidden)]` on an item only tests, benches, examples or `xtask` use. The crate docs give the reason once; the attributes stay bare.
+6. Turn on `#![deny(unreachable_pub)]` in `vigia-core`.
+
+Prior art: uv 0.14.0 (`crates/uv-git/README.md`) and Ruff 0.17.8 (`crates/ruff_linter/Cargo.toml`) publish internal crates and say so in the same two places. rustdoc 1.100.1 (`re-exports.md`): a hidden item is not shown through a re-export. cargo-semver-checks #578 treats a hidden item as outside the public API. rustc 1.100.1 `unreachable_pub` fires on `pub` items other crates cannot reach.
+
+Out of scope: merging test seams, the public items of `vigia`, `cargo-semver-checks`.
+<!-- SECTION:PLAN:END -->
