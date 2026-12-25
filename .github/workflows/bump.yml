@@ -115,8 +115,6 @@ jobs:
       - name: the forks are on crates.io
         run: sh .github/scripts/forks-published.sh
 
-      # **The release token in both its roles, checked here, before the version moves.**
-      #
       # v0.1.0 is why this step exists. `HOMEBREW_TAP_TOKEN` could read the tap
       # and not write to it, and nothing found out until the release was already
       # public: the formula job checked out the tap successfully and then failed
@@ -129,7 +127,7 @@ jobs:
       # entirely the wrong repository still reads this one successfully.
       #
       # crates.io is not covered: only an owner of the crates can read whether
-      # `publish-crates-io.yml` may sign in.
+      # the release may sign in.
       - name: the tokens can do what the release will ask of them
         run: |
           set -euo pipefail

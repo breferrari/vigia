@@ -5,11 +5,11 @@ status: In Progress
 assignee:
   - '@breferrari'
 created_date: '2026-12-24T17:13:49Z'
-updated_date: '2026-12-25T07:03:09Z'
+updated_date: '2026-12-25T07:07:16Z'
 field_updated_at:
   status: '2026-12-25T06:49:42.293Z'
   assignee: '2026-12-25T06:49:42.293Z'
-  content: '2026-12-25T07:03:09.840Z'
+  content: '2026-12-25T07:07:16.684Z'
 labels:
   - process
 milestone: m-3
@@ -104,7 +104,7 @@ Ruled 2026-12-25, session: the plan is approved, up to a reviewed draft PR. The 
 - `.github/zizmor.yml` already says "Trusted publishing is its own change on the roadmap".
 - `backlog/decisions/`: no file name there is about publishing, tokens or releases.
 
-**Against the approach.** Today a missing credential is caught before the version moves. A missing or wrong configuration is caught only in the publish job, after the binaries and the formula are public. The pre-flight cannot replace the check: the listing endpoint needs the owner's login, and an exchange from `bump.yml` would test `bump.yml`, not `release.yml`. Continuing because the old check proved presence only, not that the token worked; the configuration does not expire; and "nothing was accepted: re-run the job" recovers it.
+**Against the approach.** Today a missing credential is caught before the version moves. A missing or wrong configuration is caught only in the publish job, after the binaries are public. The pre-flight cannot replace the check: the listing endpoint needs the owner's login, and an exchange from `bump.yml` would test `bump.yml`, not `release.yml`. Continuing because the old check proved presence only, not that the token worked; the configuration does not expire; and "nothing was accepted: re-run the job" recovers it.
 
 ### Prior art
 
@@ -113,9 +113,9 @@ crates.io read at commit `b1de943ec770d72864ae75dc4d07efaa97f5787f` (main, clone
 1. **Which filename does crates.io match when the publish is in a reusable workflow?** The caller's. `src/controllers/trustpub/tokens/exchange/mod.rs` compares the configuration with `workflow_filename()`, and `crates/crates_io_trustpub/src/github/claims.rs` takes that from `workflow_ref`; `GitHubClaims` has no `job_workflow_ref` field. GitHub's [reusable workflow OIDC page](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-with-reusable-workflows) says the standard claims "contain information about the calling workflow" and `job_workflow_ref` is about the called one. The caller is `release.yml`. *Changes the registration (the crates.io setting).*
 2. **One token or two?** One. The exchange puts every crate whose configuration matches into `crate_ids`, and `src/controllers/krate/publish.rs` checks the published crate is in that list. It lives 30 minutes (`ACCESS_TOKEN_LIFETIME`) and is not single-use. *Confirms one auth step and one `cargo publish --workspace`.*
 3. **Does `workflow_dispatch` qualify?** Yes. Only `pull_request_target` and `workflow_run` are refused, and the refusal text names `workflow_dispatch` as a trigger to use. *Confirms the release's trigger.*
-4. **What permission is needed?** The action stops when `ACTIONS_ID_TOKEN_REQUEST_URL` is unset and asks for `id-token: write` (`src/main.ts`). GitHub: permissions "can only be maintained or reduced" down a chain of called workflows. *Changes the plan: the called job must ask for it .*
+4. **What permission is needed?** The action stops when `ACTIONS_ID_TOKEN_REQUEST_URL` is unset and asks for `id-token: write` (`src/main.ts`). GitHub's [reusable workflow page](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows): permissions "can only be maintained or reduced" down a chain of called workflows. *Changes the plan: the called job must ask for it .*
 5. **How does cargo get the token?** `CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}` on the publish step ([crates.io docs source](https://github.com/rust-lang/crates.io/blob/b1de943ec770d72864ae75dc4d07efaa97f5787f/svelte/src/routes/docs/trusted-publishing/%2Bpage.svelte)). crates.io's own `smoke-test.yml` does this with the same pinned commit. *Confirms the step shape.*
-6. **Case against.** Searched the action's issues, and crates.io's for "trusted publishing", "workflow_call trustpub" and "reusable workflow trusted publishing". Found: [#11564](https://github.com/rust-lang/crates.io/issues/11564), an exchange that failed because the configuration named an environment and the job did not (so Environment stays empty); the action's [#51](https://github.com/rust-lang/crates-io-auth-action/issues/51), a request to change the token's lifetime, open. No report found of a reusable workflow failing on crates.io. A web search showed that PyPI has trouble with reusable workflows; not traced further, since crates.io's source answers for crates.io.
+6. **Case against.** Searched the action's issues, and crates.io's for "trusted publishing", "workflow_call trustpub" and "reusable workflow trusted publishing". Found: [#11564](https://github.com/rust-lang/crates.io/issues/11564), an exchange that failed because the configuration named an environment and the job did not (so Environment stays empty); the action's [#51](https://github.com/rust-lang/crates-io-auth-action/issues/51), a request to change the token's lifetime, open; thirty minutes covers the fifteen-minute job. No report found of a reusable workflow failing on crates.io. A web search showed that PyPI has trouble with reusable workflows; not traced further, since crates.io's source answers for crates.io.
 7. **Can the token create a crate?** No ("do not support creating new crates", `publish.rs`). Both crates exist. *Confirms scope.*
 
 ### Premises
@@ -163,16 +163,16 @@ Signatures, error codes, dependencies of the binary: none.
 ### Verification
 
 1. Local: `package`, `register`, `sheet`, `theme_docs`, `-p vigia --lib`, the workspace suite, zizmor with CI's flags, `dist generate --check` if dist 0.32.0 is installed.
-2. **Before the merge, after the reader's confirmation:** push a throwaway branch whose `release.yml` holds one job that only runs the auth action, and dispatch it with `gh workflow run release.yml --ref <branch> -f tag=dry-run`. The claim is still `release.yml`, and crates.io's exchange does not check the branch. Green proves the permission, the filename and at least one configuration. It publishes nothing and the action revokes the token at the end of the job. Then delete the branch. It cannot show that *both* crates are registered: the reader confirms that from the two settings pages. This is a push and a dispatch outside the PR branch, so it needs its own yes.
+2. **Before the merge, after the reader's confirmation:** push a throwaway branch where `release.yml` holds only the call to `publish-crates-io.yml`, with the same permissions, and `publish-crates-io.yml` stops after the sign-in. Dispatch it with `gh workflow run release.yml --ref <branch> -f tag=dry-run`, then delete the branch. crates.io's exchange does not check the branch. Green proves the permission through the call, the filename and at least one setting. It publishes nothing, and the action revokes the token. It cannot show that *both* crates are set: the reader confirms that from the two settings pages. It is a push and a dispatch outside the PR branch, so it needs its own yes.
 3. The real proof is the next release: the registry job green and `trustpub_data` set on both new versions.
 
 ### Closing
 
-The task cannot be Done at the merge, since its first criterion is a release. The PR merges with the task In Progress. After the release, the secret is deleted, then a docs-only `backlog:` PR ticks the smoke box, updates `Shipped-work.md` and sets it to Done.
+The task cannot be Done at the merge, since criterion 5 is a release. The PR merges with the task In Progress. After the release, the secret is deleted and its token revoked on crates.io, then a docs-only `backlog:` PR ticks the smoke box, updates `Shipped-work.md` and sets it to Done.
 
 ### Out of scope
 
-The forks (VIGIA-79). A GitHub environment with a branch rule, which would stop a dispatch from another branch from publishing; the repository has one collaborator, the owner. Turning on "Require trusted publishing". The evasions of the `bump.yml` gates (VIGIA-70). The recovery logic for a half-finished publish.
+An earlier sign-in attempt, before the release is public, through dist's `global-artifacts-jobs` (VIGIA-88, found in review). The forks (VIGIA-79). A GitHub environment with a branch rule, which would stop a dispatch from another branch from publishing; the repository has one collaborator, the owner. Turning on "Require trusted publishing". The evasions of the `bump.yml` gates (VIGIA-70). The recovery logic for a half-finished publish.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes

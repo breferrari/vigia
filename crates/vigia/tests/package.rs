@@ -1071,7 +1071,6 @@ fn the_release_button_reaches_the_release() {
          rehearsal in bump.yml may now publish"
     );
 
-    // Both roles of the release token are checked before the version moves.
     let preflight = commands
         .iter()
         .find(|command| command.contains(r#"-z "${HOMEBREW_TAP_TOKEN"#))
