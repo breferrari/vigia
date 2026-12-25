@@ -1,22 +1,22 @@
 ---
-updated_date: '2026-12-25T07:23:36Z'
+updated_date: '2026-12-25T07:42:21Z'
+title: Clippy lint choices
 id: decision-36
-title: Clippy lints taken and rejected
 date: '2026-12-25T07:17:24Z'
 status: accepted
 ---
 ## Context
 
 <!-- SECTION:CONTEXT:BEGIN -->
-The lint tables covered documentation only. Every pedantic lint, `unwrap_used` and `expect_used` were counted on commit 9fea5a8e with clippy 0.1.100 on macOS: `cargo clippy --workspace --lib --bins -- -W clippy::pedantic -W clippy::unwrap_used -W clippy::expect_used`. A lint is taken when its findings are real defects. Clippy's own book advises picking lints from the pedantic group over enabling it whole.
+The lint tables covered documentation only. Every pedantic lint, `unwrap_used` and `expect_used` were counted on commit 9fea5a8e with clippy 0.1.100 on macOS: `cargo clippy --workspace --lib --bins -- -W clippy::pedantic -W clippy::unwrap_used -W clippy::expect_used`. The lints taken were then set in the source and run with `cargo clippy --all-targets` on macOS and for Windows, and on library and binary code for Linux. A lint is taken when its findings are real defects, or when it has none and holds a claim the code makes. Clippy's own book advises picking lints from the pedantic group over enabling it whole.
 <!-- SECTION:CONTEXT:END -->
 
 ## Decision
 
 <!-- SECTION:DECISION:BEGIN -->
-Ruled 2026-12-25, session. User-facing: none.
+Ruled 2026-12-25, session. User-facing: the build refuses `unsafe` code outside the functions that name it, and leftover debug output.
 
-Taken: `match_wildcard_for_single_variants` (2 findings in shipped code, 1 in a test), because a new variant would take the `_` arm in silence. `unwrap_used` (0 findings in `vigia-core` and `vigia`), for shipped code only, so each panic of this kind states its reason. `dbg_macro`, `todo` and `unimplemented` (0 findings). `print_stdout` and `print_stderr` (0 findings), for the core's shipped code only.
+Taken: `match_wildcard_for_single_variants` (2 findings in shipped code, 1 in a test), because a new variant would take the `_` arm in silence. `unwrap_used` (0 findings in `vigia-core` and `vigia` on the three platforms), for shipped code only, so each panic of this kind states its reason. `dbg_macro`, `todo` and `unimplemented` (0 findings). `print_stdout` and `print_stderr` for the core's shipped code only (0 findings there, and one skip note in a unit test on Windows).
 <!-- SECTION:DECISION:END -->
 
 ## Consequences
@@ -28,9 +28,9 @@ A lint is added here only with its count and its findings read. The print lints 
 ## Alternatives
 
 <!-- SECTION:ALTERNATIVES:BEGIN -->
-`expect_used` is rejected: 59 findings, 11 in `vigia-core`, 14 in `vigia` and 34 in `xtask`. In `vigia-core` and in the frame code of `vigia` each message states a condition the code has already met. The rest are entry points for a test's child process and maintainer commands, where a failure should stop the run.
+`expect_used` is rejected: 59 findings, 11 in `vigia-core`, 14 in `vigia` and 34 in `xtask`. In `vigia-core`, and in 6 of the 14 in `vigia`, the message states a condition the code has already met. The other 8 in `vigia` are entry points for a test's child process, and `xtask` is maintainer commands, where a failure should stop the run.
 
-`unsafe_code` in a lint table is rejected: a table also covers integration tests, and 9 of their files call the operating system directly.
+`unsafe_code` in a lint table is rejected: a table also covers integration tests, and 9 of their files use `unsafe`.
 
 | Rejected lints (core/vigia/xtask) | Reason |
 |---|---|

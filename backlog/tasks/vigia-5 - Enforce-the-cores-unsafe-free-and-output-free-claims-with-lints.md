@@ -5,11 +5,11 @@ status: In Progress
 assignee:
   - '@breferrari'
 created_date: '2026-12-24T17:13:44Z'
-updated_date: '2026-12-25T07:35:42Z'
+updated_date: '2026-12-25T07:42:26Z'
 field_updated_at:
   status: '2026-12-25T07:10:45.496Z'
   assignee: '2026-12-25T07:23:16.522Z'
-  content: '2026-12-25T07:35:42.807Z'
+  content: '2026-12-25T07:42:26.415Z'
 labels:
   - process
 milestone: m-2
@@ -100,10 +100,10 @@ Against the approach: a lint can be exempted again in any file. The `unsafe_site
 
 | Question | Answer and source | Effect |
 |---|---|---|
-| Table or crate root for `unsafe` and print lints? | bat uses `#![deny(unsafe_code)]` in `src/lib.rs` and `src/bin/bat/main.rs` (GitHub code search, default branch, read 2026-12-25). Linebender's set (Cargo.toml v9, lib.rs v5, https://linebender.org/wiki/canonical-lints) puts the print lints in `lib.rs`: "These lints shouldn't apply to examples." | Confirms crate roots |
+| Table or crate root for `unsafe` and print lints? | bat uses `#![deny(unsafe_code)]` in `src/lib.rs` and `src/bin/bat/main.rs` (v0.25.0). Linebender's set (Cargo.toml v9, lib.rs v5, https://linebender.org/wiki/canonical-lints) puts the print lints in `lib.rs`: "These lints shouldn't apply to examples." | Confirms crate roots |
 | Case against the table? | Integration tests use `unsafe` for libc and Win32 calls (9 files) and print skip notes; `examples/timings.rs` prints. | Kills the table for these |
 | Does `deny` cover an `unsafe fn` as well as a block? | Yes: `check_fn` reports a declared `unsafe` function (`compiler/rustc_lint/src/builtin.rs`, tag 1.100.0). | `info` and `on_ctrl` need the exemption |
-| Pedantic as a group? | Clippy: "you may want to cherry-pick lints out of the pedantic group" (https://doc.rust-lang.org/stable/clippy/lints.html). Case against picking: ruff 0.9.0 enables the group and allows 13 lints out of it. Here one lint out of 47 with findings is worth taking, so the exceptions would outnumber the rule. | Confirms picking |
+| Pedantic as a group? | Clippy: "you may want to cherry-pick lints out of the pedantic group" (https://doc.rust-lang.org/stable/clippy/lints.html). Case against picking: ruff 0.9.0 enables the group and allows 14 lints beside it. Here one lint out of 47 with findings is worth taking, so the exceptions would outnumber the rule. | Confirms picking |
 | Which precedents for `dbg_macro`, `todo`, `unimplemented`? | Linebender and cargo 0.86.0 take `dbg_macro`; bottom 0.10.2 denies `todo` and `unimplemented`. | Confirms |
 | Does `#[expect(unsafe_code)]` misfire? | Searched rust-lang/rust issues for "expect unsafe_code unfulfilled": only the closed tracking issue 54503. Probed: clean on macOS and Windows, and an unused one is an error under CI's setting. | Confirms `expect` over `allow` |
 
@@ -114,7 +114,7 @@ All *measured* on a scratch copy of 9fea5a8e, clippy 0.1.100, unless marked.
 - `dbg_macro`, `todo`, `unimplemented`: 0 findings, all targets, macOS and Windows; 0 in lib and bins on Linux.
 - Core prints: 0 in shipped code on all three. On Windows one `eprintln!` in a unit test (`stat.rs:145`), so the attribute is under `cfg_attr(not(test))`.
 - `unwrap_used`: 0 in shipped `vigia-core` and `vigia` on all three. Adopted there.
-- `expect_used`: 59 (11 core, 14 vigia, 34 xtask). Rejected: each message, read in the lint output, states the condition that holds, and the alternative is an invented error path. With `unwrap_used` on, every panic of this kind has to state its reason.
+- `expect_used`: 59 (11 core, 14 vigia, 34 xtask). Rejected: the messages state a condition already met, or stop a maintainer command or a test process. With `unwrap_used` on, every panic of this kind has to state its reason.
 - `match_wildcard_for_single_variants`: 2 shipped, 1 in a test. Adopted: a new variant would silently take the `_` arm.
 - The final attributes and tables pass `CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets` on macOS. A planted violation of each adopted restriction lint, of `unsafe`, and an unused `expect` each failed it.
 - Windows ran with the print attribute before the `not(test)` change. Linux ran on 1.99.1 (`--ignore-rust-version`), lib and bins only, because that is the toolchain with the target. Part 2 reruns Windows; CI covers Linux tests.
@@ -131,8 +131,8 @@ No invariant changes and no budget is spent: lints do not reach the binary, and 
 - `crates/vigia-core/src/lib.rs`: `#![deny(unsafe_code)]` and `#![cfg_attr(not(test), warn(clippy::print_stdout, clippy::print_stderr, clippy::unwrap_used))]`.
 - `crates/vigia/src/lib.rs` and `main.rs`: `#![deny(unsafe_code)]` and `#![cfg_attr(not(test), warn(clippy::unwrap_used))]`. No print lint: 12 shipped prints are the command line and the MCP server.
 - `#[expect(unsafe_code, reason = "...")]` on 13 items: `stat.rs` 2, `memory.rs` 2, `limits.rs` 2, `process.rs` 1, `signal.rs` 3 (one a test), `terminal.rs` 2 (Windows test helpers), `pictures.rs` 1.
-- Exhaustive arms: `git/filter.rs` `read_converted` (`ToGitOutcome::Process`), `render/overlay/notes_list.rs` `lead_words` (`Lead::Agents`), `vigia-core/tests/frame.rs` `lines_of` (`LineKind::Context`).
-- One new test, `crates/vigia/tests/package.rs::unsafe_sites`: each crate root carries `deny(unsafe_code)`, and the files under `crates/*/src` that exempt it are exactly the seven above. Red today, since neither exists. The lints themselves are gated by CI's clippy step on three platforms.
+- Exhaustive arms: `git/filter.rs` `read_converted` (`ToGitOutcome::Process`), `render/overlay/notes_list.rs` `lead_words` (its guard tests for `Lead::Connect`), `vigia-core/tests/frame.rs` `lines_of` (`LineKind::Context`).
+- One new test, `crates/vigia/tests/register.rs::unsafe_sites`: each crate root carries `deny(unsafe_code)`, and the files under `crates/*/src` that exempt it are exactly the seven above. Red today, since neither exists. The lints themselves are gated by CI's clippy step on three platforms.
 
 Deviations from the task: item exemptions in six modules, not three module ones; `expect` in place of `allow`; `unsafe_code`, print and unwrap lints at the crate roots, not in a table, because a table also covers tests and examples.
 
