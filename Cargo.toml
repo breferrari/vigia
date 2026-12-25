@@ -397,3 +397,8 @@ missing_panics_doc = "warn"
 missing_safety_doc = "warn"
 undocumented_unsafe_blocks = "warn"
 doc_markdown = "warn"
+# Why these: `backlog/decisions/Clippy-lint-choices.md`.
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+match_wildcard_for_single_variants = "warn"

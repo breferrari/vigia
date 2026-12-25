@@ -1,6 +1,8 @@
 //! The `ratatui` + `crossterm` shell over [`vigia_core`].
 
 #![deny(missing_docs)]
+#![deny(unsafe_code)]
+#![cfg_attr(not(test), warn(clippy::unwrap_used))]
 #![deny(rustdoc::broken_intra_doc_links)]
 
 mod app;

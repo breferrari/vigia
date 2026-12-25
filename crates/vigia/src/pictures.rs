@@ -1724,6 +1724,7 @@ impl resvg::usvg::FontResolver for LazyFonts {
 
     /// Mapped while the document is held. `FontdbResolver` copies the file
     /// into memory instead, 190 MB for Apple's emoji.
+    #[expect(unsafe_code, reason = "maps a font file")]
     fn load(&self, key: resvg::usvg::FontKey) -> Option<resvg::usvg::FontData> {
         // `FontdbResolver` numbers the faces in the database's own order.
         let face = fonts().faces.faces().nth(usize::try_from(key.0).ok()?)?;

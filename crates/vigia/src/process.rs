@@ -38,6 +38,7 @@ std::cfg_select! {
         }
     }
     target_os = "macos" => {
+        #[expect(unsafe_code, reason = "a libc call")]
         fn read(socket: &str) -> Option<PathBuf> {
             use std::os::fd::AsRawFd as _;
             use std::os::unix::ffi::OsStringExt as _;

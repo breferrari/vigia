@@ -1,5 +1,8 @@
 //! `vigia [path]` — watch a working tree's diff until you stop looking.
 
+#![deny(unsafe_code)]
+#![cfg_attr(not(test), warn(clippy::unwrap_used))]
+
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;

@@ -19,6 +19,7 @@ std::cfg_select! {
         }
     }
     target_os = "macos" => {
+        #[expect(unsafe_code, reason = "a libc call")]
         fn read() -> Option<u64> {
             // `proc_pidinfo` rather than `task_info(mach_task_self(), ...)`: the mach
             // route needs a task port and gets `mach_task_self`'s type wrong in a way
@@ -53,6 +54,7 @@ std::cfg_select! {
         }
     }
     windows => {
+        #[expect(unsafe_code, reason = "a Win32 call")]
         fn read() -> Option<u64> {
             use windows_sys::Win32::System::ProcessStatus::{
                 GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,

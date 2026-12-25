@@ -334,7 +334,7 @@ fn lines_of(diff: &FileDiff) -> Vec<String> {
             let mark = match line.kind {
                 vigia_core::LineKind::Added => '+',
                 vigia_core::LineKind::Removed => '-',
-                _ => ' ',
+                vigia_core::LineKind::Context => ' ',
             };
             format!("{mark}{}", line.text)
         })

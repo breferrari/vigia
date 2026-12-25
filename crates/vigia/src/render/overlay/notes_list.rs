@@ -160,14 +160,9 @@ fn agents_target(area: Rect) -> Sheet {
 /// is cut before the count is, and the count's second half goes first.
 fn lead_words(menu: &NotesMenu, room: usize) -> (String, String) {
     let outbox = &menu.outbox;
-    if outbox.entries().is_empty() && menu.list.lead != Lead::Agents {
-        let who = match menu.list.lead {
-            Lead::Connect => {
-                let left = room.saturating_sub(NONE[0].len() + GAP);
-                *CONNECT.iter().find(|it| it.len() <= left).unwrap_or(&"")
-            }
-            _ => "",
-        };
+    if outbox.entries().is_empty() && menu.list.lead == Lead::Connect {
+        let left = room.saturating_sub(NONE[0].len() + GAP);
+        let who = *CONNECT.iter().find(|it| it.len() <= left).unwrap_or(&"");
         return (NONE[0].to_owned(), who.to_owned());
     }
     let due = outbox.due();

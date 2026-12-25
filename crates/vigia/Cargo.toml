@@ -136,3 +136,7 @@ windows-sys = { workspace = true, features = ["Win32_System_WindowsProgramming"]
 [lints.clippy]
 undocumented_unsafe_blocks = "warn"
 doc_markdown = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+match_wildcard_for_single_variants = "warn"

@@ -975,3 +975,44 @@ fn public_prose_denylist() {
         breaches.join("\n")
     );
 }
+
+#[test]
+fn unsafe_sites() {
+    const DENY: &str = "#![deny(unsafe_code)]";
+    let files = sources();
+    non_vacuous(&files);
+    for root in [
+        "vigia-core/src/lib.rs",
+        "vigia/src/lib.rs",
+        "vigia/src/main.rs",
+    ] {
+        let denies = files
+            .iter()
+            .any(|(name, lines)| name == root && lines.iter().any(|line| line == DENY));
+        assert!(denies, "{root} does not deny unsafe code");
+    }
+
+    let exempt: Vec<&str> = files
+        .iter()
+        .filter(|(name, lines)| {
+            name.contains("/src/")
+                && lines
+                    .iter()
+                    .any(|line| line.contains("unsafe_code") && line != DENY)
+        })
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(
+        exempt,
+        [
+            "vigia/src/limits.rs",
+            "vigia/src/memory.rs",
+            "vigia/src/pictures.rs",
+            "vigia/src/process.rs",
+            "vigia/src/signal.rs",
+            "vigia/src/terminal.rs",
+            "vigia-core/src/frame/stat.rs",
+        ],
+        "the files allowed unsafe code changed"
+    );
+}

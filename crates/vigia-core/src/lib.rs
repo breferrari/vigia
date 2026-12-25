@@ -24,6 +24,11 @@
 //! ```
 
 #![deny(missing_docs)]
+#![deny(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    warn(clippy::print_stdout, clippy::print_stderr, clippy::unwrap_used)
+)]
 #![deny(rustdoc::broken_intra_doc_links)]
 
 mod breadth;

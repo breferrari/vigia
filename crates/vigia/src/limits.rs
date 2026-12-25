@@ -9,6 +9,7 @@ pub fn raise_open_files() {
 
 std::cfg_select! {
     target_os = "macos" => {
+        #[expect(unsafe_code, reason = "a libc call")]
         fn raise() {
             let Some(most) = files_per_process() else {
                 return;
@@ -31,6 +32,7 @@ std::cfg_select! {
         }
 
         /// `kern.maxfilesperproc`, the most files one process may hold open.
+        #[expect(unsafe_code, reason = "a libc call")]
         fn files_per_process() -> Option<libc::rlim_t> {
             let mut most: libc::c_int = 0;
             let mut size = size_of::<libc::c_int>();

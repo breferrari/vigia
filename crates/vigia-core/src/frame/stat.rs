@@ -32,6 +32,7 @@ pub(super) fn fingerprint(path: &Path, follow: bool) -> std::io::Result<Option<F
     Ok(read(&file))
 }
 
+#[expect(unsafe_code, reason = "a Win32 call")]
 fn read(file: &File) -> Option<Fingerprint> {
     // SAFETY: `FileBasicInfo` writes a `FILE_BASIC_INFO`, all integers.
     let basic: FILE_BASIC_INFO = unsafe { info(file, FileBasicInfo) }?;
@@ -53,6 +54,7 @@ fn read(file: &File) -> Option<Fingerprint> {
 ///
 /// `T` is the struct `class` documents as its output, and every bit pattern the
 /// call can write into it is a valid `T`.
+#[expect(unsafe_code, reason = "a Win32 call")]
 unsafe fn info<T: Copy>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> Option<T> {
     let mut out = std::mem::MaybeUninit::<T>::zeroed();
     let size = u32::try_from(size_of::<T>()).ok()?;

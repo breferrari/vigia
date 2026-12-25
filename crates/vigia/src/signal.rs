@@ -111,6 +111,7 @@ fn holds_the_grace_period(kind: u32) -> bool {
 
 /// The console control handler.
 #[cfg(windows)]
+#[expect(unsafe_code, reason = "a Win32 callback")]
 unsafe extern "system" fn on_ctrl(kind: u32) -> windows_sys::core::BOOL {
     match reply(kind, SHELL.get(), &ASKED) {
         Reply::HandOn => 0,
@@ -165,6 +166,7 @@ fn reply(kind: u32, shell: Option<&Sender<Wake>>, asked: &std::sync::atomic::Ato
 
 /// Wake the shell for every console control event it claims.
 #[cfg(windows)]
+#[expect(unsafe_code, reason = "a Win32 call")]
 pub(crate) fn forward(tx: Sender<Wake>) -> io::Result<()> {
     claim(&ARMED, || {
         // Cannot already be set: `claim` is what makes this the only arming, and
@@ -442,6 +444,7 @@ mod tests {
         const CLOSE: u32 = 2;
 
         #[test]
+        #[expect(unsafe_code, reason = "calls a Win32 callback")]
         fn the_handler_maps_hand_on_to_false() {
             // The real handler, which is easily left with no caller at all. Moving its
             // decisions into `reply` makes five exits testable and leaves the mapping
