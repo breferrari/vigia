@@ -2621,7 +2621,7 @@ mod tests {
                 },
                 differ_score: None,
             };
-            pictures.pairs.send(Asked::Pair(candidate)).expect("send");
+            assert!(pictures.ask(Asked::Pair(candidate)), "no rename thread");
             let wait = std::time::Duration::from_secs(60);
             assert!(pictures.scores.recv_timeout(wait).is_ok(), "never scored");
             assert_eq!(pictures.sides_read(), 2 * nth, "sides kept while idle");
