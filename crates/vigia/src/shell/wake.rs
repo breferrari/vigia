@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, Sender};
 
 use vigia_core::{WatchOptions, Worktree};
 
-use super::ClaudeAnswer;
+use super::noting::ClaudeAnswer;
 use super::switch::open_tree;
 use crate::{drift, escapes, post, process, state, terminal, writer};
 
