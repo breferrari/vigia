@@ -1,15 +1,15 @@
 ---
 id: VIGIA-99
 title: Bring back the four Spec Kit steps, adapted to the backlog
-status: In Progress
+status: Done
 assignee:
   - '@breferrari'
 created_date: '2026-12-27T11:39:18Z'
-updated_date: '2026-12-27T11:51:16Z'
+updated_date: '2026-12-27T11:52:21Z'
 field_updated_at:
-  status: '2026-12-27T11:39:29.889Z'
+  status: '2026-12-27T11:52:21.125Z'
   assignee: '2026-12-27T11:39:29.889Z'
-  content: '2026-12-27T11:51:16.737Z'
+  content: '2026-12-27T11:52:21.125Z'
 labels:
   - process
 milestone: m-3
@@ -44,6 +44,10 @@ workflow_history:
     checked: {ac: [12]}
   - at: '2026-12-27T11:51:16Z'
     checked: {ac: [13]}
+  - at: '2026-12-27T11:52:21Z'
+    from: In Progress
+    status: Done
+    checked: {ac: [8]}
 ---
 
 ## Description
@@ -61,10 +65,16 @@ The tasks, implement, analyze and converge steps of Spec Kit were left out when 
 - [x] #5 speckit-converge creates what is missing as backlog tasks after the maintainer's yes
 - [x] #6 Every rule of split-plan, check-spec and find-gaps is in one of the adapted steps, and the commit that removes the three says where
 - [x] #7 No tracked file outside backlog/ names a removed skill, and AGENTS.md and CONTRIBUTING.md name the four steps
-- [ ] #8 tools/backlog task list --plain lists every task, and the next-task selftest passes
+- [x] #8 tools/backlog task list --plain lists every task, and the next-task selftest passes
 - [x] #9 Every step calls its script in a way that works in a new worktree and without a tasks.md
 - [x] #10 An open question of a feature is on a task, and its answer on the task and in the spec
 - [x] #11 speckit-analyze and speckit-checklist create a task for each finding the maintainer accepts, and nothing for the rest
 - [x] #12 What a plan, an answer or a build decides is recorded in backlog/decisions in the form it has
 - [x] #13 AGENTS.md says that a milestone is a phase and not a feature
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+speckit-tasks, speckit-implement, speckit-analyze and speckit-converge are back as Spec Kit 1.5.1 has them, changed where they read or write tasks. split-plan, check-spec and find-gaps are gone, and the commit that removes them says where each rule is. Questions, accepted findings and decisions of a feature are in the backlog too. speckit-analyze changes nothing in the spec, the plan or the tasks that exist: it only creates a task for a finding the maintainer accepts. Checked: each script call in a new checkout with a spec and a plan and no tasks.md, each backlog command in a copy, both selftests, and the links of the changed skills. The Rust tests were not run.
+<!-- SECTION:FINAL_SUMMARY:END -->
