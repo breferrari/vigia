@@ -96,7 +96,7 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 5. **Show the draft and wait**: Show the maintainer every task (title, milestone, phase, story, file paths, criteria, what waits on what), the dependencies section, the parallel examples, and the implementation strategy. Wait for their yes. No answer is not a yes. Until then, write nothing.
 
-6. **Create the tasks**: Create what they approved with `tools/backlog task create`, in execution order, so that each `--dep` can name an id the tool has already given.
+6. **Create the tasks**: Create what they approved with `tools/backlog task create`, in execution order, so that each `--dep` can name an id the tool has already given. A question that is still open on the "Shape" task and blocks one of the new tasks moves there: ask it on the new task, and answer the old one with the id of that task.
 
 7. **Check the result**:
    - `tools/backlog task list --ready --plain` shows, of this feature, only tasks that can start now

@@ -230,11 +230,15 @@ Given that feature description, do this:
            - Test that the table renders correctly in markdown preview
         5. Number questions sequentially (Q1, Q2, Q3 - max 3 total)
         6. Present all questions together before waiting for responses
+           - Before you present them, ask each one on the feature's "Shape" task with `tools/backlog task ask`, as [`AGENTS.md`](../../../AGENTS.md#questions) says. Never ask one twice
         7. Wait for user to respond with their choices for all questions (e.g., "Q1: A, Q2: Custom - [details], Q3: B")
         8. Update the spec by replacing each [NEEDS CLARIFICATION] marker with the user's selected or provided answer
+           - Record the same answer on the task with `tools/backlog task answer`. A question without an answer keeps its marker, and stays open on the task
         9. Re-run validation after all clarifications are resolved
 
    d. **Update Checklist**: After each validation iteration, update the checklist file with current pass/fail status
+
+   e. **Facts nobody has checked**: Ask each one that the spec lists as an open question, such as what a terminal does, on the "Shape" task too, in the same way
 
 ## Mandatory Post-Execution Hooks
 
@@ -277,6 +281,7 @@ Report completion to the user with:
 - `SPECIFY_FEATURE_DIRECTORY` — the feature directory path
 - `SPEC_FILE` — the spec file path
 - Checklist results summary
+- Questions still open, each with its task id
 - Readiness for the next phase (`/speckit-clarify` or `/speckit-plan`)
 
 **NOTE:** Branch creation is handled by the `before_specify` hook (git extension). Spec directory and file creation are always handled by this core command.

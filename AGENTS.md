@@ -16,7 +16,7 @@ A live diff **monitor** for the terminal. Not a review tool.
 | Shape a new feature | `/speckit-specify`, `/speckit-clarify`, `/speckit-plan`, then `/speckit-tasks` once the reader approves the plan. `CONTRIBUTING.md` has the steps under How work moves |
 | Check a feature | `/speckit-analyze` reads its spec, plan and tasks before the first task is taken. `/speckit-converge` compares the code with them once all its tasks are done |
 | Record a finding | Make a task with `tools/backlog task create`. Never a GitHub issue: issues are where users report |
-| Ask the reader to decide | Make a task labelled `decision`, and build nothing for it until it is ruled |
+| Ask the reader to decide | What holds up a feature or a task: a [question](#questions) on the task. What vigia should do apart from that: a task labelled `decision`, and build nothing for it until it is ruled |
 | Check before a push | The commands under Running things in `CONTRIBUTING.md`, and `sh .claude/scripts/selftest.sh` after a change under `.claude/` |
 
 Change a task with `tools/backlog`, not an editor. The skills are in `.claude/skills/`, and `.agents/skills` is the same folder. Read the rest of this file before the first change.
@@ -29,7 +29,7 @@ A feature's tasks are the ones that refer to its folder, `specs/NNN-name/`. `--s
 tools/backlog task list --json | node -e 'for (const t of JSON.parse(require("fs").readFileSync(0)).tasks) if (t.references.some(r => r.includes("specs/NNN-name/"))) console.log(t.id, t.status, t.title)'
 ```
 
-The list also reads other branches. `tools/backlog task view vigia-N --plain` shows one task in full, with its labels, what it waits for and its criteria.
+The list also reads other branches. `tools/backlog task view vigia-N --plain` shows one task in full, with its labels, what it waits for and its criteria. A task that begins with "Shape" ends in an approved spec and plan. It is not one to build, so leave it out.
 
 ### Name the feature
 
@@ -40,6 +40,25 @@ SPECIFY_FEATURE_DIRECTORY=specs/NNN-name .specify/scripts/bash/check-prerequisit
 ```
 
 Take it from what the reader named, or else from the task's reference to its spec. If neither says, ask. Do not export it: `/speckit-specify` would take it as the folder of a new spec.
+
+### Questions
+
+A question that holds up a feature or a task is on a task, also when the spec has it in its text. The spec keeps its text and its answers, and the backlog shows what is open.
+
+```sh
+tools/backlog task ask vigia-N "Which key opens it? (FR-003)"
+tools/backlog task list --needs-feedback --plain
+tools/backlog task answer vigia-N 1 "The o key"
+```
+
+It goes on the task it blocks. While that task does not exist, it goes on the feature's "Shape" task. If the feature has none, create it:
+
+```sh
+tools/backlog task create "Shape <feature>" -m "<phase title>" --ref specs/NNN-name/spec.md \
+  --ac "The reader approved spec.md" --ac "The reader approved plan.md"
+```
+
+If a "Shape" task led to the spec, use that one, and give it the spec with `tools/backlog task edit vigia-N --add-ref specs/NNN-name/spec.md`. An open question does not take a task off the ready list, so look for one before you take a task.
 
 ## What this is, in one paragraph
 
