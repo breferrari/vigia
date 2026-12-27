@@ -1,6 +1,6 @@
 ---
 name: "speckit-tasks"
-description: "Generate an actionable, dependency-ordered tasks.md for the feature based on available design artifacts."
+description: "Generate actionable, dependency-ordered backlog tasks for the feature based on available design artifacts. Use after the maintainer approves a plan, or when asked to split the plan."
 argument-hint: "Optional task generation constraints"
 compatibility: "Requires spec-kit project structure with .specify/ directory"
 metadata:
@@ -59,6 +59,8 @@ You **MUST** consider the user input before proceeding (if not empty).
 ## Outline
 
 1. **Setup**: Run `.specify/scripts/bash/setup-tasks.sh --json` from repo root and parse FEATURE_DIR, TASKS_TEMPLATE_CONTENT, TASKS_TEMPLATE, and AVAILABLE_DOCS list. `FEATURE_DIR` and `TASKS_TEMPLATE` must be absolute paths when provided. `AVAILABLE_DOCS` is a list of document names/relative paths available under `FEATURE_DIR` (for example `research.md` or `contracts/`). For single quotes in args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
+   - **Approval**: The maintainer has approved plan.md. If not, stop and ask.
+   - **Tasks that exist**: List the feature's tasks with the command in [`AGENTS.md`](../../../AGENTS.md#the-tasks-of-one-feature). Add what is missing, never a second copy. Then read `tools/backlog draft list --plain`: drafts are work waiting for its moment. If this plan brings that moment, promote the draft in step 6 with `tools/backlog draft promote`, and make it wait on the right task.
 
 2. **Load design documents**: Read from FEATURE_DIR:
    - **Required**: plan.md (tech stack, libraries, structure), spec.md (user stories with priorities)
@@ -76,20 +78,29 @@ You **MUST** consider the user input before proceeding (if not empty).
    - Generate dependency graph showing user story completion order
    - Create parallel execution examples per user story
    - Validate task completeness (each user story has all needed tasks, independently testable)
-   - If data-model.md has constrained fields: Verify every constrained field has an explicit, resolving citation to `data-model.md` and its `Entity.field` in at least one implementing task; correct missing or unresolved citations before returning tasks.md
+   - If data-model.md has constrained fields: Verify every constrained field has an explicit, resolving citation to `data-model.md` and its `Entity.field` in at least one implementing task; correct missing or unresolved citations before showing the tasks
 
-4. **Generate tasks.md**: Use TASKS_TEMPLATE_CONTENT (from the JSON output above) as the structure. For compatibility with older setup scripts that omit TASKS_TEMPLATE_CONTENT, read TASKS_TEMPLATE instead. Fill with:
+4. **Draft the tasks**: Use TASKS_TEMPLATE_CONTENT (from the JSON output above) as the structure. For compatibility with older setup scripts that omit TASKS_TEMPLATE_CONTENT, read TASKS_TEMPLATE instead. Fill with:
    - Correct feature name from plan.md
    - Phase 1: Setup tasks (project initialization)
    - Phase 2: Foundational tasks (blocking prerequisites for all user stories)
    - Phase 3+: One phase per user story (in priority order from spec.md)
    - Each phase includes: story goal, independent test criteria, tests (if requested), implementation tasks
    - Final Phase: Polish & cross-cutting concerns
-   - All tasks must follow the strict checklist format (see Task Generation Rules below)
+   - All tasks must follow the strict backlog format (see Task Generation Rules below)
    - Clear file paths for each task
    - Dependencies section showing story completion order
    - Parallel execution examples per story
    - Implementation strategy section (MVP first, incremental delivery)
+
+5. **Show the draft and wait**: Show the maintainer every task (title, milestone, phase, story, file paths, criteria, what waits on what), the dependencies section, the parallel examples, and the implementation strategy. Wait for their yes. No answer is not a yes. Until then, write nothing.
+
+6. **Create the tasks**: Create what they approved with `tools/backlog task create`, in execution order, so that each `--dep` can name an id the tool has already given.
+
+7. **Check the result**:
+   - `tools/backlog task list --ready --plain` shows, of this feature, only tasks that can start now
+   - Every created task is once in the list of the feature's tasks. Write no tasks.md: tasks live only in `backlog/`
+   - Every requirement in spec.md is covered by a task. Name any that is not
 
 ## Mandatory Post-Execution Hooks
 
@@ -128,17 +139,18 @@ Check if `.specify/extensions.yml` exists in the project root.
 
 ## Completion Report
 
-Output path to generated tasks.md and summary:
+Output the ids and titles of the created tasks, by phase in execution order, and summary:
 - Total task count
 - Task count per user story
 - Parallel opportunities identified
 - Independent test criteria for each story
 - Suggested MVP scope (typically just User Story 1)
-- Format validation: Confirm ALL tasks follow the checklist format (checkbox, ID, labels, file paths)
+- Dependency graph, parallel examples, and implementation strategy, as approved
+- Format validation: Confirm ALL tasks follow the backlog format (ID, milestone, labels, dependencies, file paths, criteria, reference)
 
 Context for task generation: $ARGUMENTS
 
-The tasks.md should be immediately executable - each task must be specific enough that an LLM can complete it without context beyond the feature's design documents. This does not require copying those documents into task descriptions.
+The tasks should be immediately executable - each task must be specific enough that an LLM can complete it without context beyond the feature's design documents. This does not require copying those documents into task descriptions.
 
 ## Task Generation Rules
 
@@ -146,37 +158,52 @@ The tasks.md should be immediately executable - each task must be specific enoug
 
 **Tests are OPTIONAL**: Only generate test tasks if explicitly requested in the feature specification or if user requests TDD approach.
 
-### Checklist Format (REQUIRED)
+### Backlog Format (REQUIRED)
 
-Every task MUST strictly follow this format:
+Every task MUST be created in this form:
 
-```text
-- [ ] [TaskID] [P?] [Story?] Description with file path
+```sh
+tools/backlog task create "Title" -m "<phase title>" -l phase-N,USn \
+  -d "What to do, with the exact file path. Why, and what is not obvious" \
+  --ac "something a test or a person can check" \
+  --dep vigia-N --ref specs/NNN-name/spec.md
 ```
 
 **Format Components**:
 
-1. **Checkbox**: ALWAYS start with `- [ ]` (markdown checkbox)
-2. **Task ID**: Sequential number (T001, T002, T003...) in execution order
-3. **[P] marker**: Include ONLY if task is parallelizable (different files, no dependencies on incomplete tasks)
-4. **[Story] label**: REQUIRED for user story phase tasks only
-   - Format: [US1], [US2], [US3], etc. (maps to user stories from spec.md)
+1. **State**: No checkbox. A new task is To Do, and its status says the rest
+2. **Task ID**: The tool gives it (VIGIA-120, VIGIA-121...). Create in execution order, and never pick or reuse one
+3. **Parallel**: A task is parallelizable if it touches different files and needs no incomplete task. It then has NO dependency on its neighbours. Every other order is a `--dep`, a shared file included
+   - Setup phase: the first task depends on nothing
+   - Foundational phase: depends on the setup tasks it needs, and blocks every user story: the first tasks of each story depend on it
+   - Polish phase: depends on the stories it covers
+4. **Milestone**: `-m` for every task. A milestone is a phase of vigia, listed in `backlog/milestones/`. When none fits, add one after the last
+5. **Labels**: `phase-N` for every task, which is the phase inside this feature and not the milestone, and the story label REQUIRED for user story phase tasks only
+   - Format: `US1`, `US2`, `US3`, etc. (maps to user stories from spec.md)
    - Setup phase: NO story label
    - Foundational phase: NO story label
    - User Story phases: MUST have story label
    - Polish phase: NO story label
-5. **Description**: Clear action with exact file path
+6. **Title**: Short and clear on its own on the board, by the rule for names in [`AGENTS.md`](../../../AGENTS.md#house-rules). A task that adds an invariant has its number in the title
+7. **Description**: Clear action with exact file path
+8. **Acceptance criteria**: At least one. Each can be checked by a test or by a person
+9. **Reference**: `--ref` to the feature's spec.md. Every later step finds the tasks through it
 
 **Examples**:
 
-- ✅ CORRECT: `- [ ] T001 Create project structure per implementation plan`
-- ✅ CORRECT: `- [ ] T005 [P] Implement authentication middleware in src/middleware/auth.py`
-- ✅ CORRECT: `- [ ] T012 [P] [US1] Create User model in src/models/user.py`
-- ✅ CORRECT: `- [ ] T014 [US1] Implement UserService in src/services/user_service.py`
-- ❌ WRONG: `- [ ] Create User model` (missing ID and Story label)
-- ❌ WRONG: `T001 [US1] Create model` (missing checkbox)
-- ❌ WRONG: `- [ ] [US1] Create User model` (missing Task ID)
-- ❌ WRONG: `- [ ] T001 [US1] Create model` (missing file path)
+- ✅ CORRECT: `"Create the project structure" -m "..." -l phase-1 -d "Per the implementation plan: ..." --ac "..." --ref ...`
+- ✅ CORRECT: `"Implement the authentication middleware" -m "..." -l phase-2 -d "In src/middleware/auth.py ..." --ac "..." --dep vigia-120 --ref ...`
+- ✅ CORRECT: `"Create the User model" -m "..." -l phase-3,US1 -d "In src/models/user.py ..." --ac "..." --dep vigia-121 --ref ...`
+- ✅ CORRECT: `"Implement UserService" -m "..." -l phase-3,US1 -d "In src/services/user_service.py ..." --ac "..." --dep vigia-122 --ref ...`
+- ❌ WRONG: `"Create the User model" --ref ...` (missing milestone, phase and story label, file path, and criteria)
+- ❌ WRONG: `- [ ] T001 [US1] Create model` in tasks.md (a second place for the task and its state)
+- ❌ WRONG: `"Create the User model" -m "..." -l phase-3,US1 -d "..." --ac "..."` (missing reference: no later step finds it)
+- ❌ WRONG: `"Create the model" -m "..." -l phase-3,US1 -d "Create the model" ...` (missing file path)
+
+### Rules of This Repository
+
+- **One pull request.** Each task is one pull request that leaves vigia working. A test that fails until something is built is a criterion of the task that builds it, not a task of its own, also where this file or the template asks for a test task.
+- **Invariants.** A task that touches an invariant names it by number in its criteria.
 
 ### Task Organization
 
@@ -191,7 +218,7 @@ Every task MUST strictly follow this format:
 
 2. **From Contracts**:
    - Map each interface contract → to the user story it serves
-   - If tests requested: Each interface contract → contract test task [P] before implementation in that story's phase
+   - If tests requested: Each interface contract → contract test task, parallel to the others, before implementation in that story's phase
 
 3. **From Data Model**:
    - Map each entity to the user story(ies) that need it
@@ -200,7 +227,7 @@ Every task MUST strictly follow this format:
    - data-model.md is the canonical source for field constraints (max/min length, nullable/required, enum values, validation rules), including constraints encoded in field types
    - Cite each constrained field explicitly using `data-model.md` and its exact `Entity.field` in the implementing task description; plain text or links are acceptable when both are unambiguous. A shared implementing task may cite multiple fields
    - Associate each cited field explicitly with its canonical definition. A field mention elsewhere in the task is not a citation merely because other fields in that task cite data-model.md
-   - Use citations instead of duplicated constraint prose. Do not require verbatim copies of constraints in tasks.md. Do not restate unchanged constraints; state a constraint only when the task adds to or narrows the canonical rule, and identify that task-specific addition or narrowing. Task-specific constraints MUST NOT contradict the canonical field definition
+   - Use citations instead of duplicated constraint prose. Do not require verbatim copies of constraints in tasks. Do not restate unchanged constraints; state a constraint only when the task adds to or narrows the canonical rule, and identify that task-specific addition or narrowing. Task-specific constraints MUST NOT contradict the canonical field definition
 
 4. **From Setup/Infrastructure**:
    - Shared infrastructure → Setup phase (Phase 1)
@@ -218,6 +245,7 @@ Every task MUST strictly follow this format:
 
 ## Done When
 
-- [ ] tasks.md generated with all phases, task IDs, and file paths
+- [ ] The maintainer approved the list, and each approved task is in the backlog once, with its milestone, phase, dependencies, file paths, and criteria
+- [ ] The feature's tasks in the backlog have all phases as labels, and their order as dependencies
 - [ ] Extension hooks dispatched or skipped according to the rules in Mandatory Post-Execution Hooks above
 - [ ] Completion reported to user with task count, story breakdown, and MVP scope

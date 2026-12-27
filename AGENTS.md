@@ -19,6 +19,16 @@ A live diff **monitor** for the terminal. Not a review tool.
 
 Change a task with `tools/backlog`, not an editor. The skills are in `.claude/skills/`, and `.agents/skills` is the same folder. Read the rest of this file before the first change.
 
+## The tasks of one feature
+
+A feature's tasks are the ones that refer to its folder, `specs/NNN-name/`. `--search` does not look at references, so use this, once as it is and once with `--completed`:
+
+```sh
+tools/backlog task list --json | node -e 'for (const t of JSON.parse(require("fs").readFileSync(0)).tasks) if (t.references.some(r => r.includes("specs/NNN-name/"))) console.log(t.id, t.status, t.title)'
+```
+
+The list also reads other branches. `tools/backlog task view vigia-N --plain` shows one task in full, with its labels, what it waits for and its criteria.
+
 ## What this is, in one paragraph
 
 You run an AI coding agent in one pane and `vigia` in the pane beside it. It shows the working-tree diff as it changes, continuously, without being touched. It is ambient. It is closer to `btop` than to a git client: you read state from shape and colour, glance away, and glance back.
