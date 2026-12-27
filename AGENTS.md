@@ -31,6 +31,8 @@ tools/backlog task list --json | node -e 'for (const t of JSON.parse(require("fs
 
 The list also reads other branches. `tools/backlog task view vigia-N --plain` shows one task in full, with its labels, what it waits for and its criteria. A task that begins with "Shape" ends in an approved spec and plan. It is not one to build, so leave it out.
 
+A milestone is a phase of vigia, as `decision-1` rules, and never a feature: a feature's tasks are found by their reference. The label `phase-N` is a step inside one feature.
+
 ### Name the feature
 
 Spec Kit's scripts read the current feature from `SPECIFY_FEATURE_DIRECTORY` or from `.specify/feature.json`, which git ignores. A new worktree has no such file, and an old one can name another feature. So put the feature's folder in front of the call:

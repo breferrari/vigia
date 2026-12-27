@@ -5,11 +5,11 @@ status: In Progress
 assignee:
   - '@breferrari'
 created_date: '2026-12-27T11:39:18Z'
-updated_date: '2026-12-27T11:51:15Z'
+updated_date: '2026-12-27T11:51:16Z'
 field_updated_at:
   status: '2026-12-27T11:39:29.889Z'
   assignee: '2026-12-27T11:39:29.889Z'
-  content: '2026-12-27T11:51:15.772Z'
+  content: '2026-12-27T11:51:16.737Z'
 labels:
   - process
 milestone: m-3
@@ -42,6 +42,8 @@ workflow_history:
     checked: {ac: [11]}
   - at: '2026-12-27T11:51:15Z'
     checked: {ac: [12]}
+  - at: '2026-12-27T11:51:16Z'
+    checked: {ac: [13]}
 ---
 
 ## Description
@@ -64,5 +66,5 @@ The tasks, implement, analyze and converge steps of Spec Kit were left out when 
 - [x] #10 An open question of a feature is on a task, and its answer on the task and in the spec
 - [x] #11 speckit-analyze and speckit-checklist create a task for each finding the maintainer accepts, and nothing for the rest
 - [x] #12 What a plan, an answer or a build decides is recorded in backlog/decisions in the form it has
-- [ ] #13 AGENTS.md says that a milestone is a phase and not a feature
+- [x] #13 AGENTS.md says that a milestone is a phase and not a feature
 <!-- AC:END -->
