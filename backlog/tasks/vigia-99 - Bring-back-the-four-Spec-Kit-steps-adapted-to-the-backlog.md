@@ -1,15 +1,15 @@
 ---
 id: VIGIA-99
 title: Bring back the four Spec Kit steps, adapted to the backlog
-status: In Progress
+status: Done
 assignee:
   - '@breferrari'
 created_date: '2026-12-27T11:39:18Z'
-updated_date: '2026-12-27T14:43:37Z'
+updated_date: '2026-12-27T14:46:23Z'
 field_updated_at:
-  status: '2026-12-27T14:43:36.971Z'
+  status: '2026-12-27T14:46:23.811Z'
   assignee: '2026-12-27T11:39:29.889Z'
-  content: '2026-12-27T14:43:37.871Z'
+  content: '2026-12-27T14:46:23.811Z'
 labels:
   - process
 milestone: m-3
@@ -53,6 +53,10 @@ workflow_history:
     status: In Progress
   - at: '2026-12-27T14:43:37Z'
     checked: {ac: [14, 15]}
+  - at: '2026-12-27T14:46:23Z'
+    from: In Progress
+    status: Done
+    checked: {ac: [16, 17]}
 ---
 
 ## Description
@@ -78,12 +82,12 @@ The tasks, implement, analyze and converge steps of Spec Kit were left out when 
 - [x] #13 AGENTS.md says that a milestone is a phase and not a feature
 - [x] #14 The list of what can be taken reads origin/main, and offers no task that is held, changed on a branch, waiting or with an open question
 - [x] #15 next-task continues a task by its id, and starts from a title only after a search
-- [ ] #16 Two agents that claim one task, edit one task or get one id each have one written way out, and none was added as a check, a script or a lock
-- [ ] #17 The spec, the plan, the tasks and their plan reach main in the pull request of the Shape task
+- [x] #16 Two agents that claim one task, edit one task or get one id each have one written way out, and none was added as a check, a script or a lock
+- [x] #17 The spec, the plan, the tasks and their plan reach main in the pull request of the Shape task
 <!-- AC:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-speckit-tasks, speckit-implement, speckit-analyze and speckit-converge are back as Spec Kit 1.5.1 has them, changed where they read or write tasks. split-plan, check-spec and find-gaps are gone, and the commit that removes them says where each rule is. Questions, accepted findings and decisions of a feature are in the backlog too. speckit-analyze changes nothing in the spec, the plan or the tasks that exist: it only creates a task for a finding the maintainer accepts. Checked: each script call in a new checkout with a spec and a plan and no tasks.md, each backlog command in a copy, both selftests, and the links of the changed skills. The Rust tests were not run.
+speckit-tasks, speckit-implement, speckit-analyze and speckit-converge are back as Spec Kit 1.5.1 has them, changed where they read or write tasks. split-plan, check-spec and find-gaps are gone, and the commit that removes them says where each rule is. Questions, accepted findings, decisions and the plan of a feature's tasks are in the backlog too. speckit-analyze changes nothing in the spec, the plan or the tasks that exist: it only creates a task for a finding the maintainer accepts. AGENTS.md says what can be taken, who holds a task, and the way out when two agents claim, edit or number the same one. next-task takes a task by its id or a title. Checked in scratch clones: two claims of one task, a task continued by its id, the list with tasks that are held, finished on a branch, waiting or with a question, two edits of one task, one id given twice before and after the merge, a Shape task from start to Done, and each script call with a spec and a plan and no tasks.md. Both selftests pass. The Rust tests were not run.
 <!-- SECTION:FINAL_SUMMARY:END -->
