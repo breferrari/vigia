@@ -61,6 +61,7 @@ You **MUST** consider the user input before proceeding (if not empty).
 1. Run `.specify/scripts/bash/check-prerequisites.sh --json` from repo root and parse FEATURE_DIR and AVAILABLE_DOCS list. All paths must be absolute. For single quotes in args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
    - A new worktree does not know the current feature, and the script stops. Name the feature in front of the call, as [`AGENTS.md`](../../../AGENTS.md#name-the-feature) says.
    - The script checks plan.md. Check the tasks yourself: list the feature's tasks with the command in [`AGENTS.md`](../../../AGENTS.md#the-tasks-of-one-feature). If there are none, STOP and suggest running `/speckit-tasks` first
+   - Run it in a checkout of `origin/main`. If spec.md, plan.md or the tasks are not there yet, the pull request of the feature's "Shape" task is still open: STOP and name it
 
 2. **Check checklists status** (if FEATURE_DIR/checklists/ exists):
    - Treat checklist markers as a read-only gate: scan checkbox state, report status, and ask before proceeding when needed; do NOT modify checklist files or markers
@@ -98,6 +99,7 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 3. Load and analyze the implementation context:
    - **REQUIRED**: Read each task of the feature in full with `tools/backlog task view vigia-N --plain`. Its `phase-N` label gives the phase, and its dependencies give the order
+   - **REQUIRED**: Read the feature's plan of tasks, the document [`AGENTS.md`](../../../AGENTS.md#the-plan-of-tasks) describes: each phase's goal, independent test and checkpoint, the parallel examples, and the implementation strategy
    - **REQUIRED**: Read plan.md for tech stack, architecture, and file structure
    - **IF EXISTS**: Read data-model.md for entities and relationships
    - **IF EXISTS**: Read contracts/ for API specifications and test requirements
@@ -162,8 +164,8 @@ You **MUST** consider the user input before proceeding (if not empty).
    - **Respect dependencies**: Run sequential tasks in dependency order, parallel tasks can run together
    - **Follow TDD approach**: Execute test tasks before their corresponding implementation tasks
    - **File-based coordination**: Tasks affecting the same files must run sequentially
-   - **Validation checkpoints**: Verify each phase completion before proceeding
-   - **Claim a task**: Run `sh .claude/skills/next-task/preflight.sh <n>` first, and pass over a task somebody else has. Then work on a branch in a worktree of its own, and claim it there as next-task's step 4 says: In Progress and assigned, committed and pushed at once
+   - **Validation checkpoints**: Verify each phase completion before proceeding, against its checkpoint and independent test in the plan of tasks. For a phase or a finding that was added later, they are in its tasks. A task with the label `waits` does not hold up the next phase, and a dependency counts as met when it is Done on `origin/main`
+   - **Claim a task**: Run `sh .claude/skills/next-task/preflight.sh <n>` first, and pass over a task somebody else has and one with the label `waits`. Then work on a branch in a worktree of its own, and claim it there as next-task's step 4 says: In Progress and assigned to your real login, committed and pushed at once. If that shows somebody else has it, take the next one
    - **Pull requests**: One task, one branch, one worktree, one pull request, and each one leaves vigia working. Its checks, its review and its merge are next-task's steps 5 to 7
 
 7. Implementation execution rules:
@@ -179,13 +181,13 @@ You **MUST** consider the user input before proceeding (if not empty).
    - For parallel tasks, continue with successful tasks, report failed ones
    - Provide clear error messages with context for debugging
    - Suggest next steps if implementation cannot proceed
-   - **IMPORTANT** Tick each criterion on the branch once it is met, with `tools/backlog task edit vigia-N --check-ac <index>`, and note its evidence on the task. Never tick one that was not met.
+   - **IMPORTANT** Every commit that changes code passes the checks step 4 of next-task names. Tick each criterion on the branch once it is met, with `tools/backlog task edit vigia-N --check-ac <index>`, and note its evidence on the task. Never tick one that was not met.
    - **IMPORTANT** For completed tasks, make sure to set them to Done with a `--final-summary` in the pull request that finishes them, as next-task's step 8 says. Backlog.md refuses Done while a criterion is unchecked: do not force it.
    - A question that holds up a task goes on it with `tools/backlog task ask`. Go on with a task that does not wait for it.
    - A choice about *what* that the spec, the plan and the recorded decisions do not settle needs the maintainer's yes. Ask it on the task, and record the answer as a decision, as [`AGENTS.md`](../../../AGENTS.md#decisions) says. Name the record on the task with `tools/backlog task edit vigia-N --add-decision decision-N`.
 
 9. Completion validation:
-   - Verify all required tasks are completed: each is Done
+   - Verify all required tasks are completed: each is Done, or has the label `waits`. Name the ones that wait in the report
    - Check that implemented features match the original specification
    - Validate that tests pass and coverage meets requirements, with the commands under Running things in [`CONTRIBUTING.md`](../../../CONTRIBUTING.md#running-things)
    - Confirm the implementation follows the technical plan
@@ -233,7 +235,7 @@ Report final status with summary of completed work.
 
 ## Done When
 
-- [ ] All tasks of the feature completed, and Done in the backlog with every criterion ticked
+- [ ] Every task of the feature is Done with every criterion ticked, or has the label `waits`
 - [ ] Implementation validated against specification, plan, and test coverage
 - [ ] Extension hooks dispatched or skipped according to the rules in Mandatory Post-Execution Hooks above
 - [ ] Completion reported to user with summary of completed work

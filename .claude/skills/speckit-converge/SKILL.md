@@ -105,6 +105,7 @@ Run `.specify/scripts/bash/check-prerequisites.sh --json --require-spec` once fr
 - SPEC = FEATURE_DIR/spec.md
 - PLAN = FEATURE_DIR/plan.md
 - TASKS = the feature's tasks in the backlog: list them with the command in [`AGENTS.md`](../../../AGENTS.md#the-tasks-of-one-feature), then read each in full
+- PLAN_OF_TASKS = the feature's plan of tasks, the document [`AGENTS.md`](../../../AGENTS.md#the-plan-of-tasks) describes (if present)
 - CONTRACTS = FEATURE_DIR/contracts/ (if present)
 - CONSTITUTION = `.specify/memory/constitution.md` (if present)
 The script checks `spec.md` and `plan.md`, so check the tasks yourself.
@@ -116,7 +117,8 @@ For single quotes in args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot
 **Check that the feature is built.** `git fetch`, and work in a checkout of `origin/main`. The list
 also reads other branches, so the task's file in this checkout decides its status, and one without
 a file here is not done. If a task is not Done, name it and stop, unless the person you work for
-asks to go on. Tasks you create later go on a branch from there, never on `main` itself.
+asks to go on. A task with the label `waits` does not stop it: name it in the report, and go on.
+Tasks you create later go on a branch from there, never on `main` itself.
 
 ### 2. Load Artifacts (Progressive Disclosure)
 
@@ -125,8 +127,9 @@ Load only the minimal necessary context from each artifact:
 **From spec.md:**
 
 - Functional Requirements (FR-###)
-- Success Criteria (SC-###) — include only items requiring buildable work; exclude
-  post-launch outcome metrics and business KPIs
+- Success Criteria (SC-###): every one. One that needs building is covered by a build task, and one
+  that somebody only has to try or accept by a criterion of a task the reader tries. One that no
+  task covers is a gap
 - User Stories and their Acceptance Scenarios
 - Edge Cases (if present)
 - Non-functional requirements and table rows, here and in contracts/
@@ -142,6 +145,10 @@ Load only the minimal necessary context from each artifact:
 
 - Task IDs, and the `phase-N` labels (to compute the next phase number)
 - Descriptions, acceptance criteria, phase grouping, and referenced file paths
+
+**From the plan of tasks (if present):**
+
+- Each phase's goal, independent test and checkpoint: what the built feature has to pass
 
 **From constitution (if not an unfilled template):**
 
@@ -247,23 +254,28 @@ Before creating or appending anything, output a compact, severity-graded summary
 
 A finding that an open task already covers is not actionable: it is only named.
 
-Show the maintainer the tasks you would create (title, criteria, what waits on what) and wait for
+Show the maintainer the tasks you would create (title, criteria, what waits on what), name the
+tasks in the backlog that look the same, because somebody else may have made them, and wait for
 their yes. No answer is not a yes. Where code and spec contradict each other, ask which one is
-right, and mark the task that depends on the answer. Record the ruling as a decision, as [`AGENTS.md`](../../../AGENTS.md#decisions) says. Create only what they approved. If they
+right. If they do not answer now, put the question on the new task that depends on it, with
+`tools/backlog task ask`. Record the ruling as a decision, as [`AGENTS.md`](../../../AGENTS.md#decisions) says. Create only what they approved. If they
 approve nothing, create nothing, and say that the findings stand.
 
 Then create the tasks, per the append contract:
 
-1. Determine the next phase number `N` (highest existing `phase-N` label of the feature + 1). The tool gives the task IDs.
+1. Determine the next phase number `N` (highest existing `phase-N` label of the feature + 1, or 1 if no task has one). The tool gives the task IDs.
 2. Give every new task the labels `phase-N` and `convergence`. They mark the new phase.
 3. Create one task per approved finding, ordered CRITICAL/HIGH first:
 
    ```sh
    tools/backlog task create "<imperative title>" -m "<phase title>" -l phase-N,convergence \
-     -d "<source-ref> (<gap-type>): what is missing, and the file where it belongs" \
+     -d "<source-ref> (<gap-type>): what is missing, and the file where it belongs. Purpose: ... Checked against: ..." \
      --ac "something a test or a person can check" --dep vigia-N \
-     --ref specs/NNN-name/spec.md
+     --ref specs/NNN-name/spec.md --doc doc-N
    ```
+
+   `--doc` is the feature's plan of tasks, if it has one. Do not edit that document: each task says
+   the purpose of the new phase, and the checkpoint or test it is checked against.
 
    The title follows the rule for names in [`AGENTS.md`](../../../AGENTS.md#house-rules), and the
    milestone is a phase of vigia, not of the feature. A task that touches an invariant names it by
@@ -279,6 +291,9 @@ Then create the tasks, per the append contract:
 4. Never reuse or renumber existing IDs. If a prior Convergence phase exists, add a new,
    separately-numbered one after it — do not touch the old one.
 5. Check that each new task is in the feature's list once.
+6. If building goes on now, claim the first new task on a branch `task-N` and build it there: its
+   pull request brings the others to `main`. If not, put them on a `tasks-` branch of their own, as
+   [`AGENTS.md`](../../../AGENTS.md#several-at-once) says, and stop there.
 
 **If open tasks cover every finding that is left**: create nothing, and name
 those tasks. This is not `converged`: the work is known, not built.

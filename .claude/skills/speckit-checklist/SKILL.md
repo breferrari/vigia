@@ -12,6 +12,8 @@ disable-model-invocation: false
 ---
 
 
+**When**: This command runs after `/speckit-plan`, and before `/speckit-tasks`. Its script stops without a plan.md.
+
 ## Checklist Purpose: "Unit Tests for English"
 
 **CRITICAL CONCEPT**: Checklists are **UNIT TESTS FOR REQUIREMENTS WRITING** - they validate the quality, clarity, and completeness of requirements in a given domain.
@@ -275,12 +277,12 @@ You **MUST** consider the user input before proceeding (if not empty).
 
    ```sh
    tools/backlog task create "<imperative title>" -m "<phase title>" -l finding \
-     -d "checklists/ux.md CHK004 [Gap]. Evidence: ..." \
+     -d "checklists/ux.md CHK004 [Gap]. Evidence: ... Purpose: ... Checked against: ..." \
      --ac "something a test or a person can check" \
-     --ref specs/NNN-name/spec.md
+     --ref specs/NNN-name/spec.md --doc doc-N --ordinal <n>
    ```
 
-   The title and the milestone follow the rules of `/speckit-tasks`. Items nobody accepted create nothing.
+   The title and the milestone follow the rules of `/speckit-tasks`. It gets no phase label. Give it an `--ordinal` below the feature's first open task, so that it is taken first. `--doc` is the feature's [plan of tasks](../../../AGENTS.md#the-plan-of-tasks), if it has one. Do not edit that document: the task itself says its purpose, and the checkpoint or test it is checked against. Items nobody accepted create nothing. The new tasks go on the branch of the "Shape" task and reach `main` in its pull request. If that is merged, they go on the branch of the work at hand, or on a `tasks-` branch of their own, as [`AGENTS.md`](../../../AGENTS.md#several-at-once) says.
 
 **Important**: Each `/speckit-checklist` command invocation uses a short, descriptive checklist filename and either creates a new file or appends to an existing one. This allows:
 

@@ -58,8 +58,9 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 ## Outline
 
-1. **Setup**: Run `.specify/scripts/bash/setup-plan.sh --json` from repo root and parse JSON for FEATURE_SPEC, IMPL_PLAN, FEATURE_DIR, BRANCH. For single quotes in args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
+1. **Setup**: Run `.specify/scripts/bash/setup-plan.sh --json` from repo root and parse JSON for FEATURE_SPEC, IMPL_PLAN, FEATURE_DIR, BRANCH. BRANCH is the feature's name here, not the git branch. For single quotes in args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
    - A new worktree does not know the current feature, and the script stops. Name the feature in front of the call, as [`AGENTS.md`](../../../AGENTS.md#name-the-feature) says.
+   - **Spec approval**: The maintainer has approved spec.md. If not, stop and ask. Then tick that criterion on the feature's "Shape" task with `tools/backlog task edit vigia-N --check-ac <index>`. If the feature has no "Shape" task, create one, as [`AGENTS.md`](../../../AGENTS.md#questions) says.
 
 2. **Load context**: Read FEATURE_SPEC and `.specify/memory/constitution.md`. Load IMPL_PLAN template (already copied).
 
@@ -108,7 +109,7 @@ Check if `.specify/extensions.yml` exists in the project root.
 
 ## Completion Report
 
-Command ends after Phase 1 design. Report branch, IMPL_PLAN path, generated artifacts, and the ids of the proposed decisions.
+Command ends after Phase 1 design. Report the git branch (`git branch --show-current`), IMPL_PLAN path, generated artifacts, and the ids of the proposed decisions. Then wait: `/speckit-tasks` comes after the maintainer has approved the plan.
 
 ## Phases
 

@@ -15,7 +15,7 @@ description: "Task list template for feature implementation"
 
 ## Format: `VIGIA-N Title`
 
-- This is the structure of the list the maintainer approves, and of the completion report. It is not a file to write
+- This is the structure of the list the maintainer approves, and of the document "Plan of tasks: NNN-name" in the backlog. That document names each task by id and title, and never says its state
 - The tasks are created in `backlog/`, in the order they are to be built. The tool gives the ids
 - Phase and story are labels on the task (e.g., `phase-3`, `US1`), and a dependency is its `--dep`
 - Tasks can run in parallel when neither depends on the other

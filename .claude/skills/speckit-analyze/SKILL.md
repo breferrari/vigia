@@ -79,7 +79,13 @@ Run `.specify/scripts/bash/check-prerequisites.sh --json --require-spec` once fr
 - TASKS = the feature's tasks in the backlog: list them with the command in [`AGENTS.md`](../../../AGENTS.md#the-tasks-of-one-feature), then read each in full
 - CONTRACTS = FEATURE_DIR/contracts/ (optional)
 - DATA_MODEL = FEATURE_DIR/data-model.md (optional)
+- RESEARCH = FEATURE_DIR/research.md (optional)
+- QUICKSTART = FEATURE_DIR/quickstart.md (optional)
+- CHECKLISTS = FEATURE_DIR/checklists/ (optional)
 - Every other file in FEATURE_DIR, read as part of the spec or the plan (optional)
+- PLAN_OF_TASKS = the feature's plan of tasks, the document [`AGENTS.md`](../../../AGENTS.md#the-plan-of-tasks) describes (if present)
+
+Optional means that the feature may not have it. **Where it exists, reading it is required.** The script does not list checklists/, so look in FEATURE_DIR yourself.
 
 Note the commit you read. The script checks spec.md and plan.md, so check the tasks yourself. Abort with an error message if any required file is missing or the feature has no tasks in the backlog (instruct the user to run missing prerequisite command).
 For single quotes in args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
@@ -120,6 +126,16 @@ Load only the minimal necessary context from each artifact:
 - Entity and exact field names, canonical source locations, and explicit constraints (max/min length, nullable/required, enum values, validation rules), including constraints encoded in field types
 - If absent or no constrained fields exist, constrained-field checks are not applicable; do not invent fields or constraints or fail analysis for the missing optional document
 
+**From research.md, quickstart.md and checklists/ (each one that exists):**
+
+- research.md: the decisions, their rationale, and the alternatives that were turned down
+- quickstart.md: the scenarios, what they need, and the results they expect
+- checklists/: the items still unticked, and what each one asks about
+
+**From the plan of tasks:**
+
+- The goal, independent test and checkpoint of each phase, the dependencies, and the implementation strategy
+
 **From constitution:**
 
 - Load `.specify/memory/constitution.md` for principle validation
@@ -128,7 +144,7 @@ Load only the minimal necessary context from each artifact:
 
 Create internal representations (do not include raw artifacts in output):
 
-- **Requirements inventory**: For each Functional Requirement (FR-###) and Success Criterion (SC-###), record a stable key. Use the explicit FR-/SC- identifier as the primary key when present, and optionally also derive an imperative-phrase slug for readability (e.g., "User can upload file" → `user-can-upload-file`). Include only Success Criteria items that require buildable work (e.g., load-testing infrastructure, security audit tooling), and exclude post-launch outcome metrics and business KPIs (e.g., "Reduce support tickets by 50%").
+- **Requirements inventory**: For each Functional Requirement (FR-###) and Success Criterion (SC-###), record a stable key. Use the explicit FR-/SC- identifier as the primary key when present, and optionally also derive an imperative-phrase slug for readability (e.g., "User can upload file" → `user-can-upload-file`). Include every Success Criterion. One that needs building is covered by a build task, and one that somebody only has to try or accept is covered by a criterion of a task the reader tries.
 - **User story/action inventory**: Discrete user actions with acceptance criteria
 - **Task coverage mapping**: Map each task to one or more requirements or stories (inference by keyword / explicit reference patterns like IDs or key phrases)
 - **Constrained-field inventory** (when applicable): Record each canonical `Entity.field`, its constraints, and its location in data-model.md; keep identically named fields on different entities distinct
@@ -164,7 +180,7 @@ Focus on high-signal findings. Limit to 50 findings total; aggregate remainder i
 
 - Requirements with zero associated tasks
 - Tasks with no mapped requirement/story
-- Success Criteria requiring buildable work (performance, security, availability) not reflected in tasks
+- Success Criteria that no task covers: no build task for one that needs building, or no criterion of a task the reader tries for one that somebody has to try or accept
 - Each constrained field without an explicit `data-model.md` + `Entity.field` citation in at least one implementing task. Generic document/entity references, bare field names, and test-only references do not count; a shared implementing task may cite multiple fields, including fields implemented before later stories
 - Require an explicit association between each cited field and its canonical definition. Mere co-occurrence of a document reference and a field mention is not a citation; for example, task prose setting `Request.SuspendReason` to 500 is not a citation just because the task cites data-model.md for `Request.Remark`
 - Report unresolved field citations with their task IDs and locations; they must not be guessed as aliases or counted as coverage for another field. Also report any canonical field left uncovered
@@ -185,7 +201,7 @@ Focus on high-signal findings. Limit to 50 findings total; aggregate remainder i
 - Task-stated field constraints that contradict data-model.md, even when a valid citation is present. Compare any clearly identified field's task prose even when its citation is missing; check length, nullable/required status, enum values, and validation rules
 - For each field mismatch, identify the exact `Entity.field`, task ID, canonical and task-stated restrictions, and both source locations. Do not flag citation-only tasks or semantically matching paraphrases for omitting/rewording constraint values. Do not invent canonical values when the source restriction is unclear; use the existing ambiguity/underspecification passes for unclear definitions
 
-- Two places that cannot both be true, in the spec, its contracts, the plan, the constitution or the tasks
+- Two places that cannot both be true, in the spec, its contracts, the plan, any other file of the feature, the constitution, the tasks or their plan
 - A task that promises something which needs work from a task it does not wait for
 
 #### G. Refute Each Finding
@@ -261,12 +277,12 @@ Ask also which findings should become tasks. Show the tasks you would create (ti
 
 ```sh
 tools/backlog task create "<imperative title>" -m "<phase title>" -l finding \
-  -d "Finding A1 (HIGH), read at <commit>. Evidence: ... What happens if it stays: ..." \
+  -d "Finding A1 (HIGH), read at <commit>. Evidence: ... What happens if it stays: ... Purpose: ... Checked against: ..." \
   --ac "something a test or a person can check" \
-  --ref specs/NNN-name/spec.md
+  --ref specs/NNN-name/spec.md --doc doc-N --ordinal <n>
 ```
 
-The title and the milestone follow the rules of `/speckit-tasks`. A CRITICAL or HIGH finding also gets `--priority high`. Findings nobody accepted create nothing.
+The title and the milestone follow the rules of `/speckit-tasks`. It gets no phase label. Give it an `--ordinal` below the feature's first open task, so that it is taken first. `--doc` is the feature's [plan of tasks](../../../AGENTS.md#the-plan-of-tasks), if it has one. Do not edit that document: the task itself says its purpose, and the checkpoint or test it is checked against. A CRITICAL or HIGH finding also gets `--priority high`. Findings nobody accepted create nothing. The new tasks go on the branch of the "Shape" task and reach `main` in its pull request. If that is merged, they go on the branch of the work at hand, or on a `tasks-` branch of their own, as [`AGENTS.md`](../../../AGENTS.md#several-at-once) says.
 
 ### 9. Check for extension hooks
 

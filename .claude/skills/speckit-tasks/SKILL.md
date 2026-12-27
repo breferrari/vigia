@@ -60,7 +60,8 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 1. **Setup**: Run `.specify/scripts/bash/setup-tasks.sh --json` from repo root and parse FEATURE_DIR, TASKS_TEMPLATE_CONTENT, TASKS_TEMPLATE, and AVAILABLE_DOCS list. `FEATURE_DIR` and `TASKS_TEMPLATE` must be absolute paths when provided. `AVAILABLE_DOCS` is a list of document names/relative paths available under `FEATURE_DIR` (for example `research.md` or `contracts/`). For single quotes in args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
    - A new worktree does not know the current feature, and the script stops. Name the feature in front of the call, as [`AGENTS.md`](../../../AGENTS.md#name-the-feature) says.
-   - **Approval**: The maintainer has approved plan.md. If not, stop and ask. If a decision that research.md links is still proposed, set it with `tools/backlog decision accept`.
+   - **Approval**: The maintainer has approved plan.md. If not, stop and ask. If a decision that research.md links is still proposed, set it with `tools/backlog decision accept`, or with `tools/backlog decision reject` if the maintainer turned it down. Then tick "The maintainer approved plan.md" on the feature's "Shape" task, with `tools/backlog task edit vigia-N --check-ac <index>`.
+   - **No open "Shape" task**: The feature was split before, or it was built before it had one. This run then only adds tasks. It ticks nothing and writes no plan of tasks, and each new task says its own purpose, and the checkpoint or test it is checked against. The tasks go on the branch of the work at hand, or on a `tasks-` branch of their own, as [`AGENTS.md`](../../../AGENTS.md#several-at-once) says. Skip "Write the plan of tasks" and step 8
    - **Tasks that exist**: List the feature's tasks with the command in [`AGENTS.md`](../../../AGENTS.md#the-tasks-of-one-feature). Add what is missing, never a second copy. Then read `tools/backlog draft list --plain`: drafts are work waiting for its moment. If this plan brings that moment, promote the draft in step 6 with `tools/backlog draft promote`, and make it wait on the right task.
 
 2. **Load design documents**: Read from FEATURE_DIR:
@@ -94,14 +95,27 @@ You **MUST** consider the user input before proceeding (if not empty).
    - Parallel execution examples per story
    - Implementation strategy section (MVP first, incremental delivery)
 
-5. **Show the draft and wait**: Show the maintainer every task (title, milestone, phase, story, file paths, criteria, what waits on what), the dependencies section, the parallel examples, and the implementation strategy. Wait for their yes. No answer is not a yes. Until then, write nothing.
+5. **Show the draft and wait**: Show the maintainer every task (title, milestone, phase, story, file paths, criteria, what waits on what), the dependencies section, the parallel examples, and the implementation strategy. Name the tasks in the backlog that look the same, because somebody else may have made them. Wait for their yes. No answer is not a yes. Until then, write nothing.
 
 6. **Create the tasks**: Create what they approved with `tools/backlog task create`, in execution order, so that each `--dep` can name an id the tool has already given. A question that is still open on the "Shape" task and blocks one of the new tasks moves there: ask it on the new task, and answer the old one with the id of that task.
 
+   A task of the feature that exists already, such as a finding from `/speckit-checklist`, is part of the plan too: name it there before the phases, and link it like the new ones. It keeps the label `finding` and gets no phase label, because findings come first.
+
+   **Write the plan of tasks**: Put the approved draft in a file of its own in a temporary folder, with the structure of TASKS_TEMPLATE_CONTENT: for each phase its purpose or goal, its independent test, its tasks and its checkpoint, then the dependencies, the parallel examples, the implementation strategy and the notes. Each task is its id and title, with no state, no checkbox and no copy of its criteria. Leave out the parts of the template that explain how to fill it. Then create the document, and link every task and the "Shape" task to it in one call:
+
+   ```sh
+   tools/backlog doc create "Plan of tasks: NNN-name" -l plan-of-tasks -c "$(cat <file>)"
+   tools/backlog task edit vigia-N vigia-M --add-doc doc-N
+   ```
+
+   If the feature has a plan of tasks already, leave it as it is: `doc edit` replaces the whole text, and another branch may use it.
+
 7. **Check the result**:
-   - `tools/backlog task list --ready --plain` shows, of this feature, only tasks that can start now
+   - Each new task waits for every task it needs, so that of this feature only the ones that can start now have no open dependency
    - Every created task is once in the list of the feature's tasks. Write no tasks.md: tasks live only in `backlog/`
-   - Every requirement in spec.md is covered by a task. Name any that is not
+   - Every requirement and every success criterion in spec.md is covered by a task. One that needs building is covered by a build task, and one that somebody only has to try or accept by a criterion of a task the reader tries. Name any that is not
+
+8. **Close the "Shape" task**: Tick "The plan is split into tasks", and each other criterion the spec and the plan meet. A question that is still open on it moves to the task it holds up, or is answered. Then set the task to Done. If a criterion is not met, leave the task open and name it. The spec, the plan, the decisions, the tasks and their plan reach `main` in the pull request of the "Shape" task, so commit them on its branch and push once. Nobody takes a build task of the feature before that pull request is merged. Run `/speckit-analyze` on the same branch, so that what it finds is in there too.
 
 ## Mandatory Post-Execution Hooks
 
@@ -146,7 +160,7 @@ Output the ids and titles of the created tasks, by phase in execution order, and
 - Parallel opportunities identified
 - Independent test criteria for each story
 - Suggested MVP scope (typically just User Story 1)
-- Dependency graph, parallel examples, and implementation strategy, as approved
+- The id of the plan of tasks, which has the dependency graph, the parallel examples, and the implementation strategy, as approved
 - Format validation: Confirm ALL tasks follow the backlog format (ID, milestone, labels, dependencies, file paths, criteria, reference)
 
 Context for task generation: $ARGUMENTS
@@ -179,7 +193,7 @@ tools/backlog task create "Title" -m "<phase title>" -l phase-N,USn \
    - Foundational phase: depends on the setup tasks it needs, and blocks every user story: the first tasks of each story depend on it
    - Polish phase: depends on the stories it covers
 4. **Milestone**: `-m` for every task. A milestone is a phase of vigia, listed in `backlog/milestones/`. When none fits, add one after the last
-5. **Labels**: `phase-N` for every task, which is the phase inside this feature and not the milestone, and the story label REQUIRED for user story phase tasks only
+5. **Labels**: `phase-N` for every task you create here, which is the phase inside this feature and not the milestone, and the story label REQUIRED for user story phase tasks only
    - Format: `US1`, `US2`, `US3`, etc. (maps to user stories from spec.md)
    - Setup phase: NO story label
    - Foundational phase: NO story label
@@ -188,7 +202,7 @@ tools/backlog task create "Title" -m "<phase title>" -l phase-N,USn \
 6. **Title**: Short and clear on its own on the board, by the rule for names in [`AGENTS.md`](../../../AGENTS.md#house-rules). A task that adds an invariant has its number in the title
 7. **Description**: Clear action with exact file path
 8. **Acceptance criteria**: At least one. Each can be checked by a test or by a person
-9. **Reference**: `--ref` to the feature's spec.md. Every later step finds the tasks through it
+9. **Reference**: `--ref` to the feature's spec.md, before any other. Every later step finds the tasks through it. A `--ref` to another spec is context
 
 **Examples**:
 
@@ -205,6 +219,7 @@ tools/backlog task create "Title" -m "<phase title>" -l phase-N,USn \
 
 - **One pull request.** Each task is one pull request that leaves vigia working. A test that fails until something is built is a criterion of the task that builds it, not a task of its own, also where this file or the template asks for a test task.
 - **Invariants.** A task that touches an invariant names it by number in its criteria.
+- **What only the reader can try** is a task of its own with the label `waits`, which depends on the build, as [`AGENTS.md`](../../../AGENTS.md#what-can-be-taken) says. Each unchecked fact in the spec's open questions becomes a criterion of one. The task says what to try.
 
 ### Task Organization
 
@@ -248,5 +263,6 @@ tools/backlog task create "Title" -m "<phase title>" -l phase-N,USn \
 
 - [ ] The maintainer approved the list, and each approved task is in the backlog once, with its milestone, phase, dependencies, file paths, and criteria
 - [ ] The feature's tasks in the backlog have all phases as labels, and their order as dependencies
+- [ ] The "Shape" task is Done, and all of it is committed on that task's branch. With no open "Shape" task, the new tasks are pushed on the branch step 1 names
 - [ ] Extension hooks dispatched or skipped according to the rules in Mandatory Post-Execution Hooks above
 - [ ] Completion reported to user with task count, story breakdown, and MVP scope
