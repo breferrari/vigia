@@ -152,7 +152,7 @@ You **MUST** consider the user input before proceeding (if not empty).
    - **Kubernetes/k8s**: `*.secret.yaml`, `secrets/`, `.kube/`, `kubeconfig*`, `*.key`, `*.crt`
 
 5. Parse the feature's tasks and extract:
-   - **Task phases**: Setup, Tests, Core, Integration, Polish (the `phase-N` label)
+   - **Task phases**: Setup, Tests, Core, Integration, Polish (the `phase-N` label). A task with the label `finding` and no phase comes before them
    - **Task dependencies**: Sequential vs parallel execution rules (a task waits for its dependencies; tasks without one between them are parallel)
    - **Task details**: ID, status, description, file paths, acceptance criteria, story label
    - **Execution flow**: Order and dependency requirements

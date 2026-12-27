@@ -35,7 +35,7 @@ The tasks, their order and their state are in `backlog/`, one file per task. `to
 A small fix goes straight to a task and a pull request. Anything larger is shaped first.
 
 1. **Shape.** `/speckit-specify` writes what the feature does in `specs/NNN-name/spec.md`, `/speckit-clarify` asks what is unclear, and `/speckit-plan` writes how it is built in `plan.md`. The maintainer approves the spec, then the plan. Stop after the plan.
-2. **Split.** `/speckit-tasks` turns the approved plan into tasks in `backlog/`, after the maintainer's yes to the list. Then `/speckit-analyze` reports what does not fit between the spec, the plan and the tasks, before the first one is taken.
+2. **Split.** `/speckit-tasks` turns the approved plan into tasks in `backlog/`, after the maintainer's yes to the list. Then `/speckit-analyze` reports what does not fit between the spec, the plan and the tasks, before the first one is taken. A finding the maintainer accepts becomes a task, and the others create nothing. `/speckit-checklist` can check how well the requirements are written, and offers tasks in the same way.
 3. **Build.** `/speckit-implement` goes through all the tasks of a feature, phase by phase. `/next-task` takes the one next task to a pull request, whether or not it belongs to a feature. Either way, each task is its own pull request.
 4. **Merge.** The maintainer merges.
 5. **Look back.** When a feature's tasks are all done, `/speckit-converge` compares the code with its spec. What is missing becomes new tasks after the maintainer's yes.

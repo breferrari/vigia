@@ -271,6 +271,17 @@ You **MUST** consider the user input before proceeding (if not empty).
    - Actor/timing
    - Any explicit user-specified must-have items incorporated
 
+9. **Offer tasks for what is open**: Name the unticked items whose requirement needs work: what they ask about is missing, vague or in conflict in the spec or the plan. Do not tick anything. Show the tasks you would create (title, criteria, item) and wait for the maintainer's yes. No answer is not a yes. An item that a task already covers gets no second copy: name that task. Then create one task for each accepted item:
+
+   ```sh
+   tools/backlog task create "<imperative title>" -m "<phase title>" -l finding \
+     -d "checklists/ux.md CHK004 [Gap]. Evidence: ..." \
+     --ac "something a test or a person can check" \
+     --ref specs/NNN-name/spec.md
+   ```
+
+   The title and the milestone follow the rules of `/speckit-tasks`. Items nobody accepted create nothing.
+
 **Important**: Each `/speckit-checklist` command invocation uses a short, descriptive checklist filename and either creates a new file or appends to an existing one. This allows:
 
 - Multiple checklists of different types (e.g., `ux.md`, `test.md`, `security.md`)
