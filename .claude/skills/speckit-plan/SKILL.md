@@ -154,7 +154,7 @@ Command ends after Phase 1 design. Report branch, IMPL_PLAN path, and generated 
    - Include prerequisites, setup commands, test/run commands, and expected outcomes
    - Use links or references to contracts and data model details instead of duplicating them
    - Do not include full implementation code, model/service/controller bodies, migrations, or complete test suites
-   - Keep this artifact as a validation/run guide; implementation details belong in `tasks.md` and the implementation phase
+   - Keep this artifact as a validation/run guide; implementation details belong in the feature's backlog tasks and the implementation phase
 
 **Output**: data-model.md, /contracts/*, quickstart.md
 
