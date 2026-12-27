@@ -21,6 +21,8 @@ A live diff **monitor** for the terminal. Not a review tool.
 
 Change a task with `tools/backlog`, not an editor. The skills are in `.claude/skills/`, and `.agents/skills` is the same folder. Read the rest of this file before the first change.
 
+<a id="what-can-be-taken"></a>
+
 ## What can be taken
 
 After `git fetch --prune`:
@@ -45,6 +47,8 @@ What only the reader can try, such as how a colour looks in their terminal, is a
 
 - It worked: `tools/backlog task edit vigia-N --append-notes "..." --check-ac <index> -s Done`.
 - It showed a fault: a note that says what failed, and a task for the fix, which this one then depends on. It stays To Do.
+
+<a id="several-at-once"></a>
 
 ## Several at once
 
@@ -111,6 +115,8 @@ SPECIFY_FEATURE_DIRECTORY=specs/NNN-name .specify/scripts/bash/check-prerequisit
 
 Take it from what the reader named, or else from the task's reference to its spec. If neither says, ask. Do not export it: `/speckit-specify` always makes a new folder, and would take this one.
 
+<a id="questions"></a>
+
 ### Questions
 
 A question that holds up a feature or a task is on a task, also when the spec has it in its text. The spec keeps its text and its answers, and the backlog shows what is open. A fact that only a try can show, such as what a terminal does, is not such a question: it stays in the spec's open questions and becomes a criterion of a task the reader tries.
@@ -150,6 +156,10 @@ tools/backlog decision accept decision-N
 ```
 
 Accept it only after the reader's yes. After a no, `tools/backlog decision reject decision-N` keeps it as rejected. An answer that only states a fact is not a decision. A ruling that is withdrawn moves word for word to `backlog/docs/Revocations.md`.
+
+### Research
+
+Research for a feature's plan is that feature's `research.md`. Research that belongs to no feature yet is a note in `docs/research/`, named like the ones there. It gives a source for each claim, and says what it could not verify. It has a task, like other work. A note states facts and decides nothing: what is decided from it is a decision, as above.
 
 ## What this is, in one paragraph
 
