@@ -5,11 +5,11 @@ status: In Progress
 assignee:
   - '@breferrari'
 created_date: '2026-12-27T11:39:18Z'
-updated_date: '2026-12-27T11:47:02Z'
+updated_date: '2026-12-27T11:47:03Z'
 field_updated_at:
   status: '2026-12-27T11:39:29.889Z'
   assignee: '2026-12-27T11:39:29.889Z'
-  content: '2026-12-27T11:47:02.827Z'
+  content: '2026-12-27T11:47:03.624Z'
 labels:
   - process
 milestone: m-3
@@ -26,6 +26,8 @@ workflow_history:
     checked: {ac: [1]}
   - at: '2026-12-27T11:47:02Z'
     checked: {ac: [2]}
+  - at: '2026-12-27T11:47:03Z'
+    checked: {ac: [3]}
 ---
 
 ## Description
@@ -38,7 +40,7 @@ The tasks, implement, analyze and converge steps of Spec Kit were left out when 
 <!-- AC:BEGIN -->
 - [x] #1 The four stock skills are committed unchanged, and each matches its hash in .specify/integrations/claude.manifest.json
 - [x] #2 speckit-tasks creates the feature's tasks in the backlog after the maintainer's yes, and writes no tasks.md
-- [ ] #3 speckit-implement works through the feature's backlog tasks, and next-task and speckit-implement each say when to use the other
+- [x] #3 speckit-implement works through the feature's backlog tasks, and next-task and speckit-implement each say when to use the other
 - [ ] #4 speckit-analyze reads the feature's tasks from the backlog and changes nothing
 - [ ] #5 speckit-converge creates what is missing as backlog tasks after the maintainer's yes
 - [ ] #6 Every rule of split-plan, check-spec and find-gaps is in one of the adapted steps, and the commit that removes the three says where

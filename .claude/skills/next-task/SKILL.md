@@ -5,7 +5,7 @@ description: Take the next ready task from the backlog (tools/backlog) and ship 
 
 # next-task
 
-Take **one** task from the backlog and carry it to merged. Do not take part of a task, several tasks, or a survey of possible work.
+Take **one** task from the backlog and carry it to merged. Do not take part of a task, several tasks, or a survey of possible work. Whole feature: `/speckit-implement`.
 
 **`unattended-loop`** in the arguments: read [`unattended-loop.md`](unattended-loop.md) first.
 
