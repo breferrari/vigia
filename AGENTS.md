@@ -60,6 +60,26 @@ tools/backlog task create "Shape <feature>" -m "<phase title>" --ref specs/NNN-n
 
 If a "Shape" task led to the spec, use that one, and give it the spec with `tools/backlog task edit vigia-N --add-ref specs/NNN-name/spec.md`. An open question does not take a task off the ready list, so look for one before you take a task.
 
+### Decisions
+
+What a plan chooses, a ruling the reader gives in answer to a question, and a choice a task needed his yes for are recorded in `backlog/decisions/`, in the form of the records that are there. The rule that must hold goes in the spec first. The record has the evidence: Context names the spec or the task it came from, Decision ends with `Ruled <date>, reader|session. User-facing: <sentence|none>`, and Alternatives has each rejected option with its reason.
+
+A ruling that answers a question on a task, which links the two:
+
+```sh
+tools/backlog task promote-answer vigia-N 1 --title "<title>"
+tools/backlog decision edit decision-N -s accepted --context "..." --decision "..." --consequences "..." --alternatives "..."
+```
+
+Any other decision:
+
+```sh
+tools/backlog decision create "<title>" -s proposed --context "..." --decision "..." --consequences "..." --alternatives "..."
+tools/backlog decision accept decision-N
+```
+
+Accept it only after the reader's yes. An answer that only states a fact is not a decision. A ruling that is withdrawn moves word for word to `backlog/docs/Revocations.md`.
+
 ## What this is, in one paragraph
 
 You run an AI coding agent in one pane and `vigia` in the pane beside it. It shows the working-tree diff as it changes, continuously, without being touched. It is ambient. It is closer to `btop` than to a git client: you read state from shape and colour, glance away, and glance back.

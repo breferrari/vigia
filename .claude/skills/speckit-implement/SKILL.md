@@ -182,6 +182,7 @@ You **MUST** consider the user input before proceeding (if not empty).
    - **IMPORTANT** Tick each criterion on the branch once it is met, with `tools/backlog task edit vigia-N --check-ac <index>`, and note its evidence on the task. Never tick one that was not met.
    - **IMPORTANT** For completed tasks, make sure to set them to Done with a `--final-summary` in the pull request that finishes them, as next-task's step 8 says. Backlog.md refuses Done while a criterion is unchecked: do not force it.
    - A question that holds up a task goes on it with `tools/backlog task ask`. Go on with a task that does not wait for it.
+   - A choice about *what* that the spec, the plan and the recorded decisions do not settle needs the maintainer's yes. Ask it on the task, and record the answer as a decision, as [`AGENTS.md`](../../../AGENTS.md#decisions) says. Name the record on the task with `tools/backlog task edit vigia-N --add-decision decision-N`.
 
 9. Completion validation:
    - Verify all required tasks are completed: each is Done

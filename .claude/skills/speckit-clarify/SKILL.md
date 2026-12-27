@@ -191,7 +191,7 @@ Execution steps:
        - Ensure a `## Clarifications` section exists (create it just after the highest-level contextual/overview section per the spec template if missing).
        - Under it, create (if not present) a `### Session YYYY-MM-DD` subheading for today.
     - Append a bullet line immediately after acceptance: `- Q: <question> → A: <final answer>`.
-    - Record the same answer on the task with `tools/backlog task answer`.
+    - Record the same answer on the task with `tools/backlog task answer`. If it is a ruling, record it as a decision, as [`AGENTS.md`](../../../AGENTS.md#decisions) says.
     - Then immediately apply the clarification to the most appropriate section(s):
        - Functional ambiguity → Update or add a bullet in Functional Requirements.
        - User interaction / actor distinction → Update User Stories or Actors subsection (if present) with clarified role, constraint, or scenario.

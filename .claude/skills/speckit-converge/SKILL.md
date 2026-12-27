@@ -77,7 +77,8 @@ of the code relative to the feature's artifacts — no git, no branch comparison
 ## Operating Constraints
 
 **APPEND-ONLY, NEVER REWRITE**: The command's **only** writes are new backlog tasks, after the
-maintainer's yes, in a new convergence phase. It MUST NOT:
+maintainer's yes, in a new convergence phase, and the decision when the maintainer rules on a
+contradiction. It MUST NOT:
 
 - modify `spec.md` or `plan.md` in any way;
 - rewrite, renumber, reorder, change the state of, or delete any existing task (including tasks from a prior
@@ -248,7 +249,7 @@ A finding that an open task already covers is not actionable: it is only named.
 
 Show the maintainer the tasks you would create (title, criteria, what waits on what) and wait for
 their yes. No answer is not a yes. Where code and spec contradict each other, ask which one is
-right, and mark the task that depends on the answer. Create only what they approved. If they
+right, and mark the task that depends on the answer. Record the ruling as a decision, as [`AGENTS.md`](../../../AGENTS.md#decisions) says. Create only what they approved. If they
 approve nothing, create nothing, and say that the findings stand.
 
 Then create the tasks, per the append contract:
