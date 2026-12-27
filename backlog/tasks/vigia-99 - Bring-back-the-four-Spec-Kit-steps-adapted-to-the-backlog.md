@@ -5,11 +5,11 @@ status: In Progress
 assignee:
   - '@breferrari'
 created_date: '2026-12-27T11:39:18Z'
-updated_date: '2026-12-27T14:43:36Z'
+updated_date: '2026-12-27T14:43:37Z'
 field_updated_at:
   status: '2026-12-27T14:43:36.971Z'
   assignee: '2026-12-27T11:39:29.889Z'
-  content: '2026-12-27T14:43:36.971Z'
+  content: '2026-12-27T14:43:37.871Z'
 labels:
   - process
 milestone: m-3
@@ -51,6 +51,8 @@ workflow_history:
   - at: '2026-12-27T14:43:36Z'
     from: Done
     status: In Progress
+  - at: '2026-12-27T14:43:37Z'
+    checked: {ac: [14, 15]}
 ---
 
 ## Description
@@ -74,8 +76,8 @@ The tasks, implement, analyze and converge steps of Spec Kit were left out when 
 - [x] #11 speckit-analyze and speckit-checklist create a task for each finding the maintainer accepts, and nothing for the rest
 - [x] #12 What a plan, an answer or a build decides is recorded in backlog/decisions in the form it has
 - [x] #13 AGENTS.md says that a milestone is a phase and not a feature
-- [ ] #14 The list of what can be taken reads origin/main, and offers no task that is held, changed on a branch, waiting or with an open question
-- [ ] #15 next-task continues a task by its id, and starts from a title only after a search
+- [x] #14 The list of what can be taken reads origin/main, and offers no task that is held, changed on a branch, waiting or with an open question
+- [x] #15 next-task continues a task by its id, and starts from a title only after a search
 - [ ] #16 Two agents that claim one task, edit one task or get one id each have one written way out, and none was added as a check, a script or a lock
 - [ ] #17 The spec, the plan, the tasks and their plan reach main in the pull request of the Shape task
 <!-- AC:END -->

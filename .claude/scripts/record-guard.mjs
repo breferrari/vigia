@@ -37,7 +37,7 @@ const run = (cmd, args) => {
 
 const branch = run("git", ["rev-parse", "--abbrev-ref", "HEAD"]);
 if (!branch || branch === "main" || branch === "HEAD") process.exit(0);
-// `task-<n>-<slug>` is the convention. `issue-<n>-<slug>` and `<n>-<slug>` are
+// `task-<n>` is the convention. `task-<n>-<slug>`, `issue-<n>-<slug>` and `<n>-<slug>` are
 // the older ones and name an issue. A number anywhere else in a name, such as
 // a date, is neither.
 const [, kind, n] = /^(?:(task|issue)-)?([0-9]{1,5})(?:-|$)/.exec(branch) ?? [];

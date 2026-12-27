@@ -128,7 +128,7 @@ say "4. judgment: open spec §10 bullets (read these; ordering language means a 
 sed -n '/^## 10\./,/^## 11\./p' "$tmp/spec.md" | grep -E '^- \[ \]' | cut -c1-160 | sed 's/^/  /'
 
 # A session holds a task on its branch before main says so: the claim is a
-# commit on `task-<n>-<slug>`, and main changes only at the merge.
+# commit on `task-<n>`, and main changes only at the merge.
 if [ -n "$TAKEN" ]; then
   say "5. in flight: another session's work on VIGIA-$TAKEN:"
   if [ -n "${PREFLIGHT_REFS_FILE:-}" ]; then cp "$PREFLIGHT_REFS_FILE" "$tmp/refs.txt"

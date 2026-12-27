@@ -108,7 +108,7 @@ echo "drift:"
 present() { # needle, file, name
   grep -qF -- "$1" "$2" 2>/dev/null && ok "$3" || no "$3" "$1" "absent"
 }
-present 'tools/backlog task list --ready' "$SKILL" "SKILL.md takes the next task from the backlog"
+present 'AGENTS.md#what-can-be-taken' "$SKILL" "SKILL.md takes the next task from the backlog"
 present 'sh .claude/skills/next-task/preflight.sh' "$SKILL" "SKILL.md sends a session to preflight.sh"
 present 'backlog.md@' "$HERE/../../../tools/backlog" "tools/backlog pins a version"
 
