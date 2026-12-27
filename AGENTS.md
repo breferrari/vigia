@@ -8,16 +8,158 @@ A live diff **monitor** for the terminal. Not a review tool.
 
 | To | Do |
 |---|---|
-| See what is next | `tools/backlog task list --ready --plain`. The first row is the next task |
-| Take it and ship it | `/next-task`, which checks the backlog against the spec before it starts |
+| See what is next | The list under [What can be taken](#what-can-be-taken). The first row is the next task |
+| Take it and ship it | `/next-task`, which checks the backlog against the spec before it starts. With a task id it takes or continues that task, and with a title it starts work that has no task yet |
+| Build a whole feature | `/speckit-implement`, which goes through its tasks phase by phase |
 | Read a task | `tools/backlog task view VIGIA-12 --plain` |
 | Find a rule | `specs/README.md` says which file holds each section of the spec. Rulings are in `backlog/decisions/`, overruled ones in `backlog/docs/Revocations.md` |
-| Shape a new feature | `/speckit-specify`, `/speckit-clarify`, `/speckit-plan`, then `/split-plan` once the reader approves the plan. `CONTRIBUTING.md` has the steps under How work moves |
+| Shape a new feature | `/speckit-specify`, `/speckit-clarify`, `/speckit-plan`, then `/speckit-tasks` once the reader approves the plan. `CONTRIBUTING.md` has the steps under How work moves |
+| Check a feature | `/speckit-analyze` reads its spec, plan and tasks before the first task is taken. `/speckit-converge` compares the code with them once each of its tasks is Done or has the label `waits` |
 | Record a finding | Make a task with `tools/backlog task create`. Never a GitHub issue: issues are where users report |
-| Ask the reader to decide | Make a task labelled `decision`, and build nothing for it until it is ruled |
+| Ask the reader to decide | What holds up a feature or a task: a [question](#questions) on the task. What vigia should do apart from that: a task labelled `decision`, and build nothing for it until it is ruled |
 | Check before a push | The commands under Running things in `CONTRIBUTING.md`, and `sh .claude/scripts/selftest.sh` after a change under `.claude/` |
 
 Change a task with `tools/backlog`, not an editor. The skills are in `.claude/skills/`, and `.agents/skills` is the same folder. Read the rest of this file before the first change.
+
+<a id="what-can-be-taken"></a>
+
+## What can be taken
+
+After `git fetch --prune`:
+
+```sh
+node -e '
+const run = c => require("child_process").execSync(c, { encoding: "utf8", maxBuffer: 1 << 26 })
+const main = {}; let task = {}
+for (const line of run("git grep -hE \"^((id|status|updated_date): |  - waits$)\" origin/main -- backlog").replace(/[\x27"]/g, "").split("\n")) {
+  const [key, value] = line.split(": "); if (key === "id") task = main[value.toUpperCase()] = {}; else if (line === "  - waits") task.waits = true; else task[key] ??= value
+}
+JSON.parse(run("tools/backlog task list --json")).tasks
+  .filter(t => t.status === "To Do" && main[t.id] && main[t.id].updated_date == t.updatedAt && !main[t.id].waits && !t.labels.includes("waits") && !t.needsFeedback && t.dependencies.every(d => main[d.toUpperCase()]?.status === "Done"))
+  .sort((a, b) => a.ordinal - b.ordinal).forEach(t => console.log(t.id, t.title, t.labels.join(" ")))'
+```
+
+It has each To Do task on `origin/main`, in the order of its `ordinal`, when all it depends on is Done on `origin/main` and it has no open question and no label `waits`. A task that another branch changed is left out until that branch is merged. A dependency that is Done only on another branch does not count, because a new worktree does not have it yet. `tools/backlog task list --ready` does not look at any of that.
+
+A task with the label `waits` waits for something that is not work here, such as a person, a release elsewhere or a result. Its description starts with `Waits for`. Nobody takes it unless somebody names it, and whoever brings what it waits for takes the label off.
+
+What only the reader can try, such as how a colour looks in their terminal, is a task of its own with that label. It depends on the build, so the build can be Done without it, and it says what to try. Nobody claims it. Record what the try showed on the branch of the work at hand, or on a [`tasks-` branch](#several-at-once):
+
+- It worked: `tools/backlog task edit vigia-N --append-notes "..." --check-ac <index> -s Done`.
+- It showed a fault: a note that says what failed, and a task for the fix, which this one then depends on. It stays To Do.
+
+<a id="several-at-once"></a>
+
+## Several at once
+
+Agents work side by side, each in its own worktree and branch, and none has to know what the others do.
+
+- A branch `task-N` means that somebody has that task. The name has nothing after the number, so the second push of the same claim is rejected.
+- A task is held while it is In Progress, by its assignee, and only the branch that holds it edits it, answers to its questions included. `tools/backlog task view` shows both: look before you edit a task you do not hold.
+- A task made for later, such as an accepted finding, goes on the branch of the work at hand and reaches `main` with it. With no work at hand, make a branch from `origin/main` named `tasks-` and a few words, with the feature's name where there is one, such as `tasks-012-sample-gaps`. Commit the tasks, push, open the pull request, and stop there: they can be taken once it is merged.
+- The tool gives the next free id, and it sees every worktree of this clone and every pushed branch. Push what you created, all of it at once, before you build on it.
+- The tool refuses some edits of a task that another branch changed, and not all. If two branches did change one, git reports a conflict in its file. Keep both changes, but only one of each line in the header, because the tool does not find a task with a doubled one. Two new questions get two headings: give the second the next number. Look at it with `tools/backlog task view` before you commit.
+
+### The same id twice
+
+Two clones that have not pushed can give one id to two tasks. It shows when the push of a claim is rejected, or after a fetch, when `tools/backlog task list` says "Conflicting task IDs across branches". A doubled document or decision shows only in `tools/backlog doc list` and `tools/backlog decision list`.
+
+First rule out what looks the same. An old local copy of a merged branch gives that message too, and so does a reference to a branch that is gone from the remote. Run `git fetch --prune`, remove the local branch if its pull request is merged, and go on only if the message is still there. Never give a task that is on `main` a new id, unless both sides are merged.
+
+For one task that began with a title, remove what you made and start again. For the tasks of a feature, give them new ids. If one side is merged, the other does it. If neither is, whoever notices does it, and pushes at once so that the other sees it. Do it before you bring `main` in. It touches no file of the other branch:
+
+```sh
+git fetch
+tools/backlog config set checkActiveBranches false   # the tool now sees this checkout alone
+tools/backlog task demote vigia-N                    # each task you made; the answer names its draft
+tools/backlog doc archive doc-N                      # a document you made, if its id is double
+tools/backlog doc delete doc-N
+tools/backlog decision archive decision-N            # and a decision
+tools/backlog decision delete decision-N
+tools/backlog config set checkActiveBranches true
+tools/backlog draft promote draft-N                  # each of them, in the same order: it gets a free id
+```
+
+A task keeps its text and state, and the dependencies between your tasks follow. Create the document and the decision again with the new task ids in their text, link them with `--add-doc` and `--add-decision`, and change the old ids in the spec's files too. If the branch has an old id in its name, rename it with `git branch -m`. Do not use `tools/backlog doctor --fix` for this: it goes by file name, and may renumber the task that is on `main`.
+
+If both sides are merged, `task list` fails for everyone. On a branch from `main`, delete the backlog files of the side that keeps its ids, do the same steps for the other side, bring the deleted files back with `git restore`, and open a pull request.
+
+## The tasks of one feature
+
+A feature's tasks are the ones that refer to its folder, `specs/NNN-name/`. `--search` does not look at references, so use this, once as it is and once with `--completed`:
+
+```sh
+tools/backlog task list --json | node -e 'for (const t of JSON.parse(require("fs").readFileSync(0)).tasks) if (t.references.some(r => r.includes("specs/NNN-name/"))) console.log(t.id, t.status, t.title)'
+```
+
+The list also reads other branches. `tools/backlog task view vigia-N --plain` shows one task in full, with its labels, what it waits for and its criteria. A task whose first spec reference is another feature belongs to that one, and this reference is context. A task that begins with "Shape" ends when the feature's tasks exist. It is not one to build, so leave it out when you build. While one is open, its feature is not complete. Whoever takes it goes through `/speckit-specify`, `/speckit-clarify` if something is open, `/speckit-plan`, `/speckit-tasks` and `/speckit-analyze`, all in its one pull request, and waits for the reader's approval of the spec, then of the plan, then of the list of tasks.
+
+A milestone is a phase of vigia, as `decision-1` rules, and never a feature: a feature's tasks are found by their reference. The label `phase-N` is a step inside one feature.
+
+### The plan of tasks
+
+What a feature's tasks have in common is one document in the backlog, named "Plan of tasks: NNN-name". It has the goal, the independent test and the checkpoint of each phase, the dependencies, the parallel examples and the implementation strategy. It names the tasks by id and never says their state. `/speckit-tasks` writes it once, and the "Shape" task and every task the feature has then link to it. No other step edits it. A task added later links to it too, and says in its own description what the document would have said: its purpose, and the checkpoint or test it is checked against.
+
+```sh
+tools/backlog doc list --search "Plan of tasks: NNN-name" --plain
+tools/backlog doc view doc-N --plain
+```
+
+### Name the feature
+
+Spec Kit's scripts read the current feature from `SPECIFY_FEATURE_DIRECTORY` or from `.specify/feature.json`, which git ignores. A new worktree has no such file, and an old one can name another feature. So put the feature's folder in front of the call:
+
+```sh
+SPECIFY_FEATURE_DIRECTORY=specs/NNN-name .specify/scripts/bash/check-prerequisites.sh --json
+```
+
+Take it from what the reader named, or else from the task's reference to its spec. If neither says, ask. Do not export it: `/speckit-specify` always makes a new folder, and would take this one.
+
+<a id="questions"></a>
+
+### Questions
+
+A question that holds up a feature or a task is on a task, also when the spec has it in its text. The spec keeps its text and its answers, and the backlog shows what is open. A fact that only a try can show, such as what a terminal does, is not such a question: it stays in the spec's open questions and becomes a criterion of a task the reader tries.
+
+```sh
+tools/backlog task ask vigia-N "Which key opens it? (FR-003)"
+tools/backlog task list --needs-feedback --plain
+tools/backlog task answer vigia-N 1 "The o key"
+```
+
+It goes on the task it blocks. While that task does not exist, it goes on the feature's "Shape" task. If the feature has none, create it:
+
+```sh
+tools/backlog task create "Shape <feature>" -m "<phase title>" --ref specs/NNN-name/spec.md \
+  --ac "The reader approved spec.md" --ac "The reader approved plan.md" \
+  --ac "The plan is split into tasks"
+```
+
+Before the feature has a folder, leave out `--ref`: `/speckit-specify` adds it. If a "Shape" task led to the spec, use that one. `/speckit-plan` ticks the first criterion. `/speckit-tasks` ticks the other two and sets the task Done. The spec, the plan and the tasks reach `main` in its pull request, before any of the feature's build tasks is taken.
+
+### Decisions
+
+What a plan chooses, a ruling the reader gives in answer to a question, and a choice a task needed his yes for are recorded in `backlog/decisions/`, in the form of the records that are there. The rule that must hold goes in the spec first. The record has the evidence: Context names the spec or the task it came from, Decision ends with `Ruled <date>, reader|session. User-facing: <sentence|none>`, and Alternatives has each rejected option with its reason.
+
+A ruling that answers a question on a task, which links the two:
+
+```sh
+tools/backlog task promote-answer vigia-N 1 --title "<title>"
+tools/backlog decision edit decision-N -s accepted --context "..." --decision "..." --consequences "..." --alternatives "..."
+```
+
+Any other decision:
+
+```sh
+tools/backlog decision create "<title>" -s proposed --context "..." --decision "..." --consequences "..." --alternatives "..."
+tools/backlog decision accept decision-N
+```
+
+Accept it only after the reader's yes. After a no, `tools/backlog decision reject decision-N` keeps it as rejected. An answer that only states a fact is not a decision. A ruling that is withdrawn moves word for word to `backlog/docs/Revocations.md`.
+
+### Research
+
+Research for a feature's plan is that feature's `research.md`. Research that belongs to no feature yet is a note in `docs/research/`, named like the ones there. It gives a source for each claim, and says what it could not verify. It has a task, like other work. A note states facts and decides nothing: what is decided from it is a decision, as above.
 
 ## What this is, in one paragraph
 

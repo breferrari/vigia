@@ -1,13 +1,13 @@
 ---
 name: next-task
-description: Take the next ready task from the backlog (tools/backlog) and ship it end to end. Use when starting work with no specific task named, or when the user says "take next", "next task", "what's next and do it", or "keep going". Enforces one task per pass, a failing test per invariant, and a recorded trail.
+description: Take the next ready task from the backlog (tools/backlog) and ship it end to end. Use when the user says "take next", "next task" or "keep going", when no task is named, or with a task id or a title. Enforces one task per pass, a failing test per invariant, and a recorded trail.
 ---
 
 # next-task
 
-Take **one** task from the backlog and carry it to merged. Do not take part of a task, several tasks, or a survey of possible work.
+Take **one** task from the backlog and carry it to merged. Do not take part of a task, several tasks, or a survey of possible work. Whole feature: `/speckit-implement`.
 
-**`unattended-loop`** in the arguments: read [`unattended-loop.md`](unattended-loop.md) first.
+**`unattended-loop`** in the arguments: read [`unattended-loop.md`](unattended-loop.md) first. A task id or a title: read [`named-task.md`](named-task.md) first.
 
 > [!IMPORTANT]
 > **Run this to the end. Plan approval in step 3 is the one routine stop.**
@@ -33,15 +33,15 @@ Take **one** task from the backlog and carry it to merged. Do not take part of a
 ## 1. Find the task
 
 ```sh
-tools/backlog task list --ready --plain        # what can be taken now, in take order
+git fetch --prune                              # once, first
 sh .claude/skills/next-task/preflight.sh       # does the spec still agree with the backlog
 ```
 
-Tasks, their order, state and questions live in `backlog/` and nowhere else. Change a task with `tools/backlog` (Backlog.md, pinned), not an editor. A GitHub issue is a user's report or request: the reader turns one he approves into a task that links back.
+Then run [What can be taken](../../../AGENTS.md#what-can-be-taken). `task list --ready` is not it.
 
 - **Order is the list's order**: each task's `ordinal`, which keeps the phase order and the order inside a phase. A milestone is a phase.
-- **Ready means To Do with nothing it depends on open.** A task that waits for a release depends on that release's task. An empty list means all is done, taken or blocked: say which.
-- **Under a coordinator, it names the task.** Two sessions can read the same first line.
+- **A task that waits for a release** depends on that release's task. An empty list means all is done, taken or blocked: say which.
+- **Under a coordinator, it names the task.**
 
 After you edit `preflight.sh` or these rules, run `sh .claude/skills/next-task/selftest.sh`.
 
@@ -120,9 +120,9 @@ Before you write code, put the approved plan in the task: `tools/backlog task ed
 
 ## 4. Build
 
-- **Runners: CONTRIBUTING.md, Running things.** A suite runs under `cargo nextest run --profile ci`, installed if missing, not `cargo test`.
-- **One task, one branch, one worktree, one PR.** Work in a worktree, not in the main checkout. The main checkout stays on `main`, so `origin/main` and the tree agree. First take a free `../vigia.*` worktree no other session uses (its `target/` is warm), and run `git -C <dir> checkout -B task-<n>-<slug> origin/main`. If no worktree is free, add one with `git worktree add ../vigia.<n> -b task-<n>-<slug> origin/main`. After the merge, remove the worktree that you added.
-- **Claim it first.** In the worktree, `tools/backlog task edit <id> -s "In Progress" -a @<you>`, commit and push the branch at once. A refused edit means another branch holds a newer copy: read it first.
+- **Runners: CONTRIBUTING.md, Running things.** Every commit that changes code passes fmt, clippy and the suites it touches. A suite runs under `cargo nextest run --profile ci`, installed if missing, not `cargo test`.
+- **One task, one branch, one worktree, one PR.** Work in a worktree, not in the main checkout. The main checkout stays on `main`, so `origin/main` and the tree agree. First take a free `../vigia.*` worktree no other session uses (its `target/` is warm), and run `git -C <dir> checkout -b task-<n> origin/main`. If no worktree is free, add one with `git worktree add ../vigia.<n> -b task-<n> origin/main`. After the merge, remove the worktree that you added.
+- **Claim it first.** In the worktree, `tools/backlog task edit <id> -s "In Progress" -a @<login>` with your login, not `@me`, commit and push the branch at once. If the branch exists, the tool says it is assigned, or the push is rejected, somebody has it: remove what you made and take the next one. If the edit is refused for another branch's text, wait for that merge.
 - **If the reader is present,** run `vigia` in a side pane on the worktree.
 - **A run that lasts longer than the pass** needs a note in its task. When the run starts, write what runs, where the output goes, and when it ends.
 - **Open a draft PR early** with `gh pr create --draft`.

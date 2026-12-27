@@ -12,6 +12,8 @@ disable-model-invocation: false
 ---
 
 
+**When**: This command runs after `/speckit-plan`, and before `/speckit-tasks`. Its script stops without a plan.md.
+
 ## Checklist Purpose: "Unit Tests for English"
 
 **CRITICAL CONCEPT**: Checklists are **UNIT TESTS FOR REQUIREMENTS WRITING** - they validate the quality, clarity, and completeness of requirements in a given domain.
@@ -89,6 +91,7 @@ You **MUST** consider the user input before proceeding (if not empty).
 ## Execution Steps
 
 1. **Setup**: Run `.specify/scripts/bash/check-prerequisites.sh --json --require-spec --template checklist-template` from repo root and parse JSON for FEATURE_DIR, AVAILABLE_DOCS list, and TEMPLATE_CONTENT.
+   - A new worktree does not know the current feature, and the script stops. Name the feature in front of the call, as [`AGENTS.md`](../../../AGENTS.md#name-the-feature) says.
    - All file paths must be absolute.
    - For single quotes in args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
 
@@ -135,7 +138,7 @@ You **MUST** consider the user input before proceeding (if not empty).
 5. **Load feature context**: Read from FEATURE_DIR:
    - spec.md: Feature requirements and scope
    - plan.md: Technical details, dependencies
-   - tasks.md (if exists): Implementation tasks
+   - Backlog tasks of the feature (if any): Implementation tasks, listed with the command in [`AGENTS.md`](../../../AGENTS.md#the-tasks-of-one-feature)
 
    **Context Loading Strategy**:
    - Load only necessary portions relevant to active focus areas (avoid full-file dumping)
@@ -269,6 +272,17 @@ You **MUST** consider the user input before proceeding (if not empty).
    - Depth level
    - Actor/timing
    - Any explicit user-specified must-have items incorporated
+
+9. **Offer tasks for what is open**: Name the unticked items whose requirement needs work: what they ask about is missing, vague or in conflict in the spec or the plan. Do not tick anything. Show the tasks you would create (title, criteria, item) and wait for the maintainer's yes. No answer is not a yes. An item that a task already covers gets no second copy: name that task. Then create one task for each accepted item:
+
+   ```sh
+   tools/backlog task create "<imperative title>" -m "<phase title>" -l finding \
+     -d "checklists/ux.md CHK004 [Gap]. Evidence: ... Purpose: ... Checked against: ..." \
+     --ac "something a test or a person can check" \
+     --ref specs/NNN-name/spec.md --doc doc-N --ordinal <n>
+   ```
+
+   The title and the milestone follow the rules of `/speckit-tasks`. It gets no phase label. Give it an `--ordinal` below the feature's first open task, so that it is taken first. `--doc` is the feature's [plan of tasks](../../../AGENTS.md#the-plan-of-tasks), if it has one. Do not edit that document: the task itself says its purpose, and the checkpoint or test it is checked against. Items nobody accepted create nothing. The new tasks go on the branch of the "Shape" task and reach `main` in its pull request. If that is merged, they go on the branch of the work at hand, or on a `tasks-` branch of their own, as [`AGENTS.md`](../../../AGENTS.md#several-at-once) says.
 
 **Important**: Each `/speckit-checklist` command invocation uses a short, descriptive checklist filename and either creates a new file or appends to an existing one. This allows:
 

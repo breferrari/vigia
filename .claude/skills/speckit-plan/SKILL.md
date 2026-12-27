@@ -58,7 +58,9 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 ## Outline
 
-1. **Setup**: Run `.specify/scripts/bash/setup-plan.sh --json` from repo root and parse JSON for FEATURE_SPEC, IMPL_PLAN, FEATURE_DIR, BRANCH. For single quotes in args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
+1. **Setup**: Run `.specify/scripts/bash/setup-plan.sh --json` from repo root and parse JSON for FEATURE_SPEC, IMPL_PLAN, FEATURE_DIR, BRANCH. BRANCH is the feature's name here, not the git branch. For single quotes in args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
+   - A new worktree does not know the current feature, and the script stops. Name the feature in front of the call, as [`AGENTS.md`](../../../AGENTS.md#name-the-feature) says.
+   - **Spec approval**: The maintainer has approved spec.md. If not, stop and ask. Then tick that criterion on the feature's "Shape" task with `tools/backlog task edit vigia-N --check-ac <index>`. If the feature has no "Shape" task, create one, as [`AGENTS.md`](../../../AGENTS.md#questions) says.
 
 2. **Load context**: Read FEATURE_SPEC and `.specify/memory/constitution.md`. Load IMPL_PLAN template (already copied).
 
@@ -107,7 +109,7 @@ Check if `.specify/extensions.yml` exists in the project root.
 
 ## Completion Report
 
-Command ends after Phase 1 design. Report branch, IMPL_PLAN path, and generated artifacts.
+Command ends after Phase 1 design. Report the git branch (`git branch --show-current`), IMPL_PLAN path, generated artifacts, and the ids of the proposed decisions. Then wait: `/speckit-tasks` comes after the maintainer has approved the plan.
 
 ## Phases
 
@@ -131,6 +133,7 @@ Command ends after Phase 1 design. Report branch, IMPL_PLAN path, and generated 
    - Decision: [what was chosen]
    - Rationale: [why chosen]
    - Alternatives considered: [what else evaluated]
+   - Record: [link to the record in `backlog/decisions/`]. Create it with status `proposed`, as a decision, as [`AGENTS.md`](../../../AGENTS.md#decisions) says. It becomes accepted when the maintainer approves the plan
 
 **Output**: research.md with all NEEDS CLARIFICATION resolved
 
@@ -154,7 +157,7 @@ Command ends after Phase 1 design. Report branch, IMPL_PLAN path, and generated 
    - Include prerequisites, setup commands, test/run commands, and expected outcomes
    - Use links or references to contracts and data model details instead of duplicating them
    - Do not include full implementation code, model/service/controller bodies, migrations, or complete test suites
-   - Keep this artifact as a validation/run guide; implementation details belong in `tasks.md` and the implementation phase
+   - Keep this artifact as a validation/run guide; implementation details belong in the feature's backlog tasks and the implementation phase
 
 **Output**: data-model.md, /contracts/*, quickstart.md
 

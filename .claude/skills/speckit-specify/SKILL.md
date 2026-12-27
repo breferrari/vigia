@@ -86,10 +86,11 @@ Given that feature description, do this:
 
    **Resolution order for `SPECIFY_FEATURE_DIRECTORY`**:
    1. If the user explicitly provided `SPECIFY_FEATURE_DIRECTORY` (e.g., via environment variable, argument, or configuration), use it as-is
+      - **Never an existing directory that holds a `spec.md`**: the blank template would overwrite that spec. Go on with 2 instead, and say so. The reference of a "Shape" task to an earlier spec is context to read, not a directory the user provided
    2. Otherwise, auto-generate it under `specs/`:
       - Check `.specify/init-options.json` for `feature_numbering` (preferred) or `branch_numbering` (deprecated, migration only — will be removed in a future release)
       - If `"timestamp"`: prefix is `YYYYMMDD-HHMMSS` (current timestamp)
-      - If `"sequential"` or absent: prefix is `NNN` (next available 3-digit number after scanning existing directories in `specs/`)
+      - If `"sequential"` or absent: prefix is `NNN` (next available 3-digit number after scanning existing directories in `specs/`). The scan sees this checkout only, so two agents can take the same number. That is harmless, because the full name is used everywhere
       - Construct the directory name: `<prefix>-<short-name>` (e.g., `003-user-auth` or `20260319-143022-user-auth`)
       - Set `SPECIFY_FEATURE_DIRECTORY` to `specs/<directory-name>`
       - If `branch_numbering` was used (and `feature_numbering` was absent), emit a one-line warning: "⚠️ `branch_numbering` in init-options.json is deprecated. Rename to `feature_numbering`."
@@ -107,6 +108,8 @@ Given that feature description, do this:
      ```
      Write the actual resolved directory path value (for example, `specs/003-user-auth`), not the literal string `SPECIFY_FEATURE_DIRECTORY`.
      This allows downstream commands (`/speckit-plan`, `/speckit-tasks`, etc.) to locate the feature directory without relying on git branch name conventions.
+
+   - Give the feature's "Shape" task the new spec: `tools/backlog task edit vigia-N --add-ref specs/NNN-name/spec.md`. If no "Shape" task led to this spec, create one, as [`AGENTS.md`](../../../AGENTS.md#questions) says
 
    **IMPORTANT**:
    - You must only create one feature per `/speckit-specify` invocation
@@ -230,11 +233,15 @@ Given that feature description, do this:
            - Test that the table renders correctly in markdown preview
         5. Number questions sequentially (Q1, Q2, Q3 - max 3 total)
         6. Present all questions together before waiting for responses
+           - Before you present them, ask each one on the feature's "Shape" task with `tools/backlog task ask`, as [`AGENTS.md`](../../../AGENTS.md#questions) says. Never ask one twice
         7. Wait for user to respond with their choices for all questions (e.g., "Q1: A, Q2: Custom - [details], Q3: B")
         8. Update the spec by replacing each [NEEDS CLARIFICATION] marker with the user's selected or provided answer
+           - Record the same answer on the task with `tools/backlog task answer`. A question without an answer keeps its marker, and stays open on the task. Record an answer that is a ruling as a decision, as [`AGENTS.md`](../../../AGENTS.md#decisions) says
         9. Re-run validation after all clarifications are resolved
 
    d. **Update Checklist**: After each validation iteration, update the checklist file with current pass/fail status
+
+   e. **Facts nobody has checked**: What only a try can show, such as what a terminal does, stays in the spec's list of open questions. Do not ask it with `task ask`, because nobody can answer it yet: `/speckit-tasks` makes it a criterion of a task the reader tries
 
 ## Mandatory Post-Execution Hooks
 
@@ -277,6 +284,7 @@ Report completion to the user with:
 - `SPECIFY_FEATURE_DIRECTORY` — the feature directory path
 - `SPEC_FILE` — the spec file path
 - Checklist results summary
+- The "Shape" task, and the questions still open, each with its task id
 - Readiness for the next phase (`/speckit-clarify` or `/speckit-plan`)
 
 **NOTE:** Branch creation is handled by the `before_specify` hook (git extension). Spec directory and file creation are always handled by this core command.

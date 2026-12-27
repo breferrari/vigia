@@ -12,11 +12,11 @@ The reader invoked `/next-task unattended-loop`. That invocation is plan approva
 
 - Merge a PR when the `ci` run on its **head** is green. Then remove its worktree and local branch in the same step.
 - A red run stops merging. Fix it before the next pass starts.
-- When `main` moves under an open PR, rebase it. On a conflict in `crates/vigia/tests/package.rs`, take `main`'s side. Two tasks are two files, so `backlog/` conflicts only when two branches changed one task: keep the claim of the branch that holds it. Then rerun `cargo test -p vigia --test register --test package`, unless the rebase changed only files under `backlog/` or `CHANGELOG.md`, which needs no re-review and no local suites, per step 7.
+- When `main` moves under an open PR, rebase it. On a conflict in `crates/vigia/tests/package.rs`, take `main`'s side. Two tasks are two files, so `backlog/` conflicts only when two branches changed one task: resolve it as [Several at once](../../../AGENTS.md#several-at-once) says, and keep the claim of the branch that holds it. Then rerun `cargo test -p vigia --test register --test package`, unless the rebase changed only files under `backlog/` or `CHANGELOG.md`, which needs no re-review and no local suites, per step 7.
 
 ## The queue
 
-1. `tools/backlog task list --ready --plain`, in its own order.
+1. The list in [What can be taken](../../../AGENTS.md#what-can-be-taken), in its own order.
 2. When it is dry, stop. A pass that concludes an item should be declined still stops that item and reports it, per stop 4 of `SKILL.md`.
 3. Re-read an item's dated reason in its task before taking it. A reason that still holds, or an item that needs a refactor across many call sites, goes to the report with one line, and the loop moves on.
 4. Read the queue again when a pass ends and before calling it dry: tasks are created while the loop runs. When nothing is eligible, tell the reader, with one line per skipped item and its reason.
