@@ -59,6 +59,7 @@ You **MUST** consider the user input before proceeding (if not empty).
 ## Outline
 
 1. Run `.specify/scripts/bash/check-prerequisites.sh --json` from repo root and parse FEATURE_DIR and AVAILABLE_DOCS list. All paths must be absolute. For single quotes in args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
+   - A new worktree does not know the current feature, and the script stops. Name the feature in front of the call, as [`AGENTS.md`](../../../AGENTS.md#name-the-feature) says.
    - The script checks plan.md. Check the tasks yourself: list the feature's tasks with the command in [`AGENTS.md`](../../../AGENTS.md#the-tasks-of-one-feature). If there are none, STOP and suggest running `/speckit-tasks` first
 
 2. **Check checklists status** (if FEATURE_DIR/checklists/ exists):

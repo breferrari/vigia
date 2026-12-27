@@ -31,6 +31,16 @@ tools/backlog task list --json | node -e 'for (const t of JSON.parse(require("fs
 
 The list also reads other branches. `tools/backlog task view vigia-N --plain` shows one task in full, with its labels, what it waits for and its criteria.
 
+### Name the feature
+
+Spec Kit's scripts read the current feature from `SPECIFY_FEATURE_DIRECTORY` or from `.specify/feature.json`, which git ignores. A new worktree has no such file, and an old one can name another feature. So put the feature's folder in front of the call:
+
+```sh
+SPECIFY_FEATURE_DIRECTORY=specs/NNN-name .specify/scripts/bash/check-prerequisites.sh --json
+```
+
+Take it from what the reader named, or else from the task's reference to its spec. If neither says, ask. Do not export it: `/speckit-specify` would take it as the folder of a new spec.
+
 ## What this is, in one paragraph
 
 You run an AI coding agent in one pane and `vigia` in the pane beside it. It shows the working-tree diff as it changes, continuously, without being touched. It is ambient. It is closer to `btop` than to a git client: you read state from shape and colour, glance away, and glance back.
