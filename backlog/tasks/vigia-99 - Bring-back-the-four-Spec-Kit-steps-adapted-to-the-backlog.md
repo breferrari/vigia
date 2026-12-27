@@ -5,11 +5,11 @@ status: In Progress
 assignee:
   - '@breferrari'
 created_date: '2026-12-27T11:39:18Z'
-updated_date: '2026-12-27T11:47:04Z'
+updated_date: '2026-12-27T11:47:05Z'
 field_updated_at:
   status: '2026-12-27T11:39:29.889Z'
   assignee: '2026-12-27T11:39:29.889Z'
-  content: '2026-12-27T11:47:04.413Z'
+  content: '2026-12-27T11:47:05.203Z'
 labels:
   - process
 milestone: m-3
@@ -30,6 +30,8 @@ workflow_history:
     checked: {ac: [3]}
   - at: '2026-12-27T11:47:04Z'
     checked: {ac: [4]}
+  - at: '2026-12-27T11:47:05Z'
+    checked: {ac: [5]}
 ---
 
 ## Description
@@ -44,7 +46,7 @@ The tasks, implement, analyze and converge steps of Spec Kit were left out when 
 - [x] #2 speckit-tasks creates the feature's tasks in the backlog after the maintainer's yes, and writes no tasks.md
 - [x] #3 speckit-implement works through the feature's backlog tasks, and next-task and speckit-implement each say when to use the other
 - [x] #4 speckit-analyze reads the feature's tasks from the backlog and changes nothing
-- [ ] #5 speckit-converge creates what is missing as backlog tasks after the maintainer's yes
+- [x] #5 speckit-converge creates what is missing as backlog tasks after the maintainer's yes
 - [ ] #6 Every rule of split-plan, check-spec and find-gaps is in one of the adapted steps, and the commit that removes the three says where
 - [ ] #7 No tracked file outside backlog/ names a removed skill, and AGENTS.md and CONTRIBUTING.md name the four steps
 - [ ] #8 tools/backlog task list --plain lists every task, and the next-task selftest passes
