@@ -32,7 +32,7 @@ The tasks, their order and their state are in `backlog/`, one file per task. `to
 
 ## How work moves
 
-A small fix goes straight to a task and a pull request. Anything larger is shaped first.
+A small fix goes straight to a task and a pull request. A fix of wording alone needs no task: its pull request is the record. Anything larger is shaped first.
 
 1. **Shape.** `/speckit-specify` writes what the feature does in `specs/NNN-name/spec.md`, `/speckit-clarify` asks what is unclear, and `/speckit-plan` writes how it is built in `plan.md`. What is open is a question on the feature's "Shape" task, and what the plan decides is a record in `backlog/decisions/`. The maintainer approves the spec, then the plan. Stop after the plan.
 2. **Split.** `/speckit-tasks` turns the approved plan into tasks in `backlog/`, after the maintainer's yes to the list. Then `/speckit-analyze` reports what does not fit between the spec, the plan and the tasks, before the first one is taken. A finding the maintainer accepts becomes a task, and the others create nothing. `/speckit-checklist` can check how well the requirements are written, and offers tasks in the same way. The spec, the plan and the tasks reach `main` in one pull request, before the first task is built.

@@ -72,7 +72,7 @@ of remaining work as a new, traceable task** to the backlog, so that
 `/speckit-implement` or `/next-task` has built the feature's tasks, and after `/speckit-tasks` has produced a complete set of them.
 
 This is **not** a diff tool and does **not** track changes. It assesses the present state
-of the code relative to the feature's artifacts — no git, no branch comparison, no history.
+of the code relative to the feature's artifacts — no diff, no branch comparison, no history.
 
 ## Operating Constraints
 
