@@ -10,9 +10,11 @@ A live diff **monitor** for the terminal. Not a review tool.
 |---|---|
 | See what is next | `tools/backlog task list --ready --plain`. The first row is the next task |
 | Take it and ship it | `/next-task`, which checks the backlog against the spec before it starts |
+| Build a whole feature | `/speckit-implement`, which goes through its tasks phase by phase |
 | Read a task | `tools/backlog task view VIGIA-12 --plain` |
 | Find a rule | `specs/README.md` says which file holds each section of the spec. Rulings are in `backlog/decisions/`, overruled ones in `backlog/docs/Revocations.md` |
-| Shape a new feature | `/speckit-specify`, `/speckit-clarify`, `/speckit-plan`, then `/split-plan` once the reader approves the plan. `CONTRIBUTING.md` has the steps under How work moves |
+| Shape a new feature | `/speckit-specify`, `/speckit-clarify`, `/speckit-plan`, then `/speckit-tasks` once the reader approves the plan. `CONTRIBUTING.md` has the steps under How work moves |
+| Check a feature | `/speckit-analyze` reads its spec, plan and tasks before the first task is taken. `/speckit-converge` compares the code with them once all its tasks are done |
 | Record a finding | Make a task with `tools/backlog task create`. Never a GitHub issue: issues are where users report |
 | Ask the reader to decide | Make a task labelled `decision`, and build nothing for it until it is ruled |
 | Check before a push | The commands under Running things in `CONTRIBUTING.md`, and `sh .claude/scripts/selftest.sh` after a change under `.claude/` |

@@ -35,12 +35,12 @@ The tasks, their order and their state are in `backlog/`, one file per task. `to
 A small fix goes straight to a task and a pull request. Anything larger is shaped first.
 
 1. **Shape.** `/speckit-specify` writes what the feature does in `specs/NNN-name/spec.md`, `/speckit-clarify` asks what is unclear, and `/speckit-plan` writes how it is built in `plan.md`. The maintainer approves the spec, then the plan. Stop after the plan.
-2. **Split.** `/split-plan` turns the approved plan into tasks in `backlog/`. Then `/check-spec` reports what does not fit between the spec, the plan and the tasks, before the first one is taken.
-3. **Build.** `/next-task` takes one task to a pull request.
+2. **Split.** `/speckit-tasks` turns the approved plan into tasks in `backlog/`, after the maintainer's yes to the list. Then `/speckit-analyze` reports what does not fit between the spec, the plan and the tasks, before the first one is taken.
+3. **Build.** `/speckit-implement` goes through all the tasks of a feature, phase by phase. `/next-task` takes the one next task to a pull request, whether or not it belongs to a feature. Either way, each task is its own pull request.
 4. **Merge.** The maintainer merges.
-5. **Look back.** When a feature's tasks are all done, `/find-gaps` compares the code with its spec. What is missing becomes new tasks after the maintainer's yes.
+5. **Look back.** When a feature's tasks are all done, `/speckit-converge` compares the code with its spec. What is missing becomes new tasks after the maintainer's yes.
 
-The commands are skills under `.claude/skills/`. Spec Kit's own files, version 1.5.1, are under `.specify/` and in the `speckit-*` skills. Two things differ from what it installs. Its plan template does not name a tasks file, and its tasks, implement, analyse and constitution skills are left out: tasks live only in `backlog/`, and the constitution is edited by hand. The sections of the spec that were written before this (0 to 11) keep their numbers, and [`specs/README.md`](specs/README.md) says where each one is.
+The commands are skills under `.claude/skills/`. Spec Kit's own files, version 1.5.1, are under `.specify/` and in the `speckit-*` skills. Two things differ from what it installs. Its steps read and write tasks in `backlog/` and never a `tasks.md` file: this changes the tasks, implement, analyze and converge skills most, and single lines of the plan and checklist skills and templates. The tasks template we use is in `.specify/templates/overrides/`. Its constitution skill is left out, because the constitution is edited by hand. Installing or updating Spec Kit can put its own text back: compare the two, take what is new, and keep the tasks in the backlog. The sections of the spec that were written before this (0 to 11) keep their numbers, and [`specs/README.md`](specs/README.md) says where each one is.
 
 ## House rules
 
