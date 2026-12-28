@@ -706,3 +706,46 @@ fn climb_inside_a_file() {
     pane.act(Action::Scroll(10));
     assert_eq!(pane.paint().top, up);
 }
+
+/// A row of the list takes its counts and its heat when its diff lands, and no
+/// other cell of the screen changes but the header and the scrollbar.
+#[test]
+fn list_landing_moves_nothing() {
+    const NEW: usize = 15;
+    for overview in [false, true] {
+        let scratch = fixture(&format!("pane-list-{overview}"));
+        let worktree = scratch.worktree();
+        let mut pane = Pane::new(&worktree);
+        if overview {
+            pane.act(Action::ToggleOverview);
+        }
+        pane.land();
+        pane.frame.count_for(Duration::ZERO);
+        for at in 0..NEW {
+            scratch.write(&format!("m{at:02}.txt"), "new\n".repeat(at + 1));
+        }
+        pane.frame.advance().expect("advance");
+        pane.hold(true);
+        let before = pane.paint();
+        let waiting = before.stale.len();
+        assert!(waiting > 0, "every row was read on the paint");
+        let drawn = pane.buf.clone();
+        pane.hold(false);
+        let after = pane.land();
+        assert_eq!((after.top, after.list_top), (before.top, before.list_top));
+        let mut landed = 0;
+        for y in 1..PANE.height {
+            let row: String = (0..PANE.width).map(|x| drawn[(x, y)].symbol()).collect();
+            let path = row.find('m').filter(|_| row.contains('…'));
+            landed += usize::from(path.is_some());
+            let still = path.map_or(PANE.width - 1, |at| {
+                (row[..at].chars().count() + "m00.txt".len()) as u16
+            });
+            for x in 0..still {
+                let (was, now) = (drawn[(x, y)].symbol(), pane.buf[(x, y)].symbol());
+                assert_eq!(was, now, "overview {overview}: {x},{y} of {row:?}");
+            }
+        }
+        assert_eq!(landed, waiting, "a waiting row with no mark");
+    }
+}
